@@ -2510,14 +2510,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
                 .run_by_id(run)
                 .await
                 .unwrap()
-                .is_some_and(|run| {
-                    matches!(
-                        run.status,
-                        crate::state::RunStatus::Succeeded
-                            | crate::state::RunStatus::Failed
-                            | crate::state::RunStatus::Cancelled
-                    )
-                });
+                .is_some_and(|run| run.status.is_terminal());
             if done {
                 break;
             }

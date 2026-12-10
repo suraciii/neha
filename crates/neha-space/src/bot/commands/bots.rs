@@ -1,0 +1,2573 @@
+//! The commands that create, configure, share, move, and delete Bots.
+//!
+//! The record is the authority for Bot access. Creation and movement share
+//! the Computer assignment lock; the server admits a first move under the
+//! Bot's Run lock. A recorded create answers only its creator. Bot shell and
+//! Run execution stay in the parent module with their runtime helpers.
+
+use neha::id::Id;
+use neha::record::{
+    Author, BotAccess, ComputerSharing, EventDraft, EventKind, FULL_ACCESS_CONSENT_VERSION,
+    PageArchived,
+};
+use neha::surface::{
+    BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotSharing, BotUpdate,
+};
+use rand::RngExt as _;
+use serde_json::{Value, json};
+
+use crate::computer_link::AccessCapabilities;
+use crate::identity::Account;
+use crate::server::{ApiError, DeploymentModelCatalog};
+use crate::state::{BotUsage, BotView, ModelView, State, primary_bot_offer_command};
+use crate::store::Store;
+
+use crate::commands::{
+    CommandContext, Outcome, append, append_confirming, bots_on, check_thinking_capability,
+    checked_grant, discard_hosted_workspace, effective_space_default_model_id,
+    ensure_space_computer, existing, existing_outcome, fresh_hosted, hosted_workspace, json_error,
+    load_deployment_catalog, local_computer, normalized_grants_for, read, recorded_outcome,
+    replay_owned, stop_end_events, store_error, viewed_computer, viewed_computer_for,
+};
+
+/// Reads one Bot's retained token usage together with caller-scoped ledger costs.
+async fn bot_usage_for_caller(
+    context: &CommandContext<'_>,
+    acting_user: Id,
+    bot: Id,
+) -> Result<BotUsage, ApiError> {
+    let now = context.expiry.clock().now();
+    let usage = context
+        .store
+        .reader()
+        .bot_usage(bot, now)
+        .await
+        .map_err(store_error)?;
+    let mut map = std::collections::HashMap::from([(bot, usage)]);
+    crate::billing::fill_bot_usage_costs(context.store, acting_user, Some(bot), now, &mut map)
+        .await;
+    Ok(map.remove(&bot).unwrap_or_default())
+}
+
+fn bot_uses_personal_model(state: &State, bot: &BotView) -> bool {
+    let Some(model_id) = bot.model else {
+        return false;
+    };
+    let Some(model) = state.models.get(&model_id) else {
+        return false;
+    };
+    state
+        .providers
+        .get(&model.provider)
+        .is_some_and(|provider| provider.owner.is_some())
+}
+
+fn resolve_selectable_model(
+    state: &State,
+    deployment: Option<&DeploymentModelCatalog>,
+    account: Id,
+    bot_is_private: bool,
+    selected: Id,
+    missing_message: &str,
+) -> Result<ModelView, ApiError> {
+    if let Some(model) = state.models.get(&selected) {
+        let provider = state
+            .providers
+            .get(&model.provider)
+            .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
+        if let Some(owner) = provider.owner {
+            if owner != account {
+                return Err(ApiError::invalid_argument(missing_message));
+            }
+            if !state.allow_personal_providers() {
+                return Err(ApiError::forbidden(
+                    "Personal Providers are disabled in this Space",
+                ));
+            }
+            if !bot_is_private {
+                return Err(ApiError::invalid_argument(
+                    "a Personal Model can only be used on a private Bot; remove it from Groups and set access to private first",
+                ));
+            }
+        }
+        // A paused Provider or Model stays readable and listable, but a Run
+        // would refuse it. Refuse the selection here with the Run's words, so
+        // a Bot does not end up unable to start.
+        if provider.enabled == Some(false) {
+            return Err(ApiError::invalid_argument(
+                "the Bot's Provider is disabled; enable it or choose another Model",
+            ));
+        }
+        if model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled)
+            == Some(false)
+        {
+            return Err(ApiError::invalid_argument(
+                "the Bot's Model is disabled; choose another Model",
+            ));
+        }
+        if !model.tools {
+            return Err(ApiError::invalid_argument(
+                "the Model cannot call tools, so a Bot cannot use it",
+            ));
+        }
+        return Ok(model.clone());
+    }
+    if let Some(model) = deployment.and_then(|catalog| {
+        catalog
+            .models
+            .iter()
+            .find(|model| model.id == selected)
+            .cloned()
+    }) {
+        if !model.tools {
+            return Err(ApiError::invalid_argument(
+                "the Model cannot call tools, so a Bot cannot use it",
+            ));
+        }
+        return Ok(model);
+    }
+    Err(ApiError::invalid_argument(missing_message))
+}
+
+fn lookup_model_view<'a>(
+    state: &'a State,
+    deployment: Option<&'a DeploymentModelCatalog>,
+    model_id: Id,
+) -> Option<&'a ModelView> {
+    state.models.get(&model_id).or_else(|| {
+        deployment.and_then(|catalog| catalog.models.iter().find(|model| model.id == model_id))
+    })
+}
+
+/// Returns a recorded Bot create's outcome, but only to the account that
+/// created the Bot.
+///
+/// A result written before the top-level `user` existed names its creator as
+/// `bot.owner`; the command fingerprint has already matched, so the fallback
+/// can only replay the same create to that owner. Another account is refused
+/// either way.
+async fn replay_owned_bot_create(
+    store: &Store,
+    command_id: Id,
+    fingerprint: &str,
+    account: &Account,
+) -> Result<Option<Outcome>, ApiError> {
+    let Some(record) = existing(store, command_id, fingerprint).await? else {
+        return Ok(None);
+    };
+    let owner = record
+        .result
+        .as_ref()
+        .and_then(|result| {
+            result.get("user").and_then(Value::as_str).or_else(|| {
+                result
+                    .get("bot")
+                    .and_then(|bot| bot.get("owner"))
+                    .and_then(Value::as_str)
+            })
+        })
+        .and_then(|owner| owner.parse::<Id>().ok());
+    if owner != Some(account.id) {
+        return Err(ApiError::forbidden(
+            "a recorded command belongs to another User",
+        ));
+    }
+
+    Ok(Some(existing_outcome(store, command_id, record).await?))
+}
+
+/// Returns a Bot as one User reads it.
+///
+/// The owner reads every field. Another User reads the Bot they may use, and
+/// learns which Chat is theirs; the owner's local file access stays the
+/// owner's.
+fn viewed_bot(
+    state: &State,
+    bot: &BotView,
+    viewer: Id,
+    primary: Option<Id>,
+    usage: BotUsage,
+) -> Result<Value, ApiError> {
+    let mut value = serde_json::to_value(bot).map_err(json_error)?;
+    value["usage"] = serde_json::to_value(usage).map_err(json_error)?;
+    value["viewer_chat"] = json!(state.chat_with(bot.id, viewer).map(|chat| chat.id));
+    value["primary"] = json!(viewer == bot.owner && primary == Some(bot.id));
+    if viewer != bot.owner {
+        value["full_access"] = json!(false);
+        value["grants"] = json!([]);
+    }
+
+    Ok(value)
+}
+
+/// Checks a Bot access a command asks for and returns it in its recorded form.
+///
+/// The owner is always allowed, so a named access never lists them; a name
+/// list is ordered by identifier so two equivalent requests record the same
+/// access, and an empty list names nobody to share with.
+fn checked_bot_access(state: &State, owner: Id, access: BotAccess) -> Result<BotAccess, ApiError> {
+    match access {
+        BotAccess::Named { users } => {
+            let mut users: Vec<Id> = users.into_iter().filter(|user| *user != owner).collect();
+            users.sort_by_key(|user| user.to_string());
+            users.dedup();
+            if users.is_empty() {
+                return Err(ApiError::invalid_argument(
+                    "sharing a Bot with named Users needs at least one other User",
+                ));
+            }
+            if let Some(missing) = users.iter().find(|user| !state.users.contains_key(user)) {
+                return Err(ApiError::invalid_argument(format!(
+                    "no such User: {missing}"
+                )));
+            }
+            Ok(BotAccess::Named { users })
+        }
+        other => Ok(other),
+    }
+}
+
+fn random_bot_picture() -> BotPicture {
+    const COLOURS: [BotPictureColour; 11] = [
+        BotPictureColour::Black,
+        BotPictureColour::Blue,
+        BotPictureColour::Brown,
+        BotPictureColour::Cyan,
+        BotPictureColour::Gray,
+        BotPictureColour::Green,
+        BotPictureColour::Magenta,
+        BotPictureColour::Orange,
+        BotPictureColour::Red,
+        BotPictureColour::Violet,
+        BotPictureColour::Yellow,
+    ];
+    let colour = COLOURS[rand::rng().random_range(0..COLOURS.len())];
+    BotPicture {
+        shape: BotPictureShape::Sparkle,
+        colour,
+        value: Some(rand::rng().random_range(1..=20)),
+    }
+}
+
+// A create that names no picture still gets a persisted identity: a colour and
+// a d20 result, so the face does not change when the Bot is renamed. A picture
+// that already names a result keeps it; an older picture that names only shape
+// and colour gains a result.
+fn bot_picture_for_create(picture: Option<BotPicture>) -> BotPicture {
+    match picture {
+        Some(picture) if picture.value.is_some() => picture,
+        Some(picture) => BotPicture {
+            value: Some(rand::rng().random_range(1..=20)),
+            ..picture
+        },
+        None => random_bot_picture(),
+    }
+}
+
+pub(crate) async fn bot_create(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: BotCreate,
+) -> Result<Outcome, ApiError> {
+    let name = arguments.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(ApiError::invalid_argument("a Bot needs a name"));
+    }
+    if let Some(value) = arguments.picture.and_then(|picture| picture.value)
+        && !(1..=20).contains(&value)
+    {
+        return Err(ApiError::invalid_argument(
+            "a Bot picture's d20 result is 1 through 20",
+        ));
+    }
+    let instructions = check_instructions(arguments.instructions)?;
+    // A recorded create answers only its creator: its result names the Bot,
+    // the Chat, and the Computer, so another account that knows the command
+    // id and parameters must not read it.
+    if let Some(outcome) =
+        replay_owned_bot_create(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // A new Bot's inherited default Model and thinking level are checked
+    // below. The approvals lock is the one a default Model change and a
+    // Provider refresh take, so the answer stays true through the event; the
+    // assignment lock then keeps two creates from making the same Space
+    // Computer twice. Nothing takes the assignment lock before this one.
+    let _decisions = context.locks.approvals().await;
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) =
+        replay_owned_bot_create(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let deployment = load_deployment_catalog(context.delegated_models()).await;
+    let policy = context.store.quota_policy().await.unwrap_or_default();
+    let created_model_name = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let selected_view = if let Some(selected) = arguments.model {
+            Some(resolve_selectable_model(
+                &state,
+                deployment.as_ref(),
+                account.id,
+                true,
+                selected,
+                "the selected Model does not exist",
+            )?)
+        } else {
+            None
+        };
+        if let Some(level) = arguments.thinking {
+            let effective_view = selected_view.as_ref().or_else(|| {
+                effective_space_default_model_id(&state, &policy, deployment.as_ref())
+                    .and_then(|id| lookup_model_view(&state, deployment.as_ref(), id))
+            });
+            if let Some(view) = effective_view {
+                check_thinking_capability(view, level)?;
+            }
+        }
+        selected_view.map(|view| view.name)
+    };
+
+    let bot = Id::new();
+    let chat = Id::new();
+    // A named Computer must be one the caller owns. Without a name the Bot
+    // joins its owner's Space Computer, which is created when it is absent.
+    let (computer, computer_view, created_computer, created_workspace) = match arguments.computer {
+        Some(BotComputer::Local) => {
+            let view = local_computer(context.state, account.id)?.ok_or_else(|| {
+                ApiError::invalid_argument(
+                    "there is no Local Computer; run `neha computer pair` on this machine",
+                )
+            })?;
+            (
+                view.id,
+                viewed_computer(&view, context.runtime, context.links, context.worker),
+                None,
+                None,
+            )
+        }
+        Some(BotComputer::Hosted) => {
+            let (view, draft) = fresh_hosted(context, account)?;
+            let workspace = local_workspace_rollback(context, true, &view.workspace);
+            (
+                view.id,
+                viewed_computer(&view, context.runtime, context.links, context.worker),
+                Some(draft),
+                workspace,
+            )
+        }
+        Some(BotComputer::Id(computer)) => {
+            let view = {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                let mut view = state
+                    .computers
+                    .get(&computer)
+                    .cloned()
+                    .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+                if view.owner != account.id {
+                    return Err(ApiError::not_found("no such Computer"));
+                }
+                if view.sharing == ComputerSharing::Exclusive && bots_on(&state, computer) > 0 {
+                    return Err(ApiError::invalid_argument(
+                        "that Computer is exclusive and already has a Bot; make it shared first",
+                    ));
+                }
+                if view.kind == "hosted" {
+                    view.workspace = hosted_workspace(context, computer)?
+                        .to_string_lossy()
+                        .into_owned();
+                }
+                view
+            };
+            (
+                computer,
+                viewed_computer(&view, context.runtime, context.links, context.worker),
+                None,
+                None,
+            )
+        }
+        None => {
+            let (view, draft) = ensure_space_computer(context, account)?;
+            let workspace = local_workspace_rollback(context, draft.is_some(), &view.workspace);
+            (
+                view.id,
+                viewed_computer(&view, context.runtime, context.links, context.worker),
+                draft,
+                workspace,
+            )
+        }
+    };
+    let computer_created = created_computer.is_some();
+    let mut drafts = Vec::new();
+    if let Some(draft) = created_computer {
+        drafts.push(draft);
+    }
+    let picture = bot_picture_for_create(arguments.picture);
+    drafts.push(EventDraft::new(
+        EventKind::BotCreated,
+        Author::User(account.id),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions}),
+    ));
+    drafts.push(EventDraft::new(
+        EventKind::ChatCreated,
+        Author::User(account.id),
+        json!({"chat": chat, "owner": account.id, "bot": bot}),
+    ));
+    let mut created = json!({
+            "id": bot,
+            "owner": account.id,
+            "access": {"kind": "owner_only"},
+            "manage_bots": false,
+            "name": name,
+            "instructions": instructions,
+            "computer": computer,
+            "chat": chat,
+            "viewer_chat": chat,
+            "full_access": false,
+            "grants": Vec::<String>::new(),
+            "thinking": arguments.thinking,
+            "model": arguments.model,
+            "picture": picture,
+            "response_mode": "mentions",
+            "usage": crate::state::BotUsage::default(),
+    });
+    if let Some(name) = &created_model_name {
+        created["model_name"] = json!(name);
+    }
+    let result = json!({
+        "bot": created,
+        "computer": computer_view,
+        "chat": {"id": chat, "owner": account.id, "bot": bot},
+        "user": account.id,
+    });
+    let appended = match append(
+        context.store,
+        command_id,
+        fingerprint.clone(),
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            if computer_created {
+                discard_hosted_workspace(context, computer);
+            }
+            if let Some(workspace) = &created_workspace {
+                let _ = std::fs::remove_dir_all(workspace);
+            }
+            return Err(error);
+        }
+    };
+    if appended.existing {
+        if computer_created {
+            discard_hosted_workspace(context, computer);
+        }
+        if let Some(workspace) = &created_workspace {
+            let _ = std::fs::remove_dir_all(workspace);
+        }
+        return replay_owned_bot_create(context.store, command_id, &fingerprint, account)
+            .await?
+            .ok_or_else(|| ApiError::internal("the recorded Bot create vanished"));
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Gives a User who has no Primary Bot one named `Neha`, and points the slot
+/// at it.
+///
+/// The offer is the Space's, not a Bot's: a Space with no default Model has
+/// nothing to give, and a Space that turned the first Bot off offers nothing.
+/// The deterministic command is what makes the offer happen once per User:
+/// deleting the Bot leaves the recorded command behind, so the same User is
+/// never offered another.
+pub async fn ensure_primary_bot(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Option<Outcome>, ApiError> {
+    // An explicit set (including an old client's clear) and a Bot delete hold
+    // the decisions lock, so the offer's read of no Primary Bot and its append
+    // cannot land on either side of a User's own choice. The assignment lock
+    // is the one every Bot create and Computer assignment takes, so a join or
+    // a connection that races another cannot make a second Space Computer or Bot.
+    let _decisions = context.locks.approvals().await;
+    let _assignment = context.locks.computer_assignments().await;
+    let has_local_default = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        // A sign-in can arrive before the join's `UserJoined` event is applied.
+        // The record refuses an event authored by a User it does not hold, so
+        // the join makes the offer once it lands.
+        if !state.users.contains_key(&account.id) {
+            return Ok(None);
+        }
+        // The Space may have turned the first Bot off; a joining User then
+        // starts from the ordinary first-run setup.
+        if !state.welcome_bot() {
+            return Ok(None);
+        }
+        // A User who already has a Primary Bot, or who was offered one before
+        // and deleted it, is not offered another.
+        if state.primary_bot(account.id).is_some() || state.primary_bot_initialized(account.id) {
+            return Ok(None);
+        }
+        state.default_model().is_some()
+    };
+    if !has_local_default {
+        let deployment_ready = if let Some((space_id, delegated)) = context.delegated_models() {
+            let credit = delegated.space_credit(space_id).await.ok().flatten();
+            let funded = credit.is_some_and(|credit| {
+                !credit.global_paused && !credit.suspended && credit.remaining_micro_usd > 0
+            });
+            if funded {
+                let deployment = load_deployment_catalog(context.delegated_models()).await;
+                let policy = context.store.quota_policy().await.unwrap_or_default();
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !deployment_ready {
+            return Ok(None);
+        }
+    }
+
+    let bot = Id::new();
+    let chat = Id::new();
+    let name = "Neha".to_owned();
+    let picture = random_bot_picture();
+    let (computer, created_computer) = ensure_space_computer(context, account)?;
+    let computer_created = created_computer.is_some();
+    let workspace =
+        local_workspace_rollback(context, created_computer.is_some(), &computer.workspace);
+    let mut drafts = Vec::new();
+    if let Some(draft) = created_computer {
+        drafts.push(draft);
+    }
+    drafts.push(EventDraft::new(
+        EventKind::BotCreated,
+        Author::User(account.id),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer.id, "chat": chat, "thinking": null, "model": null, "picture": picture, "manage_bots": true}),
+    ));
+    drafts.push(EventDraft::new(
+        EventKind::ChatCreated,
+        Author::User(account.id),
+        json!({"chat": chat, "owner": account.id, "bot": bot}),
+    ));
+    drafts.push(EventDraft::new(
+        EventKind::UserPrimaryBotSet,
+        Author::User(account.id),
+        json!({"user": account.id, "bot": bot}),
+    ));
+    let result = json!({
+        "bot": {
+            "id": bot,
+            "owner": account.id,
+            "access": {"kind": "owner_only"},
+            "manage_bots": true,
+            "name": name,
+            "computer": computer.id,
+            "chat": chat,
+            "viewer_chat": chat,
+            "full_access": false,
+            "grants": Vec::<String>::new(),
+            "thinking": null,
+            "model": null,
+            "picture": picture,
+            "usage": crate::state::BotUsage::default(),
+        },
+        "computer": viewed_computer(&computer, context.runtime, context.links, context.worker),
+        "chat": {"id": chat, "owner": account.id, "bot": bot},
+        "primary_bot": bot,
+        "user": account.id,
+    });
+    let appended = match append(
+        context.store,
+        // The offer is a stable command: every trigger names the same one, so
+        // the Store answers a second offer with the recorded outcome.
+        primary_bot_offer_command(account.id),
+        format!("primary_bot_init:{}", account.id),
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            if computer_created {
+                discard_hosted_workspace(context, computer.id);
+            }
+            if let Some(workspace) = &workspace {
+                let _ = std::fs::remove_dir_all(workspace);
+            }
+            return Err(error);
+        }
+    };
+    if appended.existing {
+        if computer_created {
+            discard_hosted_workspace(context, computer.id);
+        }
+        // The offer already happened. The trigger before the append cannot see
+        // that when the recorded command is older than the projection's Bot,
+        // so the cleanup above covers the Workspace this attempt made.
+        if let Some(workspace) = &workspace {
+            let _ = std::fs::remove_dir_all(workspace);
+        }
+        return Ok(None);
+    }
+    Ok(Some(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    }))
+}
+
+/// Returns the path only when this attempt created a process-local Workspace.
+/// Worker-backed Computers leave all Workspace cleanup to the Supervisor.
+fn local_workspace_rollback(
+    context: &CommandContext<'_>,
+    computer_created: bool,
+    workspace: &str,
+) -> Option<std::path::PathBuf> {
+    (computer_created && context.worker.is_none()).then(|| std::path::PathBuf::from(workspace))
+}
+
+/// Sets the Bot the caller opens first.
+///
+/// The slot names only a Bot the caller owns: a shared Bot stays usable, not
+/// the caller's entry point. A tap on a Bot the caller cannot own answers as
+/// if it did not exist, like every other off-limits Bot. An old client's
+/// `None` writes no pointer, and the resolver chooses the first owned Bot.
+pub(crate) async fn user_primary_bot_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Option<Id>,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    // A Bot's delete holds this lock while it reads the Bot and appends its
+    // end, so the check below cannot admit a pointer to a Bot that is gone by
+    // the time the pointer lands.
+    let _decisions = context.locks.approvals().await;
+    if let Some(bot) = bot {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.owned_bot(bot, account.id).is_none() {
+            return Err(ApiError::not_found("no such Bot"));
+        }
+    }
+    let result = json!({"user": account.id, "primary_bot": bot});
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::UserPrimaryBotSet,
+            Author::User(account.id),
+            json!({"user": account.id, "bot": bot}),
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Moves a Bot to another Computer its owner owns.
+///
+/// A move only writes the record: the Bot keeps its Chat, Messages, memory,
+/// and delivered Files, while its working files stay on the old Computer. The
+/// run queue is woken so runs that were waiting for the old Computer start on
+/// the new one; a run already working keeps the Computer it started on.
+pub(crate) async fn bot_move(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    // Authorization runs before any replay: the recorded result names the Bot
+    // and both Computers, so an account that does not own them must not read
+    // it. The Computer the command saw is read here, before it waits for the
+    // Bot's admit lock: a move that waited behind another move is refused
+    // instead of silently becoming a second, different move.
+    let observed = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let owned = state
+            .owned_bot(bot, account.id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let to_view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if to_view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        owned.computer
+    };
+    // A recorded move answers from the record; it must not hold the Bot's
+    // place while it waits for the recorded result.
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    // Taking the next place and recording the move happen under the Bot's
+    // admit lock, so its check of the Bot's Computer and the event it appends
+    // cannot interleave with another move, or with the pump starting the next
+    // run. Global lock order: Bot admit, then Computer assignments.
+    let _admit = context.runs.admit(bot).await;
+    // The Computer's sharing and occupancy are read under the assignment lock:
+    // a ComputerUpdate that holds it could otherwise switch this Computer to
+    // Exclusive between the snapshot and the move.
+    let _assignment = context.locks.computer_assignments().await;
+    let (bot_view, from_view, to_view) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let bot_view = state
+            .owned_bot(bot, account.id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        if state.bots.get(&bot).map(|bot| bot.computer) != Some(observed) {
+            return Err(ApiError::invalid_argument(
+                "the Bot moved while the command was waiting; show it and try again",
+            ));
+        }
+        let from_view = state
+            .computers
+            .get(&bot_view.computer)
+            .cloned()
+            .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+        let to_view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if to_view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        (bot_view, from_view, to_view)
+    };
+    if bot_view.computer == computer {
+        return Err(ApiError::invalid_argument(
+            "the Bot already works on that Computer",
+        ));
+    }
+    if to_view.sharing == ComputerSharing::Exclusive {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if bots_on(&state, computer) > 0 {
+            return Err(ApiError::invalid_argument(
+                "that Computer is exclusive and already has a Bot; make it shared first",
+            ));
+        }
+    }
+    // A Hosted Computer serves neither granted folders nor full access.
+    if to_view.kind == "hosted" && (!bot_view.grants.is_empty() || bot_view.full_access) {
+        return Err(ApiError::invalid_argument(
+            "a Hosted Computer serves no granted folders or full access; revoke the Bot's access before moving it there",
+        ));
+    }
+    // A Local target must serve the access the Bot carries. Unknown access
+    // (the machine has not greeted this Space process yet) is treated as
+    // unsupported, as it is for a widening update.
+    if to_view.kind == "local" {
+        let access = context
+            .links
+            .access_capabilities(computer)
+            .unwrap_or(AccessCapabilities::UNSUPPORTED);
+        if bot_view
+            .grants
+            .iter()
+            .any(|grant| neha::folder::normalize_recorded_for(grant, access.path_style).is_err())
+        {
+            return Err(ApiError::invalid_argument(
+                "the Bot's grants do not match this Computer's path style; revoke them before moving it there",
+            ));
+        }
+        if !bot_view.grants.is_empty() && !access.grants {
+            return Err(ApiError::invalid_argument(
+                "this Local Computer does not support granted folders; revoke the Bot's grants before moving it there",
+            ));
+        }
+        if bot_view.full_access && !access.full_access {
+            return Err(ApiError::invalid_argument(
+                "this Local Computer does not support full access; turn the Bot's full access off before moving it there",
+            ));
+        }
+    }
+
+    let mut moved = bot_view;
+    moved.usage = bot_usage_for_caller(context, account.id, moved.id).await?;
+    moved.computer = computer;
+    let result = json!({
+        "bot": moved,
+        "from": viewed_computer(&from_view, context.runtime, context.links, context.worker),
+        "to": viewed_computer(&to_view, context.runtime, context.links, context.worker),
+    });
+    let draft = EventDraft::new(
+        EventKind::BotMoved,
+        Author::User(account.id),
+        json!({"bot": bot, "from": from_view.id, "to": computer}),
+    );
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    // A watch on the old Computer ends with the move: the Bot's screen is on
+    // its new Computer now, whatever a client's list of Computers says. The
+    // screen's guards stay held from the end through the record of what the
+    // end does: a claim, a release, or another wait transition of the screen
+    // the Bot left is ordered before or after the whole move.
+    #[cfg(any(test, feature = "test-support"))]
+    context.screens.pause_move(bot).await;
+    let guards = context
+        .screens
+        .lock_controls_for_bot(bot)
+        .await
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let ended = context.screens.close_for_bot_locked(bot);
+    for screen in &ended.sessions {
+        if let Some(link) = context.links.link(screen.computer) {
+            link.notify(neha_computer::HostFrame::ScreenClose {
+                session: screen.session.clone(),
+            });
+        }
+    }
+    // A run of the Bot that stood aside for the screen it left resumes too:
+    // the screen it waited for belongs to the old Computer now. The end of the
+    // control and that resume are recorded together, so a restart reads the
+    // same state, and the record names the move as what ended it.
+    let resumed = match &ended.control {
+        Some(control) => crate::screens::control_resume_drafts(
+            context.store,
+            context.state,
+            control.computer,
+            bot,
+        )
+        .await
+        .map_err(store_error)?,
+        None => Vec::new(),
+    };
+    let mut queued = crate::screens::control::resumed_bots(&resumed);
+    if !queued.contains(&bot) {
+        queued.push(bot);
+    }
+    let mut drafts = Vec::new();
+    if let Some(control) = &ended.control {
+        drafts.push(crate::server::control_moved_draft(control, bot));
+    }
+    drafts.extend(resumed);
+    // The move and the control changes it caused are returned together, in
+    // record order: the command surface broadcasts the list, so a subscriber
+    // never meets the later control events before the move and advances its
+    // cursor past it.
+    let mut events = appended.events;
+    if !drafts.is_empty() {
+        let recorded = append(
+            context.store,
+            Id::new(),
+            format!("screen.control:move:{bot}"),
+            drafts,
+            None,
+            None,
+        )
+        .await?;
+        events.extend(recorded.events);
+        events.sort_by_key(|event| event.seq);
+    }
+    // The record holds the end this move caused, so the Computer hears the
+    // generation that end left on its screen.
+    if let Some(control) = &ended.control {
+        crate::server::notify_control_moved(context.links, context.state, control, bot);
+    }
+    let committed = events.last().map(|event| event.seq);
+    drop(guards);
+
+    Ok(Outcome {
+        committed,
+        result,
+        // Wakes the Bot's pump: runs that were waiting for the old Computer
+        // can start now, and one that stood aside for its old screen resumes.
+        queued,
+        events,
+    })
+}
+
+/// Deletes a Bot, stops its work, and leaves tombstones in its Groups.
+pub(crate) async fn bot_delete(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    bot_delete_inner(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        bot,
+        Some("its Bot was deleted"),
+    )
+    .await
+}
+
+pub(crate) async fn bot_delete_inner(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+    notice_reason: Option<&str>,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    // Deleting a management-capable Bot waits for a management write that
+    // already passed its check; the tool's own delete holds the lock already.
+    let _management = if context.management_held {
+        None
+    } else {
+        Some(context.locks.management().await)
+    };
+    let _library = context.locks.library().await;
+    let _decisions = context.locks.approvals().await;
+    let groups = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .owned_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let mut groups = state.groups.keys().copied().collect::<Vec<_>>();
+        groups.sort_unstable();
+        groups
+    };
+    let _groups = context.locks.groups().lock_many(&groups).await;
+    let _admit = context.runs.admit(bot).await;
+    let _gate = context.runs.gate(bot).await;
+    // Viewer registration and its final ScreenOpen take this lock. The
+    // per-Bot admit serializes the chains; after it, the gate precedes
+    // assignments as documented on `CommandContext::computer_assignments`,
+    // so a watch cannot attach between deletion's inspection and its commit.
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let history_groups = context
+        .store
+        .reader()
+        .bot_affected_groups(bot)
+        .await
+        .map_err(store_error)?;
+    let (member_groups, tombstone_groups, archived_pages) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .owned_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let mut affected = state
+            .groups
+            .iter()
+            .filter(|(_, group)| {
+                group
+                    .members
+                    .iter()
+                    .any(|member| member.member == neha::record::GroupMemberRef::Bot { id: bot })
+            })
+            .map(|(group, _)| *group)
+            .collect::<Vec<_>>();
+        let member_groups = affected.clone();
+        affected.extend(history_groups);
+        affected.sort_unstable();
+        affected.dedup();
+        affected.retain(|group| state.groups.contains_key(group));
+        let archived_pages = state
+            .page_acls
+            .iter()
+            .filter_map(|(id, acl)| (acl.bot == bot && acl.owner != account.id).then_some(*id))
+            .collect::<Vec<_>>();
+        (member_groups, affected, archived_pages)
+    };
+    let runs = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut runs = state
+            .runs
+            .values()
+            .filter(|run| run.bot == bot && run.status.is_active())
+            .cloned()
+            .collect::<Vec<_>>();
+        runs.sort_by_key(|run| run.seq);
+        runs
+    };
+    let notice_drafts = match notice_reason {
+        Some(reason) => {
+            let affected_work = crate::commands::member_leave::affected_work_by_others_for_bot(
+                context, account.id, bot,
+            )?;
+            crate::commands::member_leave::affected_work_drafts(
+                context,
+                &affected_work,
+                reason,
+                true,
+            )?
+        }
+        None => Vec::new(),
+    };
+    let mut drafts = Vec::new();
+    let mut confirmations = Vec::new();
+    for run in runs {
+        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
+        confirmations.extend(crate::commands::maybe_settle_legacy_command(
+            run.settles_command,
+            run.command,
+            confirmation,
+        ));
+        drafts.append(&mut ended);
+    }
+    for group in &member_groups {
+        drafts.push(EventDraft::new(
+            EventKind::GroupGrantRevoked,
+            Author::User(account.id),
+            json!({
+                "group": group,
+                "principal": {"kind": "bot", "id": bot},
+            }),
+        ));
+    }
+    for page in archived_pages {
+        drafts.push(EventDraft::new(
+            EventKind::PageArchived,
+            Author::User(account.id),
+            serde_json::to_value(PageArchived {
+                page,
+                bot,
+                archived_by: account.id,
+            })
+            .map_err(json_error)?,
+        ));
+    }
+    // Inspect the screen before BotDeleted removes the Bot's Computer. The
+    // release and the waits it settles commit with the delete, while a shared
+    // Local screen's generation can still advance for the Bots that survive.
+    let guards = context
+        .screens
+        .lock_controls_for_bot(bot)
+        .await
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let ended = context.screens.inspect_for_bot_locked(bot);
+    #[cfg(any(test, feature = "test-support"))]
+    context.screens.pause_move(bot).await;
+    let mut resumed = match &ended.control {
+        Some(control) => crate::screens::control_resume_drafts(
+            context.store,
+            context.state,
+            control.computer,
+            bot,
+        )
+        .await
+        .map_err(store_error)?,
+        None => Vec::new(),
+    };
+    resumed.retain(|draft| !matches!(draft.author, Author::Bot(owner) if owner == bot));
+    let queued = crate::screens::control::resumed_bots(&resumed);
+    if let Some(control) = &ended.control {
+        drafts.push(crate::server::control_released_draft(control, bot));
+    }
+    drafts.extend(resumed);
+    drafts.push(EventDraft::new(
+        EventKind::BotDeleted,
+        Author::User(account.id),
+        json!({"bot": bot, "deleted_by": account.id, "groups": tombstone_groups}),
+    ));
+    for notice in notice_drafts {
+        drafts.extend(notice);
+    }
+    let result = json!({"bot": bot, "deleted": true, "user": account.id});
+    let appended = append_confirming(
+        context.store,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        confirmations,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    // Nothing was torn down before the append. A failed delete left the watch
+    // and its control intact for a retry; a committed delete now ends both.
+    let closed = context.screens.close_for_bot_locked(bot);
+    for screen in &closed.sessions {
+        if let Some(link) = context.links.link(screen.computer) {
+            link.notify(neha_computer::HostFrame::ScreenClose {
+                session: screen.session.clone(),
+            });
+        }
+    }
+    if let Some(control) = &ended.control {
+        crate::server::notify_control_moved(context.links, context.state, control, bot);
+    }
+    drop(guards);
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued,
+        events: appended.events,
+    })
+}
+
+/// Changes who else may use a Bot.
+///
+/// Only the owner changes it. A request that names the access the Bot already
+/// has answers without a record, so sharing again is safe to retry.
+pub(crate) async fn bot_sharing(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: BotSharing,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    // A Bot's global access no longer changes Group Grants or ends Group work.
+    // The decision lock still orders the read with an Approval answer.
+    let _decisions = context.locks.approvals().await;
+    let _admit = context.runs.admit(arguments.bot).await;
+    let _gate = context.runs.gate(arguments.bot).await;
+    let usage = bot_usage_for_caller(context, account.id, arguments.bot).await?;
+    let (result, access, changed) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let bot = state
+            .owned_bot(arguments.bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?
+            .clone();
+        let access = checked_bot_access(&state, bot.owner, arguments.access)?;
+        if access != BotAccess::OwnerOnly && bot_uses_personal_model(&state, &bot) {
+            return Err(ApiError::invalid_argument(
+                "this Bot uses a Personal Model and cannot be shared; switch it to a Space or Deployment Model first",
+            ));
+        }
+        let changed = bot.access != access;
+        let mut result = viewed_bot(
+            &state,
+            &bot,
+            account.id,
+            state.primary_bot(account.id),
+            usage,
+        )?;
+        result["access"] = serde_json::to_value(&access).map_err(json_error)?;
+        result["user"] = json!(account.id);
+        (result, access, changed)
+    };
+    if !changed {
+        // A repeated share is the same answer, and recording it keeps its
+        // command id answered by the record rather than by an empty write.
+        context
+            .store
+            .record_command_result(command_id, fingerprint, result.clone())
+            .await
+            .map_err(store_error)?;
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let drafts = vec![EventDraft::new(
+        EventKind::BotAccessChanged,
+        Author::User(account.id),
+        json!({"bot": arguments.bot, "access": access}),
+    )];
+    let appended = append_confirming(
+        context.store,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        Vec::new(),
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+pub(crate) async fn bot_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    update: BotUpdate,
+) -> Result<Outcome, ApiError> {
+    // A recorded answer belongs to the caller even if the Bot has since been
+    // deleted. Replay it before the live ownership check, as the Primary Bot
+    // command does; a foreign caller still cannot read another User's result.
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    // Ownership is checked before field validation so a User who does not own
+    // the Bot cannot learn which fields its would-be update names.
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .owned_bot(update.bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+    }
+    // Taking the management capability away waits for a management write that
+    // already passed its check, so the two cannot interleave.
+    let _management = match update.manage_bots {
+        Some(false) if !context.management_held => Some(context.locks.management().await),
+        _ => None,
+    };
+    let checked = check_update(&update)?;
+    checked.shape.refuse_empty_or_multiple_grant_changes()?;
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        refuse_hosted_access_change(&state, &update, account.id)?;
+    }
+    // The grant a command adds or removes is applied to the Bot's current
+    // access, so two commands that arrive together never lose each other's
+    // change. The lock is the one an approval's lasting grant takes, so a
+    // decision and an update cannot write the same list twice.
+    let _decisions = context.locks.approvals().await;
+    // A run start snapshots the Bot's access under its admit lock; take the
+    // same lock for the read and the event, so the record's order decides
+    // whether a starting run keeps an access this command is removing.
+    let _admit = context.runs.admit(update.bot).await;
+    // This update takes no gate; the admit-then-assignments order is the one
+    // `CommandContext::computer_assignments` states, so the final Computer
+    // stays stable through the check.
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let usage = bot_usage_for_caller(context, account.id, update.bot).await?;
+    let deployment = load_deployment_catalog(context.delegated_models()).await;
+    let policy = context.store.quota_policy().await.unwrap_or_default();
+    let plan = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        plan_update(
+            context,
+            &state,
+            deployment.as_ref(),
+            &policy,
+            account.id,
+            &update,
+            &checked,
+            usage,
+        )?
+    };
+    let drafts = plan.drafts(update.bot, account.id);
+    if drafts.is_empty() {
+        // A repeated picture is already the Bot's picture. Record the answer so
+        // a retry keeps it without writing an unchanged event.
+        context
+            .store
+            .record_command_result(command_id, fingerprint.clone(), plan.result.clone())
+            .await
+            .map_err(store_error)?;
+        if let Some(outcome) =
+            replay_owned(context.store, command_id, &fingerprint, account).await?
+        {
+            return Ok(outcome);
+        }
+        return Ok(Outcome {
+            committed: None,
+            result: plan.result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(plan.result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result: plan.result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// An update whose fields the Space accepts, with the name it trims and the
+/// shape of the change it asks for.
+struct CheckedUpdate {
+    /// The trimmed new name, when the update renames.
+    name: Option<String>,
+    /// The instructions the update sets, clears, or leaves unchanged.
+    instructions: Option<Option<String>>,
+    /// Which parts of the Bot the update changes.
+    shape: ChangeShape,
+}
+
+/// Which parts of a Bot one update changes.
+#[derive(Clone, Copy)]
+struct ChangeShape {
+    full_access: bool,
+    picture: bool,
+    /// How many of replace, add, and remove the update names; at most one.
+    grant_changes: usize,
+    /// The Model or thinking level changes, by choice or by reset.
+    selection: bool,
+    management: bool,
+    response_mode: bool,
+    renamed: bool,
+    instructions: bool,
+}
+
+impl ChangeShape {
+    /// Refuses an update that changes nothing, and one that names more than
+    /// one grant change at once.
+    fn refuse_empty_or_multiple_grant_changes(&self) -> Result<(), ApiError> {
+        if !self.full_access
+            && !self.picture
+            && self.grant_changes == 0
+            && !self.selection
+            && !self.management
+            && !self.response_mode
+            && !self.renamed
+            && !self.instructions
+        {
+            return Err(ApiError::invalid_argument("a Bot update needs a change"));
+        }
+        if self.grant_changes > 1 {
+            return Err(ApiError::invalid_argument(
+                "a Bot update replaces, adds, or removes grants, not more than one",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Checks and trims the instructions an owner sets on a Bot.
+fn check_instructions(instructions: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(text) = instructions else {
+        return Ok(None);
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(ApiError::invalid_argument(
+            "a Bot's instructions cannot be empty; clear them instead",
+        ));
+    }
+    if text.len() > neha::record::MAX_INSTRUCTIONS_BYTES {
+        return Err(ApiError::invalid_argument(format!(
+            "a Bot's instructions hold at most {} bytes",
+            neha::record::MAX_INSTRUCTIONS_BYTES
+        )));
+    }
+    Ok(Some(text.to_owned()))
+}
+
+/// Checks what an update asks for from its fields alone: the owner's answer to
+/// full access, the name, and that a reset and a choice are not both named.
+fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
+    if let Some(picture) = update.picture {
+        let Some(value) = picture.value else {
+            return Err(ApiError::invalid_argument(
+                "a Bot picture update needs a d20 result from 1 through 20",
+            ));
+        };
+        if !(1..=20).contains(&value) {
+            return Err(ApiError::invalid_argument(
+                "a Bot picture's d20 result is 1 through 20",
+            ));
+        }
+    }
+    // Widening access needs the owner's answer at this rule, not just the
+    // word "on": a client written before the answer was versioned never sends
+    // the version, so it cannot turn full access on. Nothing is recorded.
+    if update.full_access == Some(true)
+        && update.full_access_consent != Some(FULL_ACCESS_CONSENT_VERSION)
+    {
+        return Err(ApiError::invalid_argument(format!(
+            "turning full access on needs the current answer (version {FULL_ACCESS_CONSENT_VERSION})"
+        )));
+    }
+    // A name is trimmed at the Space, exactly as `bot create` trims one: two
+    // clients that send the same name padded differently record one name.
+    let name = match update.name.as_deref() {
+        Some(name) => {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(ApiError::invalid_argument("a Bot needs a name"));
+            }
+            Some(name.to_owned())
+        }
+        None => None,
+    };
+    if update.instructions.is_some() && update.clear_instructions {
+        return Err(ApiError::invalid_argument(
+            "a Bot update sets or clears its instructions, not both",
+        ));
+    }
+    let instructions = if update.clear_instructions {
+        Some(None)
+    } else if let Some(text) = &update.instructions {
+        Some(check_instructions(Some(text.clone()))?)
+    } else {
+        None
+    };
+    // A reset and a choice answer the same question; taking both would make
+    // the result depend on their order, so the Space refuses the request.
+    if update.reset_model && update.model.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a Bot update resets or chooses its Model, not both",
+        ));
+    }
+    if update.reset_thinking && update.thinking.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a Bot update resets or chooses its thinking level, not both",
+        ));
+    }
+    let shape = ChangeShape {
+        full_access: update.full_access.is_some(),
+        picture: update.picture.is_some(),
+        grant_changes: usize::from(update.grants.is_some())
+            + usize::from(update.grant_add.is_some())
+            + usize::from(update.grant_remove.is_some()),
+        selection: update.model.is_some()
+            || update.thinking.is_some()
+            || update.reset_model
+            || update.reset_thinking,
+        management: update.manage_bots.is_some(),
+        response_mode: update.response_mode.is_some(),
+        renamed: name.is_some(),
+        instructions: instructions.is_some(),
+    };
+
+    Ok(CheckedUpdate {
+        name,
+        instructions,
+        shape,
+    })
+}
+
+/// Refuses a file access change for a Bot on a Hosted Computer.
+///
+/// A Hosted Computer works only in its Workspace: its owner neither grants it
+/// folders nor turns full access on for it. Refuse the update before anything
+/// is recorded, so a client written for a Local Computer cannot widen access
+/// that does not exist.
+fn refuse_hosted_access_change(
+    state: &State,
+    update: &BotUpdate,
+    account: Id,
+) -> Result<(), ApiError> {
+    let bot = state
+        .owned_bot(update.bot, account)
+        .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+    let access_change = update.full_access.is_some()
+        || update.grants.is_some()
+        || update.grant_add.is_some()
+        || update.grant_remove.is_some();
+    let computer = state
+        .computers
+        .get(&bot.computer)
+        .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+    if computer.kind == "hosted" && access_change {
+        return Err(ApiError::invalid_argument(
+            "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace",
+        ));
+    }
+    Ok(())
+}
+
+/// What one Bot update will record.
+struct BotPlan {
+    /// The rename, recorded as its own event.
+    renamed: Option<String>,
+    /// The `BotUpdated` payload, kept when the update changes more than the
+    /// name.
+    data: Value,
+    /// The Bot as it stands after the update, for the command's result.
+    result: Value,
+    /// Whether a `BotUpdated` event is owed at all.
+    updated: bool,
+}
+
+impl BotPlan {
+    /// The events the update records: the rename first, then the update.
+    fn drafts(&self, bot: Id, account: Id) -> Vec<EventDraft> {
+        let mut drafts = Vec::new();
+        if let Some(name) = &self.renamed {
+            drafts.push(EventDraft::new(
+                EventKind::BotRenamed,
+                Author::User(account),
+                json!({"bot": bot, "name": name}),
+            ));
+        }
+        if self.updated {
+            drafts.push(EventDraft::new(
+                EventKind::BotUpdated,
+                Author::User(account),
+                self.data.clone(),
+            ));
+        }
+        drafts
+    }
+}
+
+/// Plans the update against the Bot as the projection holds it now.
+///
+/// The caller holds the Bot's admit lock and the State lock, so the Computer
+/// read here is the one the Bot will finally be on; capability, path style,
+/// normalization, and the write all use that one declaration.
+#[allow(clippy::too_many_arguments)]
+fn plan_update(
+    context: &CommandContext<'_>,
+    state: &State,
+    deployment: Option<&DeploymentModelCatalog>,
+    policy: &crate::billing::StoredQuotaPolicy,
+    account: Id,
+    update: &BotUpdate,
+    checked: &CheckedUpdate,
+    usage: BotUsage,
+) -> Result<BotPlan, ApiError> {
+    let mut bot = state
+        .owned_bot(update.bot, account)
+        .ok_or_else(|| ApiError::not_found("no such Bot"))?
+        .clone();
+    let computer = state
+        .computers
+        .get(&bot.computer)
+        .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+    let access = context
+        .links
+        .access_capabilities(computer.id)
+        .unwrap_or(AccessCapabilities::UNSUPPORTED);
+    let path_style = access.path_style;
+    let grant_changes = checked.shape.grant_changes;
+    if update.full_access.is_some() || grant_changes > 0 {
+        if computer.kind != "local" {
+            return Err(ApiError::invalid_argument(
+                "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace",
+            ));
+        }
+        if update.full_access == Some(true) && !access.full_access {
+            return Err(ApiError::invalid_argument(
+                "this Local Computer does not support full access",
+            ));
+        }
+    }
+    let replacement = update
+        .grants
+        .as_ref()
+        .map(|grants| {
+            grants
+                .iter()
+                .map(|grant| checked_grant(grant, path_style))
+                .collect::<Result<Vec<String>, ApiError>>()
+                .map(|grants| normalized_grants_for(&grants, path_style))
+        })
+        .transpose()?;
+    let add = update
+        .grant_add
+        .as_deref()
+        .map(|grant| checked_grant(grant, path_style))
+        .transpose()?;
+    let remove = update.grant_remove.clone();
+    let widening = replacement.as_ref().is_some_and(|wanted| {
+        let current = normalized_grants_for(&bot.grants, path_style);
+        wanted.iter().any(|grant| {
+            !current
+                .iter()
+                .any(|old| neha::folder::paths_equal(old, grant, path_style))
+        })
+    }) || add.is_some();
+    if widening && !access.grants {
+        return Err(ApiError::invalid_argument(
+            "this Local Computer does not support granted folders",
+        ));
+    }
+    let grants = if let Some(grants) = replacement {
+        Some(grants)
+    } else if let Some(add) = add {
+        let mut grants = normalized_grants_for(&bot.grants, path_style);
+        if grants
+            .iter()
+            .any(|grant| neha::folder::paths_equal(grant, &add, path_style))
+        {
+            return Err(ApiError::invalid_argument(format!(
+                "the Bot already has a grant for {add}"
+            )));
+        }
+        grants.push(add);
+        grants.sort();
+        Some(grants)
+    } else if let Some(remove) = remove {
+        // Revocation first matches the record exactly. It must remain
+        // possible after a Space restart, before the Windows daemon has
+        // declared its path style again.
+        let position = bot
+            .grants
+            .iter()
+            .position(|grant| grant == &remove)
+            .or_else(|| {
+                let normalized = checked_grant(&remove, path_style).ok()?;
+                bot.grants.iter().position(|grant| {
+                    neha::folder::normalize_recorded_for(grant, path_style)
+                        .is_ok_and(|old| neha::folder::paths_equal(&old, &normalized, path_style))
+                })
+            })
+            .ok_or_else(|| {
+                ApiError::invalid_argument(format!("the Bot has no grant for {remove}"))
+            })?;
+        let mut grants = bot.grants.clone();
+        grants.remove(position);
+        Some(grants)
+    } else {
+        None
+    };
+    let mut data = json!({"bot": update.bot});
+    if let Some(full_access) = update.full_access {
+        bot.full_access = full_access;
+        data["full_access"] = json!(full_access);
+        if full_access {
+            // Full access takes the machine user's rights; the record
+            // keeps the owner's answer that allowed it, so an older record
+            // can never widen access on replay.
+            data["full_access_version"] = json!(FULL_ACCESS_CONSENT_VERSION);
+        }
+    }
+    if let Some(grants) = grants {
+        bot.grants = grants.clone();
+        data["grants"] = json!(grants);
+    }
+    if let Some(picture) = update.picture
+        && Some(picture) != bot.picture
+    {
+        bot.picture = Some(picture);
+        data["picture"] = json!(picture);
+    }
+    if update.reset_model {
+        bot.model = None;
+        bot.model_name = None;
+        data["reset_model"] = json!(true);
+    }
+    let bot_is_private = bot.access == BotAccess::OwnerOnly && !state.bot_in_any_group(bot.id);
+    let mut model = bot.model;
+    if let Some(selected) = update.model {
+        let view = resolve_selectable_model(
+            state,
+            deployment,
+            account,
+            bot_is_private,
+            selected,
+            "the selected Model does not exist",
+        )?;
+        bot.model_name = Some(view.name);
+        bot.model = Some(selected);
+        model = Some(selected);
+        data["model"] = json!(selected);
+    }
+    if update.reset_thinking {
+        bot.thinking = None;
+        data["reset_thinking"] = json!(true);
+    } else if let Some(level) = update.thinking {
+        if let Some(selected) = model
+            && let Some(view) = lookup_model_view(state, deployment, selected)
+        {
+            check_thinking_capability(view, level)?;
+        }
+        bot.thinking = Some(level);
+        data["thinking"] = json!(level);
+    } else if update.model.is_some()
+        && let Some(level) = bot.thinking
+        && let Some(selected) = model
+        && let Some(view) = lookup_model_view(state, deployment, selected)
+    {
+        // Selecting another Model keeps the Bot's own level only when the
+        // new Model accepts it.
+        check_thinking_capability(view, level)?;
+    }
+    if let Some(response_mode) = update.response_mode {
+        bot.response_mode = response_mode;
+        data["response_mode"] = json!(response_mode);
+    }
+    if let Some(manage_bots) = update.manage_bots {
+        bot.manage_bots = manage_bots;
+        data["manage_bots"] = json!(manage_bots);
+    }
+    if let Some(instructions) = &checked.instructions {
+        match instructions {
+            Some(text) => {
+                bot.instructions = Some(text.clone());
+                data["instructions"] = json!(text);
+            }
+            None => {
+                bot.instructions = None;
+                data["clear_instructions"] = json!(true);
+            }
+        }
+    }
+    let mut renamed = None;
+    if let Some(name) = &checked.name {
+        bot.name = name.clone();
+        renamed = Some(name.clone());
+    }
+    // A Bot must leave this command in a combination its next run can
+    // start with. A reset hands it the Space's default Model, which may not
+    // exist, may lose its Provider, or may not call tools; either way the
+    // final Model is checked as a run would use it, then the level the Bot
+    // keeps is checked against that Model.
+    if checked.shape.selection {
+        let effective = bot
+            .model
+            .or_else(|| effective_space_default_model_id(state, policy, deployment));
+        if let Some(selected) = effective {
+            let view = resolve_selectable_model(
+                state,
+                deployment,
+                account,
+                bot_is_private,
+                selected,
+                "the Bot's Model does not exist",
+            )?;
+            if let Some(level) = bot.thinking {
+                if !view.thinks {
+                    return Err(ApiError::invalid_argument(
+                        "the Model the Bot would use cannot think, but the Bot keeps its thinking level; reset the thinking level too (--reset-thinking)",
+                    ));
+                }
+                if !view.accepted_thinking().contains(&level) {
+                    return Err(ApiError::invalid_argument(
+                        "the Model the Bot would use does not accept its thinking level; reset the thinking level too (--reset-thinking)",
+                    ));
+                }
+            }
+        }
+    }
+    bot.usage = usage;
+    let mut result = serde_json::to_value(bot).map_err(json_error)?;
+    result["user"] = json!(account);
+    let updated = data.as_object().is_some_and(|data| data.len() > 1);
+    Ok(BotPlan {
+        renamed,
+        data,
+        result,
+        updated,
+    })
+}
+
+/// Lists the Bots the account may use, in projection order.
+pub(crate) async fn bot_list(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    let now = context.expiry.clock().now();
+    let mut usages = context
+        .store
+        .reader()
+        .bot_usages(now)
+        .await
+        .map_err(store_error)?;
+    crate::billing::fill_bot_usage_costs(context.store, account.id, None, now, &mut usages).await;
+    read(context.state, |state| {
+        let primary = state.primary_bot(account.id);
+        let bots: Vec<Value> = state
+            .bots
+            .values()
+            .filter(|bot| bot.access.allows(bot.owner, account.id))
+            .map(|bot| {
+                viewed_bot(
+                    state,
+                    bot,
+                    account.id,
+                    primary,
+                    usages.get(&bot.id).copied().unwrap_or_default(),
+                )
+            })
+            .collect::<Result<_, ApiError>>()?;
+        Ok(Value::Array(bots))
+    })
+}
+
+/// Reads one Bot with its Computer and the caller's Chat.
+pub(crate) async fn bot_show(
+    context: &CommandContext<'_>,
+    account: &Account,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    let usage = bot_usage_for_caller(context, account.id, bot).await?;
+    read(context.state, |state| {
+        let bot = state
+            .can_use_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let computer = state
+            .computers
+            .get(&bot.computer)
+            .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+        let chat = state
+            .chat_with(bot.id, account.id)
+            .map(|chat| {
+                let mut chat = chat.clone();
+                chat.background = Some(state.background_for_chat(chat.id, Some(account.id)));
+                chat
+            })
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(json_error)?;
+        let primary = state.primary_bot(account.id);
+        Ok(json!({
+            "bot": viewed_bot(
+                state,
+                bot,
+                account.id,
+                primary,
+                usage,
+            )?,
+            "computer": viewed_computer_for(
+                computer,
+                context.runtime,
+                context.links,
+                context.worker,
+                bot.owner,
+                account.id,
+            ),
+            "chat": chat,
+        }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::fixtures::TestSpace;
+    use neha::error::ErrorCode;
+    use neha::surface::{BotComputer, BotCreate, BotUpdate};
+    use serde_json::json;
+
+    /// A Space with an active Model beside every disabled selection a Bot
+    /// could try to take.
+    struct DisabledSelections {
+        space: TestSpace,
+        owner: Account,
+        active: Id,
+        enabled_beside_paused: Id,
+        disabled_provider_model: Id,
+        disabled_model: Id,
+        foreign_personal_model: Id,
+    }
+
+    /// Seeds one active Provider, one paused Provider, one paused Model, and
+    /// another User's Personal Model.
+    async fn space_with_disabled_selections() -> DisabledSelections {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let active_provider = Id::new();
+        let active = Id::new();
+        let paused_provider = Id::new();
+        let disabled_provider_model = Id::new();
+        let mixed_provider = Id::new();
+        let enabled_beside_paused = Id::new();
+        let disabled_model = Id::new();
+        let foreign_owner = Id::new();
+        let foreign_provider = Id::new();
+        let foreign_personal_model = Id::new();
+        space
+            .record(
+                Id::new(),
+                "disabled-selections",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderAdded,
+                        Author::User(owner),
+                        json!({
+                            "provider": active_provider,
+                            "protocol": "chat_completions",
+                            "base_url": "http://127.0.0.1:9/v1",
+                            "models": [{
+                                "id": active,
+                                "name": "active",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "thinking_levels": [],
+                            }],
+                            "default_model": active,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderAdded,
+                        Author::User(owner),
+                        json!({
+                            "provider": paused_provider,
+                            "protocol": "chat_completions",
+                            "base_url": "http://127.0.0.1:10/v1",
+                            "models": [{
+                                "id": disabled_provider_model,
+                                "name": "paused-provider-model",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "thinking_levels": [],
+                            }],
+                            "default_model": null,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderUpdated,
+                        Author::User(owner),
+                        json!({"provider": paused_provider, "enabled": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderAdded,
+                        Author::User(owner),
+                        json!({
+                            "provider": mixed_provider,
+                            "protocol": "chat_completions",
+                            "base_url": "http://127.0.0.1:11/v1",
+                            "models": [
+                                {
+                                    "id": enabled_beside_paused,
+                                    "name": "enabled-beside-paused",
+                                    "context_limit": 1000,
+                                    "max_output": 100,
+                                    "reads_images": false,
+                                    "thinks": false,
+                                    "thinking_levels": [],
+                                },
+                                {
+                                    "id": disabled_model,
+                                    "name": "paused-model",
+                                    "context_limit": 1000,
+                                    "max_output": 100,
+                                    "reads_images": false,
+                                    "thinks": false,
+                                    "thinking_levels": [],
+                                    "overrides": {"enabled": false},
+                                }
+                            ],
+                            "default_model": null,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderAdded,
+                        Author::User(foreign_owner),
+                        json!({
+                            "provider": foreign_provider,
+                            "protocol": "chat_completions",
+                            "base_url": "http://127.0.0.1:12/v1",
+                            "owner": foreign_owner,
+                            "models": [{
+                                "id": foreign_personal_model,
+                                "name": "foreign-personal",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "thinking_levels": [],
+                            }],
+                            "default_model": null,
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+
+        DisabledSelections {
+            space,
+            owner: Account {
+                id: owner,
+                display_name: "Ada".to_owned(),
+                is_admin: true,
+                role: neha::role::Role::Owner,
+            },
+            active,
+            enabled_beside_paused,
+            disabled_provider_model,
+            disabled_model,
+            foreign_personal_model,
+        }
+    }
+
+    async fn create_bot(
+        space: &TestSpace,
+        account: &Account,
+        model: Option<Id>,
+        fingerprint: &str,
+    ) -> Result<Outcome, ApiError> {
+        bot_create(
+            &space.context(),
+            account,
+            Id::new(),
+            fingerprint.to_owned(),
+            BotCreate {
+                name: "Scout".to_owned(),
+                computer: Some(BotComputer::Hosted),
+                thinking: None,
+                model,
+                picture: None,
+                instructions: None,
+            },
+        )
+        .await
+    }
+
+    fn model_update(bot: Id, model: Id) -> BotUpdate {
+        BotUpdate {
+            bot,
+            name: None,
+            picture: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: Some(model),
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_create_refuses_a_disabled_provider_or_model() {
+        let selections = space_with_disabled_selections().await;
+
+        let error = create_bot(
+            &selections.space,
+            &selections.owner,
+            Some(selections.disabled_provider_model),
+            "create:paused-provider",
+        )
+        .await
+        .err()
+        .expect("a paused Provider cannot be selected");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("Provider is disabled"),
+            "the refusal names the paused Provider: {error}"
+        );
+
+        let error = create_bot(
+            &selections.space,
+            &selections.owner,
+            Some(selections.disabled_model),
+            "create:paused-model",
+        )
+        .await
+        .err()
+        .expect("a paused Model cannot be selected");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("Model is disabled"),
+            "the refusal names the paused Model: {error}"
+        );
+
+        // The owner check still hides another User's Personal Provider before
+        // its pause state is even read.
+        let error = create_bot(
+            &selections.space,
+            &selections.owner,
+            Some(selections.foreign_personal_model),
+            "create:foreign-personal",
+        )
+        .await
+        .err()
+        .expect("another User's Personal Model stays hidden");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert_eq!(error.message(), "the selected Model does not exist");
+    }
+
+    #[tokio::test]
+    async fn bot_update_refuses_a_disabled_provider_or_model() {
+        let selections = space_with_disabled_selections().await;
+        let created = create_bot(
+            &selections.space,
+            &selections.owner,
+            Some(selections.active),
+            "create:active",
+        )
+        .await
+        .unwrap();
+        let bot: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+
+        for (model, refused) in [
+            (selections.disabled_provider_model, "Provider is disabled"),
+            (selections.disabled_model, "Model is disabled"),
+        ] {
+            let error = bot_update(
+                &selections.space.context(),
+                &selections.owner,
+                Id::new(),
+                "update:disabled".to_owned(),
+                model_update(bot, model),
+            )
+            .await
+            .err()
+            .expect("a disabled selection is refused");
+            assert_eq!(error.code(), ErrorCode::InvalidArgument);
+            assert!(
+                error.message().contains(refused),
+                "the refusal is {refused:?}: {error}"
+            );
+            assert_eq!(
+                selections.space.plane.state.read().unwrap().bots[&bot].model,
+                Some(selections.active),
+                "a refused update keeps the Bot's Model"
+            );
+        }
+
+        // An enabled Model beside the paused one stays selectable.
+        let updated = bot_update(
+            &selections.space.context(),
+            &selections.owner,
+            Id::new(),
+            "update:enabled".to_owned(),
+            model_update(bot, selections.enabled_beside_paused),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            updated.result["model"],
+            json!(selections.enabled_beside_paused)
+        );
+    }
+
+    async fn primary_space(
+        existing_computer: bool,
+    ) -> (
+        TestSpace,
+        Account,
+        Option<Id>,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ) {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let model = Id::new();
+        let legacy = space.home.root().join("legacy-workspace");
+        let mut drafts = vec![EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        )];
+        if existing_computer {
+            drafts.push(EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": legacy,
+                    "name": "Space Computer",
+                    "sharing": "shared",
+                    "space": true,
+                }),
+            ));
+        }
+        drafts.push(EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(owner),
+            json!({
+                "provider": Id::new(),
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9/v1",
+                "models": [{
+                    "id": model,
+                    "name": "model",
+                    "context_limit": 1000,
+                    "max_output": 100,
+                    "reads_images": false,
+                    "thinks": false,
+                    "thinking_levels": [],
+                }],
+                "default_model": model,
+            }),
+        ));
+        space
+            .record(Id::new(), "primary-setup", drafts, json!({}))
+            .await;
+        if existing_computer {
+            std::fs::create_dir_all(&legacy).unwrap();
+            let derived = space
+                .plane
+                .local_hosted
+                .as_ref()
+                .expect("the test Space has a local sandbox root")
+                .workspace_dir(computer);
+            std::fs::create_dir_all(&derived).unwrap();
+            space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .insert_hosted_workspace(computer, derived.clone());
+        }
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let derived = space
+            .plane
+            .local_hosted
+            .as_ref()
+            .expect("the test Space has a local sandbox root")
+            .workspace_dir(computer);
+        (
+            space,
+            account,
+            existing_computer.then_some(computer),
+            derived,
+            legacy,
+        )
+    }
+
+    async fn assert_reset_and_delete_use_runtime_root(
+        space: &TestSpace,
+        account: &Account,
+        computer: Id,
+        bot: Id,
+        derived: &std::path::Path,
+        legacy: &std::path::Path,
+    ) {
+        let context = space.context();
+        std::fs::write(derived.join("reset-me"), "derived").unwrap();
+        std::fs::write(legacy.join("keep-me"), "legacy").unwrap();
+        crate::commands::computer_reset(&context, account, Id::new(), "reset".to_owned(), computer)
+            .await
+            .unwrap();
+        assert!(!derived.join("reset-me").exists());
+        assert!(legacy.join("keep-me").exists());
+
+        bot_delete(&context, account, Id::new(), "delete-bot".to_owned(), bot)
+            .await
+            .unwrap();
+        std::fs::write(derived.join("delete-me"), "derived").unwrap();
+        std::fs::write(legacy.join("keep-me-too"), "legacy").unwrap();
+        crate::commands::computer_delete_for_member_leave(
+            &context,
+            account,
+            Id::new(),
+            "delete-computer".to_owned(),
+            computer,
+        )
+        .await
+        .unwrap();
+        assert!(!derived.exists());
+        assert!(legacy.join("keep-me-too").exists());
+        assert!(
+            space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .hosted_workspace(computer)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn primary_offer_keeps_the_runtime_root_of_an_existing_legacy_computer() {
+        let (space, account, computer, derived, legacy) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        let context = space.context();
+        let outcome = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the Owner receives the primary Bot");
+
+        assert_eq!(
+            outcome.result["computer"]["workspace"],
+            derived.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .hosted_workspace(computer),
+            Some(&derived)
+        );
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].workspace,
+            legacy.to_string_lossy(),
+            "Hot keeps the N-1 record value"
+        );
+        assert_eq!(
+            viewed_computer(
+                &space.plane.state.read().unwrap().computers[&computer],
+                &space.plane.runtime,
+                &space.plane.links,
+                None,
+            )
+            .workspace,
+            derived.to_string_lossy()
+        );
+
+        let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
+        assert_reset_and_delete_use_runtime_root(
+            &space, &account, computer, bot, &derived, &legacy,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn primary_offer_fills_the_runtime_root_for_a_new_computer() {
+        let (space, account, computer, _, _) = primary_space(false).await;
+        assert!(computer.is_none());
+        let context = space.context();
+        let outcome = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the Owner receives the primary Bot");
+        let computer: Id =
+            serde_json::from_value(outcome.result["computer"]["id"].clone()).unwrap();
+        let derived = space
+            .plane
+            .local_hosted
+            .as_ref()
+            .expect("the test Space has a local sandbox root")
+            .workspace_dir(computer);
+
+        assert_eq!(
+            space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .hosted_workspace(computer),
+            Some(&derived)
+        );
+        assert_eq!(
+            outcome.result["computer"]["workspace"],
+            derived.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].workspace,
+            derived.to_string_lossy()
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_create_heals_a_missing_runtime_root_for_an_existing_legacy_computer() {
+        let (space, account, computer, derived, legacy) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        space
+            .plane
+            .runtime
+            .lock()
+            .unwrap()
+            .remove_hosted_workspace(computer);
+        let context = space.context();
+        let outcome = bot_create(
+            &context,
+            &account,
+            Id::new(),
+            "create-bot".to_owned(),
+            neha::surface::BotCreate {
+                name: "Scout".to_owned(),
+                computer: Some(neha::surface::BotComputer::Id(computer)),
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            outcome.result["computer"]["workspace"],
+            derived.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .hosted_workspace(computer),
+            Some(&derived)
+        );
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].workspace,
+            legacy.to_string_lossy()
+        );
+        let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
+        assert_reset_and_delete_use_runtime_root(
+            &space, &account, computer, bot, &derived, &legacy,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_bot_create_rolls_back_its_new_computer_runtime_workspace() {
+        let (space, account, _, _, _) = primary_space(false).await;
+        space.plane.store.refuse_next_append_matching_for_test("");
+
+        let result = bot_create(
+            &space.context(),
+            &account,
+            Id::new(),
+            "create-bot".to_owned(),
+            neha::surface::BotCreate {
+                name: "Scout".to_owned(),
+                computer: Some(neha::surface::BotComputer::Hosted),
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            },
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(
+            space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .hosted_workspaces
+                .is_empty()
+        );
+        assert!(space.plane.state.read().unwrap().computers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_primary_offer_rolls_back_its_new_computer_runtime_workspace() {
+        let (space, account, _, _, _) = primary_space(false).await;
+        space
+            .plane
+            .store
+            .refuse_next_append_matching_for_test("primary_bot_init:");
+
+        let result = ensure_primary_bot(&space.context(), &account).await;
+
+        assert!(result.is_err());
+        assert!(
+            space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .hosted_workspaces
+                .is_empty()
+        );
+        assert!(space.plane.state.read().unwrap().computers.is_empty());
+    }
+}

@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use neha::diagnostics::scrub_error;
 use neha::error::ErrorCode;
 use neha::record::ComputerSharing;
 
@@ -19,7 +20,7 @@ use crate::workers::WorkerPhase;
 use super::*;
 
 /// Adds a real Computer a User paired, and returns it as a client sees it.
-pub(super) async fn computer_add(
+pub(crate) async fn computer_add(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -217,7 +218,7 @@ async fn approve_pairing(
 }
 
 /// Returns the Computers a User owns, in creation order.
-pub(super) fn list_computers(
+pub(crate) fn list_computers(
     state: &State,
     runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
@@ -235,7 +236,7 @@ pub(super) fn list_computers(
 }
 
 /// Returns the caller's paired Local Computer, earliest first.
-pub(super) fn local_computer(
+pub(crate) fn local_computer(
     state: crate::state::StateRef<'_>,
     owner: Id,
 ) -> Result<Option<ComputerView>, ApiError> {
@@ -251,7 +252,7 @@ pub(super) fn local_computer(
 }
 
 /// Returns how many Bots use a Computer.
-pub(super) fn bots_on(state: &State, computer: Id) -> usize {
+pub(crate) fn bots_on(state: &State, computer: Id) -> usize {
     state
         .bots
         .values()
@@ -371,7 +372,7 @@ fn computer_created(owner: Id, view: &ComputerView) -> EventDraft {
 }
 
 /// Creates a fresh exclusive Hosted Computer for one Bot.
-pub(super) fn fresh_hosted(
+pub(crate) fn fresh_hosted(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<(ComputerView, EventDraft), ApiError> {
@@ -402,7 +403,7 @@ pub(super) struct DesktopUsage {
 /// Computer every User receives; one rule decides what counts against the
 /// quota for the capabilities a client reads and for the refusal that stops
 /// a creation.
-pub(super) fn desktop_usage(state: &State, defaults: (u32, u32), owner: Id) -> DesktopUsage {
+pub(crate) fn desktop_usage(state: &State, defaults: (u32, u32), owner: Id) -> DesktopUsage {
     let (user_limit, space_limit) = state.desktop_limits(defaults);
     let mut user_used = 0;
     let mut space_used = 0;
@@ -453,7 +454,7 @@ fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Resul
 }
 
 /// Returns a User's Space Computer, creating it on first use.
-pub(super) fn ensure_space_computer(
+pub(crate) fn ensure_space_computer(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<(ComputerView, Option<EventDraft>), ApiError> {
@@ -514,7 +515,7 @@ fn derived_hosted_workspace(
 }
 
 /// Returns the authoritative runtime root, healing a missing entry safely.
-pub(super) fn hosted_workspace(
+pub(crate) fn hosted_workspace(
     context: &CommandContext<'_>,
     computer: Id,
 ) -> Result<PathBuf, ApiError> {
@@ -531,14 +532,14 @@ pub(super) fn hosted_workspace(
 }
 
 /// Rolls back the runtime root installed before a Hosted create commits.
-pub(super) fn discard_hosted_workspace(context: &CommandContext<'_>, computer: Id) {
+pub(crate) fn discard_hosted_workspace(context: &CommandContext<'_>, computer: Id) {
     if let Ok(mut runtime) = context.runtime.lock() {
         runtime.remove_hosted_workspace(computer);
     }
 }
 
 /// Creates a Hosted Computer the owner names.
-pub(super) async fn computer_create(
+pub(crate) async fn computer_create(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -616,7 +617,7 @@ pub(super) async fn computer_create(
 }
 
 /// Changes who may use one of the caller's Hosted Computers.
-pub(super) async fn computer_update(
+pub(crate) async fn computer_update(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -704,7 +705,7 @@ pub(super) async fn computer_update(
 }
 
 /// Renames one of the caller's Desktops.
-pub(super) async fn computer_rename(
+pub(crate) async fn computer_rename(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -790,7 +791,7 @@ pub(super) async fn computer_rename(
 /// The reset changes the Workspace through its owning runtime; it writes no
 /// event. The command identifier is claimed in the record before the clear,
 /// so a retry returns the first result and two retries cannot both clear it.
-pub(super) async fn computer_reset(
+pub(crate) async fn computer_reset(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -849,15 +850,13 @@ pub(super) async fn computer_reset(
         // Bot moved. A queued run has no Computer yet, so its Bot's current
         // Computer decides. Both cases must block the reset.
         let busy = state.runs.values().any(|run| {
-            matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            ) && (run.computer == Some(computer)
-                || (run.computer.is_none()
-                    && state
-                        .bots
-                        .get(&run.bot)
-                        .is_some_and(|bot| bot.computer == computer)))
+            run.status.is_active()
+                && (run.computer == Some(computer)
+                    || (run.computer.is_none()
+                        && state
+                            .bots
+                            .get(&run.bot)
+                            .is_some_and(|bot| bot.computer == computer)))
         });
         if busy {
             return Err(ApiError::conflict(
@@ -1002,7 +1001,7 @@ pub(super) async fn computer_reset(
 /// The Computer record stays: its Bots wait for it like any offline Computer.
 /// Only the owner may revoke, and only a Local Computer; a Hosted worker's
 /// credential is provisioned and withdrawn by the worker manager.
-pub(super) async fn computer_revoke(
+pub(crate) async fn computer_revoke(
     context: &CommandContext<'_>,
     account: &Account,
     computer: Id,
@@ -1083,7 +1082,7 @@ fn owned_hosted_computer(
 }
 
 /// Wakes a worker-backed Desktop.
-pub(super) async fn computer_wake(
+pub(crate) async fn computer_wake(
     context: &CommandContext<'_>,
     account: &Account,
     computer: Id,
@@ -1111,7 +1110,7 @@ pub(super) async fn computer_wake(
 }
 
 /// Stops a worker-backed Desktop that has no work or watcher.
-pub(super) async fn computer_stop(
+pub(crate) async fn computer_stop(
     context: &CommandContext<'_>,
     account: &Account,
     computer: Id,
@@ -1135,15 +1134,11 @@ pub(super) async fn computer_stop(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let busy = state.runs.values().any(|run| {
-            matches!(
-                run.status,
-                crate::state::RunStatus::Queued
-                    | crate::state::RunStatus::Running
-                    | crate::state::RunStatus::Waiting
-            ) && run
-                .computer
-                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
-                == Some(computer)
+            run.status.is_active()
+                && run
+                    .computer
+                    .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
+                    == Some(computer)
         });
         if busy {
             return Err(ApiError::invalid_argument(
@@ -1188,7 +1183,7 @@ pub(super) async fn computer_stop(
 ///
 /// The answer is read-only and carries no Workspace path, Chat, or file
 /// content: it supports oversight, not operation of another User's Desktop.
-pub(super) fn computer_admin_inventory(
+pub(crate) fn computer_admin_inventory(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
@@ -1271,7 +1266,7 @@ pub(super) fn computer_admin_inventory(
 /// This is the escape hatch for a worker that must go down even while a run or
 /// a watcher still holds it. It records nothing: the lifecycle manager owns
 /// the worker's later state, and a force stop is not a fact the record keeps.
-pub(super) async fn computer_admin_stop(
+pub(crate) async fn computer_admin_stop(
     context: &CommandContext<'_>,
     account: &Account,
     computer: Id,
@@ -1325,7 +1320,7 @@ pub(super) async fn computer_admin_stop(
 }
 
 /// Deletes an empty Desktop and its Workspace.
-pub(super) async fn computer_delete(
+pub(crate) async fn computer_delete(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -1348,7 +1343,7 @@ pub(super) async fn computer_delete(
 /// ordinary command keeps the Space Computer undeletable; once its owner
 /// leaves and their Bots are gone, the leave path recycles it like any other
 /// Hosted Computer.
-pub(super) async fn computer_delete_for_member_leave(
+pub(crate) async fn computer_delete_for_member_leave(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -1523,7 +1518,7 @@ enum ResetOwner {
 struct ResetRun {
     runtime: crate::state::SharedRuntime,
     computer: Id,
-    wake: Option<Arc<crate::runs::RunDeps>>,
+    wake: Option<Arc<crate::bot::run::RunDeps>>,
     owner: ResetOwner,
 }
 
@@ -1543,7 +1538,7 @@ impl ResetRun {
             runtime.end_reset(self.computer);
         }
         if let Some(deps) = &self.wake {
-            deps.runs.wake_all_deps(deps);
+            deps.plane.runs.wake_all_deps(deps);
         }
         self.owner = ResetOwner::Settled;
     }
@@ -1553,7 +1548,7 @@ impl ResetRun {
     fn handoff(&mut self) {
         self.owner = ResetOwner::Handoff;
         if let Some(deps) = &self.wake {
-            deps.runs.wake_all_deps(deps);
+            deps.plane.runs.wake_all_deps(deps);
         }
     }
 
@@ -1588,7 +1583,7 @@ impl Drop for ResetRun {
                 runtime.end_reset(self.computer);
             }
             if let Some(deps) = &self.wake {
-                deps.runs.wake_all_deps(deps);
+                deps.plane.runs.wake_all_deps(deps);
             }
         }
     }
@@ -1598,7 +1593,7 @@ impl Drop for ResetRun {
 struct LocalReset {
     runtime: crate::state::SharedRuntime,
     computer: Id,
-    wake: Option<Arc<crate::runs::RunDeps>>,
+    wake: Option<Arc<crate::bot::run::RunDeps>>,
 }
 
 impl LocalReset {
@@ -1609,7 +1604,7 @@ impl LocalReset {
             runtime.end_reset(self.computer);
         }
         if let Some(deps) = &self.wake {
-            deps.runs.wake_all_deps(deps);
+            deps.plane.runs.wake_all_deps(deps);
         }
     }
 }
@@ -1660,7 +1655,7 @@ fn clear_workspace(path: &std::path::Path) -> std::io::Result<()> {
 ///
 /// The owner's Workspace is where their machine keeps the Bot's files; a User
 /// who does not own the Computer learns that it runs there, not the path.
-pub(super) fn viewed_computer_for(
+pub(crate) fn viewed_computer_for(
     computer: &ComputerView,
     runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
@@ -1684,7 +1679,7 @@ pub(super) fn viewed_computer_for(
 /// A real Computer is online only while its channel is up; the projection
 /// cannot know that, so the runtime links answer for it. A managed Computer
 /// runs inside the Space and is always online.
-pub(super) fn viewed_computer(
+pub(crate) fn viewed_computer(
     computer: &ComputerView,
     runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
@@ -1921,7 +1916,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_computer_create_rolls_back_its_runtime_workspace() {
         let (space, account) = computer_space().await;
-        space.store.refuse_next_append_matching_for_test("");
+        space.plane.store.refuse_next_append_matching_for_test("");
 
         let result = computer_create(
             &space.context(),
@@ -1933,8 +1928,16 @@ mod tests {
         .await;
 
         assert!(result.is_err());
-        assert!(space.runtime.lock().unwrap().hosted_workspaces.is_empty());
-        assert!(space.state.read().unwrap().computers.is_empty());
+        assert!(
+            space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .hosted_workspaces
+                .is_empty()
+        );
+        assert!(space.plane.state.read().unwrap().computers.is_empty());
     }
 
     #[tokio::test]
@@ -1960,6 +1963,7 @@ mod tests {
             .await
             .expect("the first create installed its runtime root");
         let first_computer = space
+            .plane
             .runtime
             .lock()
             .unwrap()
@@ -1970,6 +1974,7 @@ mod tests {
             .expect("the first runtime root");
         assert!(
             space
+                .plane
                 .store
                 .claim_command(command, "create")
                 .await
@@ -1977,6 +1982,7 @@ mod tests {
                 .is_none()
         );
         space
+            .plane
             .store
             .settle_command(command, json!({"owner": account.id}))
             .await
@@ -1985,7 +1991,7 @@ mod tests {
         release.notify_one();
         first.await.unwrap().unwrap();
 
-        let runtime = space.runtime.lock().unwrap();
+        let runtime = space.plane.runtime.lock().unwrap();
         assert!(runtime.hosted_workspaces.is_empty());
         assert!(!runtime.hosted_workspaces.contains_key(&first_computer));
     }
@@ -2012,10 +2018,16 @@ mod tests {
         let computer: Id = serde_json::from_value(created.result["id"].clone()).unwrap();
         let host_workspace = space.home.workspace_dir(computer);
         assert!(host_workspace.is_dir());
-        let record_before = space.store.last_seq().await.unwrap();
+        let record_before = space.plane.store.last_seq().await.unwrap();
 
         // A workers-disabled start installs no Hosted Workspace path.
-        space.runtime.lock().unwrap().hosted_workspaces.clear();
+        space
+            .plane
+            .runtime
+            .lock()
+            .unwrap()
+            .hosted_workspaces
+            .clear();
         let error = match computer_delete(
             &space.context_without_hosted_backend(),
             &account,
@@ -2039,12 +2051,13 @@ mod tests {
             "the refusal is retryable"
         );
         assert_eq!(
-            space.store.last_seq().await.unwrap(),
+            space.plane.store.last_seq().await.unwrap(),
             record_before,
             "the refused deletion commits nothing"
         );
         assert!(
             space
+                .plane
                 .state
                 .read()
                 .unwrap()
@@ -2056,7 +2069,13 @@ mod tests {
             "the refused deletion leaves the directory with the same identifier alone"
         );
         assert!(
-            space.runtime.lock().unwrap().hosted_workspaces.is_empty(),
+            space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .hosted_workspaces
+                .is_empty(),
             "the refusal does not heal a host path for an offline backend"
         );
 
@@ -2110,6 +2129,7 @@ mod tests {
         );
         assert!(
             !space
+                .plane
                 .state
                 .read()
                 .unwrap()
@@ -2147,13 +2167,22 @@ mod tests {
                 json!({}),
             )
             .await;
-        let _token = space.secrets.worker_token(computer).await.unwrap();
+        let _token = space.plane.secrets.worker_token(computer).await.unwrap();
         let secret_name = format!("worker:{computer}");
-        assert!(space.store.secret(&secret_name).await.unwrap().is_some());
+        assert!(
+            space
+                .plane
+                .store
+                .secret(&secret_name)
+                .await
+                .unwrap()
+                .is_some()
+        );
 
         let context = space.context();
-        let before = space.store.last_seq().await.unwrap();
+        let before = space.plane.store.last_seq().await.unwrap();
         space
+            .plane
             .store
             .refuse_next_append_before_commit_for_test("computer-delete:rollback");
         assert!(
@@ -2167,9 +2196,10 @@ mod tests {
             .await
             .is_err()
         );
-        assert_eq!(space.store.last_seq().await.unwrap(), before);
+        assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
         assert!(
             space
+                .plane
                 .state
                 .read()
                 .unwrap()
@@ -2177,7 +2207,13 @@ mod tests {
                 .contains_key(&computer)
         );
         assert!(
-            space.store.secret(&secret_name).await.unwrap().is_some(),
+            space
+                .plane
+                .store
+                .secret(&secret_name)
+                .await
+                .unwrap()
+                .is_some(),
             "a rolled-back Computer deletion keeps its Worker token"
         );
 
@@ -2192,6 +2228,7 @@ mod tests {
         .unwrap();
         assert!(
             !space
+                .plane
                 .state
                 .read()
                 .unwrap()
@@ -2199,7 +2236,7 @@ mod tests {
                 .contains_key(&computer)
         );
         assert_eq!(
-            space.store.secret(&secret_name).await.unwrap(),
+            space.plane.store.secret(&secret_name).await.unwrap(),
             None,
             "deleting a Hosted Computer deletes its Worker token in the same transaction"
         );

@@ -218,10 +218,7 @@ pub(crate) fn hydrate_hot_state_checked(
                 state.boards.insert(view.board, view);
             }
             EntityPayload::ActiveRun(dto) => {
-                if !matches!(
-                    dto.status,
-                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                ) {
+                if !dto.status.is_active() {
                     return Err(invalid(
                         &row.kind,
                         &row.entity_id,
@@ -715,10 +712,7 @@ fn hydrate_hot_projections(
         let status: RunStatus =
             serde_json::from_value(serde_json::Value::String(row.status.clone()))
                 .map_err(|error| invalid("proj_runs", &row.run_id, format!("status: {error}")))?;
-        if !matches!(
-            status,
-            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-        ) {
+        if !status.is_active() {
             return Err(invalid(
                 "proj_runs",
                 &row.run_id,
@@ -975,12 +969,7 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
     let active_runs: HashMap<Id, RunView> = replayed
         .runs
         .iter()
-        .filter(|(_, run)| {
-            matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            )
-        })
+        .filter(|(_, run)| run.status.is_active())
         .map(|(id, run)| (*id, run.clone()))
         .collect();
     check_eq!("active_runs", hydrated.runs, active_runs);

@@ -2425,7 +2425,7 @@ async fn append(
         transaction.commit().await?;
     }
 
-    crate::runs::observe_recorded_events(&events);
+    crate::bot::run::observe_recorded_events(&events);
     Ok(PlannedAppend {
         result: AppendResult {
             events,
@@ -9330,7 +9330,7 @@ mod runtime_read_tests {
         assert!(snapshot.message(catalog_anchor_msg).is_some());
         assert_eq!(snapshot.consumed_messages.len(), 1005);
         assert!(!snapshot.consumed_messages.contains(&anchor_msg));
-        let cursors = crate::runs::history_cursors_from_snapshot(&snapshot, Some(anchor_msg));
+        let cursors = crate::bot::run::history_cursors_from_snapshot(&snapshot, Some(anchor_msg));
         assert_eq!(
             cursors.iter().map(|c| c.seq.as_i64()).collect::<Vec<_>>(),
             vec![51, 52, 53, 54, 55]

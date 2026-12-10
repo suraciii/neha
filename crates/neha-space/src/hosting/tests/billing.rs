@@ -652,7 +652,9 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
     assert!(
         matches!(
             fired,
-            crate::standing::FireResult::Fired(neha::record::StandingOutcome::Started { .. })
+            crate::bot::automation::FireResult::Fired(
+                neha::record::StandingOutcome::Started { .. }
+            )
         ),
         "deleted Space Model must queue and fail with missing-model semantics, not QuotaExceeded: {fired:?}"
     );

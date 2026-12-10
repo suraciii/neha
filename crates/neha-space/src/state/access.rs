@@ -6,7 +6,7 @@
 //! one implementation.
 
 use neha::id::Id;
-use neha::record::{GroupRole, NotificationScope, PlanState, RunStatus};
+use neha::record::{GroupRole, NotificationScope, PlanState};
 use neha::seq::Seq;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -418,14 +418,7 @@ pub(crate) trait StateAccess: StateCollections {
     fn chat_active_runs(&self, chat: Id) -> Vec<&RunView> {
         let mut runs: Vec<&RunView> = self
             .runs()
-            .filter(|run| {
-                run.chat == chat
-                    && run.subagent.is_none()
-                    && matches!(
-                        run.status,
-                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                    )
-            })
+            .filter(|run| run.chat == chat && run.subagent.is_none() && run.status.is_active())
             .collect();
         runs.sort_by_key(|run| run.seq);
         runs

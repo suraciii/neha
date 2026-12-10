@@ -2466,7 +2466,7 @@ mod tests {
         assert_eq!(*projected.shared_state().read().unwrap(), direct);
         assert_eq!(
             projected.wakeup().next_wakeup_at(&direct, now),
-            crate::standing::next_wakeup_at(&direct, now)
+            crate::bot::automation::next_wakeup_at(&direct, now)
         );
         assert_eq!(projected.wakeup().next_wakeup_at(&direct, now), Some(due));
     }

@@ -10,7 +10,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     let computer = Id::new();
     let chat = Id::new();
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         state
             .apply(&event(
                 EventKind::UserJoined,
@@ -71,10 +71,10 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     space.issue_bot_token_for_test(token.clone());
     let command = Id::new();
     let first = super::super::bot_page_save(
-        &space.store,
-        &space.state,
-        &space.runtime,
-        &space.blobs,
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.runtime,
+        &space.plane.blobs,
         &token,
         super::super::PageSave {
             page: None,
@@ -87,6 +87,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     .unwrap();
     let page: Id = first.result["page"].as_str().unwrap().parse().unwrap();
     let view = space
+        .plane
         .store
         .reader()
         .page_by_id(page)
@@ -95,6 +96,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
         .unwrap();
     assert_eq!(view.current_version, 1);
     let messages = space
+        .plane
         .store
         .reader()
         .messages_after(chat, None, neha::seq::Seq::ZERO, None)
@@ -103,13 +105,13 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].card.as_ref().unwrap().kind, "page");
     let digest = view.sha256.clone();
-    assert!(!space.blobs.get(&digest).await.unwrap().is_empty());
+    assert!(!space.plane.blobs.get(&digest).await.unwrap().is_empty());
 
     let retried = super::super::bot_page_save(
-        &space.store,
-        &space.state,
-        &space.runtime,
-        &space.blobs,
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.runtime,
+        &space.plane.blobs,
         &token,
         super::super::PageSave {
             page: None,
@@ -123,6 +125,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert_eq!(retried.result["version"], 1);
     assert_eq!(
         space
+            .plane
             .store
             .reader()
             .messages_after(chat, None, neha::seq::Seq::ZERO, None)
@@ -133,10 +136,10 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     );
 
     let updated = super::super::bot_page_save(
-        &space.store,
-        &space.state,
-        &space.runtime,
-        &space.blobs,
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.runtime,
+        &space.plane.blobs,
         &token,
         super::super::PageSave {
             page: Some(page),
@@ -150,6 +153,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert_eq!(updated.result["version"], 2);
     assert_eq!(
         space
+            .plane
             .store
             .reader()
             .page_by_id(page)
@@ -161,6 +165,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     );
     assert_eq!(
         space
+            .plane
             .store
             .reader()
             .messages_after(chat, None, neha::seq::Seq::ZERO, None)
@@ -172,8 +177,8 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     );
 
     let prepared = super::super::prepare_file(
-        &space.state,
-        &space.blobs,
+        &space.plane.state,
+        &space.plane.blobs,
         token.acting,
         chat,
         super::super::FileUpload {
@@ -185,8 +190,8 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     .await
     .unwrap();
     super::super::record_prepared_file(
-        &space.store,
-        &space.state,
+        &space.plane.store,
+        &space.plane.state,
         token.acting,
         Author::Bot(token.bot),
         chat,
@@ -222,13 +227,16 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert_eq!(listed.result["files"][0]["name"], "q3.png");
 
     // Departure preview and Page reads use the Hot ACL, not Hot Page bodies.
-    assert!(space.state.read().unwrap().pages.is_empty());
-    let impact =
-        crate::commands::plane::DepartureImpact::for_state(&space.state.read().unwrap(), owner);
+    assert!(space.plane.state.read().unwrap().pages.is_empty());
+    let impact = crate::commands::plane::DepartureImpact::for_state(
+        &space.plane.state.read().unwrap(),
+        owner,
+    );
     assert_eq!(impact.private_pages_deleted, 1);
     assert_eq!(impact.shared_pages_to_archive, 0);
     assert!(
         space
+            .plane
             .store
             .reader()
             .page_by_id(page)
@@ -237,7 +245,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
             .is_some()
     );
 
-    space.state.write().unwrap().page_acls.remove(&page);
+    space.plane.state.write().unwrap().page_acls.remove(&page);
     let error = match super::super::execute(
         &space.context(),
         &owner_account,
@@ -273,7 +281,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
     let chat = Id::new();
     let page = Id::new();
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         for (seq, user, admin) in [(1, bot_owner, true), (2, page_owner, false)] {
             state
                 .apply(&event(
@@ -383,10 +391,10 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
     };
     space.issue_bot_token_for_test(token.clone());
     let error = match super::super::bot_page_save(
-        &space.store,
-        &space.state,
-        &space.runtime,
-        &space.blobs,
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.runtime,
+        &space.plane.blobs,
         &token,
         super::super::PageSave {
             page: Some(page),
@@ -403,6 +411,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
     assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
     assert!(
         space
+            .plane
             .state
             .write()
             .unwrap()

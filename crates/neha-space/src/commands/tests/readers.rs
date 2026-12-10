@@ -3076,10 +3076,7 @@ async fn subagent_run(
             .acting(base.owner.account.id),
         );
     }
-    if !matches!(
-        status,
-        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-    ) {
+    if !status.is_active() {
         drafts.push(
             draft(
                 EventKind::RunFinished,

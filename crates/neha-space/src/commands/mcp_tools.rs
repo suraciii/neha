@@ -12,14 +12,14 @@ use neha::id::Id;
 use neha::record::McpScope;
 use serde_json::{Value, json};
 
+use crate::bot::run::{discover_server_tools, mcp_tool_fits_run, server_secret_set};
 use crate::identity::Account;
 use crate::mcp::McpTool;
-use crate::runs::{discover_server_tools, mcp_tool_fits_run, server_secret_set};
 use crate::server::ApiError;
 use crate::vault::SecretSet;
 
-use super::runs::CommandMcp;
 use super::{CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, ensure_result_size};
+use crate::bot::commands::runs::CommandMcp;
 
 /// How long one successful tool listing stays fresh.
 const CACHE_TTL: Duration = Duration::from_secs(30);

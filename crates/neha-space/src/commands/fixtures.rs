@@ -8,17 +8,20 @@ use neha::record::{Author, Event, EventDraft, EventKind, RuleEffect};
 use neha::seq::Seq;
 use serde_json::{Value, json};
 
-use super::{CommandContext, Locks, LoopCall, McpToolsCache, PendingSignIn};
+use super::{CommandContext, Locks, LoopCall, McpToolsCache};
 use crate::blobs::Blobs;
+use crate::bot::automation::StandingControl;
+use crate::bot::expiry::Expiry;
+use crate::bot::run::{RunDeps, RunQueue};
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
-use crate::config::{CatalogConfig, SpaceConfig, Storage};
-use crate::home::Home;
+use crate::config::{CatalogConfig, LimitsConfig, SecurityPolicy, SpaceConfig, Storage};
+use crate::home::{Home, HomeLock};
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
-use crate::runs::RunQueue;
+use crate::model::ModelClient;
 use crate::secrets::Secrets;
-use crate::server::{PairingAttempts, SessionAuthority, SpaceDirectory};
+use crate::server::PairingAttempts;
 use crate::state::{AccessView, BotView, RuleView, SharedRuntime, State};
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
@@ -27,46 +30,27 @@ use crate::store::{AppendRequest, ProjectedStore, Store};
 /// The plugin commands read the record, the projection, the package
 /// directory, and the Vault, so a focused test needs a Space's real
 /// dependencies rather than a hand-built `CommandContext`.
-pub(super) struct TestSpace {
-    pub(super) home: Home,
-    pub(super) local: LocalSandboxRoot,
-    pub(super) local_plugins: LocalPluginRoot,
-    pub(super) store: Arc<ProjectedStore>,
-    pub(super) state: crate::state::SharedState,
-    pub(super) runtime: SharedRuntime,
-    pub(super) blobs: Blobs,
-    pub(super) secrets: Secrets,
-    pub(super) identity: Identity,
-    pub(super) authority: Arc<dyn SessionAuthority>,
-    pub(super) directory: Arc<dyn SpaceDirectory>,
-    pub(super) space_id: String,
-    pub(super) links: ComputerLinks,
-    pub(super) screens: crate::screens::Screens,
-    pub(super) presence: crate::presence::Presence,
-    pub(super) pairings: tokio::sync::Mutex<PairingAttempts>,
-    pub(super) locks: Locks,
-    pub(super) mcp_tools: McpToolsCache,
-    pub(super) runs: RunQueue,
-    pub(super) expiry: crate::expiry::Expiry,
-    pub(super) standing: crate::standing::StandingControl,
-    pub(super) events: tokio::sync::broadcast::Sender<Event>,
-    pub(super) fanout: crate::server::FanoutRouter,
-    pub(super) revocations: tokio::sync::broadcast::Sender<Id>,
-    pub(super) catalog: CatalogStore,
-    pub(super) config: SpaceConfig,
-    pub(super) package_indexes: crate::package_index::PackageIndexCache,
-    pub(super) signins: tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
-    pub(super) oauth: crate::oauth::OAuthClient,
-    pub(super) browser_origin: String,
-    pub(super) quota_reservations: Arc<crate::billing::QuotaReservations>,
+pub(crate) struct TestSpace {
+    pub(crate) home: Home,
+    /// The same command authority the server and every Run pump hold.
+    pub(crate) plane: Arc<crate::commands::plane::CommandPlane>,
+    /// The plane's Hot state, for tests that inspect projections directly.
+    pub(crate) state: crate::state::SharedState,
+    /// The narrow handles a Run pump holds; they share the plane above.
+    deps: Option<RunDeps>,
+    /// The configuration a command sees. The plane's copy stays the default so
+    /// a Run pump's handles stay immutable; a test that changes the config
+    /// changes this copy before invoking a handler through [`Self::context`].
+    config: SpaceConfig,
     // Dropped last: it holds the directories the rest of the Space uses.
-    pub(super) _directory: tempfile::TempDir,
+    pub(crate) _directory: tempfile::TempDir,
 }
 
 impl TestSpace {
-    pub(super) async fn open() -> Self {
+    pub(crate) async fn open() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
+        let home_lock = Arc::new(HomeLock::acquire(&home).unwrap());
         let store = ProjectedStore::open(Arc::new(Store::open(&home).await.unwrap()))
             .await
             .unwrap();
@@ -85,51 +69,61 @@ impl TestSpace {
             .await
             .unwrap();
         let identity = Identity::open(&home).await.unwrap();
-        let catalog = CatalogStore::open(
-            &home,
-            &CatalogConfig::default(),
-            crate::config::SecurityPolicy::default(),
-        );
-        let local = LocalSandboxRoot::from_home(&home);
-        let local_plugins = LocalPluginRoot::from_home(&home);
+        let catalog =
+            CatalogStore::open(&home, &CatalogConfig::default(), SecurityPolicy::default());
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
-
-        Self {
-            home,
-            local,
-            local_plugins,
+        let plane = Arc::new(crate::commands::plane::CommandPlane {
             store,
             state,
             runtime,
-            blobs,
-            secrets,
+            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            config: Arc::new(SpaceConfig::default()),
+            local_hosted: Some(LocalSandboxRoot::from_home(&home)),
+            local_plugins: Some(LocalPluginRoot::from_home(&home)),
+            blobs: Arc::new(blobs),
+            secrets: Arc::new(secrets),
             identity,
-            authority: Arc::new(crate::server::test_support::TestSessionAuthority),
-            directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
-            space_id: Id::new().to_string(),
-            links: ComputerLinks::new(),
-            screens: crate::screens::Screens::default(),
+            links: Arc::new(ComputerLinks::new()),
+            screens: Arc::new(crate::screens::Screens::default()),
             presence: crate::presence::Presence::default(),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
-            locks: Locks::default(),
+            locks: Arc::new(Locks::default()),
+            worker_runtime: None,
             mcp_tools: McpToolsCache::default(),
-            runs: RunQueue::new(),
-            expiry: crate::expiry::Expiry::with_clock(
-                std::sync::Arc::new(crate::clock::SystemClock),
+            runs: Arc::new(RunQueue::new()),
+            expiry: Expiry::with_clock(
+                Arc::new(crate::clock::SystemClock),
                 std::time::Duration::from_secs(30 * 60),
             ),
-            standing: crate::standing::StandingControl::new(crate::config::LimitsConfig::default()),
+            standing: Arc::new(StandingControl::new(LimitsConfig::default())),
             events,
-            fanout: crate::server::FanoutRouter::default(),
+            fanout: Arc::new(crate::server::FanoutRouter::default()),
             revocations,
-            catalog,
-            config: SpaceConfig::default(),
+            catalog: Arc::new(catalog),
             package_indexes: crate::package_index::PackageIndexCache::default(),
             signins: tokio::sync::Mutex::new(HashMap::new()),
             oauth: crate::oauth::OAuthClient::new(),
-            browser_origin: "http://neha-test.localhost:8080".to_owned(),
+            authority: Arc::new(crate::server::test_support::TestSessionAuthority),
+            directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
+            space_id: Id::new().to_string(),
+            models: None,
             quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
+            browser_host: "neha-test.localhost".to_owned(),
+            public_url: Some("http://neha-test.localhost:8080".to_owned()),
+        });
+        let deps = RunDeps {
+            plane: Arc::clone(&plane),
+            _home_lock: home_lock,
+            model: Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap()),
+            tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
+        };
+        Self {
+            home,
+            state: plane.state.clone(),
+            plane,
+            deps: Some(deps),
+            config: SpaceConfig::default(),
             _directory: directory,
         }
     }
@@ -142,7 +136,7 @@ impl TestSpace {
     }
 
     /// Replaces one stored ciphertext with bytes that cannot be opened.
-    pub(super) async fn corrupt_secret(&self, name: &str) {
+    pub(crate) async fn corrupt_secret(&self, name: &str) {
         let database = self.database().await;
         sqlx::query("UPDATE space_secrets SET ciphertext = X'00' WHERE name = ?")
             .bind(name)
@@ -152,50 +146,31 @@ impl TestSpace {
         database.close().await;
     }
 
-    pub(super) fn context(&self) -> CommandContext<'_> {
+    /// The path root a `stdio` MCP server's data lives in.
+    pub(crate) fn local_plugins(&self) -> &LocalPluginRoot {
+        self.plane
+            .local_plugins
+            .as_ref()
+            .expect("the test Space has a local plugin root")
+    }
+
+    /// The narrow handles a Run pump holds.
+    pub(crate) fn deps(&self) -> &RunDeps {
+        self.deps.as_ref().expect("the test Space has run handles")
+    }
+
+    /// Returns this Space's context, with the fixture's configuration.
+    pub(crate) fn context(&self) -> CommandContext<'_> {
         CommandContext {
-            models: None,
-            quota_reservations: &self.quota_reservations,
-            store: &self.store,
-            state: &self.state,
-            runtime: &self.runtime,
             config: &self.config,
-            local_hosted: Some(&self.local),
-            local_plugins: Some(&self.local_plugins),
-            blobs: &self.blobs,
-            secrets: &self.secrets,
-            identity: &self.identity,
-            links: &self.links,
-            screens: &self.screens,
-            presence: &self.presence,
-            connection: Id::new(),
-            pairings: &self.pairings,
-            locks: &self.locks,
-            management_held: false,
-            workers: false,
-            worker: None,
-            mcp_tools: &self.mcp_tools,
-            runs: &self.runs,
-            run_wake: None,
-            expiry: self.expiry.clone(),
-            standing: &self.standing,
-            events: &self.events,
-            revocations: &self.revocations,
-            catalog: &self.catalog,
-            plugin_indexes: &self.package_indexes,
-            signins: &self.signins,
-            oauth: &self.oauth,
-            browser_origin: self.browser_origin.clone(),
-            authority: self.authority.as_ref(),
-            directory: self.directory.as_ref(),
-            space_id: &self.space_id,
+            ..self.plane.context(Id::new())
         }
     }
 
     /// Returns this Space's context with no Hosted Computer backend: no worker
     /// runtime and no process-local sandbox, as a worker-backed Local Space
     /// started with `NEHA_WORKERS_DISABLED=true` runs.
-    pub(super) fn context_without_hosted_backend(&self) -> CommandContext<'_> {
+    pub(crate) fn context_without_hosted_backend(&self) -> CommandContext<'_> {
         CommandContext {
             local_hosted: None,
             ..self.context()
@@ -203,7 +178,7 @@ impl TestSpace {
     }
 
     /// Returns this Space's context with one Supervisor-backed worker runtime.
-    pub(super) fn context_with_worker<'a>(
+    pub(crate) fn context_with_worker<'a>(
         &'a self,
         worker: &'a crate::workers::WorkerRuntime,
     ) -> CommandContext<'a> {
@@ -215,8 +190,18 @@ impl TestSpace {
         }
     }
 
+    /// Replaces the plugin configuration before a handler reads it.
+    pub(crate) fn set_plugins_config(&mut self, plugins: crate::config::PluginsConfig) {
+        self.update_config(|config| config.plugins = plugins);
+    }
+
+    /// Replaces part of the Space configuration before a handler reads it.
+    pub(crate) fn update_config(&mut self, update: impl FnOnce(&mut SpaceConfig)) {
+        update(&mut self.config);
+    }
+
     /// Adds one active queued Run to Hot state without waking a pump.
-    pub(super) fn queue_run_for_test(&self, bot: Id, chat: Id, acting: Id) -> Id {
+    pub(crate) fn queue_run_for_test(&self, bot: Id, chat: Id, acting: Id) -> Id {
         let run = Id::new();
         let event = Event {
             seq: Seq::from_i64(1).unwrap(),
@@ -235,18 +220,18 @@ impl TestSpace {
                 "settles_command": false,
             }),
         };
-        crate::state::apply_event::<State>(&mut self.state.write().unwrap(), &event)
+        crate::state::apply_event::<State>(&mut self.plane.state.write().unwrap(), &event)
             .expect("the test Run is valid");
         run
     }
 
     /// Issues one process-local Bot token for a command test.
-    pub(super) fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
-        self.runtime.lock().unwrap().issue_bot_token(binding)
+    pub(crate) fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
+        self.plane.runtime.lock().unwrap().issue_bot_token(binding)
     }
 
     /// Records the installation of one package and projects it.
-    pub(super) async fn install_package(&self, admin: Id, name: &str) -> (Id, String) {
+    pub(crate) async fn install_package(&self, admin: Id, name: &str) -> (Id, String) {
         let plugin = Id::new();
         let digest = "a".repeat(64);
         let draft = EventDraft::new(
@@ -262,7 +247,8 @@ impl TestSpace {
                 "skills": [],
             }),
         );
-        self.store
+        self.plane
+            .store
             .append(AppendRequest::new(
                 Id::new(),
                 "install".to_owned(),
@@ -276,7 +262,7 @@ impl TestSpace {
 
     /// Records one command's events and result, and projects them, as the
     /// record would hold them after the handler wrote them.
-    pub(super) async fn record(
+    pub(crate) async fn record(
         &self,
         command: Id,
         fingerprint: &str,
@@ -287,7 +273,7 @@ impl TestSpace {
             .await;
     }
 
-    pub(super) async fn record_with_vault(
+    pub(crate) async fn record_with_vault(
         &self,
         command: Id,
         fingerprint: &str,
@@ -296,6 +282,7 @@ impl TestSpace {
         vault_writes: Vec<crate::store::VaultValueWrite>,
     ) {
         let appended = self
+            .plane
             .store
             .append(
                 AppendRequest::new(command, fingerprint.to_owned(), drafts)
@@ -308,7 +295,7 @@ impl TestSpace {
     }
 
     /// Records one package that brought one MCP server, and projects it.
-    pub(super) async fn install_package_with_server(
+    pub(crate) async fn install_package_with_server(
         &self,
         admin: Id,
         name: &str,
@@ -354,7 +341,7 @@ impl TestSpace {
     }
 
     /// Records one MCP server the Space connected, and projects it.
-    pub(super) async fn connect_server(&self, admin: Id, name: &str, url: &str) -> Id {
+    pub(crate) async fn connect_server(&self, admin: Id, name: &str, url: &str) -> Id {
         let server = Id::new();
         self.record(
             Id::new(),
@@ -378,7 +365,7 @@ impl TestSpace {
     }
 }
 
-pub(super) fn account(is_admin: bool) -> Account {
+pub(crate) fn account(is_admin: bool) -> Account {
     let role = if is_admin {
         neha::role::Role::Owner
     } else {
@@ -394,7 +381,7 @@ pub(super) fn account(is_admin: bool) -> Account {
 
 /// Returns the error a plugin command was refused with; an `Outcome` has
 /// no `Debug`, so `unwrap_err` cannot name one.
-pub(super) fn refused<T>(outcome: Result<T, super::ApiError>) -> super::ApiError {
+pub(crate) fn refused<T>(outcome: Result<T, super::ApiError>) -> super::ApiError {
     match outcome {
         Ok(_) => panic!("the command must be refused"),
         Err(error) => error,
@@ -404,24 +391,24 @@ pub(super) fn refused<T>(outcome: Result<T, super::ApiError>) -> super::ApiError
 /// One request the fake MCP server received: its JSON-RPC message and the
 /// headers it was sent with.
 #[derive(Clone)]
-pub(super) struct Received {
-    pub(super) message: Value,
-    pub(super) headers: axum::http::HeaderMap,
+pub(crate) struct Received {
+    pub(crate) message: Value,
+    pub(crate) headers: axum::http::HeaderMap,
 }
 
 /// The first value of one request header, under its canonical name.
-pub(super) fn header<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn header<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
 }
 
 /// How many values one request header carries.
-pub(super) fn values(headers: &axum::http::HeaderMap, name: &str) -> usize {
+pub(crate) fn values(headers: &axum::http::HeaderMap, name: &str) -> usize {
     headers.get_all(name).iter().count()
 }
 
 /// Runs a fake MCP server on a loopback port, answering the handshake and
 /// listing one tool, and returns its address and a log of what it was sent.
-pub(super) async fn fake_mcp_server() -> (
+pub(crate) async fn fake_mcp_server() -> (
     String,
     std::sync::Arc<std::sync::Mutex<Vec<Received>>>,
     tokio::task::JoinHandle<()>,
@@ -431,7 +418,7 @@ pub(super) async fn fake_mcp_server() -> (
 
 /// The same server, answering after `delay`; a caller that needs another
 /// command to run while this one waits names a delay.
-pub(super) async fn fake_mcp_server_with_delay(
+pub(crate) async fn fake_mcp_server_with_delay(
     delay: Option<std::time::Duration>,
 ) -> (
     String,
@@ -508,7 +495,7 @@ pub(super) async fn fake_mcp_server_with_delay(
 }
 
 /// Runs a fake MCP server whose tool call reports `message` as an error.
-pub(super) async fn fake_mcp_error_server(
+pub(crate) async fn fake_mcp_error_server(
     message: String,
 ) -> (
     String,
@@ -597,7 +584,7 @@ pub(super) async fn fake_mcp_error_server(
 
 /// Runs a fake authorization server token endpoint on a loopback port and
 /// counts its requests.
-pub(super) async fn fake_token_endpoint() -> (
+pub(crate) async fn fake_token_endpoint() -> (
     String,
     std::sync::Arc<std::sync::atomic::AtomicUsize>,
     tokio::task::JoinHandle<()>,
@@ -629,7 +616,7 @@ pub(super) async fn fake_token_endpoint() -> (
     (format!("http://{address}"), requests, task)
 }
 
-pub(super) fn ask(tool: &str, command_prefix: Option<&str>, path_prefix: Option<&str>) -> RuleView {
+pub(crate) fn ask(tool: &str, command_prefix: Option<&str>, path_prefix: Option<&str>) -> RuleView {
     RuleView {
         rule: Id::new(),
         bot: Id::new(),
@@ -648,7 +635,7 @@ pub(super) fn ask(tool: &str, command_prefix: Option<&str>, path_prefix: Option<
 }
 
 /// A resolved script call for rule-matching tests.
-pub(super) fn resolved_script(skill: Id, script: &str) -> super::ScriptCall {
+pub(crate) fn resolved_script(skill: Id, script: &str) -> super::ScriptCall {
     super::ScriptCall {
         skill,
         name: script.to_owned(),
@@ -656,7 +643,7 @@ pub(super) fn resolved_script(skill: Id, script: &str) -> super::ScriptCall {
     }
 }
 
-pub(super) fn call(tool: &str, arguments: serde_json::Value) -> LoopCall {
+pub(crate) fn call(tool: &str, arguments: serde_json::Value) -> LoopCall {
     LoopCall {
         call: "call-1".to_owned(),
         tool: tool.to_owned(),
@@ -665,7 +652,7 @@ pub(super) fn call(tool: &str, arguments: serde_json::Value) -> LoopCall {
     }
 }
 
-pub(super) fn access(full_access: bool, grants: &[&str]) -> crate::state::AccessView {
+pub(crate) fn access(full_access: bool, grants: &[&str]) -> crate::state::AccessView {
     crate::state::AccessView {
         full_access,
         grants: grants.iter().map(|grant| (*grant).to_owned()).collect(),
@@ -673,7 +660,7 @@ pub(super) fn access(full_access: bool, grants: &[&str]) -> crate::state::Access
     }
 }
 
-pub(super) fn bot_view() -> BotView {
+pub(crate) fn bot_view() -> BotView {
     BotView {
         id: Id::new(),
         owner: Id::new(),
@@ -697,7 +684,7 @@ pub(super) fn bot_view() -> BotView {
     }
 }
 
-pub(super) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
+pub(crate) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
     crate::state::RunView {
         result: None,
         delivered: false,

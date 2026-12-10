@@ -134,22 +134,29 @@ fn secret_named(name: &str, value: &str) -> VaultSet {
 /// record-backed part under the state lock, then the readable probes with
 /// the lock released.
 async fn list(space: &TestSpace, viewer: Id, chat: Option<Id>) -> Value {
-    let listing = super::super::vault_listing(&space.state.read().unwrap(), viewer, chat);
+    let listing = super::super::vault_listing(&space.plane.state.read().unwrap(), viewer, chat);
 
-    super::super::vault_list_json(listing, &space.store, &space.secrets, &space.state).await
+    super::super::vault_list_json(
+        listing,
+        &space.plane.store,
+        &space.plane.secrets,
+        &space.plane.state,
+    )
+    .await
 }
 
 /// Opens one Vault entry's value through the generation its projection
 /// names, the way delivery does.
 async fn vault_value(space: &TestSpace, entry: Id) -> Option<String> {
     let (owner, sealed) = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let view = state.vault_entry(entry)?;
         (view.owner, view.sealed?)
     };
-    let rows = space.store.vault_values_for(&[entry]).await.ok()?;
+    let rows = space.plane.store.vault_values_for(&[entry]).await.ok()?;
     let row = rows.get(&entry)?.clone();
     space
+        .plane
         .secrets
         .open_vault_value(entry, owner, sealed, &row.ciphertext)
         .ok()
@@ -157,7 +164,13 @@ async fn vault_value(space: &TestSpace, entry: Id) -> Option<String> {
 
 /// The number of stored rows for one entry.
 async fn vault_row_count(space: &TestSpace, entry: Id) -> usize {
-    space.store.vault_values_for(&[entry]).await.unwrap().len()
+    space
+        .plane
+        .store
+        .vault_values_for(&[entry])
+        .await
+        .unwrap()
+        .len()
 }
 
 /// Damages the stored bytes of the generation the projection names.
@@ -177,6 +190,7 @@ async fn corrupt_vault_value(space: &TestSpace, entry: Id) {
 /// The sealed generation the projection names for one entry.
 fn vault_sealed(space: &TestSpace, entry: Id) -> Option<Id> {
     space
+        .plane
         .state
         .read()
         .unwrap()
@@ -189,6 +203,7 @@ fn vault_sealed(space: &TestSpace, entry: Id) -> Option<Id> {
 /// that delivered it does.
 async fn record_vault_use(space: &TestSpace, owner: Id, bot: Id, entry: Id) {
     let computer = space
+        .plane
         .state
         .read()
         .unwrap()
@@ -253,7 +268,7 @@ async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
         "the value is never in the record"
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let view = state.vault_entry(entry).expect("the saved entry");
         assert_eq!(view.owner, owner.id);
         assert_eq!(view.kind, VaultKind::Secret);
@@ -268,7 +283,7 @@ async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
             .unwrap();
     assert_eq!(replay.result, saved.result);
     assert!(replay.events.is_empty());
-    assert_eq!(space.state.read().unwrap().vault_count(owner.id), 1);
+    assert_eq!(space.plane.state.read().unwrap().vault_count(owner.id), 1);
 
     // The same name twice is refused, and so is a bad value; neither
     // writes anything and neither answer carries the value.
@@ -312,7 +327,7 @@ async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
         .await,
     );
     assert_eq!(unusable_kind.code(), ErrorCode::InvalidArgument);
-    assert_eq!(space.state.read().unwrap().vault_count(owner.id), 1);
+    assert_eq!(space.plane.state.read().unwrap().vault_count(owner.id), 1);
 
     // The stranger's Vault is empty, and the owner's entry is not theirs.
     let stranger_list = list(&space, stranger.id, None).await;
@@ -343,7 +358,7 @@ async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
     assert!(removed.committed.is_some());
     assert_eq!(vault_value(&space, entry).await, None);
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(state.vault.is_empty());
         assert_eq!(state.vault_count(owner.id), 0);
     }
@@ -380,6 +395,7 @@ async fn a_vault_command_fingerprint_is_keyed_with_the_space_master_key() {
     .unwrap();
     let entry = answered_entry(&saved);
     let stored = space
+        .plane
         .store
         .command(command)
         .await
@@ -408,6 +424,7 @@ async fn a_vault_command_fingerprint_is_keyed_with_the_space_master_key() {
     .await
     .unwrap();
     let other_stored = other
+        .plane
         .store
         .command(other_command)
         .await
@@ -431,6 +448,7 @@ async fn a_vault_command_fingerprint_is_keyed_with_the_space_master_key() {
         .await
         .unwrap();
     let stored_submit = space
+        .plane
         .store
         .command(submit_command)
         .await
@@ -451,6 +469,7 @@ async fn a_vault_command_fingerprint_is_keyed_with_the_space_master_key() {
         .await
         .unwrap();
     let stored_replace = space
+        .plane
         .store
         .command(replace_command)
         .await
@@ -524,7 +543,7 @@ async fn a_vault_submit_saves_the_entry_for_the_request_and_resumes_the_run() {
         "the save event carries metadata only"
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let view = state
             .vault_entry(request)
             .expect("the request is the entry");
@@ -663,7 +682,7 @@ async fn a_selection_revoked_before_the_read_is_unavailable() {
         .unwrap(),
     );
     let selected = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         state
             .usable_vault_entries(owner.id, bot)
             .into_iter()
@@ -676,8 +695,9 @@ async fn a_selection_revoked_before_the_read_is_unavailable() {
             })
             .unwrap()
     };
-    let mut values = space.store.vault_values_for(&[entry]).await.unwrap();
+    let mut values = space.plane.store.vault_values_for(&[entry]).await.unwrap();
     space
+        .plane
         .state
         .write()
         .unwrap()
@@ -688,9 +708,9 @@ async fn a_selection_revoked_before_the_read_is_unavailable() {
         .bots = VaultBots::Chosen(vec![Id::new()]);
 
     let read = super::super::read_selected_vault_value(
-        &space.store,
-        &space.state,
-        &space.secrets,
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
         owner.id,
         bot,
         selected,
@@ -753,7 +773,7 @@ async fn historical_erasure_skips_deleted_and_foreign_entries() {
         )
         .await;
     let foreign = Id::new();
-    space.state.write().unwrap().vault.push(VaultView {
+    space.plane.state.write().unwrap().vault.push(VaultView {
         entry: foreign,
         owner: Id::new(),
         kind: VaultKind::Secret,
@@ -788,6 +808,7 @@ async fn a_replaced_unreadable_historical_value_withholds_the_output() {
     let old_sealed = vault_sealed(&space, entry).expect("the old generation");
     let new_sealed = Id::new();
     let ciphertext = space
+        .plane
         .secrets
         .seal_vault_value(entry, owner, new_sealed, "sk-new-value")
         .unwrap();
@@ -855,6 +876,7 @@ async fn a_historical_value_whose_generation_changed_while_read_withholds() {
     let old_sealed = vault_sealed(&space, entry).expect("the old generation");
     let new_sealed = Id::new();
     let ciphertext = space
+        .plane
         .secrets
         .seal_vault_value(entry, owner, new_sealed, "sk-new-value")
         .unwrap();
@@ -899,7 +921,7 @@ async fn a_historical_value_whose_generation_changed_while_read_withholds() {
     };
     assert!(
         runtime
-            .historical_values(&space.secrets, vec![historical])
+            .historical_values(&space.plane.secrets, vec![historical])
             .await
             .is_none(),
         "a changed generation must not be scrubbed as the old value"
@@ -922,7 +944,7 @@ async fn a_deleted_strict_historical_entry_is_skipped() {
 
     assert_eq!(
         runtime
-            .historical_values(&space.secrets, vec![historical])
+            .historical_values(&space.plane.secrets, vec![historical])
             .await,
         Some(Vec::new())
     );
@@ -945,7 +967,7 @@ async fn an_unreadable_value_carries_the_generation_it_could_not_open() {
     );
     let sealed = vault_sealed(&space, entry).expect("the saved generation");
     corrupt_vault_value(&space, entry).await;
-    let mut values = space.store.vault_values_for(&[entry]).await.unwrap();
+    let mut values = space.plane.store.vault_values_for(&[entry]).await.unwrap();
     let selected = super::super::VaultValueRef {
         entry,
         owner: owner.id,
@@ -954,9 +976,9 @@ async fn an_unreadable_value_carries_the_generation_it_could_not_open() {
     };
 
     let read = super::super::read_selected_vault_value(
-        &space.store,
-        &space.state,
-        &space.secrets,
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
         owner.id,
         _bot,
         selected,
@@ -997,7 +1019,7 @@ async fn a_final_replacement_does_not_hide_the_unreadable_generation() {
     )
     .await
     .unwrap();
-    let mut values = space.store.vault_values_for(&[entry]).await.unwrap();
+    let mut values = space.plane.store.vault_values_for(&[entry]).await.unwrap();
     let selected = super::super::VaultValueRef {
         entry,
         owner: owner.id,
@@ -1010,9 +1032,9 @@ async fn a_final_replacement_does_not_hide_the_unreadable_generation() {
     // old generation, so a historical scrub cannot treat the new value as
     // the one the Computer already holds.
     let read = super::super::read_selected_vault_value_bounded(
-        &space.store,
-        &space.state,
-        &space.secrets,
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
         owner.id,
         bot,
         selected,
@@ -1033,7 +1055,7 @@ async fn a_vault_submit_refuses_a_bad_value_before_it_seals_anything() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
     let context = space.context();
-    let last = space.store.last_seq().await.unwrap();
+    let last = space.plane.store.last_seq().await.unwrap();
 
     let error = refused(
         super::super::vault_submit(
@@ -1052,9 +1074,10 @@ async fn a_vault_submit_refuses_a_bad_value_before_it_seals_anything() {
         "a refusal never carries the value"
     );
     assert_eq!(vault_value(&space, request).await, None);
-    assert_eq!(space.store.last_seq().await.unwrap(), last);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), last);
     assert!(
         space
+            .plane
             .state
             .read()
             .unwrap()
@@ -1112,16 +1135,23 @@ async fn a_declined_request_fails_the_run_and_the_queue_continues() {
         "the run that waited fails"
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(state.vault_requests[&request].declined);
         assert!(!state.runs.contains_key(&run));
         assert!(state.vault.is_empty());
     }
-    let failed_run = space.store.reader().run_by_id(run).await.unwrap().unwrap();
+    let failed_run = space
+        .plane
+        .store
+        .reader()
+        .run_by_id(run)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(failed_run.status, crate::state::RunStatus::Failed);
     assert_eq!(failed_run.vault_request, None);
     // The command the run started answers the failed end.
-    let recorded = space.store.command(command).await.unwrap().unwrap();
+    let recorded = space.plane.store.command(command).await.unwrap().unwrap();
     assert_eq!(recorded.result.unwrap()["status"], json!("failed"));
     // A second answer conflicts, and a saved entry never appears.
     let conflict = refused(
@@ -1236,7 +1266,7 @@ async fn a_vault_listing_flags_entries_whose_value_does_not_open() {
     // A record written before generations existed names no generation and
     // has no imported SQLite row.
     let legacy = Id::new();
-    space.state.write().unwrap().vault.push(VaultView {
+    space.plane.state.write().unwrap().vault.push(VaultView {
         entry: legacy,
         owner: owner.id,
         kind: VaultKind::Secret,
@@ -1293,7 +1323,7 @@ async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
     // The listing captures the entry, then a replacement commits before
     // the batch query and the probe. The probe must re-read the projection
     // instead of accepting or rejecting the first row it happens to see.
-    let listing = super::super::vault_listing(&space.state.read().unwrap(), owner.id, None);
+    let listing = super::super::vault_listing(&space.plane.state.read().unwrap(), owner.id, None);
     let listed_entry = &listing.entries[0];
     super::super::vault_replace(
         &context,
@@ -1307,14 +1337,15 @@ async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
     .unwrap();
     assert_ne!(vault_sealed(&space, entry), Some(captured));
     let mut values = space
+        .plane
         .store
         .vault_values_for(&[listed_entry.entry])
         .await
         .unwrap();
     let readable = super::super::vault_entry_readable(
-        &space.store,
-        &space.secrets,
-        &space.state,
+        &space.plane.store,
+        &space.plane.secrets,
+        &space.plane.state,
         listed_entry.entry,
         listed_entry.owner,
         listed_entry.sealed,
@@ -1342,7 +1373,7 @@ async fn a_vault_listing_reports_the_last_use() {
         .await
         .unwrap(),
     );
-    let bot_name = space.state.read().unwrap().bots[&bot].name.clone();
+    let bot_name = space.plane.state.read().unwrap().bots[&bot].name.clone();
 
     // A fresh entry was never used.
     let listed = list(&space, owner.id, None).await;
@@ -1350,7 +1381,7 @@ async fn a_vault_listing_reports_the_last_use() {
 
     record_vault_use(&space, owner.id, bot, entry).await;
     let used_at = {
-        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
         page.events
             .iter()
             .find(|event| event.kind == EventKind::VaultUsed)
@@ -1395,7 +1426,7 @@ async fn a_vault_listing_names_a_bot_only_while_it_exists() {
         .await
         .unwrap(),
     );
-    let bot_name = space.state.read().unwrap().bots[&bot].name.clone();
+    let bot_name = space.plane.state.read().unwrap().bots[&bot].name.clone();
     record_vault_use(&space, owner.id, bot, entry).await;
     assert_eq!(
         list(&space, owner.id, None).await["entries"][0]["last_used"]["bot_name"],
@@ -1404,7 +1435,7 @@ async fn a_vault_listing_names_a_bot_only_while_it_exists() {
 
     // A Bot the projection no longer holds leaves the name null; the use
     // still names the Bot it was.
-    space.state.write().unwrap().bots.remove(&bot);
+    space.plane.state.write().unwrap().bots.remove(&bot);
     let last_used = list(&space, owner.id, None).await["entries"][0]["last_used"].clone();
     assert_eq!(last_used["bot"], json!(bot));
     assert_eq!(last_used["bot_name"], Value::Null);
@@ -1427,7 +1458,7 @@ async fn a_vault_last_use_survives_a_replay() {
     );
     record_vault_use(&space, owner.id, bot, entry).await;
     let expected = {
-        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
         let used = page
             .events
             .iter()
@@ -1439,7 +1470,7 @@ async fn a_vault_last_use_survives_a_replay() {
     // A replay derives the same state from the record: the use is not a
     // record event of its own, the projection rebuilds it.
     let mut replayed = State::default();
-    space.store.replay(&mut replayed).await.unwrap();
+    space.plane.store.replay(&mut replayed).await.unwrap();
 
     assert_eq!(replayed.vault_last_use(entry), Some(expected));
 }
@@ -1448,7 +1479,7 @@ async fn a_vault_last_use_survives_a_replay() {
 async fn a_vault_at_its_entry_limit_refuses_another_one() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         for index in 0..MAX_VAULT_ENTRIES {
             state.vault.push(VaultView {
                 entry: Id::new(),
@@ -1476,7 +1507,7 @@ async fn a_vault_at_its_entry_limit_refuses_another_one() {
     );
     assert_eq!(error.code(), ErrorCode::Conflict);
     assert_eq!(
-        space.state.read().unwrap().vault_count(owner.id),
+        space.plane.state.read().unwrap().vault_count(owner.id),
         MAX_VAULT_ENTRIES
     );
 }
@@ -1488,9 +1519,9 @@ async fn a_vault_submit_at_the_entry_limit_creates_nothing() {
     // The owner's Vault fills while the card waits. The save counts the
     // entries under the write lock, so it is refused before anything is
     // sealed, and the card stays for the User to answer again.
-    let last = space.store.last_seq().await.unwrap();
+    let last = space.plane.store.last_seq().await.unwrap();
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         for index in 0..MAX_VAULT_ENTRIES {
             state.vault.push(VaultView {
                 entry: Id::new(),
@@ -1520,11 +1551,11 @@ async fn a_vault_submit_at_the_entry_limit_creates_nothing() {
     assert_eq!(error.code(), ErrorCode::Conflict);
     assert_eq!(vault_value(&space, request).await, None);
     assert_eq!(
-        space.store.last_seq().await.unwrap(),
+        space.plane.store.last_seq().await.unwrap(),
         last,
         "a refused save writes nothing"
     );
-    let state = space.state.read().unwrap();
+    let state = space.plane.state.read().unwrap();
     assert!(state.vault_requests[&request].pending(), "the card stays");
     assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
     assert_eq!(state.vault_count(owner.id), MAX_VAULT_ENTRIES);
@@ -1557,7 +1588,7 @@ async fn a_second_request_for_a_held_name_replaces_it() {
     )
     .await;
     assert_eq!(
-        space.state.read().unwrap().vault_requests[&request].replace,
+        space.plane.state.read().unwrap().vault_requests[&request].replace,
         Some(first_entry)
     );
     let submitted = super::super::vault_submit(
@@ -1572,7 +1603,7 @@ async fn a_second_request_for_a_held_name_replaces_it() {
     .unwrap();
     assert_eq!(submitted.result["entry"], json!(request));
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(
             state.vault_entry(first_entry).is_none(),
             "the entry it replaced is gone"
@@ -1621,7 +1652,7 @@ async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_s
     )
     .await
     .unwrap();
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
     let error = refused(
         super::super::vault_submit(
             &context,
@@ -1635,12 +1666,12 @@ async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_s
     );
     assert_eq!(error.code(), ErrorCode::Conflict);
     assert_eq!(
-        space.store.last_seq().await.unwrap(),
+        space.plane.store.last_seq().await.unwrap(),
         cursor,
         "a refused save writes nothing"
     );
     assert_eq!(vault_value(&space, request).await, None);
-    assert!(space.state.read().unwrap().vault_requests[&request].pending());
+    assert!(space.plane.state.read().unwrap().vault_requests[&request].pending());
 
     // A run that stopped waiting takes no entry from the card either.
     let (space, owner, bot, chat, run, _command) = vault_space().await;
@@ -1674,7 +1705,7 @@ async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_s
     );
     assert_eq!(error.code(), ErrorCode::Conflict);
     assert_eq!(vault_value(&space, request).await, None);
-    assert!(space.state.read().unwrap().vault.is_empty());
+    assert!(space.plane.state.read().unwrap().vault.is_empty());
 }
 
 #[tokio::test]
@@ -1722,7 +1753,7 @@ async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
         "an absent hint keeps the recorded one"
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let view = state.vault_entry(entry).expect("the edited entry");
         assert_eq!(view.label, "Production key");
         assert_eq!(view.hint, "Use it to call the site.");
@@ -1783,7 +1814,7 @@ async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
         json!({"chosen": [bot]})
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let view = state.vault_entry(entry).expect("the edited entry");
         assert_eq!(view.label, "Production key");
         assert_eq!(view.hint, "Use it for deploys.");
@@ -1810,7 +1841,7 @@ async fn a_vault_update_is_its_owners_and_takes_only_real_bots() {
     .unwrap();
     let entry = answered_entry(&saved);
     let stranger = account(false);
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
 
     // Neither an entry that does not exist nor another User's entry is
     // the caller's to edit: both answer as absent.
@@ -1909,8 +1940,8 @@ async fn a_vault_update_is_its_owners_and_takes_only_real_bots() {
     assert_eq!(bad_label.code(), ErrorCode::InvalidArgument);
 
     // Nothing was written and the entry kept what it read.
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-    let state = space.state.read().unwrap();
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
+    let state = space.plane.state.read().unwrap();
     let view = state.vault_entry(entry).expect("the unchanged entry");
     assert_eq!(view.label, "Site API key");
     assert_eq!(view.hint, "Use it to call the site.");
@@ -1986,7 +2017,7 @@ async fn a_vault_replace_seals_a_new_value_and_records_only_that_it_changed() {
         "no command result carries the value"
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert_eq!(
             state.vault_entry(entry).expect("the entry").seq,
             replaced.events[0].seq,
@@ -2148,10 +2179,15 @@ async fn an_unreadable_value_is_left_out_of_the_delivery() {
     delete_vault_value(&space, missing).await;
     corrupt_vault_value(&space, corrupt).await;
 
-    let (environment, unreadable) =
-        super::super::secret_environment(&space.store, &space.state, &space.secrets, owner.id, bot)
-            .await
-            .unwrap();
+    let (environment, unreadable) = super::super::secret_environment(
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
+        owner.id,
+        bot,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(environment.len(), 1, "only the readable entry is delivered");
     assert_eq!(environment[0].entry, healthy);
@@ -2991,7 +3027,7 @@ async fn a_removed_vault_entry_stops_reaching_the_next_action() {
         result.output.text
     );
 
-    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
     let uses = page
         .events
         .iter()
@@ -3036,11 +3072,11 @@ async fn an_unreadable_value_is_left_out_of_only_its_action() {
         result.output.text
     );
     assert_eq!(
-        space.state.read().unwrap().runs[&run].status,
+        space.plane.state.read().unwrap().runs[&run].status,
         crate::state::RunStatus::Running,
         "an unreadable entry does not end the run"
     );
-    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
     let uses: Vec<_> = page
         .events
         .iter()
@@ -3100,13 +3136,13 @@ async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() 
         })
         .await;
     assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
-    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(state.vault_use_seen(bad, computer));
         assert!(state.vault_use_seen(healthy, computer));
     }
-    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
     let uses = page
         .events
         .iter()
@@ -3118,7 +3154,7 @@ async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() 
     // more. The file the earlier action wrote still holds it: the result is
     // withheld whole rather than scrubbed, and the run continues.
     corrupt_vault_value(&space, bad).await;
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
     let result = runtime
         .execute(neha_computer::Action::Shell {
             command: "cat note.txt".to_owned(),
@@ -3158,7 +3194,7 @@ async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() 
 
     // Neither the events the action wrote nor the projection carries the
     // value or a Vault diagnosis.
-    let page = space.store.events_from(cursor, 100).await.unwrap();
+    let page = space.plane.store.events_from(cursor, 100).await.unwrap();
     let recorded = serde_json::to_string(&page.events).unwrap();
     assert!(
         !recorded.contains(value),
@@ -3173,7 +3209,7 @@ async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() 
         "no Vault diagnosis reaches the record: {recorded}"
     );
     assert!(
-        !format!("{:?}", *space.state.read().unwrap()).contains(value),
+        !format!("{:?}", *space.plane.state.read().unwrap()).contains(value),
         "the projection never holds a value"
     );
 }
@@ -3200,7 +3236,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     // Bot A alone may use the first entry; Bot B alone may use its own. The
     // two Bots share the Computer but not their entitlements.
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         let mut allow = |entry: Id, bots: VaultBots| {
             state
                 .vault
@@ -3215,7 +3251,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
         allow(fresh_entry, VaultBots::Chosen(Vec::new()));
     }
     let computer = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert_eq!(
             state.bots[&bot_a].computer, state.bots[&bot_b].computer,
             "the two Bots share one Computer"
@@ -3233,7 +3269,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
         .await;
     assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(state.vault_use_seen(a_entry, computer));
         assert_eq!(state.vault_uses_on(computer), vec![a_entry]);
     }
@@ -3252,7 +3288,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
             .is_empty(),
         "Bot B never selects the entry"
     );
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
     let result = runtime_b
         .execute(neha_computer::Action::Shell {
             command: "cat note.txt".to_owned(),
@@ -3265,14 +3301,14 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
         result.output.text
     );
     assert_no_vault_diagnosis(&result.output.text, "site-api-key", a_value);
-    let page = space.store.events_from(cursor, 100).await.unwrap();
+    let page = space.plane.store.events_from(cursor, 100).await.unwrap();
     let recorded = serde_json::to_string(&page.events).unwrap();
     assert!(
         !recorded.contains(a_value),
         "the historical value appears nowhere in the record"
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(
             !state.vault_use_seen(b_entry, computer)
                 && !state.vault_use_seen(fresh_entry, computer),
@@ -3283,7 +3319,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     // One result carries both kinds of scrubber input: the value Bot B
     // delivers now and the value Bot A delivered earlier.
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         state
             .vault
             .iter_mut()
@@ -3312,7 +3348,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     // shared file, so the Computer-wide guard withholds its output even
     // though Bot B never selected the entry.
     corrupt_vault_value(&space, a_entry).await;
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
     let result = runtime_b
         .execute(neha_computer::Action::Shell {
             command: "cat note.txt".to_owned(),
@@ -3325,7 +3361,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     );
     assert_eq!(result.error, None);
     assert_no_vault_diagnosis(&result.output.text, "site-api-key", a_value);
-    let page = space.store.events_from(cursor, 100).await.unwrap();
+    let page = space.plane.store.events_from(cursor, 100).await.unwrap();
     let recorded = serde_json::to_string(&page.events).unwrap();
     assert!(
         !recorded.contains(a_value),
@@ -3340,7 +3376,7 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     // the unknown historical value cannot be scrubbed even though the
     // action's own selection is healthy.
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         state
             .vault
             .iter_mut()
@@ -3350,13 +3386,14 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     }
     assert!(
         !space
+            .plane
             .state
             .read()
             .unwrap()
             .vault_use_seen(fresh_entry, computer),
         "the fresh entry was never delivered to this Computer"
     );
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
     let result = runtime_b
         .execute(neha_computer::Action::Shell {
             command: "printf '%s|%s' \"$FRESH_KEY\" \"$(cat note.txt)\"".to_owned(),
@@ -3368,13 +3405,13 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     );
     assert_no_vault_diagnosis(&result.output.text, "fresh-key", fresh_value);
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(
             state.vault_use_seen(fresh_entry, computer),
             "the fresh delivery is still audited"
         );
     }
-    let page = space.store.events_from(cursor, 100).await.unwrap();
+    let page = space.plane.store.events_from(cursor, 100).await.unwrap();
     let recorded = serde_json::to_string(&page.events).unwrap();
     assert!(
         !recorded.contains(a_value) && !recorded.contains(fresh_value),
@@ -3392,7 +3429,7 @@ async fn mcp_call_fails_before_the_server_when_a_vault_entry_cannot_be_read() {
     // The selected entry's sealed value goes bad before the call starts.
     corrupt_vault_value(&space, entry).await;
     let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
 
     // A partially selected scrubber would leave the other values exposed,
     // so the call fails value-free before it contacts the server.
@@ -3406,7 +3443,7 @@ async fn mcp_call_fails_before_the_server_when_a_vault_entry_cannot_be_read() {
         "the unreadable selection fails the call first"
     );
     assert_eq!(
-        space.store.last_seq().await.unwrap(),
+        space.plane.store.last_seq().await.unwrap(),
         cursor,
         "nothing is recorded for a call that never ran"
     );
@@ -3466,7 +3503,7 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
         )
         .await;
     let mut request = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     request.run = run;
@@ -3483,10 +3520,10 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
         "I could not read the Vault entry \"site-api-key\"."
     );
     super::super::record_recovered_action(
-        &space.store,
-        &space.state,
-        &space.events,
-        &space.fanout,
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.events,
+        &space.plane.fanout,
         &request,
         &action,
         String::new(),
@@ -3497,7 +3534,7 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
     .await
     .unwrap();
 
-    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
     let finished = page
         .events
         .iter()
@@ -3604,7 +3641,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
         )
         .await;
     let mut request = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     request.run = run;
@@ -3635,10 +3672,10 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
         "the refusal is value-free: {refusal}"
     );
     super::super::record_recovered_action(
-        &space.store,
-        &space.state,
-        &space.events,
-        &space.fanout,
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.events,
+        &space.plane.fanout,
         &request,
         &action,
         String::new(),
@@ -3653,20 +3690,20 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
     let reply = super::super::unrecoverable_action_reply(&detail);
     assert!(!reply.contains(value));
     super::super::finish_completion(
-        &space.store,
-        &space.state,
+        &space.plane.store,
+        &space.plane.state,
         &request,
         super::super::RunOutcome::Reply {
             text: reply.clone(),
             usage: neha::usage::Usage::default(),
             succeeded: false,
         },
-        &space.runs,
+        &space.plane.runs,
     )
     .await
     .unwrap();
 
-    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
     let recorded = serde_json::to_string(&page.events).unwrap();
     assert!(
         !recorded.contains(value),
@@ -3677,7 +3714,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
         "the fixed message is recorded"
     );
     assert!(
-        !format!("{:?}", *space.state.read().unwrap()).contains(value),
+        !format!("{:?}", *space.plane.state.read().unwrap()).contains(value),
         "the value appears nowhere in the projection"
     );
 }
@@ -3692,7 +3729,7 @@ async fn only_a_usable_vault_secret_reaches_the_actions_environment() {
     save_runtime_entry(&space, owner, hidden, "private-key", "sk-hidden-value").await;
     save_legacy_runtime_entry(&space, owner, missing, "gone").await;
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         state
             .vault
             .iter_mut()
@@ -3701,10 +3738,15 @@ async fn only_a_usable_vault_secret_reaches_the_actions_environment() {
             .bots = VaultBots::Chosen(vec![Id::new()]);
     }
 
-    let (environment, unreadable) =
-        super::super::secret_environment(&space.store, &space.state, &space.secrets, owner, bot)
-            .await
-            .unwrap();
+    let (environment, unreadable) = super::super::secret_environment(
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
+        owner,
+        bot,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
         environment.len(),
@@ -3732,10 +3774,15 @@ async fn a_corrupt_stored_value_is_unreadable_not_fatal() {
     save_runtime_entry(&space, owner, corrupt, "damaged-key", "sk-damaged-value").await;
     corrupt_vault_value(&space, corrupt).await;
 
-    let (environment, unreadable) =
-        super::super::secret_environment(&space.store, &space.state, &space.secrets, owner, bot)
-            .await
-            .unwrap();
+    let (environment, unreadable) = super::super::secret_environment(
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
+        owner,
+        bot,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(environment.len(), 1);
     assert_eq!(environment[0].value, "sk-live-value");
@@ -3807,7 +3854,7 @@ async fn a_legacy_entry_with_a_missing_file_is_unreadable_for_strict_callers() {
 /// started run, the way `vault_recorder_space` records the first.
 async fn add_bot_to_fixture_computer(space: &TestSpace, owner: Id) -> (Id, Id, Id) {
     let computer = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         state
             .bots
             .values()
@@ -3903,7 +3950,7 @@ async fn a_credential_request_waits_and_answers_after_the_user_saves() {
     // The first call records the request and leaves the run waiting.
     assert_eq!(recorder.vault(1, &call).await.unwrap(), VaultAnswer::Wait);
     let request = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
         assert_eq!(
             state.runs[&run].vault_request,
@@ -3953,7 +4000,7 @@ async fn a_credential_request_waits_and_answers_after_the_user_saves() {
         )
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(
             state.vault_requests[&request.request].saved
                 && state.vault_requests[&request.request].answered
@@ -4055,7 +4102,15 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
             "The Vault holds no entry named \"private-key\" that you may forget.".to_owned()
         )
     );
-    assert!(space.state.read().unwrap().vault_entry(hidden).is_some());
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .vault_entry(hidden)
+            .is_some()
+    );
 
     // A usable entry is removed and its sealed value discarded.
     let forget = LoopCall {
@@ -4069,7 +4124,7 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
         VaultAnswer::Answered("Forgot the Vault entry \"site-api-key\".".to_owned())
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(state.vault_entry(usable).is_none());
         assert_eq!(
             state.vault_answer(run, 1, "call-3"),
@@ -4091,6 +4146,7 @@ async fn save_runtime_entry(
 ) -> Id {
     let sealed = Id::new();
     let ciphertext = space
+        .plane
         .secrets
         .seal_vault_value(entry, owner, sealed, value)
         .unwrap();
@@ -4177,6 +4233,7 @@ async fn reasoning_redaction_erases_current_and_historical_values_before_reads()
     .await;
     record_vault_use(&space, owner.id, bot, historical).await;
     space
+        .plane
         .state
         .write()
         .unwrap()
@@ -4185,13 +4242,13 @@ async fn reasoning_redaction_erases_current_and_historical_values_before_reads()
         .find(|view| view.entry == historical)
         .unwrap()
         .bots = VaultBots::Chosen(vec![Id::new()]);
-    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
     let redactor = super::super::VaultReasoningRedactor::new(
         None,
         Vec::new(),
-        &space.state,
-        &space.store,
-        Some(&space.secrets),
+        &space.plane.state,
+        &space.plane.store,
+        Some(&space.plane.secrets),
         computer,
         bot,
         owner.id,
@@ -4223,7 +4280,7 @@ async fn reasoning_redaction_erases_current_and_historical_values_before_reads()
         .unwrap();
     recorder.step(1, usage, 0, Vec::new()).await.unwrap();
 
-    let stored = space.store.reasoning(run, 1).await.unwrap().unwrap();
+    let stored = space.plane.store.reasoning(run, 1).await.unwrap().unwrap();
     let text = stored.row.text.unwrap();
     assert_eq!(text.matches("[redacted]").count(), 2, "{text}");
     assert!(!text.contains("sk-current-secret"));
@@ -4315,13 +4372,13 @@ async fn reasoning_that_reassembles_a_vault_value_is_hidden_before_reads() {
         .await;
     save_runtime_entry(&space, owner.id, Id::new(), "folded", "folded secret").await;
     save_runtime_entry(&space, owner.id, Id::new(), "seam", "seam-secret").await;
-    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
     let redactor = super::super::VaultReasoningRedactor::new(
         None,
         Vec::new(),
-        &space.state,
-        &space.store,
-        Some(&space.secrets),
+        &space.plane.state,
+        &space.plane.store,
+        Some(&space.plane.secrets),
         computer,
         bot,
         owner.id,
@@ -4359,14 +4416,20 @@ async fn reasoning_that_reassembles_a_vault_value_is_hidden_before_reads() {
             .await
             .unwrap();
         recorder.step(step, usage, 0, Vec::new()).await.unwrap();
-        let stored = space.store.reasoning(run, step).await.unwrap().unwrap();
+        let stored = space
+            .plane
+            .store
+            .reasoning(run, step)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(stored.row.text, None);
         assert!(stored.row.preview.is_empty());
         assert_eq!(stored.row.text_bytes, 0);
         assert_eq!(stored.row.omitted_bytes, 0);
         assert!(stored.row.redacted, "the Provider's flag is unchanged");
     }
-    assert_eq!(space.state.read().unwrap().run_replies(run).len(), 2);
+    assert_eq!(space.plane.state.read().unwrap().run_replies(run).len(), 2);
 
     let session = crate::identity::Session {
         id: Id::new(),
@@ -4428,6 +4491,7 @@ async fn unreadable_historical_reasoning_is_hidden_without_losing_the_reply() {
     save_runtime_entry(&space, owner, entry, "old-key", "sk-old-secret").await;
     record_vault_use(&space, owner, bot, entry).await;
     space
+        .plane
         .state
         .write()
         .unwrap()
@@ -4444,13 +4508,13 @@ async fn unreadable_historical_reasoning_is_hidden_without_losing_the_reply() {
         .execute(&mut connection)
         .await
         .unwrap();
-    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
     let redactor = super::super::VaultReasoningRedactor::new(
         None,
         Vec::new(),
-        &space.state,
-        &space.store,
-        Some(&space.secrets),
+        &space.plane.state,
+        &space.plane.store,
+        Some(&space.plane.secrets),
         computer,
         bot,
         owner,
@@ -4475,8 +4539,8 @@ async fn unreadable_historical_reasoning_is_hidden_without_losing_the_reply() {
         .await
         .unwrap();
 
-    assert_eq!(space.state.read().unwrap().run_replies(run).len(), 1);
-    let stored = space.store.reasoning(run, 1).await.unwrap().unwrap();
+    assert_eq!(space.plane.state.read().unwrap().run_replies(run).len(), 1);
+    let stored = space.plane.store.reasoning(run, 1).await.unwrap().unwrap();
     assert_eq!(stored.row.text, None);
     assert!(
         !stored.row.redacted,
@@ -4490,13 +4554,13 @@ async fn reasoning_truncates_after_redaction_and_a_retry_removes_stale_text() {
     use neha_loop::model::ReasoningCapture;
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
-    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
     let redactor = super::super::VaultReasoningRedactor::new(
         None,
         Vec::new(),
-        &space.state,
-        &space.store,
-        Some(&space.secrets),
+        &space.plane.state,
+        &space.plane.store,
+        Some(&space.plane.secrets),
         computer,
         bot,
         owner,
@@ -4522,7 +4586,7 @@ async fn reasoning_truncates_after_redaction_and_a_retry_removes_stale_text() {
         )
         .await
         .unwrap();
-    let stored = space.store.reasoning(run, 1).await.unwrap().unwrap();
+    let stored = space.plane.store.reasoning(run, 1).await.unwrap().unwrap();
     assert_eq!(stored.row.text.as_ref().unwrap().len(), 65_532);
     assert_eq!(stored.row.text_bytes, 65_532);
     assert_eq!(stored.row.omitted_bytes, 14_468);
@@ -4542,8 +4606,8 @@ async fn reasoning_truncates_after_redaction_and_a_retry_removes_stale_text() {
         )
         .await
         .unwrap();
-    assert!(space.store.reasoning(run, 1).await.unwrap().is_none());
-    let metadata = space.store.run_metadata(&[run]).await.unwrap();
+    assert!(space.plane.store.reasoning(run, 1).await.unwrap().is_none());
+    let metadata = space.plane.store.run_metadata(&[run]).await.unwrap();
     assert_eq!(metadata[&run].model_name, "model-b");
     assert_eq!(metadata[&run].thinking_level, Some(ThinkingLevel::Low));
     assert!(!metadata[&run].has_reasoning);

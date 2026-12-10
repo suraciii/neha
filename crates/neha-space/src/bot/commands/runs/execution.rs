@@ -1,0 +1,1024 @@
+//! Completing a Run: the model loop, quiet checks, and tool offers.
+//!
+//! The pump starts a Run here through [`finish_run`] or resumes one through
+//! [`super::recovery::resume_run`], and a quiet Watcher check finishes through
+//! [`finish_quiet_run`]. The completion write, the command surface's MCP
+//! capabilities, and the tool offer live here; resume and recovery planning
+//! live in [`super::recovery`].
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use neha::id::Id;
+use neha::record::Event;
+use neha_computer::{ComputerRuntime, LocalRuntime};
+use neha_loop::{LoopError, RecordedCall as LoopCall, Recorder, Resume, RunOutcome};
+use serde_json::json;
+
+use crate::blobs::Blobs;
+use crate::bot::expiry::Expiry;
+use crate::bot::run::RunDeps;
+use crate::bot::run::{
+    Compactor, Finished, McpCatalog, McpCredentialFuture, OfferedTools, PendingRun, PromptParts,
+    RunExecution, RunLog, RunMcpCapabilities, RunQueue, RunRecorder, RunRuntime, StdioSpecFuture,
+    bot_environment, build_history_from_snapshot, compact_history, discover_tools, exceeded_budget,
+    execute_run, finish_completion, load_history_snapshot, run_access, run_is_active,
+    screens_offered,
+};
+use crate::commands::{append, provider_protocol};
+use crate::commands::{selected_mcp_credential, stdio_spec};
+use crate::computer_link::ComputerLinks;
+use crate::local::{LocalPluginRoot, LocalSandboxRoot};
+use crate::model::ModelClient;
+use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
+use crate::secrets::Secrets;
+use crate::server::ApiError;
+use crate::state::RunStatus;
+use crate::store::ProjectedStore;
+
+use super::recovery::CommandRecovery;
+use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
+
+/// Runs one quiet Watcher check without calling the Model.
+///
+/// It still uses the ordinary Action approval gate and runtime redaction. The
+/// only record effects are one Action (plus its possible Approval) and the run's
+/// terminal event: no Message, Conversation activity, or push.
+pub(crate) async fn finish_quiet_run(
+    deps: &RunDeps,
+    pending: PendingRun,
+) -> Result<Finished, ApiError> {
+    let plane = &deps.plane;
+    let store: &ProjectedStore = &plane.store;
+    let state: crate::state::StateRef<'_> = &plane.state;
+    let blobs: &Blobs = &plane.blobs;
+    let local: Option<&LocalSandboxRoot> = plane.local_hosted.as_ref();
+    let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
+    let instructions_only: bool = plane.config.skills.instructions_only;
+    let secrets: &Secrets = &plane.secrets;
+    let model: &ModelClient = &deps.model;
+    let tool_timeout: Duration = deps.tool_timeout;
+    let links: &ComputerLinks = &plane.links;
+    let screens: &crate::screens::Screens = &plane.screens;
+    let locks: &crate::commands::Locks = &plane.locks;
+    let runs: &RunQueue = &plane.runs;
+    let expiry: &Expiry = &plane.expiry;
+    let standing: &crate::bot::automation::StandingControl = &plane.standing;
+
+    if !pending.quiet {
+        return Err(ApiError::internal("a quiet finish needs a quiet run"));
+    }
+    let command = pending
+        .standing_command
+        .clone()
+        .ok_or_else(|| ApiError::internal("the quiet check has no recorded command"))?;
+    let (approval, existing_action) = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        (
+            state.latest_approval(pending.run).cloned(),
+            state
+                .runs
+                .get(&pending.run)
+                .and_then(|run| run.actions.first().cloned()),
+        )
+    };
+    if let Some(action) = existing_action {
+        if !action.finished {
+            return finish_quiet_cancelled(
+                store,
+                state,
+                &pending,
+                runs,
+                "the Watcher action was interrupted, so it was not run again",
+            )
+            .await;
+        }
+        return finish_quiet_terminal(
+            store,
+            state,
+            &pending,
+            runs,
+            action.shell.is_some(),
+            action
+                .error
+                .as_deref()
+                .unwrap_or("the Watcher command failed"),
+        )
+        .await;
+    }
+    let system_env = bot_environment(
+        state,
+        &plane.runtime,
+        &pending,
+        links.hosted_workers(),
+        links,
+    )?;
+    let computer_view = state
+        .read()
+        .ok()
+        .and_then(|state| state.computers.get(&pending.computer).cloned());
+    let kind = computer_view.as_ref().map(|view| view.kind.clone());
+    let shared =
+        computer_view.is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
+    let inner = match (kind.as_deref(), links.hosted_workers()) {
+        (Some("local"), _) | (Some("hosted"), true) => {
+            let Some(link) = links.link(pending.computer) else {
+                return finish_quiet_terminal(
+                    store,
+                    state,
+                    &pending,
+                    runs,
+                    false,
+                    "the Computer is offline",
+                )
+                .await;
+            };
+            RunRuntime::Remote(
+                RemoteRuntime::new(
+                    link,
+                    pending.bot.id,
+                    links.ids(),
+                    tool_timeout.saturating_add(TIMEOUT_GRACE),
+                )
+                .with_access(run_access(&pending.access, pending.cwd.as_deref()))
+                .with_env(system_env.clone()),
+            )
+        }
+        _ => {
+            let local =
+                local.ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?;
+            let workspace = plane
+                .runtime
+                .lock()
+                .ok()
+                .and_then(|runtime| runtime.hosted_workspace(pending.computer).cloned())
+                .unwrap_or_else(|| local.workspace_dir(pending.computer));
+            let bot_dir = local.bot_workspace_dir(pending.computer, pending.bot.id);
+            std::fs::create_dir_all(&bot_dir)
+                .map_err(|error| ApiError::internal(error.to_string()))?;
+            if shared {
+                // A Shared Hosted Computer keeps one directory beside the Bot
+                // ones for files more than one Bot uses. A stray file with the
+                // name must not stop the run.
+                let _ = std::fs::create_dir_all(workspace.join("shared"));
+            }
+            let runtime =
+                LocalRuntime::hosted_with_hidden(&workspace, vec![local.root().to_path_buf()])
+                    .and_then(|runtime| runtime.with_working_dir(&bot_dir.to_string_lossy()))
+                    .map_err(|error| ApiError::internal(error.to_string()))?;
+            RunRuntime::Managed(
+                runtime
+                    .with_timeout(tool_timeout)
+                    .with_env(system_env.clone()),
+            )
+        }
+    };
+    let log = RunLog {
+        plane: plane.as_ref(),
+        deps,
+        bot: pending.bot.id,
+        acting: pending.acting,
+        run: pending.run,
+        chat: pending.chat.id(),
+        cwd: pending.cwd.clone(),
+        access: pending.access.clone(),
+        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        attempted: std::sync::Arc::new(AtomicBool::new(false)),
+        parts: PromptParts {
+            bot_name: pending.bot.name.clone(),
+            bot: pending.bot.id,
+            chat: pending.chat.id(),
+            run: pending.run,
+            acting: pending.acting,
+            skills: String::new(),
+            prerequisite_previews: HashMap::new(),
+            runtime: deps.plane.runtime.clone(),
+        },
+        // A quiet check runs one recorded command and never enters the model
+        // loop, so it has no prompt history to compact.
+        history_cursors: Vec::new(),
+    };
+    let secret = system_env
+        .iter()
+        .find(|(key, _)| key == "NEHA_BOT_TOKEN")
+        .map(|(_, value)| value.clone());
+    let reasoning_redactor = VaultReasoningRedactor::new(
+        secret.clone(),
+        system_env.clone(),
+        state,
+        store,
+        Some(secrets),
+        pending.computer,
+        pending.bot.id,
+        pending.acting,
+    );
+    let runtime = RedactingRuntime {
+        inner,
+        secret,
+        system_env,
+        computer: pending.computer,
+        state,
+        store,
+        local_plugins,
+        blobs,
+        bot: pending.bot.id,
+        run: pending.run,
+        instructions_only,
+        acting: pending.acting,
+        secrets: Some(secrets),
+        groups: locks.groups(),
+        deps: Some(deps),
+        log: Some(log.clone()),
+        mcp: McpCatalog::default(),
+        screens,
+        standing_aside: Mutex::new(None),
+        plane: Some(Arc::clone(plane)),
+    };
+    // A quiet check reads no history: its own shell result taints it while it
+    // runs, and a recorded Action rebuilds that from the record.
+    let tainted = match state.read() {
+        Ok(state) => state
+            .runs
+            .get(&pending.run)
+            .is_some_and(|run| crate::bot::run::auto_review::run_tainted(&state, run)),
+        Err(_) => true,
+    };
+    let mut recorder = RunRecorder {
+        log: log.clone(),
+        model_name: pending.model.name.clone(),
+        thinking_level: pending.thinking,
+        reasoning_redactor: Some(&reasoning_redactor),
+        calls: HashMap::new(),
+        mcp: McpCatalog::default(),
+        identities: HashMap::new(),
+        pending_takeover: None,
+        recorded_takeover_wait: false,
+        meter: None,
+        compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?),
+        trusted_mcp_servers: std::collections::HashSet::new(),
+        trusted_mcp_servers_loaded: false,
+        tainted,
+    };
+    let arguments = json!({"command": command});
+    let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())
+        .map_err(ApiError::internal)?;
+    let call = LoopCall {
+        call: "standing-check".to_owned(),
+        tool: neha_loop::tools::SHELL.to_owned(),
+        server: None,
+        tool_name: None,
+        arguments,
+        refused: None,
+    };
+    // A quiet check has no Model reply, but the ordinary approval gate still
+    // needs the call's position in its step.
+    recorder.calls.insert(1, vec![call.clone()]);
+    // A finished Action is already billed and recorded. Recovery settles that
+    // work before considering whether another Action may start.
+    let exceeded = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        state.runs.get(&pending.run).and_then(|run| {
+            exceeded_budget(
+                run.origin,
+                run.actions.len(),
+                run.budget_deadline,
+                run.started_at,
+                standing.limits,
+                expiry.clock().now(),
+            )
+        })
+    };
+    if let Some(exceeded) = exceeded {
+        return finish_quiet_terminal(store, state, &pending, runs, false, &exceeded.message())
+            .await;
+    }
+    let action = approval
+        .as_ref()
+        .map(|approval| approval.action)
+        .unwrap_or_else(|| quiet_action_id(pending.run));
+    let authorization = if let Some(approval) = approval {
+        if approval.expired {
+            return finish_quiet_cancelled(
+                store,
+                state,
+                &pending,
+                runs,
+                "the Watcher approval expired",
+            )
+            .await;
+        }
+        if approval.decided != Some(true)
+            || approval.tool != neha_loop::tools::SHELL
+            || approval.arguments != call.arguments
+        {
+            return finish_quiet_cancelled(
+                store,
+                state,
+                &pending,
+                runs,
+                "the recorded Watcher approval does not authorize this command",
+            )
+            .await;
+        }
+        recorder
+            .authorized_action(action, &call)
+            .await
+            .map_err(quiet_error)?
+    } else {
+        recorder
+            .approve(1, &call, action, &[], false)
+            .await
+            .map_err(quiet_error)?
+    };
+    let mut refused = None;
+    match authorization {
+        neha_loop::Authorization::Wait(_) => return Ok(Finished::Waiting),
+        neha_loop::Authorization::Refuse(reason) => refused = Some(reason),
+        neha_loop::Authorization::Allow(_) => {}
+    }
+    if let Some(budget) = log.budget_exceeded() {
+        return finish_quiet_terminal(store, state, &pending, runs, false, &budget.message()).await;
+    }
+    recorder
+        .action_started(
+            1,
+            action,
+            call.tool.clone(),
+            call.arguments.clone(),
+            &neha_loop::Dispatched::default(),
+            &[],
+        )
+        .await
+        .map_err(quiet_error)?;
+    let result = match refused {
+        Some(reason) => neha_computer::ActionResult::failed(reason),
+        None => match parsed {
+            neha_computer::Action::Shell { command } => {
+                runtime
+                    .execute(neha_computer::Action::Shell { command })
+                    .await
+            }
+            _ => neha_computer::ActionResult::failed(
+                "the Watcher did not name a shell command".to_owned(),
+            ),
+        },
+    };
+    let succeeded = result.output.shell.is_some();
+    let error = result.error.clone();
+    recorder
+        .action_finished(
+            1,
+            action,
+            call.tool,
+            result.status,
+            result.output,
+            result.error,
+            None,
+            &[],
+        )
+        .await
+        .map_err(quiet_error)?;
+    recorder
+        .step(1, neha::usage::Usage::default(), 1, Vec::new())
+        .await
+        .map_err(quiet_error)?;
+    finish_quiet_terminal(
+        store,
+        state,
+        &pending,
+        runs,
+        succeeded,
+        error.as_deref().unwrap_or("the Watcher command failed"),
+    )
+    .await
+}
+
+fn quiet_action_id(run: Id) -> Id {
+    Id::from_deterministic(0, &[b"standing-check-action", run.as_uuid().as_bytes()])
+}
+
+fn quiet_error(error: LoopError) -> ApiError {
+    ApiError::internal(error.to_string())
+}
+
+async fn finish_quiet_terminal(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    pending: &PendingRun,
+    runs: &RunQueue,
+    succeeded: bool,
+    error: &str,
+) -> Result<Finished, ApiError> {
+    let _gate = runs.gate(pending.bot.id).await;
+    if !run_is_active(state, pending.run)? {
+        return Ok(Finished::Cancelled);
+    }
+    let draft = crate::bot::run::finish_run(
+        pending.bot.id,
+        pending.acting,
+        pending.run,
+        if succeeded {
+            RunStatus::Succeeded
+        } else {
+            RunStatus::Failed
+        },
+        None,
+        neha::usage::Usage::default(),
+        (!succeeded).then(|| error.to_owned()),
+    );
+    let appended = append(
+        store,
+        Id::new(),
+        format!("quiet.finish:{}", pending.run),
+        vec![draft],
+        None,
+        None,
+    )
+    .await?;
+    Ok(Finished::Completed(appended.events))
+}
+
+async fn finish_quiet_cancelled(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    pending: &PendingRun,
+    runs: &RunQueue,
+    error: &str,
+) -> Result<Finished, ApiError> {
+    let _gate = runs.gate(pending.bot.id).await;
+    if !run_is_active(state, pending.run)? {
+        return Ok(Finished::Cancelled);
+    }
+    let draft = crate::bot::run::finish_run(
+        pending.bot.id,
+        pending.acting,
+        pending.run,
+        RunStatus::Cancelled,
+        None,
+        neha::usage::Usage::default(),
+        Some(error.to_owned()),
+    );
+    let appended = append(
+        store,
+        Id::new(),
+        format!("quiet.cancel:{}", pending.run),
+        vec![draft],
+        None,
+        None,
+    )
+    .await?;
+    Ok(Finished::Completed(appended.events))
+}
+
+/// Runs the Bot loop and records the reply or the failure.
+///
+/// Steps, replies, and actions are recorded as they happen; the final Message,
+/// the finished run, and the starting command's result are written in one
+/// transaction, so a retry never sees a finished run without a result. A run
+/// whose Computer action waits for an approval returns [`Finished::Waiting`];
+/// the approval request is already recorded and the run finishes after the
+/// acting User answers.
+fn build_run_usage_meter(
+    deps: &RunDeps,
+    pending: &PendingRun,
+) -> Arc<crate::billing::RunUsageMeter> {
+    let (space_id, delegated_models) = match deps.plane.delegated_models() {
+        Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
+        None => (None, None),
+    };
+    let is_group = matches!(pending.chat, crate::state::ConversationView::Group(_));
+    Arc::new(
+        crate::billing::RunUsageMeter::new(
+            deps.plane.store.record().clone(),
+            deps.plane.expiry.clock(),
+            delegated_models,
+            space_id,
+            pending.acting,
+            pending.bot.id,
+            pending.bot.name.clone(),
+            pending.run,
+            crate::billing::call_kind_for_run(pending.origin, is_group),
+            pending.provider.scope,
+            pending.provider.id,
+            crate::billing::provider_label(&pending.provider),
+            pending.model.id,
+            pending.model.name.clone(),
+            pending.model.pricing.clone(),
+        )
+        .with_reservations(Arc::clone(&deps.plane.quota_reservations)),
+    )
+}
+
+pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Finished, ApiError> {
+    let plane = &deps.plane;
+    let store: &ProjectedStore = &plane.store;
+    let state: crate::state::StateRef<'_> = &plane.state;
+    let blobs: &Blobs = &plane.blobs;
+    let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
+    let instructions_only: bool = plane.config.skills.instructions_only;
+    let secrets: &Secrets = &plane.secrets;
+    let model: &ModelClient = &deps.model;
+    let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
+    let links: &ComputerLinks = &plane.links;
+
+    let (history_snapshot, history) = {
+        let (snapshot, state_guard) = load_history_snapshot(store, state, pending.run).await?;
+        let history = build_history_from_snapshot(&snapshot, &state_guard, &pending);
+        (snapshot, history)
+    };
+    let history_cursors =
+        crate::bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
+    // The tools and skills one run offers are read once: the estimate reads
+    // the prompt they shape, and the run itself uses the same offer.
+    let mut offered = offered_tools(
+        state,
+        local_plugins,
+        blobs,
+        plane.config.policy.security,
+        secrets,
+        pending.bot.id,
+        pending.acting,
+        instructions_only,
+        screens_offered(state, &pending, links),
+        Some(pending.chat.id()),
+    )
+    .await;
+    offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
+    let attempted = std::sync::Arc::new(AtomicBool::new(false));
+    let prerequisite_previews =
+        crate::bot::run::load_prerequisite_previews(store, state, pending.run).await;
+    let log = RunLog {
+        plane: plane.as_ref(),
+        deps,
+        bot: pending.bot.id,
+        acting: pending.acting,
+        run: pending.run,
+        chat: pending.chat.id(),
+        cwd: pending.cwd.clone(),
+        access: pending.access.clone(),
+        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        attempted: std::sync::Arc::clone(&attempted),
+        parts: PromptParts {
+            bot_name: pending.bot.name.clone(),
+            bot: pending.bot.id,
+            chat: pending.chat.id(),
+            run: pending.run,
+            acting: pending.acting,
+            skills: offered.skills.clone(),
+            prerequisite_previews,
+            runtime: deps.plane.runtime.clone(),
+        },
+        history_cursors: history_cursors.clone(),
+    };
+    let budget = || match log.budget_exceeded() {
+        Some(budget) => Err(budget.message()),
+        None => Ok(()),
+    };
+    let meter = build_run_usage_meter(deps, &pending);
+    let compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
+        .with_budget_guard(&budget)
+        .with_usage_meter(meter.for_compaction());
+    let (history, history_cursors) = compact_history(
+        store,
+        state,
+        &log,
+        &compactor,
+        &pending,
+        &offered,
+        history,
+        history_cursors,
+        &history_snapshot,
+    )
+    .await;
+    finish_run_with(
+        deps,
+        FinishInput {
+            pending,
+            history,
+            history_cursors,
+            continuation: None,
+            resume: None,
+            base_usage: neha::usage::Usage::default(),
+            recovery: None,
+            attempted,
+            offered,
+            meter: Some(meter),
+        },
+    )
+    .await
+}
+
+/// The one Run a finish call continues, and what the caller already read
+/// about it.
+///
+/// The caller builds it while holding the Run's `PendingRun`; the finish never
+/// re-reads these, so a retry continues exactly what it started.
+pub(crate) struct FinishInput {
+    pub(super) pending: PendingRun,
+    pub(super) history: Vec<neha_loop::Message>,
+    /// The record cursor of every Chat-history entry in `history`.
+    pub(super) history_cursors: Vec<crate::bot::run::HistoryCursor>,
+    pub(super) continuation: Option<neha_loop::Continuation>,
+    pub(super) resume: Option<Resume>,
+    pub(super) base_usage: neha::usage::Usage,
+    pub(super) recovery: Option<(u32, Option<crate::state::ActionView>)>,
+    pub(super) attempted: std::sync::Arc<AtomicBool>,
+    pub(super) offered: OfferedTools,
+    pub(super) meter: Option<Arc<crate::billing::RunUsageMeter>>,
+}
+
+pub(crate) async fn finish_run_with(
+    deps: &RunDeps,
+    input: FinishInput,
+) -> Result<Finished, ApiError> {
+    let FinishInput {
+        pending,
+        history,
+        history_cursors,
+        continuation,
+        resume,
+        base_usage,
+        recovery,
+        attempted,
+        offered,
+        meter,
+    } = input;
+    let plane = &deps.plane;
+    let store: &ProjectedStore = &plane.store;
+    let state: crate::state::StateRef<'_> = &plane.state;
+    let blobs: &Blobs = &plane.blobs;
+    let local: Option<&LocalSandboxRoot> = plane.local_hosted.as_ref();
+    let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
+    let instructions_only: bool = plane.config.skills.instructions_only;
+    let secrets: &Secrets = &plane.secrets;
+    let model: &ModelClient = &deps.model;
+    let events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
+    let tool_timeout: Duration = deps.tool_timeout;
+    let links: &ComputerLinks = &plane.links;
+    let screens: &crate::screens::Screens = &plane.screens;
+    let locks: &crate::commands::Locks = &plane.locks;
+    let runs: &RunQueue = &plane.runs;
+
+    let computer = pending.computer;
+    // A Vault entry that cannot be read no longer stops the run: each
+    // action resolves its own entries, delivers the readable ones, and leaves
+    // an unreadable one out.
+    let system_env = bot_environment(
+        state,
+        &plane.runtime,
+        &pending,
+        links.hosted_workers(),
+        links,
+    )?;
+    let secret = system_env
+        .iter()
+        .find(|(key, _)| key == "NEHA_BOT_TOKEN")
+        .map(|(_, value)| value.clone());
+    // The Computer's kind picks the runtime: a hosted Computer runs inside
+    // the Space, a local one across its channel. The queue never starts a run
+    // whose local Computer is offline; starting one here anyway fails it the
+    // way a User would see a Computer that went away.
+    let computer_view = state
+        .read()
+        .ok()
+        .and_then(|state| state.computers.get(&computer).cloned());
+    let kind = computer_view.as_ref().map(|view| view.kind.clone());
+    let shared =
+        computer_view.is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
+    let runtime = match (kind.as_deref(), links.hosted_workers()) {
+        (Some("local"), _) | (Some("hosted"), true) => {
+            if kind.as_deref() == Some("hosted") && pending.cwd.is_some() {
+                let outcome = RunOutcome::Reply {
+                    text: "I could not start my Computer: a Hosted Computer works only in its Workspace."
+                        .to_owned(),
+                    usage: neha::usage::Usage::default(),
+                    succeeded: false,
+                };
+                return finish_completion(store, state, &pending, outcome, runs).await;
+            }
+            let Some(link) = links.link(computer) else {
+                let outcome = RunOutcome::Reply {
+                    text: "I could not start my Computer: it is offline.".to_owned(),
+                    usage: neha::usage::Usage::default(),
+                    succeeded: false,
+                };
+                return finish_completion(store, state, &pending, outcome, runs).await;
+            };
+            RunRuntime::Remote({
+                let mut runtime = RemoteRuntime::new(
+                    link,
+                    pending.bot.id,
+                    links.ids(),
+                    tool_timeout.saturating_add(TIMEOUT_GRACE),
+                )
+                .with_access(run_access(&pending.access, pending.cwd.as_deref()));
+                if let Some(cwd) = &pending.cwd {
+                    runtime = runtime.with_working_dir(cwd);
+                }
+                if let Some(folder) = &pending.once_grant {
+                    runtime = runtime.with_once_grant(folder);
+                }
+                runtime.with_env(system_env.clone())
+            })
+        }
+        _ => {
+            if pending.cwd.is_some() {
+                let outcome = RunOutcome::Reply {
+                    text: "I could not start my Computer: a Hosted Computer works only in its Workspace."
+                        .to_owned(),
+                    usage: neha::usage::Usage::default(),
+                    succeeded: false,
+                };
+                return finish_completion(store, state, &pending, outcome, runs).await;
+            }
+            // The sandbox sees the whole Computer Workspace at /workspace,
+            // so Bots on the same Computer share its files. The run starts in
+            // its own Bot's directory inside that tree.
+            let Some(local) = local else {
+                let outcome = RunOutcome::Reply {
+                    text: "I could not start my Computer: this Space has no local sandbox root."
+                        .to_owned(),
+                    usage: neha::usage::Usage::default(),
+                    succeeded: false,
+                };
+                return finish_completion(store, state, &pending, outcome, runs).await;
+            };
+            let workspace = plane
+                .runtime
+                .lock()
+                .ok()
+                .and_then(|runtime| runtime.hosted_workspace(computer).cloned())
+                .unwrap_or_else(|| local.workspace_dir(computer));
+            let bot_dir = local.bot_workspace_dir(computer, pending.bot.id);
+            let bot_path = bot_dir.to_string_lossy().into_owned();
+            let shared_dir = workspace.join("shared");
+            if shared {
+                // A Shared Hosted Computer keeps one directory beside the Bot
+                // ones for files more than one Bot uses. A stray file with the
+                // name must not stop the run.
+                let _ = std::fs::create_dir_all(&shared_dir);
+            }
+            let prepared = std::fs::create_dir_all(&bot_dir)
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    LocalRuntime::hosted_with_hidden(&workspace, vec![local.root().to_path_buf()])
+                        .and_then(|runtime| runtime.with_working_dir(&bot_path))
+                        .map_err(|error| error.to_string())
+                });
+            match prepared {
+                Ok(runtime) => RunRuntime::Managed(
+                    runtime
+                        .with_timeout(tool_timeout)
+                        .with_env(system_env.clone()),
+                ),
+                Err(error) => {
+                    let outcome = RunOutcome::Reply {
+                        text: format!("I could not start my Computer: {error}"),
+                        usage: neha::usage::Usage::default(),
+                        succeeded: false,
+                    };
+                    return finish_completion(store, state, &pending, outcome, runs).await;
+                }
+            }
+        }
+    };
+    let prerequisite_previews =
+        crate::bot::run::load_prerequisite_previews(store, state, pending.run).await;
+    let log = RunLog {
+        plane: plane.as_ref(),
+        deps,
+        bot: pending.bot.id,
+        acting: pending.acting,
+        run: pending.run,
+        chat: pending.chat.id(),
+        cwd: pending.cwd.clone(),
+        access: pending.access.clone(),
+        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        attempted,
+        parts: PromptParts {
+            bot_name: pending.bot.name.clone(),
+            bot: pending.bot.id,
+            chat: pending.chat.id(),
+            run: pending.run,
+            acting: pending.acting,
+            skills: offered.skills.clone(),
+            prerequisite_previews,
+            runtime: deps.plane.runtime.clone(),
+        },
+        history_cursors,
+    };
+    let reasoning_redactor = VaultReasoningRedactor::new(
+        secret.clone(),
+        system_env.clone(),
+        state,
+        store,
+        Some(secrets),
+        pending.computer,
+        pending.bot.id,
+        pending.acting,
+    );
+    let runtime = RedactingRuntime {
+        inner: runtime,
+        secret,
+        system_env,
+        computer,
+        state,
+        store,
+        local_plugins,
+        blobs,
+        bot: pending.bot.id,
+        run: pending.run,
+        instructions_only,
+        acting: pending.acting,
+        secrets: Some(secrets),
+        groups: locks.groups(),
+        deps: Some(deps),
+        log: Some(log.clone()),
+        mcp: offered.mcp.clone(),
+        screens,
+        standing_aside: Mutex::new(None),
+        plane: Some(Arc::clone(plane)),
+    };
+    let meter = meter.unwrap_or_else(|| build_run_usage_meter(deps, &pending));
+    execute_run(RunExecution {
+        store,
+        state,
+        model,
+        events,
+        blobs,
+        pending,
+        history,
+        continuation,
+        resume,
+        base_usage,
+        recovery,
+        offered,
+        runs,
+        log,
+        reasoning_redactor: &reasoning_redactor,
+        runtime,
+        planner: &CommandRecovery,
+        provider_protocol,
+        meter: Some(meter),
+    })
+    .await
+}
+
+/// Builds the tools one run offers through the command surface's MCP capabilities.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn offered_tools(
+    state: crate::state::StateRef<'_>,
+    local_plugins: Option<&LocalPluginRoot>,
+    blobs: &Blobs,
+    security: crate::config::SecurityPolicy,
+    secrets: &Secrets,
+    bot: Id,
+    acting: Id,
+    instructions_only: bool,
+    screens: crate::bot::run::ScreenOffer,
+    chat: Option<Id>,
+) -> OfferedTools {
+    let mut offered = discover_tools(
+        state,
+        local_plugins,
+        secrets,
+        bot,
+        acting,
+        instructions_only,
+        screens,
+        &CommandMcp { blobs, security },
+    )
+    .await;
+    let in_group = chat.is_some_and(|chat| {
+        state
+            .read()
+            .is_ok_and(|state| state.groups.contains_key(&chat))
+    });
+    if !in_group {
+        offered.tools.retain(|tool| {
+            tool.name != neha_loop::tools::THREAD_REPLY
+                && !neha_loop::tools::is_task(&tool.name)
+                && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
+                && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
+        });
+    }
+    offered
+}
+
+/// Adjusts one Run's tool offer for Subagents.
+///
+/// A parent Run gets the three Subagent tools unless it is a Board Task: a
+/// Task would settle as soon as its Run ends, before the Subagent it started
+/// finished. A Subagent Run gets the ordinary work tools without the ones that
+/// address the User, hold the desktop, or govern the Bot.
+pub(crate) fn offer_subagent_tools(
+    offered: &mut OfferedTools,
+    subagent: Option<Id>,
+    origin: neha::record::RunOrigin,
+) {
+    if subagent.is_some() {
+        offered.tools.retain(|tool| match tool.name.as_str() {
+            neha_loop::tools::ASK_USER
+            | neha_loop::tools::THREAD_REPLY
+            | neha_loop::tools::REQUEST_TAKEOVER
+            | neha_loop::tools::REMEMBER
+            | neha_loop::tools::FORGET
+            | neha_loop::tools::REQUEST_CREDENTIAL
+            | neha_loop::tools::FORGET_CREDENTIAL
+            | neha_loop::tools::CANVAS_EDIT => false,
+            name => {
+                !neha_loop::tools::is_screen(name)
+                    && !neha_loop::tools::is_standing_work(name)
+                    && !neha_loop::tools::is_space_management(name)
+                    && !neha_loop::tools::is_task(name)
+            }
+        });
+    } else if origin != neha::record::RunOrigin::BoardTask {
+        offered.tools.extend(neha_loop::tools::subagent_specs());
+    }
+}
+
+pub(crate) struct CommandMcp<'a> {
+    pub(crate) blobs: &'a Blobs,
+    pub(crate) security: crate::config::SecurityPolicy,
+}
+
+impl RunMcpCapabilities for CommandMcp<'_> {
+    fn security(&self) -> crate::config::SecurityPolicy {
+        self.security
+    }
+
+    fn selected_mcp_credential<'a>(
+        &'a self,
+        secrets: &'a Secrets,
+        server: Id,
+        acting: Id,
+    ) -> McpCredentialFuture<'a> {
+        Box::pin(selected_mcp_credential(secrets, server, acting))
+    }
+
+    fn stdio_spec<'a>(
+        &'a self,
+        state: crate::state::StateRef<'a>,
+        local_plugins: Option<&'a LocalPluginRoot>,
+        secrets: &'a Secrets,
+        bot: Id,
+        acting: Id,
+        server: &'a crate::state::McpServerView,
+    ) -> StdioSpecFuture<'a> {
+        Box::pin(stdio_spec(
+            state,
+            local_plugins,
+            self.blobs,
+            self.security.allow_stdio_mcp,
+            secrets,
+            bot,
+            acting,
+            server,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+
+    use super::{McpCatalog, OfferedTools, offer_subagent_tools};
+
+    /// The tools a full offer starts with: every built-in the loop declares.
+    fn offered() -> OfferedTools {
+        OfferedTools {
+            tools: neha_loop::tools::specs(),
+            skills: String::new(),
+            mcp: McpCatalog::default(),
+        }
+    }
+
+    fn names(offered: &OfferedTools) -> Vec<&str> {
+        offered
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_subagent_reads_the_canvas_but_is_never_offered_the_edit() {
+        let mut tools = offered();
+        offer_subagent_tools(&mut tools, Some(Id::new()), neha::record::RunOrigin::User);
+
+        let names = names(&tools);
+        assert!(
+            names.contains(&neha_loop::tools::CANVAS_READ),
+            "a Subagent reads the Canvas"
+        );
+        assert!(
+            !names.contains(&neha_loop::tools::CANVAS_EDIT),
+            "a Subagent never edits the Canvas"
+        );
+        assert!(names.contains(&neha_loop::tools::GROUP_READ));
+        assert!(names.contains(&neha_loop::tools::GROUP_SEARCH));
+    }
+}

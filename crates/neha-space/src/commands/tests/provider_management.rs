@@ -142,6 +142,7 @@ async fn add_personal_provider(space: &TestSpace, admin: &Account) -> (Id, Vec<I
 
 fn provider_of(space: &TestSpace, provider: Id) -> ProviderView {
     space
+        .plane
         .state
         .read()
         .unwrap()
@@ -153,6 +154,7 @@ fn provider_of(space: &TestSpace, provider: Id) -> ProviderView {
 
 fn model_of(space: &TestSpace, model: Id) -> ModelView {
     space
+        .plane
         .state
         .read()
         .unwrap()
@@ -194,6 +196,7 @@ fn recorded_model_entry(outcome: &crate::commands::Outcome, model: Id) -> Value 
 /// Replays the whole record into a fresh projection.
 async fn replay(space: &TestSpace) -> State {
     let page = space
+        .plane
         .store
         .record()
         .events_from(Seq::ZERO, 10_000)
@@ -490,7 +493,7 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
         &["fast"],
     )
     .await;
-    let before = space.store.last_seq().await.unwrap();
+    let before = space.plane.store.last_seq().await.unwrap();
 
     let unknown = error_of(
         provider_edit(
@@ -560,7 +563,7 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
     );
 
     assert_eq!(
-        space.store.last_seq().await.unwrap(),
+        space.plane.store.last_seq().await.unwrap(),
         before,
         "no refused edit writes an event"
     );
@@ -656,7 +659,7 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
         &["fast"],
     )
     .await;
-    let before = space.store.last_seq().await.unwrap();
+    let before = space.plane.store.last_seq().await.unwrap();
     let edit = |base_url: Option<String>, metadata_vendor: Option<String>| ProviderEdit {
         add_models: Vec::new(),
         remove_models: Vec::new(),
@@ -693,7 +696,7 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
         "no refused address is recorded"
     );
     assert_eq!(
-        space.store.last_seq().await.unwrap(),
+        space.plane.store.last_seq().await.unwrap(),
         before,
         "no refused edit writes an event"
     );
@@ -995,6 +998,7 @@ async fn connecting_a_provider_ignores_an_unresolvable_deployment_default() {
     let (admin, _member) = seed_accounts(&space).await;
     let deployment_default = Id::new();
     space
+        .plane
         .store
         .set_quota_policy(&StoredQuotaPolicy {
             default_monthly_limit_micro_usd: None,
@@ -1034,7 +1038,7 @@ async fn connecting_a_provider_ignores_an_unresolvable_deployment_default() {
     // effective default exists, so the new Provider's default is recorded and
     // the stale policy is cleared with it.
     assert_eq!(outcome.result["default_model"], "fast");
-    let policy = space.store.quota_policy().await.unwrap();
+    let policy = space.plane.store.quota_policy().await.unwrap();
     assert_eq!(policy.default_deployment_model, None);
 }
 
@@ -1206,13 +1210,14 @@ async fn the_effective_default_skips_a_paused_local_and_a_withdrawn_deployment_c
         updated_by: Some(admin.id),
     };
     let effective = |policy: &StoredQuotaPolicy, catalog: Option<&DeploymentModelCatalog>| {
-        effective_space_default_model_id(&space.state.read().unwrap(), policy, catalog)
+        effective_space_default_model_id(&space.plane.state.read().unwrap(), policy, catalog)
     };
     // The local default wins while it can run.
     assert_eq!(effective(&withdrawn, Some(&catalog)), Some(local));
 
     // Its Provider is paused: the funded recommendation gets its chance.
     space
+        .plane
         .state
         .write()
         .unwrap()
@@ -1224,6 +1229,7 @@ async fn the_effective_default_skips_a_paused_local_and_a_withdrawn_deployment_c
 
     // Neither a paused local Model nor an unfunded recommendation is usable.
     space
+        .plane
         .state
         .write()
         .unwrap()
@@ -1232,6 +1238,7 @@ async fn the_effective_default_skips_a_paused_local_and_a_withdrawn_deployment_c
         .unwrap()
         .enabled = None;
     space
+        .plane
         .state
         .write()
         .unwrap()

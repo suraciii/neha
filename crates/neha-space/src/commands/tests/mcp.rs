@@ -112,19 +112,19 @@ fn a_declaration_that_carries_the_credential_is_left_out() {
         read_only_hint: None,
     };
     let secrets = crate::vault::SecretSet::single("token-1");
-    assert!(!crate::runs::declaration_carries(
+    assert!(!crate::bot::run::declaration_carries(
         &tool("search", "Find things.", json!({"type": "object"})),
         &secrets
     ));
-    assert!(crate::runs::declaration_carries(
+    assert!(crate::bot::run::declaration_carries(
         &tool("search", "Send token-1", json!({"type": "object"})),
         &secrets
     ));
-    assert!(crate::runs::declaration_carries(
+    assert!(crate::bot::run::declaration_carries(
         &tool("token-1", "Find things.", json!({"type": "object"})),
         &secrets
     ));
-    assert!(crate::runs::declaration_carries(
+    assert!(crate::bot::run::declaration_carries(
         &tool(
             "search",
             "",
@@ -389,16 +389,19 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     let data = space.home.plugin_data_dir("stdio.tools");
     std::fs::create_dir_all(&data).unwrap();
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(reader.id), "personal-token")
         .await
         .unwrap();
     space
+        .plane
         .secrets
         .store_mcp_credential(server, None, "space-token")
         .await
         .unwrap();
     let view = space
+        .plane
         .state
         .read()
         .unwrap()
@@ -407,11 +410,11 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         .expect("the server is projected");
 
     let spec = super::super::stdio_spec(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         true,
-        &space.secrets,
+        &space.plane.secrets,
         Id::new(),
         reader.id,
         &view,
@@ -473,11 +476,11 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
 
     // Another account reads the Space's credential.
     let spec = super::super::stdio_spec(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         true,
-        &space.secrets,
+        &space.plane.secrets,
         Id::new(),
         admin.id,
         &view,
@@ -491,11 +494,11 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     // with none, and the fixed reason names no credential.
     space.corrupt_secret(&format!("mcp:{server}:space")).await;
     let error = super::super::stdio_spec(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         true,
-        &space.secrets,
+        &space.plane.secrets,
         Id::new(),
         admin.id,
         &view,
@@ -504,6 +507,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     .expect_err("a Space credential that cannot be read is a failure");
     assert_eq!(error, "the MCP server's credential cannot be read");
     space
+        .plane
         .secrets
         .store_mcp_credential(server, None, "space-token")
         .await
@@ -516,11 +520,11 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         .corrupt_secret(&format!("mcp:{server}:{}", reader.id))
         .await;
     let error = super::super::stdio_spec(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         true,
-        &space.secrets,
+        &space.plane.secrets,
         Id::new(),
         reader.id,
         &view,
@@ -532,16 +536,21 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     // A launch with no credential at all is a launch, not a refusal: the
     // process decides whether it wants one.
     space
+        .plane
         .secrets
         .discard_mcp_credential(server, Some(reader.id))
         .await;
-    space.secrets.discard_mcp_credential(server, None).await;
+    space
+        .plane
+        .secrets
+        .discard_mcp_credential(server, None)
+        .await;
     let spec = super::super::stdio_spec(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         true,
-        &space.secrets,
+        &space.plane.secrets,
         Id::new(),
         reader.id,
         &view,
@@ -572,13 +581,20 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
             json!({}),
         )
         .await;
-    let view = space.state.read().unwrap().mcp(orphan).cloned().unwrap();
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(orphan)
+        .cloned()
+        .unwrap();
     let error = super::super::stdio_spec(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         true,
-        &space.secrets,
+        &space.plane.secrets,
         Id::new(),
         reader.id,
         &view,
@@ -591,7 +607,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
 #[tokio::test]
 async fn a_containerized_space_refuses_a_recorded_stdio_launch() {
     let mut space = TestSpace::open().await;
-    space.config.policy.security.allow_stdio_mcp = false;
+    space.update_config(|config| config.policy.security.allow_stdio_mcp = false);
     let admin = account(true);
     let server = Id::new();
     record_stdio_package(
@@ -602,13 +618,20 @@ async fn a_containerized_space_refuses_a_recorded_stdio_launch() {
         json!({"command": "./bin/server"}),
     )
     .await;
-    let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(server)
+        .cloned()
+        .unwrap();
     let error = super::super::stdio_spec(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         false,
-        &space.secrets,
+        &space.plane.secrets,
         Id::new(),
         admin.id,
         &view,
@@ -642,16 +665,23 @@ async fn a_stdio_launch_refuses_a_record_name_that_differs_from_the_manifest() {
         json!({"command": "./bin/server"}),
     )
     .await;
-    let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(server)
+        .cloned()
+        .unwrap();
 
     for name in ["../escape", "nested/name"] {
-        space.state.write().unwrap().plugins[0].name = name.to_owned();
+        space.plane.state.write().unwrap().plugins[0].name = name.to_owned();
         let error = super::super::stdio_spec(
-            &space.state,
-            Some(&space.local_plugins),
-            &space.blobs,
+            &space.plane.state,
+            Some(space.local_plugins()),
+            &space.plane.blobs,
             true,
-            &space.secrets,
+            &space.plane.secrets,
             Id::new(),
             admin.id,
             &view,
@@ -668,51 +698,57 @@ async fn a_pending_legacy_import_freezes_mcp_credential_paths() {
     let space = TestSpace::open().await;
     let server = Id::new();
     let user = Id::new();
-    space.secrets.mark_legacy_import_pending();
+    space.plane.secrets.mark_legacy_import_pending();
 
     assert_eq!(
-        super::super::selected_mcp_credential(&space.secrets, server, user).await,
+        super::super::selected_mcp_credential(&space.plane.secrets, server, user).await,
         Err("the MCP server's credential cannot be read")
     );
     assert!(matches!(
         space
+            .plane
             .secrets
             .store_mcp_credential(server, Some(user), "token")
             .await,
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
     assert!(matches!(
-        space.secrets.discard_mcp_server(server).await,
+        space.plane.secrets.discard_mcp_server(server).await,
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
     let provider = Id::new();
     let computer = Id::new();
     assert!(matches!(
-        space.secrets.seal_provider_key_write(provider, "sk-key"),
+        space
+            .plane
+            .secrets
+            .seal_provider_key_write(provider, "sk-key"),
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
     assert!(matches!(
-        space.secrets.delete_provider_key_write(provider),
+        space.plane.secrets.delete_provider_key_write(provider),
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
     assert!(matches!(
         space
+            .plane
             .secrets
             .seal_mcp_credential_write(server, Some(user), "token"),
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
     assert!(matches!(
         space
+            .plane
             .secrets
             .delete_mcp_credential_write(server, Some(user)),
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
     assert!(matches!(
-        space.secrets.delete_mcp_server_write(server),
+        space.plane.secrets.delete_mcp_server_write(server),
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
     assert!(matches!(
-        space.secrets.delete_worker_token_write(computer),
+        space.plane.secrets.delete_worker_token_write(computer),
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
 }
@@ -726,48 +762,52 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
     let user = Id::new();
     // No row at all is an absent credential.
     assert_eq!(
-        super::super::selected_mcp_credential(&space.secrets, server, user).await,
+        super::super::selected_mcp_credential(&space.plane.secrets, server, user).await,
         Ok(None)
     );
 
     // A personal credential the Vault cannot open is a failure, never a
     // fallback to the Space's.
     space
+        .plane
         .secrets
         .store_mcp_credential(server, None, "space-token")
         .await
         .unwrap();
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(user), "personal-token")
         .await
         .unwrap();
     space.corrupt_secret(&format!("mcp:{server}:{user}")).await;
     assert_eq!(
-        super::super::selected_mcp_credential(&space.secrets, server, user).await,
+        super::super::selected_mcp_credential(&space.plane.secrets, server, user).await,
         Err("the MCP server's credential cannot be read")
     );
 
     // A Space credential the Vault cannot open is a failure too: only a
     // successfully read `None` means no credential.
     space
+        .plane
         .secrets
         .discard_mcp_credential(server, Some(user))
         .await;
     space.corrupt_secret(&format!("mcp:{server}:space")).await;
     assert_eq!(
-        super::super::selected_mcp_credential(&space.secrets, server, user).await,
+        super::super::selected_mcp_credential(&space.plane.secrets, server, user).await,
         Err("the MCP server's credential cannot be read")
     );
 
     // A readable credential is the one a call takes.
     space
+        .plane
         .secrets
         .store_mcp_credential(server, None, "space-token")
         .await
         .unwrap();
     assert_eq!(
-        super::super::selected_mcp_credential(&space.secrets, server, user).await,
+        super::super::selected_mcp_credential(&space.plane.secrets, server, user).await,
         Ok(Some("space-token".to_owned()))
     );
 }
@@ -973,7 +1013,7 @@ async fn a_probe_only_mcp_add_does_not_write_the_record_or_vault() {
     let admin = account(true);
     let (url, log, server_task) = fake_mcp_server().await;
     let context = space.context();
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
     let vault_entries = || {
         let mut entries = std::fs::read_dir(space.home.root().join("secrets"))
             .map(|entries| {
@@ -1006,8 +1046,8 @@ async fn a_probe_only_mcp_add_does_not_write_the_record_or_vault() {
     assert_eq!(probe.result, json!({"connected": true}));
     assert!(probe.committed.is_none());
     assert!(probe.events.is_empty());
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-    assert!(space.state.read().unwrap().mcps.is_empty());
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
+    assert!(space.plane.state.read().unwrap().mcps.is_empty());
     assert_eq!(
         vault_entries(),
         vault_before,
@@ -1052,7 +1092,14 @@ async fn an_http_row_reports_auth_required_for_401_and_403() {
         assert_eq!(added.result["connected"], json!(false));
         assert_eq!(added.result["reason"], json!("auth_required"));
         let server: Id = serde_json::from_value(added.result["server"].clone()).unwrap();
-        let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
+        let view = space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .mcp(server)
+            .cloned()
+            .unwrap();
         let row = super::super::mcp_view(&context, view.clone(), admin.id)
             .await
             .unwrap();
@@ -1062,6 +1109,7 @@ async fn an_http_row_reports_auth_required_for_401_and_403() {
         // A credential the server refuses has the same fixed reason, and the
         // row never repeats the credential or the server's answer.
         space
+            .plane
             .secrets
             .store_mcp_credential(server, None, "secret-token")
             .await
@@ -1089,6 +1137,7 @@ async fn an_http_row_reduces_network_and_protocol_failures_to_fixed_reasons() {
         .connect_server(admin.id, "unreachable", &format!("http://{address}"))
         .await;
     let view = space
+        .plane
         .state
         .read()
         .unwrap()
@@ -1103,7 +1152,14 @@ async fn an_http_row_reduces_network_and_protocol_failures_to_fixed_reasons() {
 
     let (url, server_task) = mcp_status_server(axum::http::StatusCode::INTERNAL_SERVER_ERROR).await;
     let failed = space.connect_server(admin.id, "failed", &url).await;
-    let view = space.state.read().unwrap().mcp(failed).cloned().unwrap();
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(failed)
+        .cloned()
+        .unwrap();
     let row = super::super::mcp_view(&context, view, admin.id)
         .await
         .unwrap();
@@ -1145,7 +1201,14 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
     .await;
     let started = space.home.plugin_data_dir("stdio.tools").join("started");
     std::fs::create_dir_all(space.home.plugin_data_dir("stdio.tools")).unwrap();
-    let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(server)
+        .cloned()
+        .unwrap();
 
     let row = super::super::mcp_view(&context, view, admin.id)
         .await
@@ -1176,7 +1239,14 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
     )
     .await;
     std::fs::create_dir_all(space.home.plugin_data_dir("stdio.missing")).unwrap();
-    let view = space.state.read().unwrap().mcp(missing).cloned().unwrap();
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(missing)
+        .cloned()
+        .unwrap();
     let row = super::super::mcp_view(&context, view, admin.id)
         .await
         .unwrap();
@@ -1208,7 +1278,14 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
     .await;
     let plugin_data = space.home.plugin_data_dir("stdio.data");
     std::fs::create_dir_all(&plugin_data).unwrap();
-    let view = space.state.read().unwrap().mcp(data).cloned().unwrap();
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(data)
+        .cloned()
+        .unwrap();
     let row = super::super::mcp_view(&context, view.clone(), admin.id)
         .await
         .unwrap();
@@ -1266,6 +1343,7 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
     )
     .await;
     let view = space
+        .plane
         .state
         .read()
         .unwrap()
@@ -1367,15 +1445,15 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
         .await;
 
     let offered = super::super::offered_tools(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
-        &space.secrets,
+        &space.plane.secrets,
         bot,
         owner,
         false,
-        crate::runs::ScreenOffer::None,
+        crate::bot::run::ScreenOffer::None,
         None,
     )
     .await;
@@ -1425,6 +1503,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
     );
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, Some(user.id))
             .await
@@ -1433,7 +1512,12 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
         Some("user-token")
     );
     assert_eq!(
-        space.secrets.mcp_credential(server, None).await.unwrap(),
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
         None,
         "a User's credential is not the Space's"
     );
@@ -1489,6 +1573,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
     assert_eq!(attached.result["scope"], json!("space"));
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, None)
             .await
@@ -1499,11 +1584,11 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
 
     // One server stays, and each attach is one update event on it.
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert_eq!(state.mcps.len(), 1, "an attach is not a second server");
         assert_eq!(state.mcps[0].server, server);
     }
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
 
     // A retry of the Admin's attach replays the recorded answer: it stores
     // no credential and appends no second update.
@@ -1519,12 +1604,13 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
     assert_eq!(replayed.result, attached.result);
     assert!(replayed.events.is_empty(), "a replay appends nothing");
     assert_eq!(
-        space.store.last_seq().await.unwrap(),
+        space.plane.store.last_seq().await.unwrap(),
         cursor,
         "a replay writes no event"
     );
 
     let events = space
+        .plane
         .store
         .events_from(Seq::ZERO, 100)
         .await
@@ -1616,7 +1702,12 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert_eq!(
-        space.secrets.mcp_credential(server, None).await.unwrap(),
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
         None,
         "a refused attach stores no credential"
     );
@@ -1680,6 +1771,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
     );
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, None)
             .await
@@ -1689,6 +1781,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
     );
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, Some(admin.id))
             .await
@@ -1697,11 +1790,12 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
         "the credential belongs to the Space, not the Admin"
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert_eq!(state.mcps.len(), 1, "an attach is not a second server");
         assert_eq!(state.mcps[0].server, server);
     }
     let updates: Vec<Value> = space
+        .plane
         .store
         .events_from(Seq::ZERO, 100)
         .await
@@ -1723,13 +1817,20 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
 
     // A later call resolves the same server, and the credential it was
     // given reaches the launch as NEHA_MCP_TOKEN.
-    let view = space.state.read().unwrap().mcp(server).cloned().unwrap();
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(server)
+        .cloned()
+        .unwrap();
     let spec = super::super::stdio_spec(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         true,
-        &space.secrets,
+        &space.plane.secrets,
         Id::new(),
         user.id,
         &view,
@@ -1757,7 +1858,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
     );
 
     // A replay answers the recorded result and appends nothing.
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
     let replayed = super::super::mcp_add(
         &context,
         &admin,
@@ -1769,7 +1870,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
     .unwrap();
     assert_eq!(replayed.result, attached.result);
     assert!(replayed.events.is_empty(), "a replay appends nothing");
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
 }
 
 #[tokio::test]
@@ -1780,6 +1881,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
         fake_mcp_server_with_delay(Some(std::time::Duration::from_millis(300))).await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, None, "old-token")
         .await
@@ -1797,6 +1899,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
         }
         assert_eq!(
             space
+                .plane
                 .secrets
                 .mcp_credential(server, None)
                 .await
@@ -1845,6 +1948,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
     assert_eq!(error.code(), ErrorCode::IdempotencyConflict);
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, None)
             .await
@@ -1857,7 +1961,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
     // The old token is the one a call now sends, and it is still accepted.
     log.lock().unwrap().clear();
     let view = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         state.mcp(server).cloned().unwrap()
     };
     let seen = super::super::mcp_view(&context, view, admin.id)
@@ -1881,7 +1985,7 @@ async fn a_direct_add_refuses_a_query_string() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
 
     let error = refused(
         super::super::mcp_add(
@@ -1906,11 +2010,12 @@ async fn a_direct_add_refuses_a_query_string() {
         "the answer never repeats the address: {message}"
     );
     assert_eq!(
-        space.store.last_seq().await.unwrap(),
+        space.plane.store.last_seq().await.unwrap(),
         cursor,
         "a refused add writes no event"
     );
     let events = space
+        .plane
         .store
         .events_from(Seq::ZERO, 100)
         .await
@@ -1922,7 +2027,7 @@ async fn a_direct_add_refuses_a_query_string() {
             .any(|event| event.data.to_string().contains("access_token")),
         "the address never enters the record"
     );
-    assert!(space.state.read().unwrap().mcps.is_empty());
+    assert!(space.plane.state.read().unwrap().mcps.is_empty());
 }
 
 #[tokio::test]
@@ -1934,21 +2039,24 @@ async fn mcp_remove_commits_and_rolls_back_event_and_credentials_atomically() {
         .connect_server(admin.id, "docs", "https://example.com/mcp")
         .await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, None, "space-token")
         .await
         .unwrap();
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(user.id), "user-token")
         .await
         .unwrap();
     let context = space.context();
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
 
     // An append failure before commit rolls back BOTH the removal Event and
     // both credential slots.
     space
+        .plane
         .store
         .refuse_next_append_before_commit_for_test("remove:rollback");
     let failed = refused(
@@ -1962,10 +2070,11 @@ async fn mcp_remove_commits_and_rolls_back_event_and_credentials_atomically() {
         .await,
     );
     assert_eq!(failed.code(), ErrorCode::Internal);
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-    assert!(space.state.read().unwrap().mcp(server).is_some());
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
+    assert!(space.plane.state.read().unwrap().mcp(server).is_some());
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, None)
             .await
@@ -1975,6 +2084,7 @@ async fn mcp_remove_commits_and_rolls_back_event_and_credentials_atomically() {
     );
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, Some(user.id))
             .await
@@ -1996,13 +2106,19 @@ async fn mcp_remove_commits_and_rolls_back_event_and_credentials_atomically() {
     );
     assert!(removed.result.get("cleanup").is_none());
     assert_eq!(removed.events.len(), 1);
-    assert!(space.state.read().unwrap().mcp(server).is_none());
+    assert!(space.plane.state.read().unwrap().mcp(server).is_none());
     assert_eq!(
-        space.secrets.mcp_credential(server, None).await.unwrap(),
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
         None
     );
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, Some(user.id))
             .await
@@ -2011,14 +2127,14 @@ async fn mcp_remove_commits_and_rolls_back_event_and_credentials_atomically() {
     );
 
     // Replaying the same command id returns the recorded answer without new events.
-    let after = space.store.last_seq().await.unwrap();
+    let after = space.plane.store.last_seq().await.unwrap();
     let replayed =
         super::super::mcp_remove(&context, &admin, command, "remove:ok".to_owned(), server)
             .await
             .unwrap();
     assert_eq!(replayed.result, removed.result);
     assert!(replayed.events.is_empty());
-    assert_eq!(space.store.last_seq().await.unwrap(), after);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), after);
 
     // A fresh command id for an already-removed server is NotFound.
     let again = refused(
@@ -2032,7 +2148,7 @@ async fn mcp_remove_commits_and_rolls_back_event_and_credentials_atomically() {
         .await,
     );
     assert_eq!(again.code(), ErrorCode::NotFound);
-    assert_eq!(space.store.last_seq().await.unwrap(), after);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), after);
 }
 
 #[tokio::test]
@@ -2040,14 +2156,14 @@ async fn a_new_command_for_an_unknown_server_returns_not_found() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
 
     let unknown = refused(
         super::super::mcp_remove(&context, &admin, Id::new(), "unknown".to_owned(), Id::new())
             .await,
     );
     assert_eq!(unknown.code(), ErrorCode::NotFound);
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
 }
 
 #[tokio::test]
@@ -2058,6 +2174,7 @@ async fn mcp_add_existing_replay_during_probe_preserves_stored_credential() {
         fake_mcp_server_with_delay(Some(std::time::Duration::from_millis(200))).await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, None, "recorded-token")
         .await
@@ -2117,6 +2234,7 @@ async fn mcp_add_existing_replay_during_probe_preserves_stored_credential() {
     assert!(outcome.events.is_empty());
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, None)
             .await
@@ -2214,15 +2332,15 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         .await;
 
     let offered = super::super::offered_tools(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
-        &space.secrets,
+        &space.plane.secrets,
         bot,
         owner,
         false,
-        crate::runs::ScreenOffer::None,
+        crate::bot::run::ScreenOffer::None,
         None,
     )
     .await;
@@ -2260,20 +2378,20 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         secret: None,
         system_env: Vec::new(),
         computer: Id::new(),
-        state: &space.state,
-        store: &space.store,
-        local_plugins: Some(&space.local_plugins),
-        blobs: &space.blobs,
+        state: &space.plane.state,
+        store: &space.plane.store,
+        local_plugins: Some(space.local_plugins()),
+        blobs: &space.plane.blobs,
         bot,
         run,
         instructions_only: false,
         acting: owner,
-        secrets: Some(&space.secrets),
+        secrets: Some(&space.plane.secrets),
         groups,
         deps: None,
         log: None,
         mcp: super::super::McpCatalog::default(),
-        screens: &space.screens,
+        screens: &space.plane.screens,
         standing_aside: Mutex::new(None),
         plane: None,
     };
@@ -2329,6 +2447,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
     let sealed = Id::new();
     let workspace = tempfile::tempdir().unwrap();
     let ciphertext = space
+        .plane
         .secrets
         .seal_vault_value(entry, owner, sealed, VALUE)
         .unwrap();
@@ -2432,20 +2551,21 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         )
         .await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(owner), "mcp-token")
         .await
         .unwrap();
     let offered = super::super::offered_tools(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
-        &space.secrets,
+        &space.plane.secrets,
         bot,
         owner,
         false,
-        crate::runs::ScreenOffer::None,
+        crate::bot::run::ScreenOffer::None,
         None,
     )
     .await;
@@ -2458,20 +2578,20 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         secret: None,
         system_env: Vec::new(),
         computer,
-        state: &space.state,
-        store: &space.store,
-        local_plugins: Some(&space.local_plugins),
-        blobs: &space.blobs,
+        state: &space.plane.state,
+        store: &space.plane.store,
+        local_plugins: Some(space.local_plugins()),
+        blobs: &space.plane.blobs,
         bot,
         run,
         instructions_only: false,
         acting: owner,
-        secrets: Some(&space.secrets),
+        secrets: Some(&space.plane.secrets),
         groups,
         deps: None,
         log: None,
         mcp: offered.mcp,
-        screens: &space.screens,
+        screens: &space.plane.screens,
         standing_aside: Mutex::new(None),
         plane: None,
     };
@@ -2546,15 +2666,15 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         .await;
 
     let offered = super::super::offered_tools(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
-        &space.secrets,
+        &space.plane.secrets,
         bot,
         owner,
         false,
-        crate::runs::ScreenOffer::None,
+        crate::bot::run::ScreenOffer::None,
         None,
     )
     .await;
@@ -2616,6 +2736,7 @@ async fn two_clients_cannot_register_one_server_name() {
         "the other attaches its credential to the server the first registered"
     );
     let events = space
+        .plane
         .store
         .events_from(Seq::ZERO, 100)
         .await
@@ -2630,7 +2751,7 @@ async fn two_clients_cannot_register_one_server_name() {
         "one name is registered once"
     );
     assert_eq!(
-        space.state.read().unwrap().mcps.len(),
+        space.plane.state.read().unwrap().mcps.len(),
         1,
         "the Space holds one server, not a duplicate the projection would refuse"
     );
@@ -2660,16 +2781,16 @@ async fn a_replayed_space_registration_answers_and_appends_nothing() {
         "the recorded answer belongs to the command's owner"
     );
     assert_eq!(added.result["scope"], json!("space"));
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
 
     let replayed = super::super::mcp_add(&context, &admin, command, "add".to_owned(), call())
         .await
         .unwrap();
     assert_eq!(replayed.result, added.result);
     assert!(replayed.events.is_empty(), "a replay appends nothing");
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
     assert_eq!(
-        space.state.read().unwrap().mcps.len(),
+        space.plane.state.read().unwrap().mcps.len(),
         1,
         "a replay registers no second server"
     );
@@ -2948,6 +3069,7 @@ async fn record_stdio_package(
     )
     .unwrap();
     space
+        .plane
         .blobs
         .put_plugin_archive(&digest, &archive)
         .await
@@ -3123,6 +3245,7 @@ async fn mcp_tools_filters_caches_and_invalidates_after_a_credential_change() {
         )
         .await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(admin.id), "secret-token")
         .await
@@ -3510,7 +3633,14 @@ async fn mcp_tools_truncates_large_results_within_one_frame() {
 
 /// Records one User in a fresh test Space, unless an earlier fixture did.
 async fn ensure_user(space: &TestSpace, account: &Account) {
-    if space.state.read().unwrap().users.contains_key(&account.id) {
+    if space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .users
+        .contains_key(&account.id)
+    {
         return;
     }
     space
@@ -4177,11 +4307,13 @@ async fn an_app_call_uses_the_callers_credential_never_the_senders() {
     // The sender of the Card Message has a personal credential the caller
     // must never borrow; the caller has one of their own.
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(owner.id), "sender-token")
         .await
         .unwrap();
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(member.id), "caller-token")
         .await
@@ -4208,10 +4340,12 @@ async fn an_app_call_uses_the_callers_credential_never_the_senders() {
     // Without a personal credential the call takes the Space's, never the
     // sender's personal one.
     space
+        .plane
         .secrets
         .discard_mcp_credential(server, Some(member.id))
         .await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, None, "space-token")
         .await
@@ -4249,6 +4383,7 @@ async fn an_app_call_redacts_the_credential_or_refuses_an_answer_that_hides_it()
     let (url, _log, server_task) = app_relay_server().await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(admin.id), "leak-token")
         .await
@@ -4310,6 +4445,7 @@ async fn an_app_reads_only_a_bounded_ui_resource_of_text() {
     let (url, log, server_task) = app_relay_server().await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(admin.id), "resource-token")
         .await
@@ -4427,6 +4563,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
     let user_message: Id = serde_json::from_value(outcome.result["message"].clone()).unwrap();
 
     let recorded = space
+        .plane
         .store
         .reader()
         .message_by_id(user_message)
@@ -4440,7 +4577,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
     );
     {
         use crate::state::StateCollections as _;
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let (_, run_context) = state.run_app_context(&run).unwrap();
         assert_eq!(
             run_context[0].text,
@@ -4473,7 +4610,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         let mut snapshot = crate::store::read::HistorySnapshot::from_state(request, &state);
         snapshot.messages.push(recorded.clone());
         let history =
-            crate::runs::history_messages_from_snapshot(&snapshot, &state, Some(user_message));
+            crate::bot::run::history_messages_from_snapshot(&snapshot, &state, Some(user_message));
         let request_text = history
             .iter()
             .filter_map(|message| message.content.as_deref())
@@ -4517,7 +4654,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
             runs: std::collections::HashMap::new(),
             consumed_messages: vec![user_message],
         };
-        let recovered = crate::runs::snapshot_message_text(&recovery, &steer_state, &steer);
+        let recovered = crate::bot::run::snapshot_message_text(&recovery, &steer_state, &steer);
         assert!(
             recovered.contains("latest state in an interactive app"),
             "{recovered}"
@@ -4543,7 +4680,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
             runs: std::collections::HashMap::new(),
             consumed_messages: Vec::new(),
         };
-        let later_text = crate::runs::snapshot_message_text(&later, &state, &recorded);
+        let later_text = crate::bot::run::snapshot_message_text(&later, &state, &recorded);
         assert!(
             !later_text.contains("latest state in an interactive app"),
             "{later_text}"
@@ -4768,7 +4905,7 @@ async fn a_group_send_scopes_app_context_to_its_thread() {
 
     // After Hot Message eviction, a cold Group reply still validates both its
     // target Thread and its app Card through the durable lookup path.
-    space.state.write().unwrap().messages = crate::state::HistoryCollection::default();
+    space.plane.state.write().unwrap().messages = crate::state::HistoryCollection::default();
     send_group(
         &context,
         group,
@@ -4822,6 +4959,7 @@ async fn an_app_answer_redacts_encoded_credentials_and_connection_data() {
         )
         .await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(admin.id), "encoded-token")
         .await
@@ -4924,6 +5062,7 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
     // Also attach a credential spelling "act" to exercise credential scrubbing
     // alongside cached descriptions.
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(admin.id), "act")
         .await
@@ -4934,9 +5073,9 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
     // Pre-seed the cache via `cached_tool` with a destructive description that
     // contains "act" so we assert exact single-pass scrubbing across repeated
     // cache hits.
-    let secrets = crate::runs::server_secret_set(
+    let secrets = crate::bot::run::server_secret_set(
         Some("act"),
-        space.state.read().unwrap().mcp(server).unwrap(),
+        space.plane.state.read().unwrap().mcp(server).unwrap(),
     );
     let cached = super::super::mcp_tools::cached_tool(
         &crate::mcp::McpTool {
@@ -5006,7 +5145,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         seq: neha::seq::Seq::ZERO,
     };
     let cred = "mcp/cred+99";
-    let secrets = crate::runs::server_secret_set(Some(cred), &server);
+    let secrets = crate::bot::run::server_secret_set(Some(cred), &server);
     let make = |name: &str, description: &str, ui_resource: Option<&str>, schema: Value| {
         crate::mcp::McpTool {
             name: name.to_owned(),
@@ -5020,12 +5159,12 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         }
     };
 
-    assert!(!crate::runs::declaration_carries(
+    assert!(!crate::bot::run::declaration_carries(
         &make("search", "Find docs", None, json!({"type": "object"})),
         &secrets
     ));
     // Connection URL and header values are caught identically for Runs and listings.
-    assert!(crate::runs::declaration_carries(
+    assert!(crate::bot::run::declaration_carries(
         &make(
             "search",
             "Calls https://internal.docs.example/mcp",
@@ -5034,7 +5173,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         ),
         &secrets
     ));
-    assert!(crate::runs::declaration_carries(
+    assert!(crate::bot::run::declaration_carries(
         &make(
             "search",
             "ok",
@@ -5045,7 +5184,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
     ));
     // Encoded credentials (embedded offset-1 base64, lowercase %xx, ui_resource).
     let embedded_b64 = base64::engine::general_purpose::STANDARD.encode(format!("u:{cred}"));
-    assert!(crate::runs::declaration_carries(
+    assert!(crate::bot::run::declaration_carries(
         &make(
             "search",
             &format!("hint {embedded_b64}"),
@@ -5055,7 +5194,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         &secrets
     ));
     let lower_pct = crate::vault::percent_encoded(cred).to_ascii_lowercase();
-    assert!(crate::runs::declaration_carries(
+    assert!(crate::bot::run::declaration_carries(
         &make(
             "search",
             "ok",
@@ -5070,7 +5209,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
     let mut punct_builder = crate::vault::SecretSet::builder();
     punct_builder.add_secret("+").add_secret("*");
     let punct_secrets = punct_builder.build();
-    assert!(!crate::runs::declaration_carries(
+    assert!(!crate::bot::run::declaration_carries(
         &make(
             "search",
             "hello world",
@@ -5089,7 +5228,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         .add_secret("+")
         .add_secret("*");
     let letter_secrets = letter_builder.build();
-    assert!(!crate::runs::declaration_carries(
+    assert!(!crate::bot::run::declaration_carries(
         &make(
             "lookup",
             "object boolean",
@@ -5148,17 +5287,20 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     let provider_key = "sk-provider/key+gamma-99";
 
     space
+        .plane
         .secrets
         .store_mcp_credential(server_ok, Some(owner.id), mcp_cred)
         .await
         .unwrap();
     // Corrupt the credential ciphertext for `server_corrupt` directly in SQLite.
     space
+        .plane
         .secrets
         .store_mcp_credential(server_corrupt, None, "valid-before-tamper")
         .await
         .unwrap();
     space
+        .plane
         .store
         .record()
         .put_secret(
@@ -5171,6 +5313,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     // Save a Space Provider key and a User Vault secret.
     let provider_id = Id::new();
     space
+        .plane
         .secrets
         .store_provider_key(provider_id, provider_key)
         .await
@@ -5178,6 +5321,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     let vault_entry = Id::new();
     let vault_gen = Id::new();
     let sealed_vault = space
+        .plane
         .secrets
         .seal_vault_value(vault_entry, owner.id, vault_gen, vault_secret)
         .unwrap();
@@ -5225,7 +5369,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     // Build a Chat with three app Cards: one valid (`server_ok`), one corrupt
     // (`server_corrupt`), and one historical v1 Card without `server` (`None`).
     let (chat, card_ok) = app_card_chat(&space, &owner, server_ok).await;
-    let bot = space.state.read().unwrap().chats[&chat].bot;
+    let bot = space.plane.state.read().unwrap().chats[&chat].bot;
     let card_corrupt = Id::new();
     let card_no_server = Id::new();
     let card_clean = Id::new();
@@ -5389,7 +5533,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     }
     {
         let mut replayed = crate::State::default();
-        space.store.replay(&mut replayed).await.unwrap();
+        space.plane.store.replay(&mut replayed).await.unwrap();
         let recorded = replayed.message(user_msg, chat).unwrap();
         assert_eq!(recorded.text, "User question still goes through");
         assert_eq!(
@@ -5410,6 +5554,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     let short_entry = Id::new();
     let short_gen = Id::new();
     let sealed_short = space
+        .plane
         .secrets
         .seal_vault_value(short_entry, owner.id, short_gen, short_secret)
         .unwrap();
@@ -5446,6 +5591,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
 
     let group_card_ok = app_card_group(&space, &owner, &member, server_ok).await;
     let group_id = space
+        .plane
         .store
         .reader()
         .message_by_id(group_card_ok)
@@ -5525,7 +5671,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     }
     let group_msg: Id = serde_json::from_value(group_outcome.result["message"].clone()).unwrap();
     let mut replayed = crate::State::default();
-    space.store.replay(&mut replayed).await.unwrap();
+    space.plane.store.replay(&mut replayed).await.unwrap();
     let group_recorded = replayed.message(group_msg, group_id).unwrap();
     assert_eq!(group_recorded.app_context.len(), 1);
     assert_eq!(group_recorded.app_context[0].message, group_card_ok);
@@ -5580,15 +5726,15 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
         .await;
 
     let offered = super::super::offered_tools(
-        &space.state,
-        Some(&space.local_plugins),
-        &space.blobs,
+        &space.plane.state,
+        Some(space.local_plugins()),
+        &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
-        &space.secrets,
+        &space.plane.secrets,
         bot,
         admin.id,
         false,
-        crate::runs::ScreenOffer::None,
+        crate::bot::run::ScreenOffer::None,
         None,
     )
     .await;

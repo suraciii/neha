@@ -284,7 +284,8 @@ where
         state.update_standing_work_where(
             |_, work| !work.paused && !work.done,
             |_, work| {
-                work.next_due = crate::standing::next_due(&work.trigger, now, &work.time_zone);
+                work.next_due =
+                    crate::bot::automation::next_due(&work.trigger, now, &work.time_zone);
             },
         );
     }

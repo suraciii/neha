@@ -1180,7 +1180,7 @@ async fn deleting_a_space_checks_the_name_before_stopping_its_runtime_and_runs()
         .expect("the Space state")
         .runs
         .insert(run_id, run);
-    let (reached, release) = crate::runs::pause_work_for_test(bot);
+    let (reached, release) = crate::bot::run::pause_work_for_test(bot);
     let reached = reached.notified();
     runtime.server.runs.set_active_run(bot, run_id, None);
     runtime
@@ -1294,7 +1294,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         .expect("the Space state")
         .runs
         .insert(run_id, running_run(bot, run_id));
-    let (reached, release) = crate::runs::pause_work_for_test(bot);
+    let (reached, release) = crate::bot::run::pause_work_for_test(bot);
     let reached = reached.notified();
     runtime.server.runs.set_active_run(bot, run_id, None);
     runtime

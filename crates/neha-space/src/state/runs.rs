@@ -280,12 +280,7 @@ where
     // the answer or failure the record already holds. A later end with a
     // different status is ignored; the same status is replayed idempotently
     // because old fixtures and recovery replays may write it again.
-    if optional(state.run(&data.run))?.is_some_and(|run| {
-        matches!(
-            run.status,
-            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-        )
-    }) {
+    if optional(state.run(&data.run))?.is_some_and(|run| run.status.is_terminal()) {
         return Ok(());
     }
     state.remove_recovered_run(&data.run);
@@ -527,10 +522,7 @@ where
     if event.author != Author::Bot(run.bot) || event.acting != Some(run.acting) {
         return Err("a Subagent answer is written by the answering Bot".to_owned());
     }
-    if !matches!(
-        run.status,
-        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-    ) {
+    if !run.status.is_active() {
         return Err("a finished Run cannot answer a Subagent call".to_owned());
     }
     state.insert_subagent_answer((data.run, data.step, data.call), data.answer);
@@ -619,10 +611,7 @@ pub(super) fn apply_reply<S: StateAccess>(
             || child_run.chat != run_chat
             || child_run.acting != run_acting
             || child_thread != parent_thread
-            || !matches!(
-                child_run.status,
-                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-            )
+            || !child_run.status.is_terminal()
             || child_run.delivered
         {
             return Err("a reply consumes one terminal Subagent of its Thread".to_owned());
@@ -979,13 +968,7 @@ impl State {
         let finished = self
             .runs
             .iter()
-            .filter_map(|(run, view)| {
-                matches!(
-                    view.status,
-                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-                )
-                .then_some(*run)
-            })
+            .filter_map(|(run, view)| view.status.is_terminal().then_some(*run))
             .collect::<Vec<_>>();
         for run in finished {
             StateAccess::release_finished_replay_state(self, run);
@@ -1049,7 +1032,8 @@ impl State {
             .filter(|run| {
                 run.bot == bot
                     && run.subagent.is_some()
-                    && matches!(run.status, RunStatus::Succeeded | RunStatus::Failed)
+                    && run.status.is_terminal()
+                    && run.status != RunStatus::Cancelled
                     && !run.delivered
             })
             .cloned()
@@ -1088,10 +1072,7 @@ impl State {
                         .message(child.message, child.chat)
                         .and_then(|message| message.thread_id)
                         == thread
-                    && matches!(
-                        child.status,
-                        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-                    )
+                    && child.status.is_terminal()
                     && !child.delivered
             })
             .cloned()
@@ -1119,13 +1100,7 @@ impl State {
         let mut runs: Vec<&RunView> = self
             .runs
             .values()
-            .filter(|run| {
-                run.chat == chat
-                    && matches!(
-                        run.status,
-                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                    )
-            })
+            .filter(|run| run.chat == chat && run.status.is_active())
             .collect();
         runs.sort_by_key(|run| run.seq);
         runs
@@ -1142,7 +1117,8 @@ impl State {
             .filter(|run| {
                 run.bot == bot
                     && run.subagent.is_none()
-                    && matches!(run.status, RunStatus::Queued | RunStatus::Running)
+                    && run.status.is_active()
+                    && run.status != RunStatus::Waiting
             })
             .collect();
         runs.sort_by_key(|run| run.seq);

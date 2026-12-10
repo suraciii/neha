@@ -7,7 +7,7 @@
 use neha::id::Id;
 use neha::record::{
     Author, BotAccess, BotAccessChanged, BotCreated, BotDeleted, BotMoved, BotRenamed, BotUpdated,
-    ComputerSharing, Event, FULL_ACCESS_CONSENT_VERSION, RunStatus,
+    ComputerSharing, Event, FULL_ACCESS_CONSENT_VERSION,
 };
 use std::collections::{BTreeSet, HashSet};
 
@@ -226,10 +226,7 @@ where
                 // does not carry still counts because the preload proved it.
                 match state.run(run) {
                     Lookup::Loaded(view) => {
-                        blocked |= matches!(
-                            view.status,
-                            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                        );
+                        blocked |= view.status.is_active();
                     }
                     Lookup::Absent => {}
                     Lookup::NotLoaded(_) => blocked = true,
@@ -239,19 +236,13 @@ where
                 }
             }
             blocked
-                || state.runs().any(|run| {
-                    matches!(
-                        run.status,
-                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                    ) && run.bot == data.bot
-                })
+                || state
+                    .runs()
+                    .any(|run| run.status.is_active() && run.bot == data.bot)
         }
-        None => state.runs().any(|run| {
-            matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            ) && run.bot == data.bot
-        }),
+        None => state
+            .runs()
+            .any(|run| run.status.is_active() && run.bot == data.bot),
     };
     if active {
         return Err("a deleted Bot cannot still have active Runs".to_owned());
@@ -393,11 +384,8 @@ impl State {
     /// as it starts; one that succeeded, failed, or was cancelled takes no
     /// action, and neither does one the record lost.
     pub fn run_accepts_actions(&self, run: Id) -> bool {
-        self.runs.get(&run).is_some_and(|run| {
-            matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            )
-        })
+        self.runs
+            .get(&run)
+            .is_some_and(|run| run.status.is_active())
     }
 }
