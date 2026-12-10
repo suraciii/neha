@@ -1259,6 +1259,9 @@ async fn a_rule_only_asks_for_its_own_tool_and_path() {
             full_access_consent: None,
             grants: Some(vec!["/tmp".to_owned(), "/etc".to_owned()]),
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
 
             model: None,
@@ -2144,6 +2147,9 @@ async fn an_always_allow_of_a_bare_relative_file_covers_relative_paths() {
             full_access_consent: None,
             grants: Some(vec!["/tmp".to_owned()]),
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
 
             model: None,

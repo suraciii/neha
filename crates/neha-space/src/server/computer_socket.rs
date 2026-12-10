@@ -567,9 +567,13 @@ async fn handle_computer_socket(
                                 let Ok(bot) = bot.parse::<Id>() else { break; };
                                 // A run may have pinned grants before a revoke or a Bot move.
                                 // Only this Bot's current binding can grant folders here.
-                                access.current_grants = Some(state.bots.get(&bot)
-                                    .filter(|bot| bot.computer == computer)
+                                let binding = state.bots.get(&bot)
+                                    .filter(|bot| bot.computer == computer);
+                                access.current_grants = Some(binding
                                     .map(|bot| bot.grants.clone())
+                                    .unwrap_or_default());
+                                access.current_read_grants = Some(binding
+                                    .map(|bot| bot.read_grants.clone())
                                     .unwrap_or_default());
                             }
                         }

@@ -4,12 +4,16 @@
 //! shell or touches a Bot's files directly. [`LocalRuntime`] has two modes:
 //! a managed workspace
 //! ([`new`](LocalRuntime::new)) where everything stays inside one directory,
-//! and a real machine ([`machine`](LocalRuntime::machine)) where reads reach
-//! the whole machine, writes reach the Bot's folder, the owner's grants, and
-//! the run's own directory, and the shell runs under bubblewrap.
-//! [`machine_with_hidden`](LocalRuntime::machine_with_hidden) also hides given
-//! root directories from both paths, so a Bot cannot read the Computer's own
-//! channel credential. The owner can give a Bot full access instead
+//! and a real machine ([`machine`](LocalRuntime::machine)) where a granted Bot
+//! reads its Workspace, its grants, a selected toolchain, and the system's
+//! runtime environment, writes its folder, its read-write grants, and the
+//! run's own directory, and runs its shell under bubblewrap, Seatbelt, or the
+//! Windows restricted token. [`machine_with_hidden`](LocalRuntime::machine_with_hidden)
+//! also hides given root directories from both paths, so a Bot cannot read the
+//! Computer's own channel credential, and
+//! [`with_read_isolation`](LocalRuntime::with_read_isolation) states the
+//! machine user's home and the user-sensitive paths a granted Bot never reads.
+//! The owner can give a Bot full access instead
 //! ([`with_machine_access`](LocalRuntime::with_machine_access)): the shell then
 //! runs with no sandbox, and the file tools use the machine user's own rights.
 //!
@@ -68,7 +72,7 @@ pub use channel::{
     MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, WireAction, WirePicture,
     screen_input_is_stale,
 };
-pub use local::{LocalRuntime, MachineAccess, RuntimeError};
+pub use local::{LocalRuntime, MachineAccess, ReadIsolation, RuntimeError};
 pub use output::{HEAD_BYTES, TAIL_BYTES, truncate};
 pub use picture::{MAX_EDGE, MAX_PICTURE_BYTES, Picture, PictureError, encode_picture, fit};
 pub use screen::{DesktopSettings, DesktopStream, Desktops, ScreenAddress, ScreenError};

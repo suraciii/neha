@@ -321,3 +321,56 @@ async fn a_windows_machine_path_does_not_cross_an_ancestor_junction() {
     assert!(!real.path().join("new.txt").exists());
     assert_eq!(std::fs::read_to_string(real_file).unwrap(), "outside");
 }
+
+#[tokio::test]
+async fn a_windows_granted_bot_reads_its_folder_but_not_the_user_profile() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(directory.path()).unwrap();
+    let home = base.join("home");
+    let bot = home.join("Neha").join("bot");
+    let config = base.join("config");
+    std::fs::create_dir_all(&bot).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(bot.join("own.txt"), "own file").unwrap();
+    std::fs::write(home.join("notes.txt"), "home notes").unwrap();
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join(".ssh").join("id_ed25519"), "private key").unwrap();
+
+    let runtime = LocalRuntime::machine_with_hidden(&bot, vec![config])
+        .unwrap()
+        .with_read_isolation(neha_computer::ReadIsolation::for_home(&home));
+
+    let own = runtime
+        .execute(Action::ReadFile {
+            path: bot.join("own.txt").to_string_lossy().into_owned(),
+        })
+        .await;
+    assert_eq!(own.status, ActionStatus::Succeeded, "{own:?}");
+    assert!(own.output.text.contains("own file"), "{own:?}");
+
+    let home_file = runtime
+        .execute(Action::ReadFile {
+            path: home.join("notes.txt").to_string_lossy().into_owned(),
+        })
+        .await;
+    assert_eq!(home_file.status, ActionStatus::Failed, "{home_file:?}");
+    assert!(
+        home_file
+            .output
+            .text
+            .contains("outside the Bot's workspace"),
+        "{home_file:?}"
+    );
+
+    let secret = runtime
+        .execute(Action::ReadFile {
+            path: home
+                .join(".ssh")
+                .join("id_ed25519")
+                .to_string_lossy()
+                .into_owned(),
+        })
+        .await;
+    assert_eq!(secret.status, ActionStatus::Failed, "{secret:?}");
+    assert!(!secret.output.text.contains("private key"), "{secret:?}");
+}

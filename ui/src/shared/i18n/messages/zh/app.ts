@@ -1319,9 +1319,13 @@ const app: Record<AppKey, string> = {
   "settings.catalog.updated": "模型目录已更新",
   "settings.catalog.vendorCount": "模型提供商数",
   "settings.close": "关闭设置",
+  "settings.computers.access.boundary":
+    "已授权的本机让每个 Bot 读取工作区、已授权文件夹与工具链。除非开启完全访问，你的家目录、凭据、密码与浏览器配置不可读。",
   "settings.computers.access.folders": "{count} 个授权文件夹",
   "settings.computers.access.folders.one": "{count} 个授权文件夹",
   "settings.computers.access.full": "完全访问",
+  "settings.computers.access.readFolders": "{count} 个只读文件夹",
+  "settings.computers.access.readFolders.one": "{count} 个只读文件夹",
   "settings.computers.access.machine": "Shell 以机器用户权限运行",
   "settings.computers.access.none": "仅自己的 Workspace",
   "settings.computers.access.unknown": "等待计算机连接以确认权限",

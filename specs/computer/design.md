@@ -100,21 +100,47 @@ Bots assigned to one Computer share its files and logins. On a Local Computer th
 
 A process-local Hosted Computer gives each run's shell its own process namespace. In a worker-backed Hosted Computer the Worker's isolated runtime is the boundary, so every shell shares that runtime's process namespace.
 
-On a Local Computer with granted folders, a Bot's write range is its own directory inside the Computer's Workspace and the granted folders, and it reads with the machine user's rights. The file tools check every write path. On Linux, the shell runs in an operating-system sandbox that mounts the machine read-only except those write roots.
+On a Local Computer with granted folders, a Bot reads its own directory inside the Computer's Workspace, the granted folders, a selected toolchain, and the system's runtime environment. The machine user's home is not readable. The file tools check every read and write path; the platform sandbox enforces the same reach for the shell.
 
-On macOS, a granted shell uses a Seatbelt filesystem policy. It permits writes within the run's write roots and a private temporary directory. Hidden configuration roots deny both reads and writes.
+Two path sets stay apart. `system_hidden` is the Computer's own configuration, which Neha creates and probes. `protected_paths` is a fixed set of user-sensitive places, such as `~/.ssh`, cloud credential stores, keyrings, and browser profiles.
 
-Seatbelt grants write access by path. If a directory moves after the shell starts, a replacement at its original path can receive the same write access.
+A protected path is refused by the file tools and by the sandbox even inside a granted folder. It is never created, never receives a probe marker or an access-control entry, and no approval card MAY grant one.
 
-Before connecting, the macOS daemon MUST verify that its policy permits a Bot folder write, blocks an outside write, and blocks a configuration read. A failed probe MUST stop the daemon.
+`toolchain_read_roots` is a selected set of pure runtime directories (`~/.rustup/toolchains`, `~/.cargo/bin`, version-manager installs, `~/.local/bin`, and the like). Each is read-only and names the installed runtime, never a mixed-use parent, so `~/.cargo/credentials.toml`, `~/.npmrc`, and `~/.pypirc` stay outside it.
+
+A folder grant records one level: read-write or read-only. A read-write grant is a write root and is readable; a read-only grant is readable and is never a write root. A run pins the levels it started with, like the grants themselves, and a lasting answer to a read request records a read-only grant.
+
+On Linux the shell starts in a minimal root file system. The system directories are mounted read-only, and `/dev`, `/proc`, a fresh `/tmp`, and `/dev/shm` are the sandbox's own.
+
+Only the Bot's folder, read-write grants, and the run's directory are writable; read-only grants and the toolchain are mounted read-only.
+
+The machine user's home, `/run`, and `/run/user/$UID` are not in the sandbox's namespace. The session bus, Docker and Podman sockets, keyrings, and unshared files are therefore absent rather than merely denied.
+
+On macOS, a granted shell uses a Seatbelt filesystem policy. The policy denies reads of the machine user's home, AppleEvent sending, the login keychain, and the shared launchd and X11 sockets.
+
+It then allows the toolchain and the read-only grants to be read, allows the Bot's folder, the run directory, and the read-write grants, and permits a private temporary directory.
+
+Last, it denies the hidden and protected paths for reading and writing, so they stay out of reach even inside a grant. The process rules deny reading another process's information and signalling processes outside the sandbox.
+
+Seatbelt authorizes paths. If a directory moves after the shell starts, a replacement at its original path can receive the same access.
+
+Before connecting, the macOS daemon MUST verify its policy permits a Bot folder write, blocks an outside write, blocks a configuration read, and blocks a read of the machine user's home and of a protected path.
+
+The same probe MUST permit a toolchain read, and it MUST write markers only under the Computer's own configuration roots, never into a protected path. A failed probe MUST stop the daemon.
 
 Linux's fenced PID namespace and Windows' assigned Job Object contain a command's descendants. On macOS the daemon ends the shell's process group and tracks observed descendants by PID and start time. A descendant can survive if it leaves the group and its parent exits before the daemon observes it.
 
-On Windows, a granted Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and capability SIDs for the Bot folder, a private temporary directory and accepted external write roots.
+On Windows, a granted Local Computer's shell runs under a read-and-write restricted token at Low integrity. The token's restricting SIDs are the logon SID, Everyone, Users, and one capability SID per folder the Bot MAY reach.
 
-A standing grant's SID derives from the Bot ID and canonical directory. Other request roots, including a one-off working directory, receive a command-specific SID. Command cleanup removes its ACL additions and restores the original mandatory label.
+The restricting check applies to reads as well as writes. The machine user's profile is therefore unreadable even though the daemon user owns it, while system directories and Program Files stay readable through the Users ACE they already carry.
 
-The file tools enforce hidden roots with daemon path checks; the Low label supplies shell read hiding.
+The shell's application data is redirected into a directory inside the Bot folder. A program that keeps its settings in `%APPDATA%` still works without reaching the real profile.
+
+A read-write root grants the capability read, write, and delete rights, denies ambient child deletion, and carries a Low no-write-up label. A standing read-only grant adds one inheritable read ACE for the Workspace capability and changes no label.
+
+Other request roots, including a one-off working directory, receive a command-specific SID. Command cleanup removes its ACL additions and restores the original mandatory label, and a revoked read-only grant loses its read ACE on the next authoritative snapshot.
+
+The file tools enforce hidden, denied, and protected paths with daemon path checks. The restricted token is the shell's read boundary, and the Low read label on the Computer's own configuration roots is a second layer for them; the daemon never writes an access-control entry into a user-sensitive directory.
 
 Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check.
 
@@ -122,7 +148,7 @@ ACL reads and writes use verified non-reparse handles, and each write root is sc
 
 Windows machine file tools open the volume root with `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`, then open children relative to verified handles with `NtCreateFile`. Directory listing uses `NtQueryDirectoryFile` on the opened handle. Existing path prefixes, including 8.3 aliases, resolve through handles before write-root selection.
 
-Hidden or denied paths are compared by the opened handle's final path, and reparse points and hard links are refused.
+Hidden, denied, and protected paths are compared by the opened handle's final path, and reparse points and hard links are refused.
 
 Windows comparisons ignore ASCII case and require a component boundary. Before labeling an external tree Low, the daemon checks the root and its descendants for ambient write grants to Everyone, Authenticated Users or the logon SID. ACL or token setup failure restores the changed descriptors in reverse order.
 

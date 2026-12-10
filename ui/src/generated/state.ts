@@ -426,6 +426,10 @@ full_access: boolean,
  */
 grants: Array<string>, 
 /**
+ * Extra folders outside its Workspace it may read but not write.
+ */
+read_grants: Array<string>, 
+/**
  * Its thinking level; absent uses the Space's default.
  */
 thinking: ThinkingLevel | null, 

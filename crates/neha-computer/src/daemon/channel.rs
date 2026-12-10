@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::local::ReadIsolation;
 use crate::resident::{Runtimes, bot_runtime, deliver_file, open_delivery, read_for_run};
 use crate::screen_backend::LocalApps;
 use crate::{
@@ -47,6 +48,8 @@ pub(super) struct FrameContext<'a> {
     pub(super) hidden: &'a [PathBuf],
     /// Directories the fence refuses to write.
     pub(super) denied: &'a [PathBuf],
+    /// What a granted Bot may read on this machine.
+    pub(super) isolation: &'a ReadIsolation,
     /// The runtimes kept across frames, by Bot.
     pub(super) runtimes: &'a Runtimes,
     /// The action this channel is running now, so it can be stopped.
@@ -218,6 +221,7 @@ pub(super) async fn connect_and_serve(
     config: &Config,
     hidden: &[PathBuf],
     denied: &[PathBuf],
+    isolation: &ReadIsolation,
     worker: bool,
     runtimes: Runtimes,
     acknowledged: &AtomicBool,
@@ -336,6 +340,7 @@ pub(super) async fn connect_and_serve(
         config,
         hidden,
         denied,
+        isolation,
         worker,
         socket,
         runtimes,
@@ -411,6 +416,7 @@ pub(super) async fn serve_channel(
     config: &Config,
     hidden: &[PathBuf],
     denied: &[PathBuf],
+    isolation: &ReadIsolation,
     worker: bool,
     socket: Socket,
     runtimes: Runtimes,
@@ -491,6 +497,7 @@ pub(super) async fn serve_channel(
         let screen_config = config.clone();
         let screen_hidden = hidden.to_vec();
         let screen_denied = denied.to_vec();
+        let screen_isolation = isolation.clone();
         let screen_runtimes = Arc::clone(&runtimes);
         let screen_current = Arc::clone(&current);
         let stop = stop.clone();
@@ -553,6 +560,7 @@ pub(super) async fn serve_channel(
                                         config: &screen_config,
                                         hidden: &screen_hidden,
                                         denied: &screen_denied,
+                                        isolation: &screen_isolation,
                                         runtimes: &screen_runtimes,
                                         current: &screen_current,
                                         desktops: &desktops,
@@ -670,6 +678,7 @@ pub(super) async fn serve_channel(
         let config = config.clone();
         let hidden = hidden.to_vec();
         let denied = denied.to_vec();
+        let isolation = isolation.clone();
         let runtimes = Arc::clone(&runtimes);
         let current = Arc::clone(&current);
         let answers = answers.clone();
@@ -715,6 +724,7 @@ pub(super) async fn serve_channel(
                                     config: &config,
                                     hidden: &hidden,
                                     denied: &denied,
+                                    isolation: &isolation,
                                     runtimes: &runtimes,
                                     current: &current,
                                     desktops: &desktops,
@@ -1007,6 +1017,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         config,
         hidden,
         denied,
+        isolation,
         runtimes,
         current,
         worker,
@@ -1069,6 +1080,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 &config.workspace,
                 hidden,
                 denied,
+                isolation,
                 runtimes,
                 &bot,
                 &access,
@@ -1124,6 +1136,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 &config.workspace,
                 hidden,
                 denied,
+                isolation,
                 runtimes,
                 &bot,
                 &access,
@@ -1151,6 +1164,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 &config.workspace,
                 hidden,
                 denied,
+                isolation,
                 runtimes,
                 &bot,
                 access.full_access,
@@ -1398,7 +1412,9 @@ mod tests {
         let config = config(workspace);
         let runtimes = empty_runtimes();
         let current = std::sync::Mutex::new(None);
-        let execute = |frame| execute_frame(&config, &[], &[], &runtimes, &current, frame);
+        let isolation = crate::local::ReadIsolation::none();
+        let execute =
+            |frame| execute_frame(&config, &[], &[], &isolation, &runtimes, &current, frame);
         let action = |id, action, access| HostFrame::Action {
             id,
             bot: bot.clone(),
@@ -1414,6 +1430,7 @@ mod tests {
             full_access: false,
             write_roots: roots.clone(),
             current_grants: Some(roots),
+            current_read_grants: None,
         };
         let answer = execute(action(
             1,
@@ -1438,6 +1455,7 @@ mod tests {
 
         let empty = AccessFrame {
             current_grants: Some(vec![]),
+            current_read_grants: None,
             ..Default::default()
         };
         let path = String::from("copy.txt");

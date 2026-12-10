@@ -186,11 +186,24 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
     let granted = AccessFrame {
         full_access: false,
         write_roots: roots.clone(),
+        read_roots: Vec::new(),
         current_grants: Some(roots),
+        current_read_grants: None,
     };
     let open = |bot: &str, access: &AccessFrame| {
         neha_computer::resident::reconcile_action_grants(&bots, bot, access).unwrap();
-        bot_runtime(&bots, &[], &[], &runtimes, bot, access, None, false).unwrap()
+        bot_runtime(
+            &bots,
+            &[],
+            &[],
+            &neha_computer::ReadIsolation::none(),
+            &runtimes,
+            bot,
+            access,
+            None,
+            false,
+        )
+        .unwrap()
     };
     let bot_b = open(&b, &granted);
     let result = bot_b
@@ -218,7 +231,17 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
     wait_for_pid_file(&ready).await;
     let both = icacls(&shared, &[]);
     assert_ne!(both, only_b);
-    open_delivery(&bots, &[], &[], &runtimes, &a, false, false).unwrap();
+    open_delivery(
+        &bots,
+        &[],
+        &[],
+        &neha_computer::ReadIsolation::none(),
+        &runtimes,
+        &a,
+        false,
+        false,
+    )
+    .unwrap();
     open(&a, &AccessFrame::default());
     assert_eq!(icacls(&shared, &[]), both);
     if let Some(alias) = super::windows_machine::short_path(&shared) {
@@ -1159,4 +1182,54 @@ impl Drop for ProcessHandle {
         // SAFETY: this value owns the handle and does not use it afterwards.
         unsafe { CloseHandle(self.0 as HANDLE) };
     }
+}
+
+/// A read-only patch for the shell's own test fixture: a directory whose
+/// access-control list names only the machine user, so the restricted token
+/// cannot read it without a capability.
+fn user_private_dir(parent: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let path = parent.join(name);
+    std::fs::create_dir(&path).unwrap();
+    let user = std::process::Command::new("whoami.exe").output().unwrap();
+    assert!(user.status.success());
+    let grant = format!("{}:(OI)(CI)F", String::from_utf8_lossy(&user.stdout).trim());
+    icacls(&path, &["/grant:r", &grant]);
+    icacls(&path, &["/inheritance:r"]);
+    path
+}
+
+#[tokio::test]
+async fn a_granted_windows_shell_reads_its_folder_but_not_the_user_profile() {
+    let parent = tempfile::tempdir().unwrap();
+    let home = user_private_dir(parent.path(), "home");
+    let secret = home.join("secret.txt");
+    std::fs::write(&secret, "top-secret-value").unwrap();
+    let bot = home.join("bot");
+    std::fs::create_dir(&bot).unwrap();
+    let runtime = LocalRuntime::machine(&bot).unwrap();
+
+    let blocked = runtime
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&secret)),
+        })
+        .await;
+    assert_eq!(blocked.status, ActionStatus::Failed, "{blocked:?}");
+    assert!(
+        !blocked.output.text.contains("top-secret-value"),
+        "{blocked:?}"
+    );
+
+    // The same token still writes and reads the folder it owns.
+    let inside = runtime
+        .execute(Action::Shell {
+            command:
+                "[IO.File]::WriteAllText('inside.txt', 'ok'); [IO.File]::ReadAllText('inside.txt')"
+                    .to_owned(),
+        })
+        .await;
+    assert_eq!(inside.status, ActionStatus::Succeeded, "{inside:?}");
+    assert_eq!(
+        std::fs::read_to_string(bot.join("inside.txt")).unwrap(),
+        "ok"
+    );
 }

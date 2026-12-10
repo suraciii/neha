@@ -637,6 +637,7 @@ fn a_run_access_round_trips() {
         "run": run,
         "full_access": false,
         "grants": ["/data/shared", "/var/tmp/notes"],
+        "read_grants": ["/data/library"],
         "cwd_writable": true,
     });
 
@@ -649,9 +650,19 @@ fn a_run_access_round_trips() {
             run,
             full_access: false,
             grants: vec!["/data/shared".to_owned(), "/var/tmp/notes".to_owned()],
+            read_grants: vec!["/data/library".to_owned()],
             cwd_writable: true,
         }
     );
+
+    // An event written before read-only grants existed carries none, so an
+    // older Run never claims a read reach it did not have.
+    let mut older = value.clone();
+    older.as_object_mut().unwrap().remove("read_grants");
+    let EventData::RunAccess(older) = EventKind::RunAccess.decode(&older).unwrap() else {
+        panic!("a run's access decodes to its data");
+    };
+    assert!(older.read_grants.is_empty());
 
     let mut unknown = value;
     unknown["write_roots"] = serde_json::json!(["/data/shared"]);

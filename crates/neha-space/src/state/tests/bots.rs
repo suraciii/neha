@@ -571,6 +571,26 @@ fn a_bot_update_changes_only_what_it_names() {
         "an update leaves other fields"
     );
     assert!(state.bots[&bot].grants.is_empty());
+    assert!(
+        state.bots[&bot].read_grants.is_empty(),
+        "an update that names grants leaves read-only grants alone"
+    );
+
+    // A read-only grant is recorded and projected separately from the
+    // read-write list, so a later write-grant update keeps it.
+    state
+        .apply(&event(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "read_grants": ["/data/library"]}),
+            6,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.bots[&bot].read_grants,
+        vec!["/data/library".to_owned()]
+    );
+    assert!(state.bots[&bot].grants.is_empty());
 }
 
 #[test]
@@ -631,6 +651,7 @@ fn a_run_access_is_pinned_when_it_starts() {
     assert_eq!(
         state.runs[&run].access,
         Some(AccessView {
+            read_grants: Vec::new(),
             full_access: false,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: false,

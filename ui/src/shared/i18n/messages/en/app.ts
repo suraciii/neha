@@ -1374,9 +1374,13 @@ const app = {
   "settings.catalog.updated": "Catalog updated",
   "settings.catalog.vendorCount": "Providers",
   "settings.close": "Close Settings",
+  "settings.computers.access.boundary":
+    "A granted Local Computer lets each Bot read its Workspace, its granted folders, and its toolchains. Your home folder, credentials, keychains, and browser profiles stay unreadable unless you turn on full access.",
   "settings.computers.access.folders": "{count} granted folders",
   "settings.computers.access.folders.one": "{count} granted folder",
   "settings.computers.access.full": "Full access",
+  "settings.computers.access.readFolders": "{count} read-only folders",
+  "settings.computers.access.readFolders.one": "{count} read-only folder",
   "settings.computers.access.machine": "Shell runs as the machine user",
   "settings.computers.access.none": "Only its Workspace",
   "settings.computers.access.unknown": "Waiting for this Computer to say what it allows",

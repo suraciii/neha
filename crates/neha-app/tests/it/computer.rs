@@ -1515,8 +1515,10 @@ async fn a_lost_channel_ends_a_full_access_actions_process_tree() {
                     working_dir: None,
                     access: AccessFrame {
                         current_grants: None,
+                        current_read_grants: None,
                         full_access: true,
                         write_roots: Vec::new(),
+                        read_roots: Vec::new(),
                     },
                     env: Vec::new(),
                     traceparent: None,
@@ -1948,8 +1950,10 @@ async fn a_run_directory_is_a_write_root_through_the_channel() {
             working_dir: Some(run_directory.path().to_string_lossy().into_owned()),
             access: AccessFrame {
                 current_grants: None,
+                current_read_grants: None,
                 full_access: false,
                 write_roots: vec![run_directory.path().to_string_lossy().into_owned()],
+                read_roots: Vec::new(),
             },
             env: Vec::new(),
             traceparent: None,
@@ -1997,8 +2001,10 @@ async fn a_full_access_action_opens_without_the_fence() {
             working_dir: None,
             access: AccessFrame {
                 current_grants: None,
+                current_read_grants: None,
                 full_access: true,
                 write_roots: Vec::new(),
+                read_roots: Vec::new(),
             },
             env: Vec::new(),
             traceparent: None,
@@ -2045,8 +2051,10 @@ async fn a_granted_run_does_not_reuse_a_full_access_base() {
             working_dir: None,
             access: AccessFrame {
                 current_grants: None,
+                current_read_grants: None,
                 full_access: true,
                 write_roots: Vec::new(),
+                read_roots: Vec::new(),
             },
             env: Vec::new(),
             traceparent: None,
@@ -2124,8 +2132,10 @@ async fn a_full_access_read_reaches_a_hidden_path() {
             working_dir: None,
             access: AccessFrame {
                 current_grants: None,
+                current_read_grants: None,
                 full_access: true,
                 write_roots: Vec::new(),
+                read_roots: Vec::new(),
             },
         },
     )
@@ -2164,8 +2174,10 @@ async fn a_full_access_file_delivery_stays_inside_the_bot_folder() {
             bytes: bytes.clone(),
             access: AccessFrame {
                 current_grants: None,
+                current_read_grants: None,
                 full_access: true,
                 write_roots: Vec::new(),
+                read_roots: Vec::new(),
             },
         },
     )
@@ -2189,8 +2201,10 @@ async fn a_full_access_file_delivery_stays_inside_the_bot_folder() {
             bytes,
             access: AccessFrame {
                 current_grants: None,
+                current_read_grants: None,
                 full_access: true,
                 write_roots: Vec::new(),
+                read_roots: Vec::new(),
             },
         },
     )

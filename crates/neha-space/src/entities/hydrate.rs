@@ -322,6 +322,7 @@ pub(crate) fn hydrate_hot_state_checked(
                     access: dto.access.map(|access| AccessView {
                         full_access: access.full_access,
                         grants: access.grants,
+                        read_grants: access.read_grants,
                         cwd_writable: access.cwd_writable,
                     }),
                     steps: Vec::new(),

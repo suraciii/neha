@@ -1262,8 +1262,10 @@ mod tests {
         let bot = Id::new();
         let access = neha_computer::channel::AccessFrame {
             current_grants: None,
+            current_read_grants: None,
             full_access: true,
             write_roots: vec!["/data/shared".to_owned()],
+            read_roots: Vec::new(),
         };
         let reader = tokio::spawn({
             let link = Arc::clone(&link);

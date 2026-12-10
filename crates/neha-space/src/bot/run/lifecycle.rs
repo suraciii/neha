@@ -206,6 +206,7 @@ pub(crate) async fn start_run(
                 "run": pending.run,
                 "full_access": pending.access.full_access,
                 "grants": pending.access.grants,
+                "read_grants": pending.access.read_grants,
                 "cwd_writable": pending.access.cwd_writable,
             }),
         )
@@ -859,6 +860,7 @@ pub(crate) fn pinned_access(run: &RunView) -> crate::state::AccessView {
         .unwrap_or_else(|| crate::state::AccessView {
             full_access: false,
             grants: Vec::new(),
+            read_grants: Vec::new(),
             cwd_writable: false,
         })
 }
@@ -880,6 +882,7 @@ pub(crate) fn resumed_access(
         crate::state::AccessView {
             full_access: bot.full_access,
             grants: bot.grants.clone(),
+            read_grants: bot.read_grants.clone(),
             cwd_writable: run.cwd_writable,
         }
     } else {
@@ -937,6 +940,7 @@ mod tests {
                 created: neha::time::Timestamp::UNIX_EPOCH,
                 full_access: false,
                 grants: Vec::new(),
+                read_grants: Vec::new(),
                 thinking: None,
                 model: None,
                 model_name: None,
@@ -968,6 +972,7 @@ mod tests {
             access: AccessView {
                 full_access: false,
                 grants: Vec::new(),
+                read_grants: Vec::new(),
                 cwd_writable: false,
             },
             once_grant: None,

@@ -46,6 +46,7 @@ where
             created: event.at,
             full_access: false,
             grants: Vec::new(),
+            read_grants: Vec::new(),
             thinking: data.thinking,
             model: data.model,
             model_name,
@@ -108,6 +109,9 @@ pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> 
     }
     if let Some(grants) = data.grants {
         bot.grants = grants;
+    }
+    if let Some(read_grants) = data.read_grants {
+        bot.read_grants = read_grants;
     }
     if let Some(picture) = data.picture {
         bot.picture = Some(picture);

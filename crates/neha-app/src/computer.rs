@@ -26,9 +26,9 @@ pub(crate) use pairing::{
 
 use std::path::PathBuf;
 
-use neha_computer::LocalRuntime;
 use neha_computer::daemon::{self, Config, MachineControls, config_directory, refused_credential};
 pub(crate) use neha_computer::daemon::{is_loopback_space_url, normalized_any_space_url};
+use neha_computer::{LocalRuntime, ReadIsolation};
 
 /// Returns the directories this machine's Computer credentials live in.
 ///
@@ -127,9 +127,14 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     println!("Press Ctrl-C to stop.");
 
     // Every Space shares the one configuration root, so the hidden and denied
-    // paths are the same for each channel.
+    // paths are the same for each channel. The read isolation is the machine
+    // user's own: a granted Bot reads the system's runtime environment and a
+    // selected toolchain, not the home directory.
     let hidden = hidden_roots()?;
     let denied = denied_paths()?;
+    let isolation = ReadIsolation::detect().context(
+        "this machine names no home directory, so a Bot's readable places cannot be bounded",
+    )?;
     // A machine that cannot fence a command never serves as a Computer.
     fence(&hidden)?;
     // The machine's one physical screen has one controller, whichever Space
@@ -142,10 +147,20 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     for config in configs {
         let hidden = hidden.clone();
         let denied = denied.clone();
+        let isolation = isolation.clone();
         let stopped = stop_tx.subscribe();
         let machine = machine_controls.clone();
         tasks.spawn(async move {
-            daemon::serve_space(config, false, hidden, denied, stopped, Some(machine)).await
+            daemon::serve_space(
+                config,
+                false,
+                hidden,
+                denied,
+                isolation,
+                stopped,
+                Some(machine),
+            )
+            .await
         });
     }
     supervise(tasks, stop_tx, &mut shutdown).await

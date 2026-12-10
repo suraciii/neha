@@ -1,4 +1,4 @@
-//! The macOS Local Computer's filesystem fence.
+//! The macOS Local Computer's filesystem, process, and IPC fence.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -11,8 +11,24 @@ use tempfile::{NamedTempFile, TempDir};
 
 use super::LocalRuntime;
 use super::fs::{opened_path, scan_bot_folder};
+use super::read_isolation::ReadIsolation;
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// What one shell's policy allows, denies, and connects to.
+struct Policy<'a> {
+    /// The machine user's home: not readable, because a granted Bot reads only
+    /// the places the owner and the toolchain allowlist name.
+    home: Option<&'a Path>,
+    /// The Bot's folder and the owner's read-write grants.
+    writable: Vec<&'a Path>,
+    /// The toolchain and the owner's read-only grants.
+    readable: Vec<&'a Path>,
+    /// The Computer's own configuration roots.
+    system_hidden: &'a [PathBuf],
+    /// User-sensitive paths that stay unreadable even inside a grant.
+    protected: &'a [PathBuf],
+}
 
 /// Both guards live through collection of the shell's result, including cancellation.
 pub(super) struct Fence {
@@ -21,41 +37,79 @@ pub(super) struct Fence {
 }
 
 impl Fence {
-    fn command<'a>(
-        writable: impl Iterator<Item = &'a Path>,
-        hidden: &[PathBuf],
-        denied: &[PathBuf],
-    ) -> io::Result<(Command, Self)> {
+    fn command(policy: &Policy<'_>) -> io::Result<(Command, Self)> {
         let temporary = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
         let scratch = temporary.path().canonicalize()?;
         // Keep the daemon's profile in its protected configuration directory,
         // including when a different run has a grant over the system temp folder.
-        let mut profile = match hidden.iter().find(|path| path.is_dir()) {
+        let mut profile = match policy.system_hidden.iter().find(|path| path.is_dir()) {
             Some(config) => NamedTempFile::new_in(config)?,
             None => NamedTempFile::new()?,
         };
         let mut command = Command::new(SANDBOX_EXEC);
-        writeln!(profile, "(version 1)\n(allow default)\n(deny file-write*)")?;
+        // A granted shell may read the machine's runtime environment, but not
+        // the machine user's home: `~/.ssh`, cloud credentials, and browser
+        // profiles are what a prompt injection wants. The later allows name the
+        // places the Bot really works in, and the final denies keep the
+        // Computer's own configuration and the user-sensitive stores out of
+        // even a granted folder. Writes stay denied by default; only the
+        // scratch directory and the write roots are allowed back.
+        writeln!(
+            profile,
+            "(version 1)\n\
+             (allow default)\n\
+             (deny file-write*)\n\
+             ;; A Bot must not read another process's arguments or environment\n\
+             ;; (KERN_PROCARGS2), and must not signal a process outside its sandbox.\n\
+             (deny process-info*)\n\
+             (allow process-info* (target same-sandbox))\n\
+             (deny signal (target others))\n\
+             (allow signal (target same-sandbox))\n\
+             ;; Control another application, or read the login keychain, only by\n\
+             ;; taking the Screen, which is the User's own action.\n\
+             (deny appleevent-send)\n\
+             (deny mach-lookup (global-name \"com.apple.securityd\"))\n"
+        )?;
+        let mut rules: Vec<(&str, &Path)> = Vec::new();
+        if let Some(home) = policy.home {
+            rules.push(("deny file-read*", home));
+        }
+        rules.push((
+            "deny file-read* file-write*",
+            Path::new("/var/run/docker.sock"),
+        ));
+        rules.push((
+            "deny file-read* file-write*",
+            Path::new("/private/var/run/docker.sock"),
+        ));
+        for root in policy.readable {
+            rules.push(("allow file-read*", root));
+        }
+        rules.push(("allow file-read* file-write*", scratch.as_path()));
+        for root in &policy.writable {
+            rules.push(("allow file-read* file-write*", root));
+        }
+        for root in policy.system_hidden.iter().chain(policy.protected.iter()) {
+            rules.push(("deny file-read* file-write*", root));
+        }
         // Only our parameter names enter the Scheme source. Each exact path is
         // a separate -D value, including quotes, whitespace and backslashes.
-        let rules = [("allow file-write*", scratch.as_path())]
-            .into_iter()
-            .chain(writable.map(|p| ("allow file-write*", p)))
-            .chain(
-                hidden
-                    .iter()
-                    .chain(denied)
-                    .map(|p| ("deny file-read* file-write*", p.as_path())),
-            );
-        for (index, (rule, path)) in rules.enumerate() {
+        for (index, (rule, path)) in rules.into_iter().enumerate() {
             let key = format!("ROOT_{index}");
             let mut argument = OsString::from(format!("{key}="));
             argument.push(path);
             command.arg("-D").arg(argument);
             writeln!(profile, "({rule} (subpath (param \"{key}\")))")?;
         }
+        // The launchd sockets and an X11 socket live in shared temp
+        // directories, so a subpath cannot name them: a regex can.
+        writeln!(
+            profile,
+            "(deny file-read* file-write* (regex #\"^/private/tmp/com\\.apple\\.launchd\\.\"))\n\
+             (deny file-read* file-write* (regex #\"^/private/tmp/\\.X11-unix\"))"
+        )?;
         command
             .arg("-f")
             .arg(profile.path())
@@ -88,65 +142,117 @@ pub(super) fn shell(
         scan_bot_folder(file, root).map_err(io::Error::other)
     };
     check(folder, &runtime.root)?;
-    let grants = runtime
-        .write_roots
+    let writable = std::iter::once(runtime.root.as_path())
+        .chain(
+            runtime
+                .write_roots
+                .iter()
+                .filter(|(path, fd)| check(fd, path).is_ok())
+                .map(|(path, _)| path.as_path()),
+        )
+        .collect();
+    let isolation: &ReadIsolation = runtime.isolation();
+    let readable = isolation
+        .toolchain()
         .iter()
-        .filter(|(path, fd)| check(fd, path).is_ok())
-        .map(|(path, _)| path.as_path());
-    let writable = std::iter::once(runtime.root.as_path()).chain(grants);
-    let (mut process, fence) = Fence::command(writable, &runtime.hidden, &runtime.denied)?;
+        .map(PathBuf::as_path)
+        .chain(runtime.read_roots.iter().map(|(path, _)| path.as_path()))
+        .collect();
+    let policy = Policy {
+        home: isolation.home(),
+        writable,
+        readable,
+        system_hidden: &runtime.hidden,
+        protected: isolation.protected(),
+    };
+    let (mut process, fence) = Fence::command(&policy)?;
     process.arg(command).current_dir(runtime.base());
     Ok((process.into(), fence))
 }
 
 /// Exercise positive and negative controls under the same policy as real runs.
-/// Use a private marker so no credential contents enter output or diagnostics.
-pub(super) fn probe_sandbox(hidden: &[PathBuf]) -> io::Result<()> {
+///
+/// Only the Computer's own configuration roots receive a marker file: the
+/// user-sensitive paths are never written to, so a probe can never create a
+/// file in `~/.ssh` or a browser profile. The fixture gives the profile its own
+/// home, toolchain, grant, and protected directory, so the probe proves each
+/// rule without touching the machine user's real ones.
+pub(super) fn probe_sandbox(system_hidden: &[PathBuf]) -> io::Result<()> {
     let fixture = tempfile::tempdir()?;
     let root = fixture.path().canonicalize()?;
     let bot = root.join("bot");
     let config = root.join("config");
-    fs::create_dir(&bot)?;
-    fs::create_dir(&config)?;
+    let home = root.join("home");
+    let toolchain = root.join("toolchain");
+    let grant = root.join("grant");
+    let protected = root.join("protected");
+    for directory in [&bot, &config, &home, &toolchain, &grant, &protected] {
+        fs::create_dir(directory)?;
+    }
     let outside = root.join("outside");
     fs::write(&outside, b"control\n")?;
-    let mut hidden = hidden.to_vec();
-    hidden.push(config);
-    let mut markers = Vec::new();
-    let (mut command, _fence) = Fence::command(std::iter::once(bot.as_path()), &hidden, &[])?;
+    let tool_marker = toolchain.join("tool");
+    fs::write(&tool_marker, b"toolchain\n")?;
+    let protected_marker = protected.join("credential");
+    fs::write(&protected_marker, b"protected\n")?;
+    let home_marker = home.join("credential");
+    fs::write(&home_marker, b"home\n")?;
+    let mut system_hidden = system_hidden.to_vec();
+    system_hidden.push(config.clone());
+    let policy = Policy {
+        home: Some(&home),
+        writable: vec![bot.as_path(), grant.as_path()],
+        readable: vec![toolchain.as_path()],
+        system_hidden: &system_hidden,
+        protected: std::slice::from_ref(&protected),
+    };
+    let (mut command, _fence) = Fence::command(&policy)?;
+    let mut markers: Vec<PathBuf> = vec![protected_marker, home_marker];
+    let mut kept = Vec::new();
+    for path in &system_hidden {
+        if path.is_dir() {
+            let marker = NamedTempFile::new_in(path)?;
+            markers.push(marker.path().to_path_buf());
+            kept.push(marker);
+        } else {
+            File::open(path)?;
+            markers.push(path.clone());
+        }
+    }
     command
         .arg(
             r#"
         printf ok > inside || exit 1
-        IFS= read -r value < "$1" || exit 2
-        [ "$value" = control ] || exit 2
-        if (printf changed > "$1"); then exit 3; fi
-        shift
+        printf ok > "$1/in-grant" || exit 2
+        IFS= read -r value < "$2" || exit 3
+        [ "$value" = control ] || exit 3
+        if (printf changed > "$2"); then exit 4; fi
+        IFS= read -r tool < "$3" || exit 5
+        [ "$tool" = toolchain ] || exit 5
+        shift 3
         for marker do
-            if ( : < "$marker" ); then exit 4; fi
+            if ( : < "$marker" ); then exit 6; fi
         done
     "#,
         )
         .arg("neha-fence-probe")
-        .arg(&outside);
-    for path in &hidden {
-        if path.is_dir() {
-            let marker = NamedTempFile::new_in(path)?;
-            command.arg(marker.path());
-            markers.push(marker);
-        } else {
-            File::open(path)?;
-            command.arg(path);
-        }
+        .arg(&grant)
+        .arg(&outside)
+        .arg(&tool_marker);
+    for marker in &markers {
+        command.arg(marker);
     }
     let output = command
         .env_clear()
         .current_dir(&bot)
         .stdin(Stdio::null())
         .output()?;
+    drop(kept);
     if !output.status.success()
         || fs::read(bot.join("inside"))? != b"ok"
+        || fs::read(grant.join("in-grant"))? != b"ok"
         || fs::read(outside)? != b"control\n"
+        || fs::read(tool_marker)? != b"toolchain\n"
     {
         return Err(io::Error::other(format!(
             "{SANDBOX_EXEC} failed the write/read controls ({})",

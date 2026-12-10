@@ -242,6 +242,7 @@ copy_dto!(BotDto, BotView {
     created: Timestamp = "unix_epoch",
     full_access: bool = "Default::default",
     grants: Vec<String> = "Default::default",
+    read_grants: Vec<String> = "Default::default",
     thinking: Option<neha::surface::ThinkingLevel> = "Default::default",
     model: Option<Id> = "Default::default",
     model_name: Option<String> = "Default::default",
@@ -453,6 +454,8 @@ pub(crate) struct AccessDto {
     #[serde(default)]
     pub(crate) grants: Vec<String>,
     #[serde(default)]
+    pub(crate) read_grants: Vec<String>,
+    #[serde(default)]
     pub(crate) cwd_writable: bool,
 }
 
@@ -461,6 +464,7 @@ impl From<&crate::state::AccessView> for AccessDto {
         Self {
             full_access: source.full_access,
             grants: source.grants.clone(),
+            read_grants: source.read_grants.clone(),
             cwd_writable: source.cwd_writable,
         }
     }

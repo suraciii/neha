@@ -236,6 +236,9 @@ fn access_update(bot: Id) -> BotUpdate {
         full_access_consent: None,
         grants: None,
         grant_add: None,
+        read_grants: None,
+        read_grant_add: None,
+        read_grant_remove: None,
         grant_remove: None,
         model: None,
         thinking: None,
@@ -595,6 +598,9 @@ async fn grant(credential: &Credential, bot: Id, path: std::path::PathBuf) -> Re
         credential,
         BotUpdate {
             grant_add: Some(granted),
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             ..access_update(bot)
         },
     )

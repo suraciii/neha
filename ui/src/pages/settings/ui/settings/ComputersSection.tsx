@@ -132,16 +132,34 @@ export default function ComputersSection(
     if (computer && computer.sandboxed == null) {
       return t("settings.computers.access.unknown");
     }
-    return bot.full_access
-      ? t("settings.computers.access.full")
-      : bot.grants.length === 0
-        ? t("settings.computers.access.none")
-        : t(
-            bot.grants.length === 1
-              ? "settings.computers.access.folders.one"
-              : "settings.computers.access.folders",
-            { count: bot.grants.length },
-          );
+    if (bot.full_access) return t("settings.computers.access.full");
+    // A granted Bot reads its Workspace, its read-write grants, and its
+    // read-only grants; the summary stays one quiet line naming both.
+    const writable = bot.grants.length;
+    const readable = bot.read_grants?.length ?? 0;
+    if (writable === 0 && readable === 0) return t("settings.computers.access.none");
+    const parts: string[] = [];
+    if (writable > 0) {
+      parts.push(
+        t(
+          writable === 1
+            ? "settings.computers.access.folders.one"
+            : "settings.computers.access.folders",
+          { count: writable },
+        ),
+      );
+    }
+    if (readable > 0) {
+      parts.push(
+        t(
+          readable === 1
+            ? "settings.computers.access.readFolders.one"
+            : "settings.computers.access.readFolders",
+          { count: readable },
+        ),
+      );
+    }
+    return parts.join(" · ");
   };
   const desktopQuotaFull = () =>
     props.computersCapability.used >= props.computersCapability.limit ||
@@ -774,6 +792,9 @@ export default function ComputersSection(
           </div>
           <Show when={managed().some(resettable)}>
             <p class="panel__note">{t("bot.computer.reset.hint")}</p>
+          </Show>
+          <Show when={managed().some((computer) => computer.kind === "local")}>
+            <p class="panel__note">{t("settings.computers.access.boundary")}</p>
           </Show>
         </Show>
 

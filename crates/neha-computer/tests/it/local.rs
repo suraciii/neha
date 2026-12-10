@@ -2760,9 +2760,7 @@ fn a_hidden_run_directory_is_refused() {
         .err()
         .expect("a hidden run directory is refused");
     assert!(
-        error
-            .to_string()
-            .contains("the folder is hidden from this Computer"),
+        error.to_string().contains("the folder is hidden"),
         "{error}"
     );
 }
@@ -3757,4 +3755,203 @@ async fn a_skill_script_runs_under_the_sandbox() {
         !sink.exists(),
         "the sandbox let a skill script write outside the folder"
     );
+}
+
+/// The read reach of a granted Local Computer: a Bot reads its Workspace, its
+/// grants, a selected toolchain, and the system runtime, and not the machine
+/// user's home.
+#[cfg(unix)]
+mod read_isolation {
+    use neha_computer::test_support::{ReadIsolation, file_runtime, request_access};
+    use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
+
+    fn write(path: &std::path::Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// A machine fixture: a home with a Bot folder, a toolchain, a visible
+    /// file, a protected store, and the Computer's own configuration.
+    struct Fixture {
+        _directory: tempfile::TempDir,
+        base: std::path::PathBuf,
+        home: std::path::PathBuf,
+        bot: std::path::PathBuf,
+        config: std::path::PathBuf,
+        toolchain_file: std::path::PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            // A machine runtime opens every component without following a
+            // symlink, so the fixture uses the resolved path (`/private/var` on
+            // macOS rather than `/var`).
+            let base = directory.path().canonicalize().unwrap();
+            let home = base.join("home");
+            let bot = home.join("Neha/bot");
+            let config = base.join("config");
+            let toolchain_file = home.join(".rustup/toolchains/stable/bin/rustc");
+            std::fs::create_dir_all(&bot).unwrap();
+            std::fs::create_dir_all(&config).unwrap();
+            write(&home.join("notes.txt"), "home notes");
+            write(&home.join(".ssh/id_ed25519"), "private key");
+            write(&toolchain_file, "toolchain");
+            write(&bot.join("own.txt"), "own file");
+            Self {
+                _directory: directory,
+                base,
+                home,
+                bot,
+                config,
+                toolchain_file,
+            }
+        }
+
+        fn runtime(&self) -> neha_computer::test_support::LocalRuntime {
+            file_runtime(&self.bot, &self.config)
+                .with_read_isolation(ReadIsolation::for_home(&self.home))
+        }
+    }
+
+    fn path(path: &std::path::Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_granted_bot_reads_its_workspace_and_toolchain_but_not_the_home() {
+        let fixture = Fixture::new();
+        let runtime = fixture.runtime();
+
+        let own = runtime
+            .execute(Action::ReadFile {
+                path: path(&fixture.bot.join("own.txt")),
+            })
+            .await;
+        assert_eq!(own.status, ActionStatus::Succeeded, "{own:?}");
+        assert!(own.output.text.contains("own file"), "{own:?}");
+
+        let toolchain = runtime
+            .execute(Action::ReadFile {
+                path: path(&fixture.toolchain_file),
+            })
+            .await;
+        assert_eq!(toolchain.status, ActionStatus::Succeeded, "{toolchain:?}");
+        assert!(toolchain.output.text.contains("toolchain"), "{toolchain:?}");
+
+        let system = runtime
+            .execute(Action::ReadFile {
+                path: "/etc/passwd".to_owned(),
+            })
+            .await;
+        assert_eq!(system.status, ActionStatus::Succeeded, "{system:?}");
+
+        let home = runtime
+            .execute(Action::ReadFile {
+                path: path(&fixture.home.join("notes.txt")),
+            })
+            .await;
+        assert_eq!(home.status, ActionStatus::Failed, "{home:?}");
+        assert!(
+            home.output.text.contains("outside the Bot's workspace"),
+            "the refusal names the read boundary: {home:?}"
+        );
+
+        // The protected store stays unreadable even when the Bot holds a grant
+        // over the directory that contains it.
+        let granted = request_access(&runtime, false, &[], &[path(&fixture.home)], None).unwrap();
+        let secret = granted
+            .execute(Action::ReadFile {
+                path: path(&fixture.home.join(".ssh/id_ed25519")),
+            })
+            .await;
+        assert_eq!(secret.status, ActionStatus::Failed, "{secret:?}");
+        assert!(!secret.output.text.contains("private key"), "{secret:?}");
+    }
+
+    #[tokio::test]
+    async fn listing_a_granted_home_omits_protected_and_hidden_entries() {
+        let fixture = Fixture::new();
+        let runtime = fixture
+            .runtime()
+            .with_machine_access(false, &[], None)
+            .unwrap();
+        let granted = request_access(&runtime, false, &[], &[path(&fixture.home)], None).unwrap();
+
+        let listing = granted
+            .execute(Action::ListFiles {
+                path: path(&fixture.home),
+            })
+            .await;
+        assert_eq!(listing.status, ActionStatus::Succeeded, "{listing:?}");
+        assert!(listing.output.text.contains("notes.txt"), "{listing:?}");
+        assert!(
+            !listing.output.text.contains(".ssh"),
+            "a protected entry leaked its existence: {listing:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_only_grant_allows_reads_and_refuses_writes() {
+        let fixture = Fixture::new();
+        let shared = fixture.home.join("shared");
+        write(&shared.join("readable.txt"), "shared");
+        let runtime =
+            request_access(&fixture.runtime(), false, &[], &[path(&shared)], None).unwrap();
+
+        let read = runtime
+            .execute(Action::ReadFile {
+                path: path(&shared.join("readable.txt")),
+            })
+            .await;
+        assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+
+        let write = runtime
+            .execute(Action::WriteFile {
+                path: path(&shared.join("written.txt")),
+                content: "no".to_owned(),
+            })
+            .await;
+        assert_eq!(write.status, ActionStatus::Failed, "{write:?}");
+        assert!(!shared.join("written.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_write_through_a_grant_cannot_reach_a_protected_path() {
+        let fixture = Fixture::new();
+        // The hidden root sits outside the home, so the owner's grant over the
+        // home is accepted; the protected store inside it is still refused.
+        let outside_config = fixture.base.join("daemon-config");
+        std::fs::create_dir_all(&outside_config).unwrap();
+        let runtime = file_runtime(&fixture.bot, &outside_config)
+            .with_read_isolation(ReadIsolation::for_home(&fixture.home))
+            .with_machine_access(false, &[path(&fixture.home)], None)
+            .unwrap();
+
+        let write = runtime
+            .execute(Action::WriteFile {
+                path: path(&fixture.home.join(".ssh/authorized_keys")),
+                content: "ssh-ed25519 AAAA".to_owned(),
+            })
+            .await;
+        assert_eq!(write.status, ActionStatus::Failed, "{write:?}");
+        assert!(!fixture.home.join(".ssh/authorized_keys").exists());
+    }
+
+    /// APFS resolves a case variant to the protected directory, so the check
+    /// must judge the opened path rather than the spelling that was typed.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_case_variant_of_a_protected_path_is_refused() {
+        let fixture = Fixture::new();
+        let runtime =
+            request_access(&fixture.runtime(), false, &[], &[path(&fixture.home)], None).unwrap();
+        let secret = runtime
+            .execute(Action::ReadFile {
+                path: path(&fixture.home.join(".SSH/id_ed25519")),
+            })
+            .await;
+        assert_eq!(secret.status, ActionStatus::Failed, "{secret:?}");
+        assert!(!secret.output.text.contains("private key"), "{secret:?}");
+    }
 }

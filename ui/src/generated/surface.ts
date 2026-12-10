@@ -172,6 +172,10 @@ full_access_consent?: number | null,
  */
 grants?: Array<string> | null, 
 /**
+ * The complete list of extra folders it may read but not write.
+ */
+read_grants?: Array<string> | null, 
+/**
  * One folder to add to the grants the Bot has.
  */
 grant_add?: string | null, 
@@ -179,6 +183,14 @@ grant_add?: string | null,
  * One folder to take away from the grants the Bot has.
  */
 grant_remove?: string | null, 
+/**
+ * One folder to add to the read-only grants the Bot has.
+ */
+read_grant_add?: string | null, 
+/**
+ * One folder to take away from the read-only grants the Bot has.
+ */
+read_grant_remove?: string | null, 
 /**
  * The Model the Bot uses; absent leaves it unchanged.
  */

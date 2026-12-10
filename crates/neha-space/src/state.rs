@@ -282,6 +282,9 @@ pub struct BotView {
     /// Extra folders outside its Workspace it may write.
     #[serde(default)]
     pub grants: Vec<String>,
+    /// Extra folders outside its Workspace it may read but not write.
+    #[serde(default)]
+    pub read_grants: Vec<String>,
     /// Its thinking level; absent uses the Space's default.
     #[serde(default)]
     pub thinking: Option<neha::surface::ThinkingLevel>,
@@ -1206,8 +1209,12 @@ pub struct ActionView {
 pub struct AccessView {
     /// Whether full access was on when the run started.
     pub full_access: bool,
-    /// The folders the owner had granted when the run started.
+    /// The folders the owner had granted for writing when the run started.
     pub grants: Vec<String>,
+    /// The folders the owner had granted for reading only when the run
+    /// started.
+    #[serde(default)]
+    pub read_grants: Vec<String>,
     /// Whether the run's directory was recorded as a write root for it.
     ///
     /// A record written before the marker existed has it false: the directory

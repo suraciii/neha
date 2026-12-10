@@ -138,6 +138,7 @@ fn run(id: Id) -> RunView {
         once_grant: None,
         computer: Some(Id::new()),
         access: Some(AccessView {
+            read_grants: Vec::new(),
             full_access: true,
             grants: vec!["/tmp".to_owned()],
             cwd_writable: true,
@@ -498,6 +499,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         created: Timestamp::UNIX_EPOCH,
         full_access: false,
         grants: Vec::new(),
+        read_grants: Vec::new(),
         thinking: None,
         model: None,
         model_name: None,

@@ -64,6 +64,7 @@ function bot(id: string, name: string): Bot {
     created: at,
     full_access: false,
     grants: [],
+    read_grants: [],
     thinking: null,
     model: null,
     skills: [],

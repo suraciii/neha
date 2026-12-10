@@ -262,6 +262,7 @@ where
     run.access = Some(AccessView {
         full_access: data.full_access,
         grants: data.grants,
+        read_grants: data.read_grants,
         cwd_writable: data.cwd_writable,
     });
     Ok(())

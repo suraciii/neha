@@ -3385,6 +3385,9 @@ fn bot_update(
             .then_some(neha::record::FULL_ACCESS_CONSENT_VERSION),
         grants,
         grant_add: grant_add.map(ToOwned::to_owned),
+        read_grants: None,
+        read_grant_add: None,
+        read_grant_remove: None,
         grant_remove: grant_remove.map(ToOwned::to_owned),
 
         model: None,

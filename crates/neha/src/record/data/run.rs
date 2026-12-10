@@ -429,8 +429,15 @@ pub struct RunAccess {
     pub run: Id,
     /// Whether full access was on when the run started.
     pub full_access: bool,
-    /// The folders the owner had granted when the run started.
+    /// The folders the owner had granted for writing when the run started.
     pub grants: Vec<String>,
+    /// The folders the owner had granted for reading only when the run
+    /// started.
+    ///
+    /// A record written before read-only grants existed replays with none, so
+    /// an older run never claims a read reach it did not have.
+    #[serde(default)]
+    pub read_grants: Vec<String>,
     /// Whether the run's directory was recorded as a write root for it.
     ///
     /// Absent in a record written before the marker existed: a run with a

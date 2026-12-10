@@ -1424,6 +1424,14 @@ pub struct BotUpdated {
     /// `Some(empty)` removes every grant; `None` leaves them unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants: Option<Vec<String>>,
+    /// The complete list of extra folders it may read but not write.
+    ///
+    /// A read-only grant is how an owner answers a Bot's request to read one
+    /// directory without widening what it may change. `Some(empty)` removes
+    /// every read-only grant; `None` leaves them unchanged, and a record
+    /// written before the field existed replays with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_grants: Option<Vec<String>>,
     /// Its new picture; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<crate::surface::BotPicture>,
