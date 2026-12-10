@@ -111,6 +111,83 @@ pub(crate) struct PromptParts {
     pub(crate) runtime: SharedRuntime,
 }
 
+/// The guidance a successful Handoff returns so the Model ends its turn.
+const HANDOFF_NOTE: &str =
+    "Handoff recorded and target Bot queued. End your turn now without sending another message.";
+
+/// Returns the Bot members a Run in `chat` may hand work to.
+///
+/// A member whose Bot the state does not hold cannot be named, so it is
+/// absent: every refusal then lists only Bots the Group can resolve.
+fn group_bot_members(state: &State, chat: Id) -> Result<Vec<(Id, String)>, LoopError> {
+    let group = state
+        .groups
+        .get(&chat)
+        .ok_or_else(|| LoopError::Record("this Run is not in a Group".to_owned()))?;
+    Ok(group
+        .members
+        .iter()
+        .filter_map(|member| match member.member {
+            neha::record::GroupMemberRef::Bot { id } => {
+                state.bots.get(&id).map(|bot| (id, bot.name.clone()))
+            }
+            _ => None,
+        })
+        .collect())
+}
+
+/// Resolves a Handoff target by Bot id or exact Group Bot name.
+///
+/// A Bot id wins over a name that happens to look like one. A name match
+/// ignores case and one optional leading `@`. Unknown or ambiguous targets
+/// are refused with the Group's Bot names and ids, so the Model can correct
+/// the call on its next step. The source Bot is not offered as a target: a
+/// Handoff to itself is refused by the Handoff write.
+fn resolve_handoff_target(members: &[(Id, String)], source: Id, to: &str) -> Result<Id, String> {
+    let wanted = to.trim();
+    if let Ok(id) = wanted.parse::<Id>() {
+        return if members.iter().any(|(member, _)| *member == id) {
+            Ok(id)
+        } else {
+            Err(unknown_handoff_target(wanted, members, source))
+        };
+    }
+    let wanted = wanted.strip_prefix('@').unwrap_or(wanted).trim();
+    let matches: Vec<&(Id, String)> = members
+        .iter()
+        .filter(|(_, name)| name.trim().to_lowercase() == wanted.to_lowercase())
+        .collect();
+    match matches.as_slice() {
+        [] => Err(unknown_handoff_target(wanted, members, source)),
+        [(id, _)] => Ok(*id),
+        _ => {
+            let candidates = matches
+                .iter()
+                .map(|(id, name)| format!("{name} ({id})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(format!(
+                "Ambiguous Group Bot \"{wanted}\". Bots with that name in this Group: {candidates}."
+            ))
+        }
+    }
+}
+
+/// The refusal for a target no Group Bot matches.
+fn unknown_handoff_target(name: &str, members: &[(Id, String)], source: Id) -> String {
+    let candidates = members
+        .iter()
+        .filter(|(id, _)| *id != source)
+        .map(|(id, name)| format!("{name} ({id})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if candidates.is_empty() {
+        format!("Unknown Group Bot \"{name}\". This Group has no other Bot member.")
+    } else {
+        format!("Unknown Group Bot \"{name}\". Available Bots in this Group: {candidates}.")
+    }
+}
+
 /// Rebuilds one run's prompt from the current record.
 pub(crate) trait PromptPartsSystem {
     /// Returns the instruction the next Model request reads.
@@ -346,12 +423,26 @@ impl<'a> RunLog<'a> {
     }
 
     /// Records a Handoff from this Run to another Bot in the same Thread.
-    pub(crate) async fn thread_reply(
+    ///
+    /// The target resolves from the Group's Bot members, so the Model names
+    /// either a Bot id or its exact Group Bot name. A target that does not
+    /// resolve refuses the call as a tool result and records no Message.
+    ///
+    /// Returns the resolved target with the tool result the Model reads.
+    pub(crate) async fn handoff_to_bot(
         &self,
         groups: &crate::commands::GroupLocks,
-        to: Id,
+        to: &str,
         text: String,
-    ) -> Result<Value, LoopError> {
+    ) -> Result<(Id, Value), LoopError> {
+        let target = {
+            let state = self
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let members = group_bot_members(&state, self.chat)?;
+            resolve_handoff_target(&members, self.bot, to).map_err(LoopError::Record)?
+        };
         // A Handoff writes a Message, so it admits like every other write.
         // The dispatched action already checked the acting Member.
         let context = self.plane.context(Id::new());
@@ -391,7 +482,7 @@ impl<'a> RunLog<'a> {
             crate::commands::HandoffRequest {
                 token: &token,
                 chat: self.chat,
-                to,
+                to: target,
                 text,
                 file: None,
             },
@@ -399,7 +490,11 @@ impl<'a> RunLog<'a> {
             self.standing().limits.max_thread_handoffs,
         )
         .await
-        .map(|outcome| outcome.result)
+        .map(|outcome| {
+            let mut result = outcome.result;
+            result["note"] = json!(HANDOFF_NOTE);
+            (target, result)
+        })
         .map_err(|error| LoopError::Record(error.to_string()))
     }
 
@@ -1341,7 +1436,7 @@ impl Recorder for RunRecorder<'_> {
         }
         // A Handoff is a record operation authorized by its own entry point;
         // it touches no Computer and asks nobody.
-        if call.tool == neha_loop::tools::THREAD_REPLY {
+        if call.tool == neha_loop::tools::HANDOFF_TO_BOT {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -1352,10 +1447,10 @@ impl Recorder for RunRecorder<'_> {
             ));
         }
         // Standing Work is a record operation authorized at its entry point.
-        if neha_loop::tools::is_standing_work(&call.tool) {
+        if neha_loop::tools::is_automation(&call.tool) {
             // A Run that read untrusted text asks before it can plant work the
             // User did not ask for. A listing changes nothing and asks nobody.
-            if call.tool != neha_loop::tools::STANDING_WORK_LIST
+            if call.tool != neha_loop::tools::AUTOMATION_LIST
                 && let Some(wait) = self
                     .tainted_standing_wait(step, call, action, skipped, handoff)
                     .await?
@@ -2054,8 +2149,8 @@ impl Recorder for RunRecorder<'_> {
                 }
             }
             Ok(neha_loop::tools::VaultCall::List) => self.vault_list_answer()?,
-            Ok(neha_loop::tools::VaultCall::Forget { name }) => {
-                let (mut drafts, answer, writes) = self.forget_credential(&name)?;
+            Ok(neha_loop::tools::VaultCall::Delete { name }) => {
+                let (mut drafts, answer, writes) = self.delete_credential(&name)?;
                 drafts.push(self.vault_answered(step, call, &answer)?);
                 self.log.record_with_vault(drafts, writes).await?;
                 return Ok(VaultAnswer::Answered(answer));
@@ -2365,7 +2460,7 @@ impl RunRecorder<'_> {
             .map(|state| state.approval_mode(self.log.acting));
         let create_or_update = matches!(
             call.tool.as_str(),
-            neha_loop::tools::STANDING_WORK_CREATE | neha_loop::tools::STANDING_WORK_UPDATE
+            neha_loop::tools::AUTOMATION_CREATE | neha_loop::tools::AUTOMATION_UPDATE
         );
         let ask_tainted_write =
             mode == Some(neha::record::ApprovalMode::NeverAsk) && create_or_update;
@@ -2972,7 +3067,7 @@ impl RunRecorder<'_> {
         Ok(None)
     }
 
-    /// Returns the answer to one `list_vault` call.
+    /// Returns the answer to one `list_credentials` call.
     pub(super) fn vault_list_answer(&self) -> Result<String, LoopError> {
         let state = self
             .log
@@ -2988,9 +3083,9 @@ impl RunRecorder<'_> {
         Ok(neha_loop::tools::list_output(&entries))
     }
 
-    /// Plans one `forget_credential` call: its removal event and its answer,
+    /// Plans one `delete_credential` call: its removal event and its answer,
     /// or the refusal when the Bot may not use that entry.
-    pub(super) fn forget_credential(
+    pub(super) fn delete_credential(
         &self,
         name: &str,
     ) -> Result<(Vec<EventDraft>, String, Vec<VaultValueWrite>), LoopError> {
@@ -4280,5 +4375,80 @@ mod tests {
                 limit: Duration::from_secs(60 * 60),
             }
         );
+    }
+
+    #[test]
+    fn a_handoff_target_resolves_by_id_or_exact_name() {
+        use neha::id::Id;
+
+        use super::resolve_handoff_target;
+
+        let source = Id::new();
+        let writer = Id::new();
+        let reviewer = Id::new();
+        let members = vec![
+            (source, "Scout".to_owned()),
+            (writer, "Writer".to_owned()),
+            (reviewer, "Reviewer".to_owned()),
+        ];
+
+        for target in ["Writer", "writer", "  Writer  ", "@Writer", " @writer "] {
+            assert_eq!(
+                resolve_handoff_target(&members, source, target).unwrap(),
+                writer,
+                "{target}"
+            );
+        }
+        assert_eq!(
+            resolve_handoff_target(&members, source, &writer.to_string()).unwrap(),
+            writer,
+            "a Bot id resolves"
+        );
+        assert_eq!(
+            resolve_handoff_target(&members, source, "@Scout").unwrap(),
+            source,
+            "the Handoff write, not the resolver, refuses a self target"
+        );
+
+        let unknown = resolve_handoff_target(&members, source, "Write").unwrap_err();
+        assert!(
+            unknown.starts_with("Unknown Group Bot \"Write\"."),
+            "{unknown}"
+        );
+        assert!(unknown.contains("Writer ("), "{unknown}");
+        assert!(unknown.contains("Reviewer ("), "{unknown}");
+        assert!(
+            !unknown.contains("Scout ("),
+            "the source is not offered: {unknown}"
+        );
+
+        let missing = resolve_handoff_target(&members, source, &Id::new().to_string()).unwrap_err();
+        assert!(
+            missing.contains("Available Bots in this Group"),
+            "{missing}"
+        );
+    }
+
+    #[test]
+    fn a_duplicate_handoff_name_lists_every_candidate() {
+        use neha::id::Id;
+
+        use super::resolve_handoff_target;
+
+        let source = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let members = vec![
+            (source, "Scout".to_owned()),
+            (first, "Writer".to_owned()),
+            (second, "Writer".to_owned()),
+        ];
+        let refused = resolve_handoff_target(&members, source, "Writer").unwrap_err();
+        assert!(
+            refused.starts_with("Ambiguous Group Bot \"Writer\"."),
+            "{refused}"
+        );
+        assert!(refused.contains(&first.to_string()), "{refused}");
+        assert!(refused.contains(&second.to_string()), "{refused}");
     }
 }

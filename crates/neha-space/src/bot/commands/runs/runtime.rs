@@ -823,14 +823,14 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 SpaceCall::Mcp { name, arguments } => {
                     Ok(self.mcp_call(action, &name, &arguments).await)
                 }
-                SpaceCall::ThreadReply { to, text } => {
+                SpaceCall::HandoffToBot { to, text } => {
                     let Some(log) = self.log.as_ref() else {
                         return Ok(ActionResult::failed("the Group run is gone".to_owned()));
                     };
-                    match log.thread_reply(self.groups, to, text).await {
-                        Ok(value) => {
+                    match log.handoff_to_bot(self.groups, &to, text).await {
+                        Ok((target, value)) => {
                             if let Some(deps) = self.deps {
-                                deps.plane.runs.enqueue_deps(deps, to);
+                                deps.plane.runs.enqueue_deps(deps, target);
                             }
                             Ok(ActionResult::succeeded(ToolOutput::full(
                                 serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),

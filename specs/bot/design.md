@@ -39,7 +39,7 @@ A tool of an MCP server is an action the Space runs: it calls the server and rec
 
 A Bot moves Files with its CLI, not with a tool: its shell can run `neha file get` and `neha chat send --file` with the run token in its environment. The system prompt carries this built-in skill and tells the Bot never to print the run token.
 
-A Bot sends Group Handoffs through the built-in `thread_reply` tool. It uses the same Message endpoint boundary, Group lock, source and target gates, and routing rules in [Group](../messaging/group/design.md#address-and-route).
+A Bot sends Group Handoffs through the built-in `handoff_to_bot` tool. It uses the same Message endpoint boundary, Group lock, source and target gates, and routing rules in [Group](../messaging/group/design.md#address-and-route).
 
 The built-in loop offers `task_create`, `task_list`, `task_release`, and `task_fail`. They are Record operations governed by [Board](../board/design.md), and they expose no claim or renew operation.
 
@@ -502,10 +502,10 @@ A Bot asks the Acting User for a credential, reads the metadata of the Vault ent
 | Tool | Arguments | What it does |
 | --- | --- | --- |
 | `request_credential` | `label`, `purpose`, `kind`, `name`, `replace` | Asks the User for an entry; the run waits for the answer |
-| `list_vault` | None | Answers with the Acting User's entries the Bot MAY use: name, kind, and hint |
-| `forget_credential` | `name` | Removes one such entry |
+| `list_credentials` | None | Answers with the Acting User's entries the Bot MAY use: name, kind, and hint |
+| `delete_credential` | `name` | Removes one such entry |
 
-Only `request_credential` makes the run wait; `list_vault` and `forget_credential` answer at once. No tool returns a value, and a refusal is the tool result the Model reads. [Vault](../vault/design.md) states the entry a tool names, the names a Bot can ask for, and every refusal.
+Only `request_credential` makes the run wait; `list_credentials` and `delete_credential` answer at once. No tool returns a value, and a refusal is the tool result the Model reads. [Vault](../vault/design.md) states the entry a tool names, the names a Bot can ask for, and every refusal.
 
 A `request_credential` call stops the run in Waiting. The Chat shows a Credential request Card with the entry's label, the Bot's purpose, and the name; the User types the value into a masked field and saves it or declines.
 
@@ -549,7 +549,7 @@ The parent's `Recorder::deliveries` returns every finished child Run that no mai
 
 When no main Run is working the Chat or Group, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
 
-The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `thread_reply`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `forget_credential`, the Automation tools, and the Space management tools. It keeps `list_memories`, `search_history`, `read_history`, `list_vault`, `plan`, `skill`, and `run_skill_script`.
+The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `handoff_to_bot`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `delete_credential`, the `automation_*` tools, and the Space management tools. It keeps `list_memories`, `search_history`, `read_history`, `list_credentials`, `plan`, `skill`, and `run_skill_script`.
 
 A Subagent's `BotToken` carries its identifier. The token MAY `GET /api/bot/files/{id}`; `POST /api/bot/messages`, `POST /api/bot/files`, `POST /api/bot/pages`, and `POST /api/bot/pages/{page}` answer `403`. The parent therefore remains the only writer to the Chat's Messages, Files, and Pages.
 

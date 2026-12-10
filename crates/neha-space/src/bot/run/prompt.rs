@@ -228,7 +228,20 @@ const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: you can in
 /// The sentence that keeps the run token out of the Model's reach. It ends
 /// the prompt as the last tool instruction.
 const TOKEN_SECRET_PROMPT: &str = " These commands already have NEHA_BOT_TOKEN, NEHA_SPACE_URL, and NEHA_CHAT; never print the token or put it in a file.";
-const HANDOFF_PROMPT: &str = " To hand work to another Bot in this Group, call thread_reply with {\"to\":\"<bot-id>\",\"text\":\"...\"}. It records the Handoff and queues the target Run in this Thread. The shell endpoint $NEHA_SPACE_URL/api/bot/messages remains compatible. Then end your turn without writing another Message. A Bot may hand work back to a Bot already on the chain, but after the Group's configured automatic handoffs since the last human Message in the Thread the chain must stop and write to the User, and no path exceeds 32 hops.";
+const HANDOFF_PROMPT: &str = " In this Group, answer with ordinary final text: it posts in the current Thread, and writing `@User` in it only notifies that User. Naming another Bot in ordinary text is narrative and does not wake it. To hand the next stage to exactly one Bot in this Group, call handoff_to_bot with {\"to\":\"<bot id or exact Bot name>\",\"text\":\"...\"}; it records the Handoff and queues the target Run in this Thread. The shell endpoint $NEHA_SPACE_URL/api/bot/messages remains compatible. After a successful handoff, end your turn without writing another Message. For parallel work or a multi-stage pipeline with dependencies, create Board Tasks with task_create instead of chaining handoffs. A Bot may hand work back to a Bot already on the chain, but after the Group's configured automatic handoffs since the last human Message in the Thread the chain must stop and write to the User, and no path exceeds 32 hops.";
+
+/// The sentence an unaddressed Group Run reads when it may stay silent.
+///
+/// It is static, so it joins the stable tool instructions rather than the
+/// memory section that changes when the Bot writes one.
+fn no_reply_prompt() -> String {
+    format!(
+        "\n\nThis Group message did not address you directly. If another member is better suited \
+         or you have nothing substantive to add, reply with exactly `{}` (no punctuation, no \
+         explanation, and no tool calls).",
+        neha_loop::silent::NO_REPLY
+    )
+}
 
 /// The File guidance a Subagent reads. A Subagent may take a File the User
 /// sent, but it cannot post a Message or a Page: its answer goes to the parent
@@ -437,9 +450,10 @@ pub(crate) fn prompt_for_with_previews(
     skills: &str,
     prerequisite_previews: &HashMap<Id, String>,
 ) -> String {
-    let (group, owner, instructions, subagent) = state
+    let (group, owner, instructions, subagent, may_stay_silent) = state
         .read()
         .map(|state| {
+            let run_view = state.runs.get(&run);
             (
                 state.groups.contains_key(&chat),
                 state.bots.get(&bot).map(|bot| bot.owner),
@@ -447,10 +461,11 @@ pub(crate) fn prompt_for_with_previews(
                     .bots
                     .get(&bot)
                     .and_then(|bot| bot.instructions.clone()),
-                state.runs.get(&run).and_then(|run| run.subagent),
+                run_view.and_then(|run| run.subagent),
+                run_view.is_some_and(|run| run.allow_silent) && !state.run_may_finish_silently(run),
             )
         })
-        .unwrap_or((false, None, None, None));
+        .unwrap_or((false, None, None, None, false));
     // A Subagent answers its parent, not the User. Its prompt keeps the
     // owner's instructions, the skills, the plan, and read-only memory, but
     // drops every section that would teach it to address the User directly.
@@ -520,6 +535,9 @@ pub(crate) fn prompt_for_with_previews(
         let handoff = handoff_prompt(state, chat, bot);
         if !handoff.is_empty() {
             prompt.push_str(&handoff);
+        }
+        if may_stay_silent {
+            prompt.push_str(&no_reply_prompt());
         }
     }
     // The entries change when the Bot remembers or forgets one, so they
@@ -1633,6 +1651,70 @@ mod tests {
         assert!(
             subagent.contains("You read the Canvas but cannot edit it."),
             "a Subagent is told the boundary: {subagent}"
+        );
+    }
+
+    #[test]
+    fn an_unaddressed_group_run_reads_the_no_reply_sentence() {
+        let mut fixture = fixture(true, true);
+        // A Handoff needs another Bot member to name.
+        let helper = Id::new();
+        apply(
+            &mut fixture.state,
+            EventKind::BotCreated,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "bot": helper,
+                "owner": fixture.owner,
+                "name": "Helper",
+                "computer": fixture.computer,
+                "chat": Id::new(),
+            }),
+            8,
+        );
+        apply(
+            &mut fixture.state,
+            EventKind::GroupMemberAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "group": fixture.chat,
+                "member": {"kind": "bot", "id": helper},
+                "added_by": fixture.owner,
+            }),
+            9,
+        );
+        let addressed = prompt(&fixture);
+        assert!(
+            addressed.contains("handoff_to_bot"),
+            "the Group prompt names the Handoff tool: {addressed}"
+        );
+        assert!(
+            addressed.contains("task_create"),
+            "the Group prompt points parallel work at Board Tasks: {addressed}"
+        );
+        assert!(
+            !addressed.contains("reply with exactly `NO_REPLY`"),
+            "an addressed Group Run is never told to stay silent: {addressed}"
+        );
+
+        fixture
+            .state
+            .runs
+            .get_mut(&fixture.run)
+            .unwrap()
+            .allow_silent = true;
+        let quiet = prompt(&fixture);
+        assert!(
+            quiet.contains("reply with exactly `NO_REPLY`"),
+            "an unaddressed Group Run learns the sentinel: {quiet}"
+        );
+
+        fixture.state.handed_off_runs.insert(fixture.run);
+        assert!(
+            !prompt(&fixture).contains("reply with exactly `NO_REPLY`"),
+            "a Run that already handed work off is not told to stay silent"
         );
     }
 }

@@ -69,7 +69,7 @@ pub(crate) fn is_plan_call(call: &neha::record::RecordedCall) -> bool {
 /// server's tool may share a built-in name, and the record keeps its server,
 /// so only a call with no server is the loop's own.
 fn is_vault_call(call: &neha::record::RecordedCall) -> bool {
-    call.server.is_none() && neha_loop::tools::is_vault(&call.tool)
+    call.server.is_none() && neha_loop::tools::is_credential(&call.tool)
 }
 
 /// Returns whether a recorded call asks the User a Question.

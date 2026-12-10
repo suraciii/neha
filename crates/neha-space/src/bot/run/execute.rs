@@ -47,7 +47,6 @@ use super::prompt::{
     compaction_span_from_snapshot, history_messages_from_snapshot, load_history_snapshot,
     prompt_for_with_previews, run_tools_and_skills,
 };
-use super::recovery::allows_silent;
 
 /// The object-safe asynchronous MCP credential read used by a Run.
 pub(crate) type McpCredentialFuture<'a> = std::pin::Pin<
@@ -332,11 +331,8 @@ pub(crate) async fn finish_recovered_final(
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .finished_usage(run.id, Some(usage));
-    let silent = run.subagent.is_some()
-        || succeeded && {
-            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            text.trim().is_empty() && allows_silent(&state, run)
-        };
+    let (text, silent) = settle_completion(state, run.id, run.allow_silent, text, succeeded)?;
+    let silent = silent || run.subagent.is_some();
     let reply = if silent {
         None
     } else {
@@ -526,11 +522,9 @@ pub(crate) async fn finish_completion(
     }
     // A Subagent never writes to the Chat: its answer is the parent's data,
     // and the parent decides what the User sees.
-    let silent = pending.subagent.is_some()
-        || succeeded && text.trim().is_empty() && {
-            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            pending.allow_silent || state.run_may_finish_silently(pending.run)
-        };
+    let (text, silent) =
+        settle_completion(state, pending.run, pending.allow_silent, text, succeeded)?;
+    let silent = silent || pending.subagent.is_some();
     let (drafts, result) =
         completion_drafts(store, state, pending, text, usage, succeeded, silent).await?;
     let completion = append(
@@ -545,6 +539,86 @@ pub(crate) async fn finish_completion(
     runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
 
     Ok(Finished::Completed(completion.events))
+}
+
+/// The final text and silence of one successful completion.
+///
+/// Live completion and recovery both call this, so a Run ends the same way
+/// whether or not it stopped between its last reply and its end:
+///
+/// 1. A failed reply keeps its text and stays audible.
+/// 2. A Run that handed work off and read no newer User steer ends silently,
+///    before any trailing text can post a duplicate bubble.
+/// 3. Otherwise the reply is cleaned: an empty reply, the `NO_REPLY` sentinel,
+///    and placeholder punctuation end silently only on a Run admitted for a
+///    silent answer and with no visible side effect.
+fn settle_completion(
+    state: crate::state::StateRef<'_>,
+    run: Id,
+    allow_silent: bool,
+    text: String,
+    succeeded: bool,
+) -> Result<(String, bool), ApiError> {
+    if !succeeded {
+        return Ok((text, false));
+    }
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    if state.run_handed_off_without_later_steer(run) {
+        return Ok((String::new(), true));
+    }
+    let may_end_silently = allow_silent && !run_has_visible_side_effect(&state, run);
+    Ok(
+        match neha_loop::silent::classify_final_reply(&text, may_end_silently) {
+            neha_loop::silent::FinalReply::Silent => (String::new(), true),
+            neha_loop::silent::FinalReply::Prose(text)
+            | neha_loop::silent::FinalReply::Sentinel(text) => (text, false),
+        },
+    )
+}
+
+/// Whether a Run took an Action whose effect a User can see outside the record.
+///
+/// The list is deliberately conservative: a server's tool, a skill's script,
+/// a write, a screen input, and every unknown name count as a visible effect,
+/// so a new tool stays audible until it is named here.
+fn run_has_visible_side_effect(state: &crate::state::State, run: Id) -> bool {
+    state.runs.get(&run).is_some_and(|view| {
+        view.actions
+            .iter()
+            .any(|action| action.server.is_some() || !action_has_no_visible_effect(&action.tool))
+    })
+}
+
+/// Whether one Action leaves nothing for a silent reply to hide.
+///
+/// Reads, record writes, and requests the User already saw have no effect the
+/// Bot could be reporting. Everything else may have changed state a User can
+/// observe.
+fn action_has_no_visible_effect(tool: &str) -> bool {
+    matches!(
+        tool,
+        neha_loop::tools::READ_FILE
+            | neha_loop::tools::LIST_FILES
+            | neha_loop::tools::SKILL
+            | neha_loop::tools::SCREENSHOT
+            | neha_loop::tools::LIST_MEMORIES
+            | neha_loop::tools::SEARCH_HISTORY
+            | neha_loop::tools::READ_HISTORY
+            | neha_loop::tools::GROUP_READ
+            | neha_loop::tools::GROUP_SEARCH
+            | neha_loop::tools::CANVAS_READ
+            | neha_loop::tools::PLAN
+            | neha_loop::tools::TASK_LIST
+            | neha_loop::tools::SUBAGENT_LIST
+            | neha_loop::tools::REMEMBER
+            | neha_loop::tools::FORGET
+            | neha_loop::tools::REQUEST_CREDENTIAL
+            | neha_loop::tools::LIST_CREDENTIALS
+            | neha_loop::tools::ASK_USER
+            | neha_loop::tools::REQUEST_TAKEOVER
+            // A meta tool that only loads tool schemas from the Space.
+            | "load_mcp_tools"
+    )
 }
 
 async fn completion_drafts(

@@ -977,7 +977,7 @@ where
                 // the run here; a recorded answer continues the step. The
                 // recorder is asked even for a call whose arguments failed to
                 // parse: the Space answers the refusal.
-                if call.recorded.server.is_none() && tools::is_vault(&call.recorded.tool) {
+                if call.recorded.server.is_none() && tools::is_credential(&call.recorded.tool) {
                     match recorder.vault(step, &call.recorded).await? {
                         VaultAnswer::Answered(text) => {
                             messages.push(Message::tool_result(call.recorded.call, text));

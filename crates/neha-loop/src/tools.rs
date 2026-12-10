@@ -5,7 +5,8 @@
 //! and `list_files`, and the screen tools of a Bot that may work its screen —
 //! the tools the Space serves itself — `skill` and `run_skill_script` — its
 //! record tools — `remember`, `forget`, `list_memories`, and `plan` — and its
-//! Vault tools — `request_credential`, `list_vault`, and `forget_credential`. A
+//! Vault tools — `request_credential`, `list_credentials`, and
+//! `delete_credential`. A
 //! Computer tool becomes an Action the loop asks the Space about; a Space tool
 //! is a call the Space answers under the approvals the action names; a record
 //! tool is an operation the loop runs directly against the record; a Vault tool
@@ -68,7 +69,7 @@ pub const LIST_FILES: &str = "list_files";
 /// The tool that loads a skill's body.
 pub const SKILL: &str = "skill";
 /// The tool that hands work to another Bot in the same Thread.
-pub const THREAD_REPLY: &str = "thread_reply";
+pub const HANDOFF_TO_BOT: &str = "handoff_to_bot";
 /// The tool that spawns a background Subagent.
 pub const SUBAGENT_SPAWN: &str = "subagent_spawn";
 /// The tool that lists the Conversation's Subagents.
@@ -116,9 +117,9 @@ pub const PLAN: &str = "plan";
 /// The Vault tool that asks the acting User for a credential.
 pub const REQUEST_CREDENTIAL: &str = "request_credential";
 /// The Vault tool that lists the entries the Bot may use.
-pub const LIST_VAULT: &str = "list_vault";
-/// The Vault tool that forgets one entry the Bot may use.
-pub const FORGET_CREDENTIAL: &str = "forget_credential";
+pub const LIST_CREDENTIALS: &str = "list_credentials";
+/// The Vault tool that removes one entry the Bot may use.
+pub const DELETE_CREDENTIAL: &str = "delete_credential";
 /// The tool that reads the Bot's screen as a picture.
 pub const SCREENSHOT: &str = "screenshot";
 /// The tool that clicks the left button.
@@ -151,18 +152,18 @@ pub const LEFT_MOUSE_UP: &str = "left_mouse_up";
 pub const REQUEST_TAKEOVER: &str = "request_takeover";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
-/// Creates Standing Work for the acting User.
-pub const STANDING_WORK_CREATE: &str = "standing_work_create";
-/// Lists Standing Work for this Bot.
-pub const STANDING_WORK_LIST: &str = "standing_work_list";
-/// Changes Standing Work.
-pub const STANDING_WORK_UPDATE: &str = "standing_work_update";
-/// Pauses Standing Work.
-pub const STANDING_WORK_PAUSE: &str = "standing_work_pause";
-/// Removes Standing Work.
-pub const STANDING_WORK_REMOVE: &str = "standing_work_remove";
-/// Runs Standing Work once now.
-pub const STANDING_WORK_RUN: &str = "standing_work_run";
+/// Creates an Automation for the acting User.
+pub const AUTOMATION_CREATE: &str = "automation_create";
+/// Lists Automations for this Bot.
+pub const AUTOMATION_LIST: &str = "automation_list";
+/// Changes an Automation.
+pub const AUTOMATION_UPDATE: &str = "automation_update";
+/// Pauses an Automation.
+pub const AUTOMATION_PAUSE: &str = "automation_pause";
+/// Deletes an Automation.
+pub const AUTOMATION_DELETE: &str = "automation_delete";
+/// Runs an Automation once now.
+pub const AUTOMATION_RUN: &str = "automation_run";
 
 mod apps;
 pub use apps::NAMES as APP_NAMES;
@@ -204,7 +205,7 @@ pub const NAMES: [&str; 64] = [
     LIST_FILES,
     SKILL,
     RUN_SKILL_SCRIPT,
-    THREAD_REPLY,
+    HANDOFF_TO_BOT,
     TASK_CREATE,
     TASK_LIST,
     TASK_RELEASE,
@@ -221,14 +222,14 @@ pub const NAMES: [&str; 64] = [
     PLAN,
     ASK_USER,
     REQUEST_CREDENTIAL,
-    LIST_VAULT,
-    FORGET_CREDENTIAL,
-    STANDING_WORK_CREATE,
-    STANDING_WORK_LIST,
-    STANDING_WORK_UPDATE,
-    STANDING_WORK_PAUSE,
-    STANDING_WORK_REMOVE,
-    STANDING_WORK_RUN,
+    LIST_CREDENTIALS,
+    DELETE_CREDENTIAL,
+    AUTOMATION_CREATE,
+    AUTOMATION_LIST,
+    AUTOMATION_UPDATE,
+    AUTOMATION_PAUSE,
+    AUTOMATION_DELETE,
+    AUTOMATION_RUN,
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -282,17 +283,17 @@ pub const RECORD_NAMES: [&str; 9] = [
     CANVAS_EDIT,
 ];
 
-/// The Vault tools, which the Space answers from its Vault.
-pub const VAULT_NAMES: [&str; 3] = [REQUEST_CREDENTIAL, LIST_VAULT, FORGET_CREDENTIAL];
+/// The credential tools, which the Space answers from its Vault.
+pub const CREDENTIAL_NAMES: [&str; 3] = [REQUEST_CREDENTIAL, LIST_CREDENTIALS, DELETE_CREDENTIAL];
 
-/// The Standing Work tools, which the Space answers from its record.
-pub const STANDING_WORK_NAMES: [&str; 6] = [
-    STANDING_WORK_CREATE,
-    STANDING_WORK_LIST,
-    STANDING_WORK_UPDATE,
-    STANDING_WORK_PAUSE,
-    STANDING_WORK_REMOVE,
-    STANDING_WORK_RUN,
+/// The Automation tools, which the Space answers from its record.
+pub const AUTOMATION_NAMES: [&str; 6] = [
+    AUTOMATION_CREATE,
+    AUTOMATION_LIST,
+    AUTOMATION_UPDATE,
+    AUTOMATION_PAUSE,
+    AUTOMATION_DELETE,
+    AUTOMATION_RUN,
 ];
 
 /// Returns whether a tool name is one the loop declares itself.
@@ -318,10 +319,10 @@ pub fn is_plan(name: &str) -> bool {
     name == PLAN
 }
 
-/// Returns whether a tool is a Vault tool, which runs no Computer action.
+/// Returns whether a tool is a credential tool, which runs no Computer action.
 #[must_use]
-pub fn is_vault(name: &str) -> bool {
-    VAULT_NAMES.contains(&name)
+pub fn is_credential(name: &str) -> bool {
+    CREDENTIAL_NAMES.contains(&name)
 }
 
 /// Returns whether a tool asks the User to take control of the Bot's screen.
@@ -345,10 +346,10 @@ pub fn is_subagent(name: &str) -> bool {
     SUBAGENT_NAMES.contains(&name)
 }
 
-/// Returns whether a tool operates on Standing Work.
+/// Returns whether a tool operates on an Automation.
 #[must_use]
-pub fn is_standing_work(name: &str) -> bool {
-    STANDING_WORK_NAMES.contains(&name)
+pub fn is_automation(name: &str) -> bool {
+    AUTOMATION_NAMES.contains(&name)
 }
 
 /// Returns whether a tool is a Computer tool, which a lasting rule can name.
@@ -468,15 +469,27 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: THREAD_REPLY.to_owned(),
-            description: "Hand the current Thread to another Bot in the same Group. The \
-                          target acts for the same User and its Run joins this Thread."
+            name: HANDOFF_TO_BOT.to_owned(),
+            description: "Hand the next stage in this Thread to another Bot in this Group \
+                          (sequential single-owner handoff; visible in the Thread). For \
+                          parallel work or multi-step pipelines with dependencies, create \
+                          Tasks with task_create instead."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "to": {"type": "string", "description": "The target Bot's id."},
-                    "text": {"type": "string", "description": "The instruction the target Bot receives."}
+                    "to": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "description": "Target Bot member in this Group: either its Bot id or its exact Bot name."
+                    },
+                    "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 8000,
+                        "description": "Clear instruction and context for the next stage the target Bot will own. Visible in this Thread."
+                    }
                 },
                 "required": ["to", "text"],
                 "additionalProperties": false
@@ -898,7 +911,7 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: LIST_VAULT.to_owned(),
+            name: LIST_CREDENTIALS.to_owned(),
             description: "List the Vault entries you may use, with their names, kinds, and \
                           hints. Their values are never shown."
                 .to_owned(),
@@ -909,8 +922,8 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: FORGET_CREDENTIAL.to_owned(),
-            description: "Forget a Vault entry you may use, by name. Its saved value is removed \
+            name: DELETE_CREDENTIAL.to_owned(),
+            description: "Delete a Vault entry you may use, by name. Its saved value is removed \
                           and stops arriving in your actions."
                 .to_owned(),
             parameters: json!({
@@ -923,18 +936,18 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
     ];
-    tools.extend(standing_work_specs());
+    tools.extend(automation_specs());
     tools
 }
 
-/// Returns the Standing Work tool schemas.
-fn standing_work_specs() -> Vec<ToolSpec> {
+/// Returns the Automation tool schemas.
+fn automation_specs() -> Vec<ToolSpec> {
     let work =
-        json!({"type": "string", "format": "uuid", "description": "The Standing Work identifier."});
+        json!({"type": "string", "format": "uuid", "description": "The Automation identifier."});
     vec![
         ToolSpec {
-            name: STANDING_WORK_CREATE.to_owned(),
-            description: "Create Standing Work for the acting User in this Conversation. Translate natural-language timing into the structured `when` trigger. The result includes the next due time."
+            name: AUTOMATION_CREATE.to_owned(),
+            description: "Create an Automation for the acting User in this Conversation. Translate natural-language timing into the structured `when` trigger. The result includes the next due time."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -975,14 +988,14 @@ fn standing_work_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: STANDING_WORK_LIST.to_owned(),
-            description: "List the Standing Work you may manage for this Bot, with each item's next due time."
+            name: AUTOMATION_LIST.to_owned(),
+            description: "List the Automations you may manage for this Bot, with each item's next due time."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
         ToolSpec {
-            name: STANDING_WORK_UPDATE.to_owned(),
-            description: "Change a Standing Work's name, trigger, prompt, or paused state. Only its creator or the Bot owner may."
+            name: AUTOMATION_UPDATE.to_owned(),
+            description: "Change an Automation's name, trigger, prompt, or paused state. Only its creator or the Bot owner may."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -998,20 +1011,20 @@ fn standing_work_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: STANDING_WORK_PAUSE.to_owned(),
-            description: "Pause Standing Work without removing it. Only its creator or the Bot owner may."
+            name: AUTOMATION_PAUSE.to_owned(),
+            description: "Pause an Automation without deleting it. Only its creator or the Bot owner may."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
         ToolSpec {
-            name: STANDING_WORK_REMOVE.to_owned(),
-            description: "Remove Standing Work. Only its creator or the Bot owner may."
+            name: AUTOMATION_DELETE.to_owned(),
+            description: "Delete an Automation. Only its creator or the Bot owner may."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
         ToolSpec {
-            name: STANDING_WORK_RUN.to_owned(),
-            description: "Run Standing Work once now under its usual no-overlap and rate limits. A Watcher still checks first and only works when its output changes."
+            name: AUTOMATION_RUN.to_owned(),
+            description: "Run an Automation once now under its usual no-overlap and rate limits. A Watcher still checks first and only works when its output changes."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
@@ -1362,8 +1375,8 @@ pub enum VaultCall {
     },
     /// List the entries the Bot may use.
     List,
-    /// Forget one entry the Bot may use.
-    Forget {
+    /// Delete one entry the Bot may use.
+    Delete {
         /// The entry's name.
         name: String,
     },
@@ -1626,10 +1639,10 @@ pub enum SpaceCall {
         /// One exact reference file name, when reading a reference instead.
         reference: Option<String>,
     },
-    /// Hands the current Thread to another Bot.
-    ThreadReply {
-        /// The target Bot.
-        to: Id,
+    /// Hands the next stage in the current Thread to another Bot.
+    HandoffToBot {
+        /// The target Bot's id or exact Group Bot name.
+        to: String,
         /// The instruction it receives.
         text: String,
     },
@@ -1655,7 +1668,7 @@ pub enum SpaceCall {
         /// The arguments the server receives.
         arguments: serde_json::Value,
     },
-    /// Operates on Standing Work in the record.
+    /// Operates on an Automation in the record.
     StandingWork(StandingWorkCall),
     /// Manages the acting User's Bots and Groups.
     SpaceManagement(SpaceManagementCall),
@@ -1748,13 +1761,19 @@ struct TakeoverArguments {
     reason: String,
 }
 
-/// Parses the arguments of a `thread_reply` call.
+/// Parses the arguments of a `handoff_to_bot` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ThreadReplyArguments {
+struct HandoffToBotArguments {
     to: String,
     text: String,
 }
+
+/// The largest target a `handoff_to_bot` call names, in bytes.
+const MAX_HANDOFF_TO_BYTES: usize = 200;
+
+/// The largest instruction a `handoff_to_bot` call carries, in bytes.
+const MAX_HANDOFF_TEXT_BYTES: usize = 8_000;
 
 /// Parses the arguments of a `subagent_spawn` call.
 #[derive(Deserialize)]
@@ -1807,7 +1826,7 @@ struct TaskArguments {
     reason: Option<String>,
 }
 
-/// Parses the arguments of a `standing_work_create` call.
+/// Parses the arguments of an `automation_create` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StandingWorkCreateArguments {
@@ -1894,17 +1913,27 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             input.validate().map_err(|error| error.to_string())?;
             Ok(Call::Question(input))
         }
-        THREAD_REPLY => {
-            let arguments: ThreadReplyArguments =
+        HANDOFF_TO_BOT => {
+            let arguments: HandoffToBotArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            let to = arguments
-                .to
-                .parse()
-                .map_err(|_| "thread_reply needs a Bot id".to_owned())?;
-            if arguments.text.trim().is_empty() {
-                return Err("thread_reply needs text".to_owned());
+            let to = arguments.to.trim().to_owned();
+            if to.is_empty() {
+                return Err("handoff_to_bot needs a Bot id or name".to_owned());
             }
-            Ok(Call::Space(SpaceCall::ThreadReply {
+            if to.len() > MAX_HANDOFF_TO_BYTES {
+                return Err(format!(
+                    "the handoff target is larger than {MAX_HANDOFF_TO_BYTES} bytes"
+                ));
+            }
+            if arguments.text.trim().is_empty() {
+                return Err("handoff_to_bot needs text".to_owned());
+            }
+            if arguments.text.len() > MAX_HANDOFF_TEXT_BYTES {
+                return Err(format!(
+                    "the handoff instruction is larger than {MAX_HANDOFF_TEXT_BYTES} bytes"
+                ));
+            }
+            Ok(Call::Space(SpaceCall::HandoffToBot {
                 to,
                 text: arguments.text,
             }))
@@ -1940,7 +1969,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 reason: arguments.reason,
             })))
         }
-        STANDING_WORK_CREATE => {
+        AUTOMATION_CREATE => {
             let arguments: StandingWorkCreateArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             Ok(Call::Space(SpaceCall::StandingWork(
@@ -1951,11 +1980,11 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 },
             )))
         }
-        STANDING_WORK_LIST => {
+        AUTOMATION_LIST => {
             serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
             Ok(Call::Space(SpaceCall::StandingWork(StandingWorkCall::List)))
         }
-        STANDING_WORK_UPDATE => {
+        AUTOMATION_UPDATE => {
             let arguments = serde_json::from_str::<neha::record::StandingWorkUpdate>(arguments)
                 .map_err(|error| error.to_string())?;
             arguments.validate().map_err(|error| error.to_string())?;
@@ -1963,14 +1992,14 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 StandingWorkCall::Update(arguments),
             )))
         }
-        STANDING_WORK_PAUSE | STANDING_WORK_REMOVE | STANDING_WORK_RUN => {
+        AUTOMATION_PAUSE | AUTOMATION_DELETE | AUTOMATION_RUN => {
             let arguments: StandingWorkArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             let call = match name {
-                STANDING_WORK_PAUSE => StandingWorkCall::Pause {
+                AUTOMATION_PAUSE => StandingWorkCall::Pause {
                     work: arguments.work,
                 },
-                STANDING_WORK_REMOVE => StandingWorkCall::Remove {
+                AUTOMATION_DELETE => StandingWorkCall::Remove {
                     work: arguments.work,
                 },
                 _ => StandingWorkCall::Run {
@@ -2055,7 +2084,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         }
         CANVAS_EDIT => Ok(Call::Memory(canvas_edit(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),
-        REQUEST_CREDENTIAL | LIST_VAULT | FORGET_CREDENTIAL => {
+        REQUEST_CREDENTIAL | LIST_CREDENTIALS | DELETE_CREDENTIAL => {
             vault(name, arguments).map(Call::Vault)
         }
         _ => action(name, arguments).map(Call::Computer),
@@ -2079,14 +2108,14 @@ pub fn vault(name: &str, arguments: &str) -> Result<VaultCall, String> {
                 replace: arguments.replace,
             })
         }
-        LIST_VAULT => {
+        LIST_CREDENTIALS => {
             serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
             Ok(VaultCall::List)
         }
-        FORGET_CREDENTIAL => {
-            let arguments: ForgetCredentialArguments =
+        DELETE_CREDENTIAL => {
+            let arguments: DeleteCredentialArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            Ok(VaultCall::Forget {
+            Ok(VaultCall::Delete {
                 name: arguments.name,
             })
         }
@@ -2751,7 +2780,7 @@ struct RequestCredentialArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ForgetCredentialArguments {
+struct DeleteCredentialArguments {
     name: String,
 }
 
@@ -2808,18 +2837,19 @@ mod tests {
     use neha_computer::screen_driver::{Pointer, ScreenCommand};
 
     use super::{
-        ASK_USER, CANVAS_EDIT, CANVAS_READ, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES,
-        DEFAULT_GROUP_THREADS, FORGET_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall,
-        GroupSearchCall, HistoryAuthor, KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_VAULT,
-        MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
-        MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
-        READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
-        ReadHistoryCall, SCREEN_NAMES, SEARCH_HISTORY, SKILL, SearchHistoryCall, SpaceCall,
-        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE, VAULT_NAMES,
-        VaultCall, action, is_builtin, is_computer, is_memory, is_plan, is_question, is_screen,
-        is_space_management, is_standing_work, is_takeover, is_vault, list_output, parse,
-        plan_output, request_output, screen_specs, space_management_specs, specs, takeover_spec,
-        vault,
+        ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST, AUTOMATION_PAUSE,
+        AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ, CREDENTIAL_NAMES, Call,
+        CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL,
+        GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor,
+        KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_CREDENTIALS, MAX_GROUP_CANVAS_BYTES,
+        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS,
+        MemoryCall, NAMES, PlanCall, PlanEntry, PlanState, READ_HISTORY, RECORD_NAMES,
+        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_NAMES,
+        SEARCH_HISTORY, SKILL, SearchHistoryCall, SpaceCall, StandingWorkCall, TASK_CREATE,
+        TASK_FAIL, TASK_LIST, TASK_RELEASE, TYPE, VaultCall, action, is_automation, is_builtin,
+        is_computer, is_credential, is_memory, is_plan, is_question, is_screen,
+        is_space_management, is_takeover, list_output, parse, plan_output, request_output,
+        screen_specs, space_management_specs, specs, takeover_spec, vault,
     };
 
     #[test]
@@ -2864,15 +2894,15 @@ mod tests {
                 is_computer(name),
                 is_memory(name),
                 is_plan(name),
-                is_vault(name),
+                is_credential(name),
                 is_question(name),
-                is_standing_work(name),
+                is_automation(name),
                 is_space_management(name),
                 matches!(
                     name,
                     SKILL
                         | RUN_SKILL_SCRIPT
-                        | THREAD_REPLY
+                        | HANDOFF_TO_BOT
                         | TASK_CREATE
                         | TASK_LIST
                         | TASK_RELEASE
@@ -2981,19 +3011,25 @@ mod tests {
     }
 
     #[test]
-    fn the_vault_tools_are_their_own_kind() {
-        for name in VAULT_NAMES {
-            assert!(is_vault(name), "{name} is a Vault tool");
+    fn the_credential_tools_are_their_own_kind() {
+        for name in CREDENTIAL_NAMES {
+            assert!(is_credential(name), "{name} is a credential tool");
             assert!(!is_computer(name), "{name} never runs on the Computer");
             assert!(!is_memory(name), "{name} is not a memory tool");
         }
-        assert!(is_vault(REQUEST_CREDENTIAL));
-        assert!(is_vault(LIST_VAULT));
-        assert!(is_vault(FORGET_CREDENTIAL));
-        assert!(!is_vault("plan"), "a plan is not a Vault tool");
-        assert!(!is_vault("remember"), "a memory is not a Vault tool");
-        assert!(!is_vault("shell"), "a Computer tool is not a Vault tool");
-        assert!(!is_vault(""), "an empty name is not a Vault tool");
+        assert!(is_credential(REQUEST_CREDENTIAL));
+        assert!(is_credential(LIST_CREDENTIALS));
+        assert!(is_credential(DELETE_CREDENTIAL));
+        assert!(!is_credential("plan"), "a plan is not a credential tool");
+        assert!(
+            !is_credential("remember"),
+            "a memory is not a credential tool"
+        );
+        assert!(
+            !is_credential("shell"),
+            "a Computer tool is not a credential tool"
+        );
+        assert!(!is_credential(""), "an empty name is not a credential tool");
         assert!(is_question(ASK_USER));
         assert!(!is_computer(ASK_USER));
     }
@@ -3328,26 +3364,159 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_reply_carries_its_target_and_text() {
+    fn a_handoff_to_bot_carries_its_target_and_text() {
         let bot = Id::new();
         assert_eq!(
             parse(
-                THREAD_REPLY,
+                HANDOFF_TO_BOT,
                 &serde_json::json!({"to": bot.to_string(), "text": "take over"}).to_string()
             )
             .unwrap(),
-            Call::Space(SpaceCall::ThreadReply {
-                to: bot,
+            Call::Space(SpaceCall::HandoffToBot {
+                to: bot.to_string(),
                 text: "take over".to_owned(),
             })
         );
-        assert!(parse(THREAD_REPLY, r#"{"to":"not-an-id","text":"x"}"#).is_err());
+        // The Space resolves the name, so any non-blank target parses. Only
+        // the surrounding whitespace is trimmed here; the Space strips `@`.
+        for (to, stored) in [
+            ("Helper", "Helper"),
+            ("@Helper", "@Helper"),
+            ("  Helper  ", "Helper"),
+        ] {
+            assert_eq!(
+                parse(
+                    HANDOFF_TO_BOT,
+                    &serde_json::json!({"to": to, "text": "x"}).to_string()
+                )
+                .unwrap(),
+                Call::Space(SpaceCall::HandoffToBot {
+                    to: stored.to_owned(),
+                    text: "x".to_owned(),
+                }),
+                "{to}"
+            );
+        }
+        assert!(parse(HANDOFF_TO_BOT, r#"{"to":"  ","text":"x"}"#).is_err());
         assert!(
             parse(
-                THREAD_REPLY,
+                HANDOFF_TO_BOT,
                 &serde_json::json!({"to": bot, "text": " "}).to_string()
             )
             .is_err()
+        );
+        assert!(
+            parse(
+                HANDOFF_TO_BOT,
+                &serde_json::json!({"to": "x".repeat(201), "text": "x"}).to_string()
+            )
+            .is_err(),
+            "an oversized target is refused"
+        );
+        assert!(
+            parse(
+                HANDOFF_TO_BOT,
+                &serde_json::json!({"to": "Helper", "text": "x".repeat(8_001)}).to_string()
+            )
+            .is_err(),
+            "an oversized instruction is refused"
+        );
+        let spec = specs()
+            .into_iter()
+            .find(|spec| spec.name == HANDOFF_TO_BOT)
+            .expect("the handoff_to_bot schema");
+        assert_eq!(
+            spec.parameters["properties"]["to"]["maxLength"],
+            serde_json::json!(200)
+        );
+        assert_eq!(
+            spec.parameters["properties"]["text"]["maxLength"],
+            serde_json::json!(8000)
+        );
+        assert!(
+            spec.description.contains("task_create"),
+            "the description points parallel work at Board Tasks: {}",
+            spec.description
+        );
+    }
+
+    #[test]
+    fn the_renamed_tools_have_no_old_aliases() {
+        assert_eq!(NAMES.len(), 64, "a rename keeps every built-in slot");
+        let declared = specs();
+        for name in super::AUTOMATION_NAMES {
+            assert!(
+                declared.iter().any(|spec| spec.name == name),
+                "{name} has a schema"
+            );
+            assert!(is_automation(name), "{name} is an Automation tool");
+        }
+        for name in CREDENTIAL_NAMES {
+            assert!(
+                declared.iter().any(|spec| spec.name == name),
+                "{name} has a schema"
+            );
+        }
+        // A pre-release name is not kept as an alias.
+        for old in [
+            "thread_reply",
+            "standing_work_create",
+            "standing_work_list",
+            "standing_work_update",
+            "standing_work_pause",
+            "standing_work_remove",
+            "standing_work_run",
+            "list_vault",
+            "forget_credential",
+        ] {
+            assert!(!is_builtin(old), "{old} is no longer offered");
+            assert!(
+                !declared.iter().any(|spec| spec.name == old),
+                "{old} has no schema"
+            );
+            assert!(parse(old, "{}").is_err(), "{old} does not parse");
+        }
+        let work = Id::new();
+        assert_eq!(
+            parse(AUTOMATION_LIST, "{}").unwrap(),
+            Call::Space(SpaceCall::StandingWork(StandingWorkCall::List))
+        );
+        let named = serde_json::json!({"work": work}).to_string();
+        for (name, call) in [
+            (AUTOMATION_PAUSE, StandingWorkCall::Pause { work }),
+            (AUTOMATION_DELETE, StandingWorkCall::Remove { work }),
+            (AUTOMATION_RUN, StandingWorkCall::Run { work }),
+        ] {
+            assert_eq!(
+                parse(name, &named).unwrap(),
+                Call::Space(SpaceCall::StandingWork(call)),
+                "{name}"
+            );
+        }
+        let create = serde_json::json!({
+            "name": "daily",
+            "when": {"kind": "schedule", "every_seconds": 300},
+            "prompt": "check",
+        })
+        .to_string();
+        assert!(matches!(
+            parse(AUTOMATION_CREATE, &create).unwrap(),
+            Call::Space(SpaceCall::StandingWork(StandingWorkCall::Create { .. }))
+        ));
+        let update = serde_json::json!({"work": work, "name": "renamed"}).to_string();
+        assert!(matches!(
+            parse(AUTOMATION_UPDATE, &update).unwrap(),
+            Call::Space(SpaceCall::StandingWork(StandingWorkCall::Update(_)))
+        ));
+        assert_eq!(
+            parse(LIST_CREDENTIALS, "{}").unwrap(),
+            Call::Vault(VaultCall::List)
+        );
+        assert_eq!(
+            parse(DELETE_CREDENTIAL, r#"{"name":"site-api-key"}"#).unwrap(),
+            Call::Vault(VaultCall::Delete {
+                name: "site-api-key".to_owned(),
+            })
         );
     }
 
@@ -4167,20 +4336,20 @@ mod tests {
         );
 
         assert_eq!(
-            parse(LIST_VAULT, "{}").unwrap(),
+            parse(LIST_CREDENTIALS, "{}").unwrap(),
             Call::Vault(VaultCall::List)
         );
-        assert_eq!(vault(LIST_VAULT, "{}").unwrap(), VaultCall::List);
+        assert_eq!(vault(LIST_CREDENTIALS, "{}").unwrap(), VaultCall::List);
         let forget = r#"{"name":"site-api-key"}"#;
         assert_eq!(
-            parse(FORGET_CREDENTIAL, forget).unwrap(),
-            Call::Vault(VaultCall::Forget {
+            parse(DELETE_CREDENTIAL, forget).unwrap(),
+            Call::Vault(VaultCall::Delete {
                 name: "site-api-key".to_owned(),
             })
         );
         assert_eq!(
-            vault(FORGET_CREDENTIAL, forget).unwrap(),
-            VaultCall::Forget {
+            vault(DELETE_CREDENTIAL, forget).unwrap(),
+            VaultCall::Delete {
                 name: "site-api-key".to_owned(),
             }
         );
@@ -4222,10 +4391,10 @@ mod tests {
             )
             .is_err()
         );
-        assert!(parse(LIST_VAULT, r#"{"name":"n"}"#).is_err());
-        assert!(parse(LIST_VAULT, "not json").is_err());
-        assert!(parse(FORGET_CREDENTIAL, "{}").is_err());
-        assert!(parse(FORGET_CREDENTIAL, r#"{"name":1}"#).is_err());
+        assert!(parse(LIST_CREDENTIALS, r#"{"name":"n"}"#).is_err());
+        assert!(parse(LIST_CREDENTIALS, "not json").is_err());
+        assert!(parse(DELETE_CREDENTIAL, "{}").is_err());
+        assert!(parse(DELETE_CREDENTIAL, r#"{"name":1}"#).is_err());
     }
 
     #[test]

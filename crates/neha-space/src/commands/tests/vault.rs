@@ -2408,7 +2408,7 @@ fn vault_resume_state(
     let request = Id::new();
     let bot_author = Author::Bot(bot);
     let calls = json!([
-        {"call": "call-1", "tool": "list_vault", "arguments": {}, "refused": null},
+        {"call": "call-1", "tool": "list_credentials", "arguments": {}, "refused": null},
         {"call": "call-2", "tool": "request_credential",
          "arguments": {
              "label": "Deploy key",
@@ -2604,7 +2604,7 @@ fn a_recovery_after_a_vault_answer_continues_past_it() {
     ]);
     let first_actions = [(Id::new(), "read_file", json!({"path": "a"}))];
     let calls = json!([
-        {"call": "call-1", "tool": "list_vault", "arguments": {}, "refused": null},
+        {"call": "call-1", "tool": "list_credentials", "arguments": {}, "refused": null},
         {"call": "call-2", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
     ]);
     // Without an answer the step continues at the Vault call.
@@ -4074,7 +4074,7 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
 
     let list = LoopCall {
         call: "call-1".to_owned(),
-        tool: "list_vault".to_owned(),
+        tool: "list_credentials".to_owned(),
         arguments: json!({}),
         ..LoopCall::default()
     };
@@ -4092,7 +4092,7 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
     // A name the Bot may not use is not forgotten.
     let hidden_forget = LoopCall {
         call: "call-2".to_owned(),
-        tool: "forget_credential".to_owned(),
+        tool: "delete_credential".to_owned(),
         arguments: json!({"name": "private-key"}),
         ..LoopCall::default()
     };
@@ -4115,7 +4115,7 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
     // A usable entry is removed and its sealed value discarded.
     let forget = LoopCall {
         call: "call-3".to_owned(),
-        tool: "forget_credential".to_owned(),
+        tool: "delete_credential".to_owned(),
         arguments: json!({"name": "site-api-key"}),
         ..LoopCall::default()
     };

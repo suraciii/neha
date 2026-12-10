@@ -860,6 +860,47 @@ impl State {
                 .any(|message| message.run == Some(run) && message.handoff.is_some())
     }
 
+    /// Whether a Run handed work off and read no newer User steer after it.
+    ///
+    /// Completion suppresses a trailing final reply only when this is true:
+    /// the Handoff Message already posted the next stage, so any later text
+    /// would be a duplicate bubble. A steer that arrived after the last
+    /// Handoff reopens the reply, and a Run with no recorded Handoff never
+    /// suppresses its answer.
+    #[must_use]
+    pub fn run_handed_off_without_later_steer(&self, run: Id) -> bool {
+        if !self.run_may_finish_silently(run) {
+            return false;
+        }
+        let Some(view) = self.runs.get(&run) else {
+            return false;
+        };
+        let last_handoff = self
+            .messages
+            .iter()
+            .filter(|message| {
+                message.chat == view.chat && message.run == Some(run) && message.handoff.is_some()
+            })
+            .map(|message| message.seq)
+            .max();
+        let Some(last_handoff) = last_handoff else {
+            // A compacted record may no longer hold the Handoff Message. A Run
+            // with no recorded steer is still treated as handed off, and one
+            // with any steer record is not: suppression must never hide the
+            // answer to a newer User Message.
+            return self.run_steers.get(&run).is_none_or(Vec::is_empty);
+        };
+        let steers = self
+            .run_steers
+            .get(&run)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        !steers.iter().any(|steer| {
+            self.message(*steer, view.chat)
+                .is_none_or(|steer| steer.seq > last_handoff)
+        })
+    }
+
     /// Records one billed Model reply. Retries are distinct calls even when
     /// they share a step number.
     #[cfg(test)]

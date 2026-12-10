@@ -1,6 +1,13 @@
 //! Run projection, handoff, wait and resume replay tests.
 
+use neha::record::Handoff;
+
 use super::*;
+use crate::state::MessageView;
+
+fn seq(value: i64) -> Seq {
+    Seq::from_i64(value).unwrap()
+}
 
 #[test]
 fn a_queued_run_waits_its_turn() {
@@ -201,7 +208,7 @@ fn a_finished_run_releases_replay_only_state_but_keeps_history() {
             "calls": [
                 {"call": "plan-call", "tool": neha_loop::tools::PLAN, "arguments": {"entries": plan}},
                 {"call": "memory-call", "tool": neha_loop::tools::REMEMBER, "arguments": {"text": "note"}},
-                {"call": "vault-call", "tool": neha_loop::tools::LIST_VAULT, "arguments": {}},
+                {"call": "vault-call", "tool": neha_loop::tools::LIST_CREDENTIALS, "arguments": {}},
                 {"call": "shell-call", "tool": "shell", "arguments": {"command": "true"}},
             ],
             "usage": usage,
@@ -3130,4 +3137,108 @@ fn a_resumed_run_rebuilds_its_canvas_taint() {
         &state,
         state.runs.get(&run).unwrap()
     ));
+}
+
+#[test]
+fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
+    let bot = Id::new();
+    let owner = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let run_view = || -> crate::state::RunView {
+        serde_json::from_value(serde_json::json!({
+            "id": run,
+            "chat": chat,
+            "bot": bot,
+            "acting": owner,
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": RunStatus::Running,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap()
+    };
+    let message = |id: Id, at: i64, handoff: bool| MessageView {
+        id,
+        chat,
+        author: Author::User(owner),
+        acting: None,
+        text: if handoff {
+            "please continue".to_owned()
+        } else {
+            "steer".to_owned()
+        },
+        file: None,
+        card: None,
+        at: Timestamp::UNIX_EPOCH,
+        seq: seq(at),
+        run: Some(run),
+        runs: Vec::new(),
+        mentions: Vec::new(),
+        all_bots: false,
+        thread_id: None,
+        reply_to: None,
+        handoff: handoff.then(|| Handoff {
+            root: Id::new(),
+            hop: 1,
+            path: vec![bot, Id::new()],
+            command: Id::new(),
+        }),
+        compacted: Some(false),
+        compacted_summary: None,
+        run_summary: None,
+        automation: None,
+        app_context: Vec::new(),
+    };
+    let handoff = Id::new();
+    let old_steer = Id::new();
+    let new_steer = Id::new();
+    let mut state = State::default();
+    state.runs.insert(run, run_view());
+    state.messages.push(message(handoff, 5, true));
+    state.messages.push(message(old_steer, 4, false));
+    state.messages.push(message(new_steer, 6, false));
+
+    assert!(
+        state.run_handed_off_without_later_steer(run),
+        "no steer after the Handoff keeps the reply suppressed"
+    );
+    state.run_steers.insert(run, vec![old_steer]);
+    assert!(
+        state.run_handed_off_without_later_steer(run),
+        "a steer before the Handoff keeps the reply suppressed"
+    );
+    state.run_steers.insert(run, vec![old_steer, new_steer]);
+    assert!(
+        !state.run_handed_off_without_later_steer(run),
+        "a steer after the Handoff reopens the reply"
+    );
+
+    // A compacted record keeps no Handoff Message. With no steer record the
+    // Run is still suppressed; a steer record reopens it.
+    let mut compacted = State::default();
+    compacted.runs.insert(run, run_view());
+    compacted.handed_off_runs.insert(run);
+    assert!(compacted.run_handed_off_without_later_steer(run));
+    compacted.run_steers.insert(run, vec![new_steer]);
+    assert!(
+        !compacted.run_handed_off_without_later_steer(run),
+        "a recorded steer always reopens the reply"
+    );
+
+    let mut never_handed_off = State::default();
+    never_handed_off.runs.insert(run, run_view());
+    assert!(!never_handed_off.run_handed_off_without_later_steer(run));
 }

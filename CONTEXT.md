@@ -252,7 +252,7 @@ One thing a Bot does outside its own loop: a command, file, or screen operation 
 _Avoid_: call, command, tool call
 
 **Record operation**:
-A call on the built-in loop's memory, history (`search_history`, `read_history`), Group-context, `plan`, Vault, `thread_reply`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
+A call on the built-in loop's memory, history (`search_history`, `read_history`), Group-context, `plan`, Vault, `handoff_to_bot`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
 _Avoid_: internal action, loop action
 
 **Approval**:

@@ -6496,7 +6496,7 @@ mod read_details {
         run.actions
             .push(action(1, "task_create", json!({"title": "task"}), ""));
         run.actions
-            .push(action(1, "thread_reply", json!({"text": "note"}), ""));
+            .push(action(1, "handoff_to_bot", json!({"text": "note"}), ""));
         run.actions
             .push(action(1, "shell", json!({"command": "true"}), "ok"));
         let mut skill = action(1, "run_skill_script", json!({}), "ok");

@@ -541,8 +541,27 @@ async fn a_bot_reply_stays_in_the_thread_it_answers() {
     fixture.close().await;
 }
 
+/// Returns a Bot's Run in the fixture's Group.
+async fn group_bot_run(socket: &mut Socket, group: Id, bot: Id) -> Id {
+    let list = command(
+        socket,
+        CommandCall::RunList(neha::surface::RunList {
+            chat: Some(group),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let row = list["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["bot"] == json!(bot))
+        .unwrap_or_else(|| panic!("the Bot {bot} has no Run: {list:?}"));
+    serde_json::from_value(row["run"].clone()).unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_group_bot_hands_work_to_another_bot_with_thread_reply() {
+async fn a_group_bot_hands_work_to_another_bot_by_name() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout", "Helper"],
         vec![
@@ -557,8 +576,8 @@ async fn a_group_bot_hands_work_to_another_bot_with_thread_reply() {
     fixture.provider.set_reply(
         0,
         GroupReply::Call(
-            "thread_reply".to_owned(),
-            json!({"to": helper, "text": "please help"}),
+            "handoff_to_bot".to_owned(),
+            json!({"to": "Helper", "text": "please help"}),
         ),
     );
     let mut root = group_message(fixture.group, "@Scout start");
@@ -567,29 +586,8 @@ async fn a_group_bot_hands_work_to_another_bot_with_thread_reply() {
     let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.owner, run, "succeeded").await;
 
-    let helper_run = {
-        let list = command(
-            &mut fixture.owner,
-            CommandCall::RunList(neha::surface::RunList {
-                chat: Some(fixture.group),
-                ..Default::default()
-            }),
-        )
-        .await;
-        let row = list["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["bot"] == json!(helper))
-            .expect("thread_reply queued the Helper");
-        let id: Id = serde_json::from_value(row["run"].clone()).unwrap();
-        let status: neha::record::RunStatus =
-            serde_json::from_value(row["status"].clone()).unwrap();
-        (id, status)
-    };
-    if helper_run.1 == neha::record::RunStatus::Queued {
-        group_run(&mut fixture.owner, helper_run.0, "succeeded").await;
-    }
+    let helper_run = group_bot_run(&mut fixture.owner, fixture.group, helper).await;
+    group_run(&mut fixture.owner, helper_run, "succeeded").await;
     let list = command(
         &mut fixture.member,
         CommandCall::GroupThreadsList {
@@ -599,7 +597,138 @@ async fn a_group_bot_hands_work_to_another_bot_with_thread_reply() {
     .await;
     let list = list.as_array().unwrap();
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0]["thread"]["reply_count"], 3);
+    assert_eq!(
+        list[0]["thread"]["reply_count"], 2,
+        "the Handoff Message and the target's reply only: the source's trailing text is suppressed"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_to_an_unknown_group_bot_refuses_with_the_candidates() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout", "Writer"],
+        vec![
+            GroupReply::Call(
+                "handoff_to_bot".to_owned(),
+                json!({"to": "Write", "text": "please help"}),
+            ),
+            GroupReply::Text("recovered".to_owned()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+    let writer = fixture.bots[1];
+    let mut root = group_message(fixture.group, "@Scout start");
+    root.mentions.push(scout);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    let shown = group_run(&mut fixture.owner, run, "succeeded").await;
+
+    let action = shown["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["tool"] == "handoff_to_bot")
+        .unwrap_or_else(|| panic!("the refused handoff is an action: {shown}"));
+    let error = action["error"].as_str().unwrap_or_default();
+    assert!(error.contains("Available Bots in this Group"), "{error}");
+    assert!(
+        error.contains(&format!("Writer ({writer})")),
+        "the refusal names the candidate: {error}"
+    );
+
+    // The refusal records no Message and the Run still answers the User.
+    let history = group_history(&mut fixture).await;
+    assert!(
+        history.iter().all(|message| message["handoff"].is_null()),
+        "{history:?}"
+    );
+    assert_eq!(history.len(), 2, "{history:?}");
+    assert_eq!(history[1]["text"], "recovered");
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_suppresses_the_source_bots_trailing_text() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![
+            GroupReply::CallWithText(
+                "handoff_to_bot".to_owned(),
+                json!({"to": "Helper", "text": "please help"}),
+                "Handed it to Helper".to_owned(),
+            ),
+            // Both Bots read the same text after the Handoff, so the assertion
+            // does not depend on which of the two Runs requests it first.
+            GroupReply::Text("trailing".to_owned()),
+            GroupReply::Text("trailing".to_owned()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+    let helper = fixture.bots[1];
+    let mut root = group_message(fixture.group, "@Scout start");
+    root.mentions.push(scout);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    let scout_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    let shown = group_run(&mut fixture.owner, scout_run, "succeeded").await;
+    assert!(
+        shown["reply"].is_null(),
+        "the source Run posts no trailing Message: {shown}"
+    );
+    let action = shown["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["tool"] == "handoff_to_bot")
+        .unwrap_or_else(|| panic!("the handoff is an action: {shown}"));
+    let result: Value =
+        serde_json::from_str(action["output"].as_str().expect("the tool result text"))
+            .expect("the tool result is JSON");
+    assert_eq!(
+        result["note"],
+        "Handoff recorded and target Bot queued. End your turn now without sending another message."
+    );
+
+    let helper_run = group_bot_run(&mut fixture.owner, fixture.group, helper).await;
+    let helper_shown = group_run(&mut fixture.owner, helper_run, "succeeded").await;
+    assert!(
+        helper_shown["reply"].is_string(),
+        "the target Bot still answers: {helper_shown}"
+    );
+
+    let history = group_history(&mut fixture).await;
+    let handoffs = history
+        .iter()
+        .filter(|message| message["handoff"].is_object())
+        .count();
+    assert_eq!(handoffs, 1, "one Handoff Message: {history:?}");
+    assert!(
+        history
+            .iter()
+            .all(|message| message["text"] != "Handed it to Helper"),
+        "the same-turn text is no Message: {history:?}"
+    );
+    assert_eq!(
+        history
+            .iter()
+            .filter(|message| message["text"] == "trailing")
+            .count(),
+        1,
+        "only the target Bot's reply is posted: {history:?}"
+    );
+    let list = command(
+        &mut fixture.member,
+        CommandCall::GroupThreadsList {
+            group: fixture.group,
+        },
+    )
+    .await;
+    let list = list.as_array().unwrap();
+    assert_eq!(list[0]["thread"]["id"], root.to_string());
+    assert_eq!(list[0]["thread"]["reply_count"], 2);
     fixture.close().await;
 }
 
@@ -2102,6 +2231,107 @@ async fn a_new_threads_subscription_answers_unaddressed_roots_and_empty_replies_
     assert_eq!(group_history(&mut fixture).await.len(), 4);
 
     _outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_threads_bot_ends_silently_on_no_reply_or_placeholder_punctuation() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Text("NO_REPLY".to_owned()),
+            GroupReply::Text(".".to_owned()),
+            GroupReply::Text("NO_REPLY".to_owned()),
+        ],
+    )
+    .await;
+    let bot = fixture.bots[0];
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupBotSubscribe {
+            group: fixture.group,
+            bot,
+            subscription: neha::record::GroupBotSubscription::NewThreads,
+        },
+    )
+    .await;
+
+    for (index, text) in ["silent one", "silent two"].into_iter().enumerate() {
+        let quiet = group_send(&mut fixture.owner, group_message(fixture.group, text)).await;
+        assert_eq!(queued_bots(&quiet), fixture.bots);
+        let run: Id = serde_json::from_value(quiet["runs"][0]["run"].clone()).unwrap();
+        let finished = group_run(&mut fixture.owner, run, "succeeded").await;
+        assert!(
+            finished["reply"].is_null(),
+            "the sentinel and the placeholder post no Message: {finished}"
+        );
+        assert_eq!(
+            group_history(&mut fixture).await.len(),
+            index + 1,
+            "only the root Messages exist"
+        );
+    }
+
+    // An addressed Run must answer, so it keeps the sentinel as written.
+    let mut addressed = group_message(fixture.group, "speak");
+    addressed.mentions.push(bot);
+    let audible = group_send(&mut fixture.owner, addressed).await;
+    let run: Id = serde_json::from_value(audible["runs"][0]["run"].clone()).unwrap();
+    let finished = group_run(&mut fixture.owner, run, "succeeded").await;
+    assert!(
+        finished["reply"].is_string(),
+        "an addressed Run posts its answer: {finished}"
+    );
+    let history = group_history(&mut fixture).await;
+    assert!(
+        history
+            .iter()
+            .any(|message| message["run"] == json!(run) && message["text"] == "NO_REPLY"),
+        "the addressed answer is kept: {history:?}"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_side_effect_keeps_a_no_reply_run_audible() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            // A Task is visible outside the reply: the fake Computer never
+            // answers an action, so the Task is the fixture's side effect.
+            GroupReply::Call("task_create".to_owned(), json!({"text": "record it"})),
+            GroupReply::Text("NO_REPLY".to_owned()),
+        ],
+    )
+    .await;
+    let bot = fixture.bots[0];
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupBotSubscribe {
+            group: fixture.group,
+            bot,
+            subscription: neha::record::GroupBotSubscription::NewThreads,
+        },
+    )
+    .await;
+    let quiet = group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "do the work"),
+    )
+    .await;
+    let run: Id = serde_json::from_value(quiet["runs"][0]["run"].clone()).unwrap();
+    let finished = group_run(&mut fixture.owner, run, "succeeded").await;
+    assert!(
+        finished["reply"].is_string(),
+        "a visible side effect keeps the reply audible: {finished}"
+    );
+    let history = group_history(&mut fixture).await;
+    assert!(
+        history
+            .iter()
+            .any(|message| { message["run"] == json!(run) && message["text"] == "NO_REPLY" }),
+        "the sentinel is published instead of swallowed: {history:?}"
+    );
     fixture.close().await;
 }
 
