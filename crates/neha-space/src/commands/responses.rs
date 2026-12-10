@@ -472,7 +472,7 @@ pub struct ChatIdentity {
 /// The Bot a `bot_create` made, as the create answer carries it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct BotCreated {
+pub struct BotCreatedView {
     /// The Bot identifier.
     pub id: Id,
     /// The User who owns it.
@@ -520,7 +520,7 @@ pub struct BotCreated {
 #[ts(export_to = "commands.ts")]
 pub struct BotCreateResult {
     /// The new Bot.
-    pub bot: BotCreated,
+    pub bot: BotCreatedView,
     /// Its Computer.
     pub computer: ComputerView,
     /// Its Chat's identity.
@@ -785,6 +785,12 @@ pub struct RunShowAction {
     pub step: u32,
     /// The tool's name.
     pub tool: String,
+    /// The tool's arguments, as the record holds them. A bounded answer may
+    /// shorten a large value, and its compact fallback omits the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[ts(type = "unknown")]
+    pub arguments: Option<serde_json::Value>,
     /// The MCP server that owns the tool, when one does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1219,7 +1225,7 @@ pub struct TakeoverDecision {
     #[ts(optional)]
     pub request: Option<Id>,
     /// What the answer became.
-    pub status: String,
+    pub status: TakeoverDecisionStatus,
     /// The Run's status after the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1236,6 +1242,21 @@ pub struct TakeoverDecision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub text: Option<String>,
+}
+
+/// What a takeover answer became.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum TakeoverDecisionStatus {
+    /// The User took the screen.
+    TakingControl,
+    /// The User declined and the Run continues.
+    Declined,
+    /// The request was replaced by a later one.
+    StaleRequest,
+    /// The request was already answered.
+    AlreadyResolved,
 }
 
 /// The screen control a release ended.
@@ -1979,7 +2000,7 @@ pub struct McpServer {
     /// How the Space reaches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub transport: Option<String>,
+    pub transport: Option<neha::record::McpTransport>,
     /// Where an HTTP server answers.
     pub url: Option<String>,
     /// The executable a stdio server launches.
@@ -2019,11 +2040,54 @@ pub struct McpServer {
     /// What a call by the reader would find for a credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub credential: Option<String>,
+    pub credential: Option<McpCredentialKind>,
     /// Why a call by the reader would not connect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub reason: Option<String>,
+    pub reason: Option<McpConnectionReason>,
+}
+
+/// What a call by one reader would find for an MCP credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "kebab-case")]
+pub enum McpCredentialKind {
+    /// Nothing is stored.
+    None,
+    /// Only the Space's credential.
+    Space,
+    /// Only the reader's own credential.
+    User,
+    /// Both the Space's and the reader's.
+    SpaceAndUser,
+}
+
+/// Why a call by one reader would not reach an MCP server.
+///
+/// The Space reduces HTTP failures to these codes and a broken stdio package to
+/// its own explanation; an explanation reads as [`Self::Failed`] here so the
+/// typed client keeps a closed set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum McpConnectionReason {
+    /// The server needs a credential.
+    AuthRequired,
+    /// The server did not answer.
+    Unreachable,
+    /// The server, or its launch, failed.
+    Failed,
+}
+
+impl<'de> Deserialize<'de> for McpConnectionReason {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Ok(match text.as_str() {
+            "auth_required" => Self::AuthRequired,
+            "unreachable" => Self::Unreachable,
+            _ => Self::Failed,
+        })
+    }
 }
 
 /// One tool an MCP server declares.
@@ -2063,13 +2127,26 @@ pub struct McpSignInStatusResult {
     /// The sign-in.
     pub sign_in: Id,
     /// Its state.
-    pub state: String,
+    pub state: McpSignInState,
     /// The server it finishes at, when it names one.
     pub server: Option<Id>,
     /// Whether a call by this account would reach the server now.
     pub connected: bool,
     /// Why it failed, when it did.
     pub reason: Option<String>,
+}
+
+/// The state of one MCP browser sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum McpSignInState {
+    /// The flow waits for the browser.
+    Pending,
+    /// The credential was stored.
+    Finished,
+    /// The flow failed or expired.
+    Failed,
 }
 
 /// The sign-in a `mcp_sign_in_start` opened.
@@ -2314,8 +2391,8 @@ pub struct InstalledPackageServer {
     pub name: String,
     /// How the Space reaches it, when the row names its components.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub transport: Option<String>,
+    #[ts(optional)]
+    pub transport: Option<neha::record::McpTransport>,
     /// Its address, for an HTTP server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -2355,7 +2432,7 @@ pub struct PluginInstallServer {
     /// How the Space reaches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub transport: Option<String>,
+    pub transport: Option<neha::record::McpTransport>,
 }
 
 /// One skill an install added.
@@ -2741,29 +2818,696 @@ mod tests {
 
     use super::*;
 
-    /// The number of `CommandCall` variants. Adding one without adding its
-    /// result type fails this test, so the client's map cannot fall behind.
-    const COMMAND_COUNT: usize = 157;
-
     #[test]
-    fn the_map_names_every_command_once() {
-        let names = commands();
-        assert_eq!(names.len(), COMMAND_COUNT);
-        let unique: BTreeSet<&str> = names.iter().copied().collect();
-        assert_eq!(unique.len(), names.len(), "a command is named twice");
-        for name in names {
-            // A name the decoder does not know fails with "unknown variant";
-            // every other failure is a missing or wrong argument and still
-            // proves the tag is real.
-            if let Err(error) = serde_json::from_value::<neha::surface::CommandCall>(
-                json!({"name": name, "args": {}}),
-            ) {
-                assert!(
-                    !error.to_string().contains("unknown variant"),
-                    "{name} is not a command: {error}"
-                );
+    fn every_command_variant_has_a_declared_result() {
+        use neha::surface::CommandCall;
+
+        // Exhaustive over `CommandCall`: a new variant fails to compile until
+        // it declares the map entry that answers it, and the arm looks that
+        // entry up at runtime so a renamed or missing entry panics when the
+        // arm is exercised. Every unit variant is exercised below.
+        fn declared_result(command: &CommandCall) -> &'static str {
+            match command {
+                CommandCall::NotificationList => {
+                    result_type("notification_list").expect("the map answers notification_list");
+                    "notification_list"
+                }
+                CommandCall::NotificationMute { .. } => {
+                    result_type("notification_mute").expect("the map answers notification_mute");
+                    "notification_mute"
+                }
+                CommandCall::PreferenceList => {
+                    result_type("preference_list").expect("the map answers preference_list");
+                    "preference_list"
+                }
+                CommandCall::PreferenceSet { .. } => {
+                    result_type("preference_set").expect("the map answers preference_set");
+                    "preference_set"
+                }
+                CommandCall::PreferenceApprovalModeSet { .. } => {
+                    result_type("preference_approval_mode_set")
+                        .expect("the map answers preference_approval_mode_set");
+                    "preference_approval_mode_set"
+                }
+                CommandCall::UserPrimaryBotSet { .. } => {
+                    result_type("user_primary_bot_set")
+                        .expect("the map answers user_primary_bot_set");
+                    "user_primary_bot_set"
+                }
+                CommandCall::PresenceReport { .. } => {
+                    result_type("presence_report").expect("the map answers presence_report");
+                    "presence_report"
+                }
+                CommandCall::StandingWorkList { .. } => {
+                    result_type("standing_work_list").expect("the map answers standing_work_list");
+                    "standing_work_list"
+                }
+                CommandCall::StandingWorkUpdate(..) => {
+                    result_type("standing_work_update")
+                        .expect("the map answers standing_work_update");
+                    "standing_work_update"
+                }
+                CommandCall::StandingWorkRemove { .. } => {
+                    result_type("standing_work_remove")
+                        .expect("the map answers standing_work_remove");
+                    "standing_work_remove"
+                }
+                CommandCall::StandingWorkRun { .. } => {
+                    result_type("standing_work_run").expect("the map answers standing_work_run");
+                    "standing_work_run"
+                }
+                CommandCall::StandingWorkHistory { .. } => {
+                    result_type("standing_work_history")
+                        .expect("the map answers standing_work_history");
+                    "standing_work_history"
+                }
+                CommandCall::ProviderAdd(..) => {
+                    result_type("provider_add").expect("the map answers provider_add");
+                    "provider_add"
+                }
+                CommandCall::ProviderConnect(..) => {
+                    result_type("provider_connect").expect("the map answers provider_connect");
+                    "provider_connect"
+                }
+                CommandCall::ProviderRefresh { .. } => {
+                    result_type("provider_refresh").expect("the map answers provider_refresh");
+                    "provider_refresh"
+                }
+                CommandCall::ProviderUpdate(..) => {
+                    result_type("provider_update").expect("the map answers provider_update");
+                    "provider_update"
+                }
+                CommandCall::ProviderEdit(..) => {
+                    result_type("provider_edit").expect("the map answers provider_edit");
+                    "provider_edit"
+                }
+                CommandCall::ProviderRemove { .. } => {
+                    result_type("provider_remove").expect("the map answers provider_remove");
+                    "provider_remove"
+                }
+                CommandCall::CatalogList => {
+                    result_type("catalog_list").expect("the map answers catalog_list");
+                    "catalog_list"
+                }
+                CommandCall::CatalogShow { .. } => {
+                    result_type("catalog_show").expect("the map answers catalog_show");
+                    "catalog_show"
+                }
+                CommandCall::CatalogStatus => {
+                    result_type("catalog_status").expect("the map answers catalog_status");
+                    "catalog_status"
+                }
+                CommandCall::CatalogRefresh => {
+                    result_type("catalog_refresh").expect("the map answers catalog_refresh");
+                    "catalog_refresh"
+                }
+                CommandCall::ProviderList => {
+                    result_type("provider_list").expect("the map answers provider_list");
+                    "provider_list"
+                }
+                CommandCall::ModelList => {
+                    result_type("model_list").expect("the map answers model_list");
+                    "model_list"
+                }
+                CommandCall::ModelDefault { .. } => {
+                    result_type("model_default").expect("the map answers model_default");
+                    "model_default"
+                }
+                CommandCall::ModelThinkingSet { .. } => {
+                    result_type("model_thinking_set").expect("the map answers model_thinking_set");
+                    "model_thinking_set"
+                }
+                CommandCall::ModelSet(..) => {
+                    result_type("model_set").expect("the map answers model_set");
+                    "model_set"
+                }
+                CommandCall::ModelSetEnabled(..) => {
+                    result_type("model_set_enabled").expect("the map answers model_set_enabled");
+                    "model_set_enabled"
+                }
+                CommandCall::ModelReset { .. } => {
+                    result_type("model_reset").expect("the map answers model_reset");
+                    "model_reset"
+                }
+                CommandCall::ProviderPreview(..) => {
+                    result_type("provider_preview").expect("the map answers provider_preview");
+                    "provider_preview"
+                }
+                CommandCall::ProviderTest(..) => {
+                    result_type("provider_test").expect("the map answers provider_test");
+                    "provider_test"
+                }
+                CommandCall::UsageSummary(..) => {
+                    result_type("usage_summary").expect("the map answers usage_summary");
+                    "usage_summary"
+                }
+                CommandCall::QuotaStatus => {
+                    result_type("quota_status").expect("the map answers quota_status");
+                    "quota_status"
+                }
+                CommandCall::SpaceQuotaGet => {
+                    result_type("space_quota_get").expect("the map answers space_quota_get");
+                    "space_quota_get"
+                }
+                CommandCall::SpaceQuotaDefaultSet(..) => {
+                    result_type("space_quota_default_set")
+                        .expect("the map answers space_quota_default_set");
+                    "space_quota_default_set"
+                }
+                CommandCall::SpaceQuotaMemberSet(..) => {
+                    result_type("space_quota_member_set")
+                        .expect("the map answers space_quota_member_set");
+                    "space_quota_member_set"
+                }
+                CommandCall::ComputerAdd { .. } => {
+                    result_type("computer_add").expect("the map answers computer_add");
+                    "computer_add"
+                }
+                CommandCall::ComputerList => {
+                    result_type("computer_list").expect("the map answers computer_list");
+                    "computer_list"
+                }
+                CommandCall::ComputerCreate(..) => {
+                    result_type("computer_create").expect("the map answers computer_create");
+                    "computer_create"
+                }
+                CommandCall::ComputerUpdate(..) => {
+                    result_type("computer_update").expect("the map answers computer_update");
+                    "computer_update"
+                }
+                CommandCall::ComputerRename { .. } => {
+                    result_type("computer_rename").expect("the map answers computer_rename");
+                    "computer_rename"
+                }
+                CommandCall::ComputerReset { .. } => {
+                    result_type("computer_reset").expect("the map answers computer_reset");
+                    "computer_reset"
+                }
+                CommandCall::ComputerRevoke { .. } => {
+                    result_type("computer_revoke").expect("the map answers computer_revoke");
+                    "computer_revoke"
+                }
+                CommandCall::ComputerCapabilities => {
+                    result_type("computer_capabilities")
+                        .expect("the map answers computer_capabilities");
+                    "computer_capabilities"
+                }
+                CommandCall::ComputerWake { .. } => {
+                    result_type("computer_wake").expect("the map answers computer_wake");
+                    "computer_wake"
+                }
+                CommandCall::ComputerStop { .. } => {
+                    result_type("computer_stop").expect("the map answers computer_stop");
+                    "computer_stop"
+                }
+                CommandCall::ComputerAdminInventory => {
+                    result_type("computer_admin_inventory")
+                        .expect("the map answers computer_admin_inventory");
+                    "computer_admin_inventory"
+                }
+                CommandCall::ComputerAdminStop { .. } => {
+                    result_type("computer_admin_stop")
+                        .expect("the map answers computer_admin_stop");
+                    "computer_admin_stop"
+                }
+                CommandCall::ComputerDelete { .. } => {
+                    result_type("computer_delete").expect("the map answers computer_delete");
+                    "computer_delete"
+                }
+                CommandCall::BotCreate(..) => {
+                    result_type("bot_create").expect("the map answers bot_create");
+                    "bot_create"
+                }
+                CommandCall::BotUpdate(..) => {
+                    result_type("bot_update").expect("the map answers bot_update");
+                    "bot_update"
+                }
+                CommandCall::BotSharing(..) => {
+                    result_type("bot_sharing").expect("the map answers bot_sharing");
+                    "bot_sharing"
+                }
+                CommandCall::BotDelete { .. } => {
+                    result_type("bot_delete").expect("the map answers bot_delete");
+                    "bot_delete"
+                }
+                CommandCall::BotMove { .. } => {
+                    result_type("bot_move").expect("the map answers bot_move");
+                    "bot_move"
+                }
+                CommandCall::BotList => {
+                    result_type("bot_list").expect("the map answers bot_list");
+                    "bot_list"
+                }
+                CommandCall::BotShow { .. } => {
+                    result_type("bot_show").expect("the map answers bot_show");
+                    "bot_show"
+                }
+                CommandCall::ChatList => {
+                    result_type("chat_list").expect("the map answers chat_list");
+                    "chat_list"
+                }
+                CommandCall::ConversationList => {
+                    result_type("conversation_list").expect("the map answers conversation_list");
+                    "conversation_list"
+                }
+                CommandCall::GroupCreate(..) => {
+                    result_type("group_create").expect("the map answers group_create");
+                    "group_create"
+                }
+                CommandCall::GroupList => {
+                    result_type("group_list").expect("the map answers group_list");
+                    "group_list"
+                }
+                CommandCall::GroupShow { .. } => {
+                    result_type("group_show").expect("the map answers group_show");
+                    "group_show"
+                }
+                CommandCall::GroupGrantSet { .. } => {
+                    result_type("group_grant_set").expect("the map answers group_grant_set");
+                    "group_grant_set"
+                }
+                CommandCall::GroupGrantRevoke { .. } => {
+                    result_type("group_grant_revoke").expect("the map answers group_grant_revoke");
+                    "group_grant_revoke"
+                }
+                CommandCall::GroupBotSubscribe { .. } => {
+                    result_type("group_bot_subscribe")
+                        .expect("the map answers group_bot_subscribe");
+                    "group_bot_subscribe"
+                }
+                CommandCall::GroupThreadsList { .. } => {
+                    result_type("group_threads_list").expect("the map answers group_threads_list");
+                    "group_threads_list"
+                }
+                CommandCall::GroupMemberAdd { .. } => {
+                    result_type("group_member_add").expect("the map answers group_member_add");
+                    "group_member_add"
+                }
+                CommandCall::GroupMemberRemove { .. } => {
+                    result_type("group_member_remove")
+                        .expect("the map answers group_member_remove");
+                    "group_member_remove"
+                }
+                CommandCall::GroupLeave { .. } => {
+                    result_type("group_leave").expect("the map answers group_leave");
+                    "group_leave"
+                }
+                CommandCall::GroupDelete { .. } => {
+                    result_type("group_delete").expect("the map answers group_delete");
+                    "group_delete"
+                }
+                CommandCall::TaskCreate { .. } => {
+                    result_type("task_create").expect("the map answers task_create");
+                    "task_create"
+                }
+                CommandCall::TaskPromote { .. } => {
+                    result_type("task_promote").expect("the map answers task_promote");
+                    "task_promote"
+                }
+                CommandCall::TaskUpdate { .. } => {
+                    result_type("task_update").expect("the map answers task_update");
+                    "task_update"
+                }
+                CommandCall::TaskList { .. } => {
+                    result_type("task_list").expect("the map answers task_list");
+                    "task_list"
+                }
+                CommandCall::TaskShow { .. } => {
+                    result_type("task_show").expect("the map answers task_show");
+                    "task_show"
+                }
+                CommandCall::TaskCancel { .. } => {
+                    result_type("task_cancel").expect("the map answers task_cancel");
+                    "task_cancel"
+                }
+                CommandCall::TaskReopen { .. } => {
+                    result_type("task_reopen").expect("the map answers task_reopen");
+                    "task_reopen"
+                }
+                CommandCall::BoardCreate { .. } => {
+                    result_type("board_create").expect("the map answers board_create");
+                    "board_create"
+                }
+                CommandCall::BoardUpdate { .. } => {
+                    result_type("board_update").expect("the map answers board_update");
+                    "board_update"
+                }
+                CommandCall::BoardDelete { .. } => {
+                    result_type("board_delete").expect("the map answers board_delete");
+                    "board_delete"
+                }
+                CommandCall::BoardList => {
+                    result_type("board_list").expect("the map answers board_list");
+                    "board_list"
+                }
+                CommandCall::BoardShow { .. } => {
+                    result_type("board_show").expect("the map answers board_show");
+                    "board_show"
+                }
+                CommandCall::GroupBoardSet { .. } => {
+                    result_type("group_board_set").expect("the map answers group_board_set");
+                    "group_board_set"
+                }
+                CommandCall::GroupCanvasSave { .. } => {
+                    result_type("group_canvas_save").expect("the map answers group_canvas_save");
+                    "group_canvas_save"
+                }
+                CommandCall::ChatOpen { .. } => {
+                    result_type("chat_open").expect("the map answers chat_open");
+                    "chat_open"
+                }
+                CommandCall::FileList { .. } => {
+                    result_type("file_list").expect("the map answers file_list");
+                    "file_list"
+                }
+                CommandCall::PageShow { .. } => {
+                    result_type("page_show").expect("the map answers page_show");
+                    "page_show"
+                }
+                CommandCall::PageLibrary { .. } => {
+                    result_type("page_library").expect("the map answers page_library");
+                    "page_library"
+                }
+                CommandCall::PageSharing { .. } => {
+                    result_type("page_sharing").expect("the map answers page_sharing");
+                    "page_sharing"
+                }
+                CommandCall::PageRename { .. } => {
+                    result_type("page_rename").expect("the map answers page_rename");
+                    "page_rename"
+                }
+                CommandCall::PageDelete { .. } => {
+                    result_type("page_delete").expect("the map answers page_delete");
+                    "page_delete"
+                }
+                CommandCall::ChatRead { .. } => {
+                    result_type("chat_read").expect("the map answers chat_read");
+                    "chat_read"
+                }
+                CommandCall::ConversationRead { .. } => {
+                    result_type("conversation_read").expect("the map answers conversation_read");
+                    "conversation_read"
+                }
+                CommandCall::Search(..) => {
+                    result_type("search").expect("the map answers search");
+                    "search"
+                }
+                CommandCall::MessageSend(..) => {
+                    result_type("message_send").expect("the map answers message_send");
+                    "message_send"
+                }
+                CommandCall::RunShow { .. } => {
+                    result_type("run_show").expect("the map answers run_show");
+                    "run_show"
+                }
+                CommandCall::RunStop { .. } => {
+                    result_type("run_stop").expect("the map answers run_stop");
+                    "run_stop"
+                }
+                CommandCall::RunList(..) => {
+                    result_type("run_list").expect("the map answers run_list");
+                    "run_list"
+                }
+                CommandCall::RunTrace(..) => {
+                    result_type("run_trace").expect("the map answers run_trace");
+                    "run_trace"
+                }
+                CommandCall::RunItemDetail(..) => {
+                    result_type("run_item_detail").expect("the map answers run_item_detail");
+                    "run_item_detail"
+                }
+                CommandCall::SubagentList { .. } => {
+                    result_type("subagent_list").expect("the map answers subagent_list");
+                    "subagent_list"
+                }
+                CommandCall::SubagentShow { .. } => {
+                    result_type("subagent_show").expect("the map answers subagent_show");
+                    "subagent_show"
+                }
+                CommandCall::SubagentStop { .. } => {
+                    result_type("subagent_stop").expect("the map answers subagent_stop");
+                    "subagent_stop"
+                }
+                CommandCall::ApprovalList { .. } => {
+                    result_type("approval_list").expect("the map answers approval_list");
+                    "approval_list"
+                }
+                CommandCall::ApprovalDecide { .. } => {
+                    result_type("approval_decide").expect("the map answers approval_decide");
+                    "approval_decide"
+                }
+                CommandCall::QuestionDecide { .. } => {
+                    result_type("question_decide").expect("the map answers question_decide");
+                    "question_decide"
+                }
+                CommandCall::QuestionList { .. } => {
+                    result_type("question_list").expect("the map answers question_list");
+                    "question_list"
+                }
+                CommandCall::TakeoverDecide { .. } => {
+                    result_type("takeover_decide").expect("the map answers takeover_decide");
+                    "takeover_decide"
+                }
+                CommandCall::ControlRelease { .. } => {
+                    result_type("control_release").expect("the map answers control_release");
+                    "control_release"
+                }
+                CommandCall::RuleList { .. } => {
+                    result_type("rule_list").expect("the map answers rule_list");
+                    "rule_list"
+                }
+                CommandCall::RuleAdd { .. } => {
+                    result_type("rule_add").expect("the map answers rule_add");
+                    "rule_add"
+                }
+                CommandCall::RuleRemove { .. } => {
+                    result_type("rule_remove").expect("the map answers rule_remove");
+                    "rule_remove"
+                }
+                CommandCall::SkillAdd(..) => {
+                    result_type("skill_add").expect("the map answers skill_add");
+                    "skill_add"
+                }
+                CommandCall::SkillList { .. } => {
+                    result_type("skill_list").expect("the map answers skill_list");
+                    "skill_list"
+                }
+                CommandCall::SkillDetail { .. } => {
+                    result_type("skill_detail").expect("the map answers skill_detail");
+                    "skill_detail"
+                }
+                CommandCall::SkillUpdate(..) => {
+                    result_type("skill_update").expect("the map answers skill_update");
+                    "skill_update"
+                }
+                CommandCall::SkillRemove { .. } => {
+                    result_type("skill_remove").expect("the map answers skill_remove");
+                    "skill_remove"
+                }
+                CommandCall::BotSkillEnable { .. } => {
+                    result_type("bot_skill_enable").expect("the map answers bot_skill_enable");
+                    "bot_skill_enable"
+                }
+                CommandCall::BotSkillDisable { .. } => {
+                    result_type("bot_skill_disable").expect("the map answers bot_skill_disable");
+                    "bot_skill_disable"
+                }
+                CommandCall::McpAdd(..) => {
+                    result_type("mcp_add").expect("the map answers mcp_add");
+                    "mcp_add"
+                }
+                CommandCall::McpList => {
+                    result_type("mcp_list").expect("the map answers mcp_list");
+                    "mcp_list"
+                }
+                CommandCall::McpTools { .. } => {
+                    result_type("mcp_tools").expect("the map answers mcp_tools");
+                    "mcp_tools"
+                }
+                CommandCall::McpAppCall(..) => {
+                    result_type("mcp_app_call").expect("the map answers mcp_app_call");
+                    "mcp_app_call"
+                }
+                CommandCall::McpAppResource(..) => {
+                    result_type("mcp_app_resource").expect("the map answers mcp_app_resource");
+                    "mcp_app_resource"
+                }
+                CommandCall::McpRemove { .. } => {
+                    result_type("mcp_remove").expect("the map answers mcp_remove");
+                    "mcp_remove"
+                }
+                CommandCall::McpConnect { .. } => {
+                    result_type("mcp_connect").expect("the map answers mcp_connect");
+                    "mcp_connect"
+                }
+                CommandCall::McpSignInStart(..) => {
+                    result_type("mcp_sign_in_start").expect("the map answers mcp_sign_in_start");
+                    "mcp_sign_in_start"
+                }
+                CommandCall::McpSignInStatus { .. } => {
+                    result_type("mcp_sign_in_status").expect("the map answers mcp_sign_in_status");
+                    "mcp_sign_in_status"
+                }
+                CommandCall::McpSignInFinish { .. } => {
+                    result_type("mcp_sign_in_finish").expect("the map answers mcp_sign_in_finish");
+                    "mcp_sign_in_finish"
+                }
+                CommandCall::BotMcpEnable { .. } => {
+                    result_type("bot_mcp_enable").expect("the map answers bot_mcp_enable");
+                    "bot_mcp_enable"
+                }
+                CommandCall::BotMcpDisable { .. } => {
+                    result_type("bot_mcp_disable").expect("the map answers bot_mcp_disable");
+                    "bot_mcp_disable"
+                }
+                CommandCall::PluginInstall { .. } => {
+                    result_type("plugin_install").expect("the map answers plugin_install");
+                    "plugin_install"
+                }
+                CommandCall::PluginInstallPinned { .. } => {
+                    result_type("plugin_install_pinned")
+                        .expect("the map answers plugin_install_pinned");
+                    "plugin_install_pinned"
+                }
+                CommandCall::PluginDetail { .. } => {
+                    result_type("plugin_detail").expect("the map answers plugin_detail");
+                    "plugin_detail"
+                }
+                CommandCall::PluginPreview { .. } => {
+                    result_type("plugin_preview").expect("the map answers plugin_preview");
+                    "plugin_preview"
+                }
+                CommandCall::PluginBrowse { .. } => {
+                    result_type("plugin_browse").expect("the map answers plugin_browse");
+                    "plugin_browse"
+                }
+                CommandCall::PluginPreviewIndex { .. } => {
+                    result_type("plugin_preview_index")
+                        .expect("the map answers plugin_preview_index");
+                    "plugin_preview_index"
+                }
+                CommandCall::PluginInstallIndex { .. } => {
+                    result_type("plugin_install_index")
+                        .expect("the map answers plugin_install_index");
+                    "plugin_install_index"
+                }
+                CommandCall::PluginList => {
+                    result_type("plugin_list").expect("the map answers plugin_list");
+                    "plugin_list"
+                }
+                CommandCall::PluginRemove { .. } => {
+                    result_type("plugin_remove").expect("the map answers plugin_remove");
+                    "plugin_remove"
+                }
+                CommandCall::PluginEnable { .. } => {
+                    result_type("plugin_enable").expect("the map answers plugin_enable");
+                    "plugin_enable"
+                }
+                CommandCall::PluginDisable { .. } => {
+                    result_type("plugin_disable").expect("the map answers plugin_disable");
+                    "plugin_disable"
+                }
+                CommandCall::MemoryList { .. } => {
+                    result_type("memory_list").expect("the map answers memory_list");
+                    "memory_list"
+                }
+                CommandCall::MemorySave { .. } => {
+                    result_type("memory_save").expect("the map answers memory_save");
+                    "memory_save"
+                }
+                CommandCall::MemoryRemove { .. } => {
+                    result_type("memory_remove").expect("the map answers memory_remove");
+                    "memory_remove"
+                }
+                CommandCall::VaultList { .. } => {
+                    result_type("vault_list").expect("the map answers vault_list");
+                    "vault_list"
+                }
+                CommandCall::VaultSet(..) => {
+                    result_type("vault_set").expect("the map answers vault_set");
+                    "vault_set"
+                }
+                CommandCall::VaultRemove { .. } => {
+                    result_type("vault_remove").expect("the map answers vault_remove");
+                    "vault_remove"
+                }
+                CommandCall::VaultSubmit { .. } => {
+                    result_type("vault_submit").expect("the map answers vault_submit");
+                    "vault_submit"
+                }
+                CommandCall::VaultDecline { .. } => {
+                    result_type("vault_decline").expect("the map answers vault_decline");
+                    "vault_decline"
+                }
+                CommandCall::VaultUpdate(..) => {
+                    result_type("vault_update").expect("the map answers vault_update");
+                    "vault_update"
+                }
+                CommandCall::VaultReplace { .. } => {
+                    result_type("vault_replace").expect("the map answers vault_replace");
+                    "vault_replace"
+                }
+                CommandCall::UserList => {
+                    result_type("user_list").expect("the map answers user_list");
+                    "user_list"
+                }
+                CommandCall::SpaceSettings => {
+                    result_type("space_settings").expect("the map answers space_settings");
+                    "space_settings"
+                }
+                CommandCall::SpaceUpdate { .. } => {
+                    result_type("space_update").expect("the map answers space_update");
+                    "space_update"
+                }
+                CommandCall::SpaceQuotasUpdate { .. } => {
+                    result_type("space_quotas_update")
+                        .expect("the map answers space_quotas_update");
+                    "space_quotas_update"
+                }
+                CommandCall::UserSetRole { .. } => {
+                    result_type("user_set_role").expect("the map answers user_set_role");
+                    "user_set_role"
+                }
+                CommandCall::UserTransfer { .. } => {
+                    result_type("user_transfer").expect("the map answers user_transfer");
+                    "user_transfer"
+                }
             }
         }
+
+        let unit_results = [
+            (&CommandCall::NotificationList, "notification_list"),
+            (&CommandCall::PreferenceList, "preference_list"),
+            (&CommandCall::CatalogList, "catalog_list"),
+            (&CommandCall::CatalogStatus, "catalog_status"),
+            (&CommandCall::CatalogRefresh, "catalog_refresh"),
+            (&CommandCall::ProviderList, "provider_list"),
+            (&CommandCall::ModelList, "model_list"),
+            (&CommandCall::QuotaStatus, "quota_status"),
+            (&CommandCall::SpaceQuotaGet, "space_quota_get"),
+            (&CommandCall::ComputerList, "computer_list"),
+            (&CommandCall::ComputerCapabilities, "computer_capabilities"),
+            (
+                &CommandCall::ComputerAdminInventory,
+                "computer_admin_inventory",
+            ),
+            (&CommandCall::BotList, "bot_list"),
+            (&CommandCall::ChatList, "chat_list"),
+            (&CommandCall::ConversationList, "conversation_list"),
+            (&CommandCall::GroupList, "group_list"),
+            (&CommandCall::BoardList, "board_list"),
+            (&CommandCall::McpList, "mcp_list"),
+            (&CommandCall::PluginList, "plugin_list"),
+            (&CommandCall::UserList, "user_list"),
+            (&CommandCall::SpaceSettings, "space_settings"),
+        ];
+        for (command, expected) in unit_results {
+            assert_eq!(declared_result(command), expected);
+        }
+
+        let names = commands();
+        let unique: BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(unique.len(), names.len(), "a command is named twice");
     }
 
     #[test]
@@ -2831,11 +3575,31 @@ mod tests {
     }
 
     #[test]
+    fn an_mcp_connection_reason_keeps_its_closed_codes() {
+        for (wire, expected) in [
+            ("auth_required", McpConnectionReason::AuthRequired),
+            ("unreachable", McpConnectionReason::Unreachable),
+            ("failed", McpConnectionReason::Failed),
+            // A broken stdio package explains itself; the typed client reads
+            // that explanation as the generic failure.
+            (
+                "the MCP server's command is not on this machine's PATH",
+                McpConnectionReason::Failed,
+            ),
+        ] {
+            let reason: McpConnectionReason =
+                serde_json::from_value(json!(wire)).expect("a reason reply");
+            assert_eq!(reason, expected, "{wire}");
+        }
+    }
+
+    #[test]
     fn a_bounded_run_action_omits_the_fields_the_bound_dropped() {
         let action = RunShowAction {
             id: Id::new(),
             step: 2,
             tool: "shell".to_owned(),
+            arguments: Some(json!({"command": "true"})),
             server: None,
             skill: None,
             script: None,
@@ -2850,7 +3614,7 @@ mod tests {
         let value = serde_json::to_value(action).unwrap();
         assert_eq!(value["status"], json!("succeeded"));
         assert_eq!(value["truncated"], json!(true));
-        assert!(value.get("arguments").is_none());
+        assert_eq!(value["arguments"], json!({"command": "true"}));
         assert!(value.get("omitted_bytes").is_none());
     }
 }

@@ -57,6 +57,8 @@ import type {
   VaultList,
   VaultRequest,
   VaultSubmitResult,
+  SubagentListItem as WireSubagentListItem,
+  SubagentStopResult as WireSubagentStopResult,
 } from "@/shared/api";
 import {
   ApiError,
@@ -224,19 +226,10 @@ export interface SubagentDetail extends SubagentItem {
   output?: string | null;
 }
 
-export interface SubagentListItem {
-  subagent: string;
-  title: string;
-  status: RunStatus;
-  runs: number;
-  can_stop?: boolean;
-}
-
-export interface SubagentStopResult {
-  subagent: string;
-  status: RunStatus;
-  runs?: string[];
-}
+// The Subagent roster and stop answers are generated from the Space's
+// `subagent_list` and `subagent_stop` response types.
+export type SubagentListItem = WireSubagentListItem;
+export type SubagentStopResult = WireSubagentStopResult;
 
 export async function readSubagent(commands: Commands, subagent: string): Promise<SubagentDetail> {
   return commands.command("subagent_show", { subagent });

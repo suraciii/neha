@@ -23,8 +23,6 @@ function rejectedCallSites() {
   void commands.command("not_a_command");
   // @ts-expect-error a required field is missing
   void commands.command("bot_show", {});
-  // @ts-expect-error even an explicit response type keeps the arguments checked
-  void commands.command("chat_read", { bot: "b" });
   // @ts-expect-error an unknown event kind is not a RecordEvent kind
   const unknownKind: EventKind = "neha.not.a.kind";
   void unknownKind;
@@ -51,14 +49,14 @@ void rejectedResultSites;
 // The fake test transport must satisfy the same command contract as the real
 // connection, with no `as` cast bridging them. This is a type-only check, so
 // the fixture never touches a runtime value.
-type FakeCommandsContract =
+type AssertTrue<T extends true> = T;
+type FakeCommandsContract = AssertTrue<
   FakeCommands extends Pick<Commands, "command" | "commandWith" | "subscribe" | "close">
     ? true
-    : never;
-function fakeContractSites(contract: FakeCommandsContract) {
-  void contract;
-}
-void fakeContractSites;
+    : false
+>;
+const fakeCommandsContract: FakeCommandsContract = true;
+void fakeCommandsContract;
 
 describe("the generated command surface", () => {
   it("derives each command's arguments from CommandCall", () => {

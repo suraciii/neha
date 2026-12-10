@@ -4,7 +4,7 @@ import type { BoardView, ChatListEntry, ConversationView, GroupView, MessageView
 import type { FileSummary, MessageSendResult, PackageBrowseView, PackageView, PageLibraryView, PageView, RunItemDetailResult, RunListResult, RunTraceResult, SearchResults } from "./surface";
 import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from "./usage";
 import type { PathStyle } from "./folder";
-import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind } from "./record";
+import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind } from "./record";
 import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
@@ -207,7 +207,7 @@ export type BotCreateResult = {
 /**
  * The new Bot.
  */
-bot: BotCreated, 
+bot: BotCreatedView, 
 /**
  * Its Computer.
  */
@@ -224,7 +224,7 @@ user?: string, };
 /**
  * The Bot a `bot_create` made, as the create answer carries it.
  */
-export type BotCreated = { 
+export type BotCreatedView = { 
 /**
  * The Bot identifier.
  */
@@ -1182,7 +1182,7 @@ name: string,
 /**
  * How the Space reaches it, when the row names its components.
  */
-transport?: string | null, 
+transport?: McpTransport, 
 /**
  * Its address, for an HTTP server.
  */
@@ -1366,6 +1366,20 @@ by?: string,
 credential?: string, };
 
 /**
+ * Why a call by one reader would not reach an MCP server.
+ *
+ * The Space reduces HTTP failures to these codes and a broken stdio package to
+ * its own explanation; an explanation reads as [`Self::Failed`] here so the
+ * typed client keeps a closed set.
+ */
+export type McpConnectionReason = "auth_required" | "unreachable" | "failed";
+
+/**
+ * What a call by one reader would find for an MCP credential.
+ */
+export type McpCredentialKind = "none" | "space" | "user" | "space-and-user";
+
+/**
  * The server an `mcp_remove` removed.
  */
 export type McpRemoveResult = { 
@@ -1414,7 +1428,7 @@ name: string,
 /**
  * How the Space reaches it.
  */
-transport?: string, 
+transport?: McpTransport, 
 /**
  * Where an HTTP server answers.
  */
@@ -1466,11 +1480,11 @@ connected: boolean,
 /**
  * What a call by the reader would find for a credential.
  */
-credential?: string, 
+credential?: McpCredentialKind, 
 /**
  * Why a call by the reader would not connect.
  */
-reason?: string, };
+reason?: McpConnectionReason, };
 
 /**
  * The sign-in a `mcp_sign_in_start` opened.
@@ -1486,6 +1500,11 @@ sign_in: string,
 url: string, };
 
 /**
+ * The state of one MCP browser sign-in.
+ */
+export type McpSignInState = "pending" | "finished" | "failed";
+
+/**
  * What became of one MCP browser sign-in.
  */
 export type McpSignInStatusResult = { 
@@ -1496,7 +1515,7 @@ sign_in: string,
 /**
  * Its state.
  */
-state: string, 
+state: McpSignInState, 
 /**
  * The server it finishes at, when it names one.
  */
@@ -1928,7 +1947,7 @@ command?: string,
 /**
  * How the Space reaches it.
  */
-transport?: string, };
+transport?: McpTransport, };
 
 /**
  * One skill an install added.
@@ -2553,6 +2572,11 @@ step: number,
  * The tool's name.
  */
 tool: string, 
+/**
+ * The tool's arguments, as the record holds them. A bounded answer may
+ * shorten a large value, and its compact fallback omits the field.
+ */
+arguments?: unknown, 
 /**
  * The MCP server that owns the tool, when one does.
  */
@@ -3188,7 +3212,7 @@ request?: string,
 /**
  * What the answer became.
  */
-status: string, 
+status: TakeoverDecisionStatus, 
 /**
  * The Run's status after the answer.
  */
@@ -3205,6 +3229,11 @@ message?: string,
  * The text the answer wrote.
  */
 text?: string, };
+
+/**
+ * What a takeover answer became.
+ */
+export type TakeoverDecisionStatus = "taking_control" | "declined" | "stale_request" | "already_resolved";
 
 /**
  * The Task a create or promote made.

@@ -10,7 +10,6 @@ import type {
   IndexEntryView,
   InstalledPackage,
   McpServer,
-  McpSignInState,
   PackageBrowseView,
   PackageView,
   Skill,

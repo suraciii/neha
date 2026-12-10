@@ -413,6 +413,8 @@ fn main() {
         neha_space::commands::responses::InstalledPackage,
         neha_space::commands::responses::InstalledPackageServer,
         neha_space::commands::responses::InstalledPackageSkill,
+        neha_space::commands::responses::McpConnectionReason,
+        neha_space::commands::responses::McpCredentialKind,
         neha_space::commands::responses::McpServer,
         neha_space::commands::responses::Rule,
         neha_space::commands::responses::Skill,

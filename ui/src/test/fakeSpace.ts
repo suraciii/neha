@@ -942,6 +942,8 @@ function viewerBot(known: Bot): BotListEntry {
   );
   return {
     ...botView(known),
+    // A Bot's owner sees its access; anyone else reads the mask BotList applies.
+    ...(known.owner === space.account.id ? {} : { grants: [], full_access: false }),
     viewer_chat: known.owner === space.account.id ? known.chat : (own?.id ?? null),
     primary: known.owner === space.account.id && known.id === primaryBotId(),
   };
