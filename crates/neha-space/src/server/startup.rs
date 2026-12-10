@@ -1250,9 +1250,11 @@ impl SpaceServer {
     }
 }
 
-/// Refuses internal control requests that did not come from an authenticated
-/// Gateway in the configured CIDR. Local and Standalone starts keep their
-/// existing routing because they do not enable Gateway authentication.
+/// Serves internal control requests only on a Cluster deployment, behind the
+/// authenticated Gateway and its configured CIDR. A Local or Standalone Space
+/// answers `404` for the whole tree: its owner applies control in-process and
+/// it has no signed Gateway in front of it, so a loopback peer must not reach
+/// `session-revoke`, `stop-workers`, or `unfreeze`.
 async fn internal_gateway_guard(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

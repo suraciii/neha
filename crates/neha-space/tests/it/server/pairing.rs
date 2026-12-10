@@ -837,6 +837,75 @@ async fn pairing_start_ignores_an_untrusted_forwarded_address() {
     running.shutdown().await;
 }
 
+/// A single-host reverse proxy on loopback is trusted only when the operator
+/// names it. With `NEHA_TRUSTED_PROXIES=127.0.0.1`, the forwarded address is
+/// the rate-limit bucket, so two clients do not share one proxy's quota.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trusted_loopback_proxy_names_the_forwarded_client() {
+    const CHILD: &str = "NEHA_TEST_TRUSTED_LOOPBACK_PROXY_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = start_with_ui_public(
+            test_home(dir.path()),
+            0,
+            None,
+            Some("https://space.example.com".to_owned()),
+        )
+        .await
+        .unwrap();
+        let client = reqwest::Client::new();
+        let start = |forwarded: &'static str| {
+            let client = client.clone();
+            let url = format!("{}/api/computers/pair", running.url());
+            async move {
+                client
+                    .post(url)
+                    .header("x-forwarded-for", forwarded)
+                    .json(&pair_body(
+                        "laptop",
+                        MACHINE_WORKSPACE,
+                        &machine_token(),
+                        &machine_poll(),
+                    ))
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let mut allowed = 0;
+        while start("203.0.113.5").await.status() == reqwest::StatusCode::OK {
+            allowed += 1;
+            assert!(allowed < 100, "the pairing limit never engaged");
+        }
+        assert!(allowed >= 1, "the trusted proxy's first client paired");
+        assert_eq!(
+            start("203.0.113.6").await.status(),
+            reqwest::StatusCode::OK,
+            "a second forwarded client must have its own bucket"
+        );
+
+        running.shutdown().await;
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "server::pairing::a_trusted_loopback_proxy_names_the_forwarded_client",
+        ])
+        .env(CHILD, "1")
+        .env("NEHA_TRUSTED_PROXIES", "127.0.0.1")
+        .env_remove("NEHA_GATEWAY_SECRET")
+        .output()
+        .expect("the child test process starts");
+    assert!(
+        output.status.success(),
+        "the trusted-loopback proxy case failed: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn pairing_start_announces_the_poll_timing() {
     let (_dir, running, _invite) = running().await;
