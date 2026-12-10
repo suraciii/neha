@@ -10,11 +10,14 @@
     "start:headless": "electron . --no-sandbox",
     "test": "node --test test/*.test.js",
     "package:win": "node scripts/package-windows.mjs",
-    "package:mac": "node scripts/package-mac.mjs"
+    "package:mac": "node scripts/package-mac.mjs",
+    "check": "tsc --noEmit"
   },
   "devDependencies": {
     "electron": "45.5.0",
-    "electron-builder": "26.18.0"
+    "electron-builder": "26.18.0",
+    "typescript": "7.0.2",
+    "@types/node": "26.6.7"
   },
   "engines": {
     "node": ">=22"

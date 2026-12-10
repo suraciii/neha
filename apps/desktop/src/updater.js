@@ -134,6 +134,7 @@ function createUpdater(options) {
   let libraryQuitPending = false;
   let failedLibraryQuit = false;
 
+  /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} */
   const state = {
     status: STATUS.IDLE,
     currentVersion,
@@ -501,7 +502,7 @@ function createUpdater(options) {
   function withTimeout(promise, message, code) {
     return new Promise((resolve, reject) => {
       const timer = timers.setTimeout(() => {
-        const error = new Error(message);
+        const error = /** @type {Error & { code: string }} */ (new Error(message));
         error.code = code;
         reject(error);
       }, CLEANUP_TIMEOUT_MS);
@@ -668,7 +669,7 @@ function createUpdater(options) {
       setQuitState({ quitting: true, cleanupDone: true });
       task.installStarted = true;
       task.exitController = new AbortController();
-      const watchdogError = new Error("The update installer did not start or exit. Neha is still running; try again.");
+      const watchdogError = /** @type {Error & { code: string }} */ (new Error("The update installer did not start or exit. Neha is still running; try again."));
       watchdogError.code = "INSTALL_WATCHDOG";
       const watchdog = new Promise((resolve) => {
         task.watchdogTimer = timers.setTimeout(() => resolve(watchdogError), INSTALL_WATCHDOG_MS);
@@ -880,7 +881,7 @@ function createDesktopUpdater(options = {}) {
     userDataDir: options.userDataDir ?? (() => app.getPath("userData")),
     spaceHome: options.spaceHome ?? (() => process.env.NEHA_HOME || path.join(app.getPath("userData"), "space")),
     openExternal: options.openExternal ?? ((url) => electron.shell.openExternal(url)),
-    waitForInstallExit: options.waitForInstallExit ?? ((signal) => new Promise((resolve) => {
+    waitForInstallExit: options.waitForInstallExit ?? ((signal) => /** @type {Promise<void>} */ (new Promise((resolve) => {
       if (signal.aborted || typeof app.once !== "function") {
         resolve();
         return;
@@ -892,7 +893,7 @@ function createDesktopUpdater(options = {}) {
       };
       app.once("will-quit", done);
       signal.addEventListener("abort", done, { once: true });
-    })),
+    }))),
   });
 }
 

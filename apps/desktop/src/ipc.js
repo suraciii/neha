@@ -1,0 +1,295 @@
+// The shell's IPC surface.
+//
+// Every channel is authorized here against the view it came from: trusted
+// launcher and Spaces pages, a Space's own narrow bridge, or a deployment root
+// that gets nothing. A handler only reads its arguments and calls ctx.
+
+const { CHANNELS } = require("./ipc-channels");
+
+/**
+ * The shared shell every domain module reads and writes: configuration, live
+ * state, and the functions the modules call by name. The composition root
+ * assembles it from this file and the module exports.
+ * @typedef {Record<string, any>} ShellContext
+ */
+
+/**
+ * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ */
+module.exports = function createIpc({ ctx, electron, lib }) {
+  const { ipcMain, protocol } = electron;
+  const { URL, localComputerId, selection } = lib;
+function keyOf(sender) {
+  for (const entry of ctx.spaces.values()) {
+    if (entry.view.webContents === sender) return entry.key;
+  }
+  return null;
+}
+
+/** The deployment root a sender's saved Space owns, never a renderer claim. */
+function rootForSender(sender) {
+  const key = ctx.keyOf(sender);
+  if (key === null) return null;
+  const root = selection.hostedRootFor(key);
+  return root === null ? null : { key, root };
+}
+
+function isTrustedPage(sender) {
+  if (ctx.launcherView && ctx.launcherView.webContents === sender) return true;
+  if (ctx.pickerView && ctx.pickerView.webContents === sender) return true;
+  return false;
+}
+
+/** Updater IPC is trusted-page-only and still checks the sender frame's scheme. */
+function isUpdaterSender(event) {
+  if (!ctx.isTrustedPage(event.sender)) return false;
+  const url = event.senderFrame?.url ?? event.sender.getURL?.();
+  if (typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === `${ctx.UI_SCHEME}:` && parsed.hostname === "ui";
+  } catch {
+    return false;
+  }
+}
+
+/** The deployment root the picker may open: its current Space first, then a recorded root. */
+function pickerRoot() {
+  const active = ctx.spaceEntries().spaces.find((space) => space.active);
+  if (active) {
+    const root = selection.hostedRootFor(active.key);
+    if (root !== null) return { root, key: active.key };
+  }
+  for (const value of [...(ctx.model.roots ?? [])].reverse()) {
+    const root = selection.normalizedRoot(value);
+    if (root !== null) return { root, key: null };
+  }
+  return null;
+}
+
+function registerIpc() {
+  ipcMain.handle(CHANNELS.hostedRoot, async (event) => {
+    return ctx.rootForSender(event.sender)?.root ?? null;
+  });
+
+  ipcMain.handle(CHANNELS.openYourSpaces, async (event) => {
+    const source = ctx.rootForSender(event.sender);
+    if (source === null) return { ok: false, message: "this page has no deployment root" };
+    try {
+      await ctx.openRoot(source.root, `${source.root}/`, source.key);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: error?.message || String(error) };
+    }
+  });
+
+  ipcMain.handle(CHANNELS.spacesRoot, (event) => {
+    if (!ctx.isTrustedPage(event.sender)) return null;
+    return ctx.pickerRoot()?.root ?? null;
+  });
+
+  ipcMain.handle(CHANNELS.spacesOpenRoot, async (event) => {
+    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    const target = ctx.pickerRoot();
+    if (target === null) return { ok: false, message: "this app has no deployment root" };
+    try {
+      await ctx.openRoot(target.root, `${target.root}/`, target.key);
+      ctx.closePicker();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: error?.message || String(error) };
+    }
+  });
+
+  ipcMain.handle(CHANNELS.chooseLocal, async (event, useLocalComputer, useIsolatedComputers) => {
+    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    try {
+      await ctx.openLocalSpace(useLocalComputer === true, useIsolatedComputers === true);
+      return { ok: true };
+    } catch (error) {
+      ctx.logLoadError("the local Space did not open", selection.LOCAL_KEY, error);
+      void ctx.stopController(ctx.computerController(selection.LOCAL_KEY), { force: true });
+      await ctx.stopSpace();
+      await ctx.localSupervisor.stop();
+      ctx.localUrl = null;
+      ctx.localOrigin = null;
+      await ctx.showLauncher();
+      ctx.showLocalStartFailure(error);
+      return { ok: false, message: error?.message || String(error) };
+    }
+  });
+
+  // The saved Local Space's choices, for the launcher to change after the
+  // first run. A change applies the next time the Local Space starts: the
+  // running Space keeps the backend it started with, so its Hosted Computers
+  // never move between Docker volumes and this computer's files mid-session.
+  ipcMain.handle(CHANNELS.localSettings, (event) => {
+    if (!ctx.isTrustedPage(event.sender)) return null;
+    return {
+      localComputer: ctx.localComputerWanted(),
+      isolatedComputers: ctx.isolatedComputersWanted(),
+    };
+  });
+
+  ipcMain.handle(CHANNELS.localSettingsSet, (event, isolatedComputers) => {
+    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    if (!ctx.model.local) return { ok: false, message: "this computer has no Local Space" };
+    ctx.writeModel(selection.withIsolatedComputers(ctx.model, isolatedComputers === true));
+    ctx.log(
+      `isolated Hosted Computers will be ${isolatedComputers === true ? "on" : "off"} the next time the Local Space starts`,
+    );
+    ctx.refreshSpaceLists();
+    return { ok: true };
+  });
+
+  ipcMain.handle(CHANNELS.connectRemote, async (event, url) => {
+    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    const target = String(url);
+    try {
+      await ctx.addRemoteSpace(target);
+      return { ok: true };
+    } catch (error) {
+      ctx.logLoadError("could not connect to the Space", selection.originKey(target), error);
+      return { ok: false, message: error?.message || String(error) };
+    }
+  });
+
+  // The trusted pages' list. A Space page never reaches these.
+  ipcMain.handle(CHANNELS.spacesList, async (event) => {
+    if (!ctx.isTrustedPage(event.sender)) return { spaces: [], last: null };
+    const answer = ctx.spaceEntries();
+    void ctx.syncCatalog().then((changed) => {
+      if (changed) ctx.refreshSpaceLists();
+    });
+    return answer;
+  });
+
+  ipcMain.handle(CHANNELS.spacesOpen, async (event, key) => {
+    if (!ctx.isTrustedPage(event.sender)) return;
+    ctx.closePicker();
+    const target = String(key);
+    try {
+      await ctx.showSpace(target);
+    } catch (error) {
+      ctx.logLoadError("cannot open that Space", target, error);
+      await ctx.showLauncher();
+    }
+  });
+
+  ipcMain.handle(CHANNELS.spacesAdd, async (event, url) => {
+    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    try {
+      await ctx.addRemoteSpace(String(url));
+      ctx.closePicker();
+      ctx.installMenu();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: error?.message || String(error) };
+    }
+  });
+
+  ipcMain.handle(CHANNELS.spacesRemove, async (event, key) => {
+    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    const result = await ctx.removeSpace(String(key));
+    ctx.installMenu();
+    return result;
+  });
+
+  ipcMain.handle(CHANNELS.spacesRename, async (event, key, label) => {
+    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    const result = ctx.renameSpace(String(key), String(label ?? ""));
+    ctx.installMenu();
+    return result;
+  });
+
+  ipcMain.handle(CHANNELS.spacesSync, async (event) => {
+    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    const changed = await ctx.syncCatalog(true);
+    if (changed) ctx.refreshSpaceLists();
+    return { ok: true, changed };
+  });
+
+  ipcMain.handle(CHANNELS.spacesClose, (event) => {
+    if (!ctx.isTrustedPage(event.sender)) return;
+    ctx.closePicker();
+  });
+
+  // A Space page's own narrow methods.
+  ipcMain.handle(CHANNELS.spaceOpenPicker, (event, rect) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null) return;
+    const anchor =
+      rect && Number.isFinite(rect.x) && Number.isFinite(rect.y)
+        ? { x: Math.round(rect.x), y: Math.round(rect.y), height: Math.round(rect.height ?? 0) }
+        : null;
+    void ctx.openPicker(anchor);
+  });
+
+  ipcMain.handle(CHANNELS.spaceLabel, (event) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null) return "";
+    return ctx.labelFor(key);
+  });
+
+  // One-click pairing never takes a URL: the Space is the sender's own view.
+  // The native dialog inside `connectLocalComputer` is the consent gate, so no
+  // renderer can pair this machine without one. Only the one-use code crosses
+  // back; the token and polling secret stay in the main process.
+  ipcMain.handle(CHANNELS.localComputerConnect, async (event) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null) return { ok: false, message: "this page is not a Space" };
+    return ctx.connectLocalComputer(key);
+  });
+
+  // Only a saved Space view may learn which paired Computer is this machine,
+  // and only when the pairing names that same Space. The id lets its page avoid
+  // mirroring the screen back to itself; the credential stays in the main process.
+  ipcMain.handle(CHANNELS.localComputerId, (event, candidateId) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null) return null;
+    const spaceUrl = ctx.spaceOriginFor(key);
+    if (spaceUrl === null) return null;
+    for (const file of [ctx.computerConfigFile(), ctx.cliComputerConfigFile()]) {
+      const id = file && localComputerId(ctx.binaryPath(), file, spaceUrl);
+      if (id && (candidateId === undefined || candidateId === id)) return id;
+    }
+    return null;
+  });
+
+  // The shell update never crosses into a Space or deployment-root page.
+  ipcMain.handle(CHANNELS.updaterState, (event) => {
+    if (!ctx.isUpdaterSender(event)) return null;
+    return ctx.desktopUpdater?.getState() ?? null;
+  });
+
+  ipcMain.handle(CHANNELS.updaterCheck, async (event) => {
+    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
+    return ctx.desktopUpdater.check({ manual: true });
+  });
+
+  ipcMain.handle(CHANNELS.updaterInstall, async (event, options) => {
+    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
+    return ctx.desktopUpdater.install({ confirmed: options?.confirmed === true });
+  });
+
+  ipcMain.handle(CHANNELS.updaterDismiss, (event) => {
+    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
+    return ctx.desktopUpdater.dismiss();
+  });
+
+  ipcMain.handle(CHANNELS.updaterReleaseNotes, async (event) => {
+    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
+    try {
+      return await ctx.desktopUpdater.openReleaseNotes();
+    } catch (error) {
+      return { ok: false, message: error?.message || String(error) };
+    }
+  });
+}
+
+// ------------------------------------------------------------------ lifecycle ---
+
+/** What the updater must stop and what its consent dialog may warn about. */
+
+  return { isTrustedPage, isUpdaterSender, keyOf, pickerRoot, registerIpc, rootForSender };
+};

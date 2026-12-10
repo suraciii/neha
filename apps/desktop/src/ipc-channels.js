@@ -1,0 +1,44 @@
+// The IPC channels the shell and its pages share.
+//
+// The main process and every preload bridge name a channel from this table, so
+// a handler and its caller cannot drift apart unnoticed. The sandboxed preload
+// cannot require a local module, so `preload.js` keeps the same names as
+// literals; `test/ipc-channels.test.js` fails when the two lists differ.
+const CHANNELS = Object.freeze({
+  // The trusted launcher and the Spaces picker.
+  chooseLocal: "desktop:choose-local",
+  localSettings: "desktop:local-settings",
+  localSettingsSet: "desktop:local-settings-set",
+  connectRemote: "desktop:connect-remote",
+  spacesRoot: "desktop:spaces-root",
+  spacesOpenRoot: "desktop:spaces-open-root",
+  spacesList: "desktop:spaces-list",
+  spacesOpen: "desktop:spaces-open",
+  spacesAdd: "desktop:spaces-add",
+  spacesRemove: "desktop:spaces-remove",
+  spacesRename: "desktop:spaces-rename",
+  spacesSync: "desktop:spaces-sync",
+  spacesClose: "desktop:spaces-close",
+  spacesChanged: "desktop:spaces-changed",
+
+  // A Space page's narrow bridge.
+  spaceOpenPicker: "desktop:space-open-picker",
+  spaceLabel: "desktop:space-label",
+  spaceAttention: "desktop:space-attention",
+  hostedRoot: "desktop:hosted-root",
+  openYourSpaces: "desktop:open-your-spaces",
+  localComputerConnect: "desktop:local-computer-connect",
+  localComputerId: "desktop:local-computer-id",
+  localComputerCode: "desktop:local-computer-code",
+  localComputerState: "desktop:local-computer-state",
+
+  // The shell's updater.
+  updaterState: "updater:state",
+  updaterCheck: "updater:check",
+  updaterInstall: "updater:install",
+  updaterDismiss: "updater:dismiss",
+  updaterReleaseNotes: "updater:release-notes",
+  updaterChanged: "updater:changed",
+});
+
+module.exports = { CHANNELS };

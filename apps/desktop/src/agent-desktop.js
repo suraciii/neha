@@ -74,7 +74,13 @@ function tarPath(platform = process.platform, env = process.env) {
   return path.win32.join(root, "System32", "tar.exe");
 }
 
-/** Returns true only when a new installation needs a capability probe. */
+/**
+ * Returns true only when a new installation needs a capability probe.
+ *
+ * @param {string} computerHome
+ * @param {string} manifestPath
+ * @param {{ release?: string, rename?: typeof fs.rename, signal?: AbortSignal, log?: (...args: any[]) => void }} [options]
+ */
 async function ensureAgentDesktop(computerHome, manifestPath, { release = RELEASE, rename = fs.rename, signal, log = console.warn } = {}) {
   const { archive, files } = distribution();
   const parent = path.join(computerHome, "agent-desktop");

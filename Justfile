@@ -86,8 +86,9 @@ ui-check: ui-deps
 desktop-deps:
     pnpm --dir apps/desktop install --frozen-lockfile
 
-# Run the desktop shell's unit checks.
+# Type-check the desktop shell's main process and run its unit checks.
 desktop-check: desktop-deps
+    pnpm --dir apps/desktop run check
     pnpm --dir apps/desktop test
 
 # Fast Android shell lint for pull requests: syntax-check the web assets, compile

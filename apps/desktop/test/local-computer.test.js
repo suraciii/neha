@@ -7,6 +7,8 @@ const { EventEmitter, once } = require("node:events");
 const childProcess = require("node:child_process");
 const vm = require("node:vm");
 
+const { exposeMain } = require("./support/main-harness");
+
 const {
   UNREADABLE_PAIRINGS,
   applyPairing,
@@ -378,6 +380,7 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
   };
   const src = path.join(__dirname, "../src");
   const context = vm.createContext({
+    __nehaTestBridge: {},
     __dirname: src, console: { error() {} }, setTimeout, clearTimeout,
     process: { env: { NEHA_LOG: "off", NEHA_LOG_FORMAT: "text", NEHA_BIN: FAKE_CLI }, platform: process.platform,
       stdout: { write() {} }, stderr: { write() {} } },
@@ -407,6 +410,7 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
     },
   });
   vm.runInContext(fs.readFileSync(path.join(src, "main.js"), "utf8"), context);
+  exposeMain(context);
   vm.runInContext('runLocalComputer(computerController("local"), "http://127.0.0.1:7337")', context);
   t.after(() => { if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill(); });
   assert.equal(menu[0].label, "Offline");

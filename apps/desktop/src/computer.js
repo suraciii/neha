@@ -1,0 +1,1099 @@
+// // Local Computer control.
+//
+// One controller per Space owns that Space's daemon, pairing transaction, login
+// watcher, driver state, and status. Pairings live in the CLI-owned computer
+// table; this module never writes it. A caller reaches this domain through the
+// shared ctx.
+
+const { CHANNELS } = require("./ipc-channels");
+
+/**
+ * The shared shell every domain module reads and writes: configuration, live
+ * state, and the functions the modules call by name. The composition root
+ * assembles it from this file and the module exports.
+ * @typedef {Record<string, any>} ShellContext
+ */
+
+/**
+ * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ */
+module.exports = function createComputer({ ctx, electron, lib }) {
+  const { app, dialog, protocol, session } = electron;
+  const { AbortController, MANIFEST, STATUS_TARGET, URL, applyPairing, clearTimeout, cliInvocation, ensureAgentDesktop, fetch, findPairing, fs, localComputerStatus, logs, machineName, migratePairing, migrationCandidate, pairingWorkspace, path, pathsOverlap, pollRemotePairing, process, randomSecret, readPairings, readline, refreshPairing, removePairing, selection, send, sendSpaceRequest, setTimeout, spaceKey, spawn, startRemotePairing, stopComputerDaemon } = lib;
+function resumeLocalComputer() {
+  const controller = ctx.computerController(selection.LOCAL_KEY);
+  if (!ctx.localComputerWanted() || controller.watcher || controller.daemon) return;
+  if (!ctx.localOrigin || !ctx.localListening) return;
+  ctx.watchForLocalLogin(ctx.localOrigin);
+}
+
+/** Shows one deployment root outside the saved Space list and view cap. */
+async function forgetComputerController(key) {
+  ctx.removingSpaces.add(key);
+  const controller = ctx.computerController(key);
+  try {
+    await ctx.stopController(controller, { force: true, clearAutoStart: true });
+    await ctx.forgetOwnedPairing(controller, key);
+    ctx.computerControllers.delete(key);
+  } finally {
+    ctx.removingSpaces.delete(key);
+  }
+}
+
+/** Forgets the pairing under `key` when it is the controller's own. */
+async function forgetOwnedPairing(controller, key) {
+  const record = findPairing(ctx.binaryPath(), controller.configFile, key);
+  if (record === null) return;
+  const own = ctx.pairingFor(controller);
+  if (own === null || own.computer !== record.computer) {
+    throw new Error("the saved Local Computer pairing under that Space is another Space's");
+  }
+  const changed = await removePairing(ctx.binaryPath(), controller.home, record.space_key, {
+    computer: record.computer,
+  });
+  if (changed) return;
+  // Another writer replaced the record between the read and the conditional
+  // delete. It is not this controller's to take, so the Space's cleanup stays
+  // unfinished and can be tried again instead of being reported as done.
+  const now = findPairing(ctx.binaryPath(), controller.configFile, key);
+  if (now === null) return;
+  throw new Error("another process changed the saved Local Computer pairing; try again");
+}
+
+/**
+ * Clears the cookies one Space holds, keeping the deployment root session.
+ *
+ * Resolves `false` when the cookie store could not be read or cleared.
+ */
+function computerController(key) {
+  let controller = ctx.computerControllers.get(key);
+  if (!controller) {
+    controller = {
+      key,
+      home: ctx.computerHome(),
+      configFile: ctx.computerConfigFile(),
+      // The Local Space keeps the path older releases gave it; a Hosted Space
+      // gets a sibling root of its own, never a directory below the Local one.
+      workspace: key === selection.LOCAL_KEY
+        ? ctx.localComputerWorkspace()
+        : ctx.hostedComputerWorkspace(key),
+      daemon: undefined,
+      pairing: undefined,
+      watcher: undefined,
+      connect: undefined,
+      pairingRequest: null,
+      driverState: undefined,
+      phase: "offline",
+      status: "Offline",
+      stoppedFromMenu: false,
+      autoStart: false,
+      // Every explicit stop invalidates work captured by an older dialog,
+      // pairing wait, or driver restart.
+      generation: 0,
+      restartRequested: false,
+    };
+    ctx.computerControllers.set(key, controller);
+  }
+  return controller;
+}
+
+/** The origin the controller's Space serves, or null before it is known. */
+function spaceOriginFor(key) {
+  if (key === selection.LOCAL_KEY) return ctx.localOrigin ?? null;
+  const live = ctx.spaces.get(key)?.origin;
+  if (typeof live === "string") return live;
+  const saved = key === null ? null : selection.addressOf(ctx.model, key);
+  return saved === null ? null : selection.originKey(saved);
+}
+
+/** The stable Space key a controller's pairing records use. */
+function pairingKeyFor(controller) {
+  const origin = ctx.spaceOriginFor(controller.key);
+  if (origin !== null) return spaceKey(origin);
+  // A Space the catalog dropped may no longer be in the model, but its key is
+  // still the origin the shell saved and the pairing table names.
+  return controller.key === selection.LOCAL_KEY
+    ? null
+    : spaceKey(controller.key);
+}
+
+/** The controller's own view of its pairing record, or null. */
+function pairingFor(controller) {
+  const origin = ctx.spaceOriginFor(controller.key);
+  return origin === null ? null : findPairing(ctx.binaryPath(), controller.configFile, origin);
+}
+
+/** The Workspace a saved pairing already names, or the controller's own. */
+function computerWorkspaceFor(controller) {
+  const origin = ctx.spaceOriginFor(controller.key);
+  const saved = origin === null ? null : pairingWorkspace(ctx.binaryPath(), controller.configFile, origin);
+  return saved ?? controller.workspace;
+}
+
+function controllerDaemonLive(controller) {
+  const child = controller.daemon;
+  return Boolean(child && child.exitCode === null && child.signalCode === null);
+}
+
+function controllerBusy(controller) {
+  return Boolean(
+    controller.daemon ||
+    controller.pairing ||
+    controller.watcher ||
+    controller.connect ||
+    controller.pairingRequest,
+  );
+}
+
+function controllerOnline(controller) {
+  return (
+    controller.status === "Online" ||
+    controller.status === "Being watched remotely" ||
+    controller.status === "Controlled remotely"
+  );
+}
+
+/** The state the active Space's Local Computer menu item names. */
+function activeComputerState() {
+  const key = ctx.rootActive || ctx.activeKey === ctx.LAUNCHER_KEY ? null : ctx.activeKey;
+  if (key === null || key === undefined) return null;
+  if (ctx.removingSpaces.has(key)) return null;
+  if (key !== selection.LOCAL_KEY && selection.addressOf(ctx.model, key) === null) return null;
+  const controller = ctx.computerController(key);
+  const pairable = key !== selection.LOCAL_KEY;
+  const state = ctx.pairingState(controller);
+  const paired = state.paired;
+  const busy = ctx.controllerBusy(controller) || controller.phase === "pairing";
+  return {
+    key,
+    label: ctx.labelFor(key),
+    status: controller.phase === "pairing" ? "Pairing" : controller.status,
+    canConnect: pairable && !paired && !busy && state.error === null,
+    canStart: paired && !busy && (pairable || ctx.localComputerWanted()),
+    canStop: busy,
+  };
+}
+
+/** The highest-priority state across every Space, for the menu and the tray. */
+function aggregateComputerStatus() {
+  const controllers = [...ctx.computerControllers.values()];
+  if (controllers.some((controller) => controller.status === "Controlled remotely")) {
+    return "Controlled remotely";
+  }
+  if (controllers.some((controller) => controller.status === "Being watched remotely")) {
+    return "Being watched remotely";
+  }
+  const online = controllers.filter(ctx.controllerOnline).length;
+  if (online > 0) return online === 1 ? "Online" : `Online (${online} Spaces)`;
+  if (controllers.some((controller) => controller.phase === "pairing")) return "Pairing";
+  return "Offline";
+}
+
+function aggregateDriverState() {
+  const states = [...ctx.computerControllers.values()].map((controller) => controller.driverState);
+  if (states.includes("installing")) return "installing";
+  if (states.includes("unavailable")) return "unavailable";
+  if (states.includes("installed")) return "installed";
+  return undefined;
+}
+
+function setControllerStatus(controller, status) {
+  if (controller.status === status) return;
+  controller.status = status;
+  if (controller.phase !== "pairing") {
+    controller.phase = status === "Offline" ? "offline" : "online";
+  }
+  ctx.installMenu();
+}
+
+/** Stops one controller's daemon, watcher, pairing child, and pairing request. */
+function stopController(controller, { force = false, clearAutoStart = false } = {}) {
+  controller.generation += 1;
+  controller.restartRequested = false;
+  if (controller.pairingRequest) {
+    controller.pairingRequest.cancelled = true;
+    controller.pairingRequest = null;
+  }
+  if (clearAutoStart) controller.autoStart = false;
+  if (controller.connect) {
+    controller.connect.cancelled = true;
+    controller.connect.abort?.abort();
+    controller.connect = undefined;
+  }
+  if (controller.watcher) {
+    controller.watcher.abort();
+    controller.watcher = undefined;
+  }
+  let pairingClosed = Promise.resolve();
+  if (controller.pairing) {
+    const child = controller.pairing;
+    controller.pairing = undefined;
+    pairingClosed = ctx.waitForChildClose(child);
+    ctx.killTree(child);
+  }
+  // Keep the live status until that child closes. A failed termination leaves
+  // the daemon visible and the Stop action available for a retry.
+  const child = controller.daemon;
+  const stopped = stopComputerDaemon(child, { force, log: ctx.log });
+  if (ctx.mainWindow) ctx.installMenu();
+  return Promise.all([stopped, pairingClosed]).then(async () => {
+    // A child that exited before its "close" event still held this handle.
+    // Clear it here so hasLocalServices() and quiesce() observe one state.
+    if (controller.daemon === child) controller.daemon = undefined;
+    controller.phase = "offline";
+    controller.status = "Offline";
+    ctx.installMenu();
+  });
+}
+
+function stopAllLocalComputers({ force = false, clearAutoStart = false } = {}) {
+  return Promise.all(
+    [...ctx.computerControllers.values()].map((controller) =>
+      ctx.stopController(controller, { force, clearAutoStart }),
+    ),
+  );
+}
+
+function stopLocalComputerFromMenu(key) {
+  const controller = key === undefined ? null : ctx.computerControllers.get(key);
+  if (!controller) return;
+  const force = controller.stoppedFromMenu;
+  controller.stoppedFromMenu = true;
+  controller.autoStart = false;
+  void ctx.stopController(controller, { force, clearAutoStart: true });
+}
+
+
+function stopAllLocalComputersFromMenu() {
+  const force = ctx.stoppingAllFromMenu;
+  ctx.stoppingAllFromMenu = true;
+  for (const controller of ctx.computerControllers.values()) {
+    controller.stoppedFromMenu = true;
+    controller.autoStart = false;
+  }
+  void ctx.stopAllLocalComputers({ force, clearAutoStart: true });
+}
+
+/**
+ * Makes sure the app control driver is installed for one controller.
+ *
+ * A pure Hosted Space user needs this too: pairing is the first time this
+ * machine can be asked to control an application. Installs share one queue so
+ * two Spaces cannot replace the same driver directory at once.
+ */
+function installDriver(controller) {
+  if (controller.driverState === "installing") return;
+  const retry = controller.driverState === "unavailable";
+  controller.driverState = "installing";
+  ctx.driverTasksRunning += 1;
+  ctx.markLocalServiceStarted();
+  ctx.installMenu();
+  // A stopped session can still be cleaning its staging directory. Serialize
+  // installs across sessions, without ever delaying pairing or the daemon.
+  ctx.driverTask = ctx.driverTask.then(async () => {
+    const manifest = app.isPackaged ? path.join(process.resourcesPath, MANIFEST)
+      : path.join(ctx.REPO_ROOT, "eng", "agent-desktop", MANIFEST);
+    try {
+      const changed = await ensureAgentDesktop(ctx.computerHome(), manifest, { log: ctx.log });
+      controller.driverState = "installed";
+      // A daemon that was already running advertised its old capabilities.
+      // Wait for that exact child to exit before starting its replacement.
+      if ((changed || retry) && ctx.controllerDaemonLive(controller)) {
+        ctx.restartControllerDaemon(controller);
+      }
+    } catch (error) {
+      controller.driverState = "unavailable";
+      ctx.log("could not install the app control driver:", error.message);
+    }
+    ctx.installMenu();
+  }).finally(() => {
+    ctx.driverTasksRunning -= 1;
+  });
+}
+
+/** Restarts one daemon after its driver changed, without touching its consent. */
+function restartControllerDaemon(controller) {
+  if (controller.stoppedFromMenu || !controller.autoStart) return;
+  const origin = ctx.spaceOriginFor(controller.key);
+  if (origin === null) return;
+  controller.restartRequested = true;
+  if (!ctx.controllerDaemonLive(controller)) {
+    controller.restartRequested = false;
+    void ctx.startControllerDaemon(controller, origin).catch((error) => {
+      ctx.log("the Local Computer could not restart:", error.message);
+    });
+    return;
+  }
+  void stopComputerDaemon(controller.daemon, { log: ctx.log });
+}
+
+function sessionCookieName(origin) {
+  const url = new URL(origin);
+  if (url.protocol !== "http:" || !/^neha-[^.]+\.localhost$/.test(url.hostname)) {
+    throw new Error(`${origin} is not a local Space origin`);
+  }
+  return "neha_host";
+}
+
+function wait(ms, signal) {
+  return /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error("aborted"));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  }));
+}
+
+function watchForLocalLogin(origin) {
+  const controller = ctx.computerController(selection.LOCAL_KEY);
+  if (controller.watcher || controller.stoppedFromMenu) return;
+  const cookieName = ctx.sessionCookieName(origin);
+  const watcher = new AbortController();
+  controller.watcher = watcher;
+  ctx.markLocalServiceStarted();
+  ctx.installDriver(controller);
+  void (async () => {
+    try {
+      while (!watcher.signal.aborted) {
+        const cookies = await session.defaultSession.cookies.get({ url: origin });
+        const cookie = cookies.find((item) => item.name === cookieName && item.value);
+        if (cookie) {
+          if (watcher.signal.aborted) return;
+          await ctx.startLocalComputer(controller, origin, cookie, watcher.signal);
+          return;
+        }
+        await ctx.wait(500, watcher.signal);
+      }
+    } catch (error) {
+      if (!watcher.signal.aborted) {
+        ctx.log("the Local Computer could not start; Chat is still available:", error.message);
+      }
+    } finally {
+      if (controller.watcher === watcher) controller.watcher = undefined;
+      ctx.installMenu();
+    }
+  })();
+}
+
+async function requestTicket(origin, cookie, signal) {
+  // The unified Local Host cookie is scoped to the browser host, while this
+  // trusted main-process request connects to loopback while preserving that
+  // Host. Send its token the way the CLI does, so no redirect can strip it.
+  const response = await sendSpaceRequest(origin, {
+    method: "POST",
+    path: "/api/computer/ticket",
+    headers: { authorization: `Bearer ${cookie.value}` },
+    body: "",
+    signal,
+  });
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`the Space did not issue a Local Computer ticket (${response.status})`);
+  }
+  const body = JSON.parse(response.body);
+  if (typeof body?.ticket !== "string" || body.ticket.length === 0) {
+    throw new Error("the Space returned no Local Computer ticket");
+  }
+  return body.ticket;
+}
+
+async function writeTicketFile(origin, ticket) {
+  const file = ctx.ticketFileFor(origin) || path.join(ctx.computerHome(), "local-computer.ticket");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ticket, url: origin }), { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch {}
+  return file;
+}
+
+async function runPairing(controller, spaceUrl, ticketFile, signal) {
+  if (signal.aborted) return false;
+  fs.mkdirSync(ctx.computerHome(), { recursive: true });
+  fs.mkdirSync(controller.workspace, { recursive: true });
+  const args = [
+    "computer",
+    "pair",
+    "--yes",
+    "--space",
+    spaceUrl,
+    "--ticket-file",
+    ticketFile,
+    "--workspace",
+    controller.workspace,
+  ];
+  const invocation = cliInvocation(ctx.binaryPath(), args);
+  const child = spawn(invocation.command, invocation.args, {
+    env: { ...ctx.computerEnv(), ...invocation.env },
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  controller.pairing = child;
+  ctx.markLocalServiceStarted();
+  const abort = () => ctx.killTree(child);
+  signal.addEventListener("abort", abort, { once: true });
+  child.stdout.on("data", (chunk) => process.stdout.write(`[pair] ${chunk}`));
+  child.stderr.on("data", (chunk) => {
+    process.stderr.write(`[pair:err] ${chunk}`);
+    ctx.desktopLog.scope("pair").error(String(chunk).trimEnd());
+  });
+  try {
+    const code = await new Promise((resolve) => {
+      child.once("error", () => resolve(1));
+      child.once("exit", (value) => resolve(value ?? 1));
+    });
+    return !signal.aborted && code === 0;
+  } finally {
+    signal.removeEventListener("abort", abort);
+    if (controller.pairing === child) controller.pairing = undefined;
+  }
+}
+
+/**
+ * Starts the Local Space's Local Computer after its session signs in.
+ *
+ * A pairing that belongs to this Local Space is refreshed to the origin this
+ * restart serves before the daemon starts: the random port changes, the stable
+ * `http://neha-<hash>.localhost` key does not. Only when no pairing exists is a
+ * ticket requested and the CLI asked to pair; `startLocalComputer` never
+ * trusts "the file is valid JSON" as proof that it names this Space.
+ */
+async function startLocalComputer(controller, origin, cookie, signal) {
+  if (signal.aborted) return;
+  let paired;
+  try {
+    paired = ctx.pairingFor(controller) !== null;
+  } catch (error) {
+    ctx.log("the saved Local Computer pairing is unreadable; not starting:", error.message);
+    return;
+  }
+  if (paired) {
+    const key = spaceKey(origin);
+    if (key === null) return;
+    try {
+      await refreshPairing(ctx.binaryPath(), controller.home, key, origin);
+    } catch (error) {
+      ctx.log("the saved Local Computer pairing could not follow this start:", error.message);
+      return;
+    }
+  } else {
+    // An older shell paired this Local Space by its loopback port. Move that
+    // record to the stable canonical key instead of pairing the Space twice.
+    try {
+      const migration = migrationCandidate(ctx.binaryPath(), controller.configFile, origin, controller.workspace);
+      if (migration !== null) {
+        paired = await migratePairing(ctx.binaryPath(), controller.home, migration);
+        if (paired) ctx.log("moved the Local Computer pairing to this Space's stable address");
+      }
+    } catch (error) {
+      ctx.log("the old Local Computer pairing could not be moved:", error.message);
+    }
+  }
+  if (!paired) {
+    // The ticket endpoint is a plain Node request: `*.localhost` resolves in
+    // Chromium but not reliably in Node on Windows, so this one request keeps
+    // using the loopback listener the Space printed. The pairing and daemon
+    // still use the canonical `localOrigin`.
+    const ticket = await ctx.requestTicket(ctx.localListening ?? origin, cookie, signal);
+    if (signal.aborted) return;
+    const file = await ctx.writeTicketFile(origin, ticket);
+    if (!(await ctx.runPairing(controller, origin, file, signal))) {
+      if (!signal.aborted) ctx.log("the Local Computer could not pair; Chat is still available");
+      return;
+    }
+    // The CLI is the writer: re-read its result before trusting the pairing.
+    try {
+      const saved = ctx.pairingFor(controller);
+      if (saved === null) {
+        ctx.log("the Local Computer pairing was not saved; Chat is still available");
+        return;
+      }
+      paired = true;
+    } catch (error) {
+      ctx.log("the saved Local Computer pairing is unreadable after pairing:", error.message);
+      return;
+    }
+  }
+  if (signal.aborted) return;
+  controller.stoppedFromMenu = false;
+  void ctx.startControllerDaemon(controller, origin).catch((error) => {
+    ctx.log("the Local Computer could not start:", error.message);
+  });
+}
+
+/** Whether one Workspace would expose another Space's Bot folders to this one. */
+function workspaceConflict(controller, workspace) {
+  if (pathsOverlap(workspace, ctx.computerHome())) return true;
+  let saved = [];
+  try {
+    saved = readPairings(ctx.binaryPath(), controller.configFile).spaces;
+  } catch {
+    // An unreadable table cannot prove the roots are disjoint.
+    return true;
+  }
+  const key = ctx.pairingKeyFor(controller);
+  for (const record of saved) {
+    if (record.space_key === key) continue;
+    if (pathsOverlap(workspace, record.workspace)) return true;
+  }
+  for (const other of ctx.computerControllers.values()) {
+    if (other === controller) continue;
+    if (pathsOverlap(workspace, ctx.computerWorkspaceFor(other))) return true;
+  }
+  return false;
+}
+
+/**
+ * Starts one controller's daemon.
+ *
+ * The returned promise resolves on the child's `spawn` event and rejects when
+ * the process could not start. The close handler is the only owner that clears
+ * `controller.daemon`, so a driver-install restart can be requested without
+ * racing an earlier listener that already dropped the handle.
+ */
+function startControllerDaemon(controller, spaceUrl) {
+  const key = spaceKey(spaceUrl);
+  if (key === null) {
+    return Promise.reject(new Error("the Space address is not usable"));
+  }
+  let workspace;
+  try {
+    workspace = ctx.computerWorkspaceFor(controller);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  if (ctx.workspaceConflict(controller, workspace)) {
+    return Promise.reject(new Error("its Workspace overlaps another Space's"));
+  }
+  fs.mkdirSync(workspace, { recursive: true });
+  let child;
+  try {
+    const invocation = cliInvocation(ctx.binaryPath(), [
+      "computer",
+      "run",
+      "--space",
+      key,
+      "--workspace",
+      workspace,
+    ]);
+    child = spawn(invocation.command, invocation.args, {
+      env: {
+        ...ctx.computerEnv(),
+        NEHA_DESKTOP_PID: String(process.pid),
+        NEHA_DESKTOP_SPACE_URL: spaceUrl,
+        NEHA_DESKTOP_STOP_ON_EOF: "1",
+        NEHA_LOG_FORMAT: "json",
+        NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug`,
+        ...invocation.env,
+      },
+      // Give the managed daemon its own Unix process group for forced teardown.
+      detached: process.platform !== "win32",
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  controller.daemon = child;
+  controller.phase = "starting";
+  controller.status = "Offline";
+  controller.autoStart = true;
+  ctx.stoppingAllFromMenu = false;
+  ctx.markLocalServiceStarted();
+  let settled = false;
+  let started = false;
+  let resolve;
+  let reject;
+  const settle = (error, value) => {
+    if (settled) return;
+    settled = true;
+    if (error) reject(error);
+    else resolve(value);
+  };
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  child.stdin.on("error", (error) => ctx.log("the Local Computer stop pipe failed:", error.message));
+  child.stdout.on("data", (chunk) => process.stdout.write(`[computer] ${chunk}`));
+  readline.createInterface({ input: child.stderr }).on("line", (line) => {
+    process.stderr.write(`[computer:err] ${line}\n`);
+    ctx.desktopLog.scope("computer").error(line);
+    if (controller.daemon !== child) return;
+    const status = localComputerStatus(line);
+    if (status) ctx.setControllerStatus(controller, status);
+  });
+  const released = () => {
+    if (controller.daemon !== child) return false;
+    controller.daemon = undefined;
+    controller.phase = "offline";
+    controller.status = "Offline";
+    ctx.installMenu();
+    return true;
+  };
+  child.once("spawn", () => {
+    started = true;
+    resolve(child);
+  });
+  child.once("error", (error) => {
+    ctx.log("the Local Computer failed:", error.message);
+    controller.restartRequested = false;
+    // A failed spawn sends only "error", with no pid and no "close".
+    released();
+    reject(error);
+  });
+  child.once("close", (code, signal) => {
+    released();
+    if (!started) reject(new Error(`the Local Computer exited before it started (${code ?? signal})`));
+    ctx.log(`the Local Computer for ${ctx.labelFor(controller.key)} exited (${code ?? signal})`);
+    if (
+      controller.restartRequested &&
+      controller.autoStart &&
+      !controller.stoppedFromMenu &&
+      ctx.computerControllers.get(controller.key) === controller
+    ) {
+      controller.restartRequested = false;
+      const origin = ctx.spaceOriginFor(controller.key);
+      if (origin !== null) {
+        void ctx.startControllerDaemon(controller, origin).catch((restartError) => {
+          ctx.log("the Local Computer could not restart:", restartError.message);
+        });
+      }
+    }
+  });
+  ctx.installMenu();
+  ctx.log(`started the Local Computer for ${ctx.labelFor(controller.key)} at ${workspace}`);
+  return promise;
+}
+
+/** Fire-and-forget start for menu actions that do not own a transaction. */
+function runLocalComputer(controller, spaceUrl) {
+  void ctx.startControllerDaemon(controller, spaceUrl).catch((error) => {
+    ctx.log("the Local Computer could not start:", error.message);
+  });
+}
+
+/**
+ * Pairs this machine with one Hosted Space through a pairing code.
+ *
+ * The renderer or the native menu asks for this; neither may name a Space. The
+ * main process derives the Space from the sender (or the active Space), shows
+ * the native consent dialog before any request leaves the machine, and keeps
+ * the generated token and polling secret to itself. Only the one-use code goes
+ * back to the Space page, which approves it through its signed-in session.
+ */
+/** Whether this controller's pairing table is readable and paired. */
+function pairingState(controller) {
+  try {
+    return { paired: ctx.pairingFor(controller) !== null, error: null };
+  } catch (error) {
+    return { paired: false, error };
+  }
+}
+
+/** Whether work captured before an await still owns this controller. */
+function requestIsLive(request) {
+  return (
+    !request.cancelled &&
+    ctx.computerControllers.get(request.key) === request.controller &&
+    request.controller.generation === request.generation &&
+    ctx.spaceOriginFor(request.key) === request.origin
+  );
+}
+
+function sessionIsLive(session) {
+  const controller = session.controller;
+  return (
+    ctx.requestIsLive(session.request) &&
+    controller.connect === session &&
+    controller.generation === session.generation
+  );
+}
+
+/** Tells the Space page the shell's terminal pairing state. */
+function emitComputerState(controller, phase, message = null) {
+  const view = ctx.spaces.get(controller.key)?.view;
+  if (!view || view.webContents.isDestroyed()) return;
+  view.webContents.send(CHANNELS.localComputerState, {
+    phase,
+    ...(message === null ? {} : { message }),
+  });
+}
+
+function stalePairing() {
+  const error = /** @type {Error & { code: string }} */ (new Error("the pairing was cancelled"));
+  error.code = "PAIRING_ABORTED";
+  return error;
+}
+
+/**
+ * Ends a pairing the User stopped.
+ *
+ * Stop, Remove, and a changed Space origin all cancel a wait the page is
+ * already showing, so the page hears a terminal state here as it does for a
+ * failure: otherwise its button stays on Connecting with nothing left to
+ * report.
+ */
+function pairingCancelled(controller) {
+  ctx.emitComputerState(controller, "cancelled");
+  return { ok: false, cancelled: true };
+}
+
+async function connectLocalComputer(key) {
+  if (key === null || key === undefined) {
+    return { ok: false, message: "this page is not a Space" };
+  }
+  if (key === selection.LOCAL_KEY) {
+    return {
+      ok: false,
+      message: "This computer's Local Space pairs from the launcher, not from this button.",
+    };
+  }
+  const controller = ctx.computerController(key);
+  const origin = ctx.spaceOriginFor(key);
+  if (origin === null) return { ok: false, message: "that Space has no address" };
+  const state = ctx.pairingState(controller);
+  if (state.error) return { ok: false, message: "this computer's saved pairings are unreadable" };
+  if (state.paired) {
+    return { ok: false, message: "this computer is already paired with that Space" };
+  }
+  if (controller.connect || controller.pairingRequest) {
+    return { ok: false, message: "this computer is already connecting to a Space" };
+  }
+  const request = {
+    key,
+    controller,
+    origin,
+    generation: controller.generation,
+    cancelled: false,
+  };
+  controller.pairingRequest = request;
+  const workspace = controller.workspace;
+  const answer = await ctx.showMessageDialog({
+    type: "question",
+    buttons: ["Cancel", "Connect this computer"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    message: "Connect this computer to this Space?",
+    detail: [
+      `Space: ${origin}`,
+      `Workspace: ${workspace}`,
+      "",
+      "Neha will run a Local Computer here. Bots in this Space can use this machine only when you allow them.",
+      "You can stop it at any time from the Local Computer menu or the menu bar.",
+    ].join("\n"),
+  });
+  if (!ctx.requestIsLive(request)) {
+    if (controller.pairingRequest === request) controller.pairingRequest = null;
+    return { ok: false, cancelled: true };
+  }
+  if (answer.response !== 1) {
+    request.cancelled = true;
+    if (controller.pairingRequest === request) controller.pairingRequest = null;
+    return { ok: false, cancelled: true };
+  }
+  try {
+    const started = await ctx.beginLocalComputerPairing(controller, origin, request);
+    return { ok: true, code: started.code, expiresIn: started.expiresIn };
+  } catch (error) {
+    if (error?.code === "PAIRING_ABORTED") return { ok: false, cancelled: true };
+    ctx.emitComputerState(controller, "failed");
+    return { ok: false, message: "this computer could not be paired" };
+  } finally {
+    if (controller.pairingRequest === request) controller.pairingRequest = null;
+  }
+}
+
+/** Starts the pairing request and resolves once the code exists. */
+async function beginLocalComputerPairing(controller, origin, request) {
+  const key = spaceKey(origin);
+  if (key === null) throw new Error("the Space address is not usable");
+  const workspace = controller.workspace;
+  fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
+  if (!ctx.requestIsLive(request)) throw ctx.stalePairing();
+  if (ctx.workspaceConflict(controller, workspace)) {
+    throw new Error("this Space's Workspace would overlap another Space's");
+  }
+  controller.stoppedFromMenu = false;
+  controller.phase = "pairing";
+  controller.status = "Offline";
+  const session = {
+    controller,
+    request,
+    origin,
+    generation: controller.generation,
+    spaceKey: key,
+    workspace,
+    token: randomSecret(),
+    pollSecret: randomSecret(),
+    device: null,
+    expiresIn: 900,
+    interval: 2,
+    cancelled: false,
+    abort: new AbortController(),
+  };
+  // Cleanup waits for this promise, so it must exist before the first request:
+  // a Stop during the initial POST would otherwise look like a stuck service.
+  let settled = false;
+  session.done = /** @type {Promise<void>} */ (new Promise((resolve) => {
+    session.settle = () => {
+      if (settled) return;
+      settled = true;
+      ctx.pairingSessions.delete(session);
+      resolve();
+    };
+  }));
+  controller.connect = session;
+  ctx.pairingSessions.add(session);
+  ctx.installDriver(controller);
+  ctx.installMenu();
+  let started;
+  try {
+    started = await startRemotePairing(origin, {
+      machine: machineName(),
+      workspace,
+      token: session.token,
+      pollSecret: session.pollSecret,
+      fetchImpl: fetch,
+      signal: session.abort.signal,
+    });
+  } catch (error) {
+    // Snapshot before this catch clears the handle: `sessionIsLive` compares
+    // `controller.connect` with the session, so it turns false as soon as the
+    // handle is gone and would misread every error as a cancellation.
+    const stopped = session.cancelled || !ctx.sessionIsLive(session);
+    session.settle();
+    if (controller.connect === session) controller.connect = undefined;
+    controller.phase = "offline";
+    ctx.installMenu();
+    // A User's Stop aborts this request; the page must hear the cancellable
+    // terminal state, not a failure. A request that timed out is a failure.
+    if (stopped) throw ctx.stalePairing();
+    throw error;
+  }
+  if (!ctx.sessionIsLive(session)) {
+    session.cancelled = true;
+    session.abort.abort();
+    session.settle();
+    if (controller.connect === session) controller.connect = undefined;
+    controller.phase = "offline";
+    ctx.installMenu();
+    throw ctx.stalePairing();
+  }
+  session.device = started.device;
+  session.expiresIn = started.expiresIn;
+  session.interval = started.interval;
+  session.expiresAt = Date.now() + started.expiresIn * 1000;
+  void ctx.waitForLocalComputerApproval(session).catch(() => {}).finally(() => {
+    if (controller.connect === session) controller.connect = undefined;
+    if (controller.phase === "pairing") controller.phase = "offline";
+    ctx.installMenu();
+    session.settle();
+  });
+  // The approval is a background fact of the shell, not the answer to the IPC
+  // call: the page needs the code at once to send its `computer_add`.
+  void session.done.catch(() => {});
+  return started;
+}
+
+/** Polls until a signed-in Space page approves the code, or the code expires. */
+async function waitForLocalComputerApproval(session) {
+  const { controller } = session;
+  let failures = 0;
+  while (ctx.sessionIsLive(session) && Date.now() < session.expiresAt) {
+    try {
+      const answer = await pollRemotePairing(session.origin, session.device, session.pollSecret, {
+        fetchImpl: fetch,
+      });
+      if (!ctx.sessionIsLive(session)) return ctx.pairingCancelled(controller);
+      failures = 0;
+      if (answer.state === "gone") break;
+      if (answer.state === "approved") {
+        try {
+          await ctx.finishLocalComputerPairing(session, answer.computer);
+          return { ok: true, computer: answer.computer };
+        } catch (error) {
+          if (error?.code === "PAIRING_ABORTED") return ctx.pairingCancelled(controller);
+          ctx.emitComputerState(controller, "failed");
+          return { ok: false, message: "this computer could not be connected" };
+        }
+      }
+    } catch (error) {
+      failures += 1;
+      ctx.log("a pairing poll failed; retrying:", error.message);
+    }
+    const base = failures === 0 ? session.interval * 1000 : Math.min(1000 * 2 ** (failures - 1), 30_000);
+    const remaining = session.expiresAt - Date.now();
+    if (remaining <= 0) break;
+    try {
+      await ctx.wait(Math.min(base, remaining), session.abort.signal);
+    } catch {
+      return ctx.pairingCancelled(controller);
+    }
+  }
+  if (ctx.sessionIsLive(session)) {
+    controller.connect = undefined;
+    controller.phase = "offline";
+    ctx.installMenu();
+    ctx.emitComputerState(controller, "failed");
+    ctx.log("the Local Computer pairing did not finish");
+    return { ok: false, message: "the pairing code expired before a User approved it" };
+  }
+  return ctx.pairingCancelled(controller);
+}
+
+/**
+ * Saves the approved pairing, marks the Space, and starts its daemon.
+ *
+ * A failure after the table was written takes the record back. The rollback
+ * names the key and the Computer this transaction wrote, never a key derived
+ * from the Space's current origin: an origin that moved while the write
+ * waited would otherwise name a sibling Space's pairing.
+ */
+async function finishLocalComputerPairing(session, computer) {
+  const { controller } = session;
+  if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
+  const record = { spaceKey: session.spaceKey, computer };
+  let saved = false;
+  let marked = false;
+  let child = null;
+  try {
+    await applyPairing(ctx.binaryPath(), controller.home, {
+      space_key: record.spaceKey,
+      space_url: session.origin,
+      computer: record.computer,
+      token: session.token,
+      workspace: session.workspace,
+    });
+    saved = true;
+    if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
+    // A model write that fails leaves the previous list in memory, so there
+    // is no flag to restore and the record is still rolled back below.
+    ctx.writeModel(selection.setRemoteLocalComputer(ctx.model, controller.key, true));
+    marked = true;
+    if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
+    controller.phase = "starting";
+    controller.status = "Offline";
+    ctx.installMenu();
+    child = await ctx.startControllerDaemon(controller, session.origin);
+    if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
+    ctx.emitComputerState(controller, "connected");
+    ctx.log(`paired this computer with ${session.origin}`);
+    return child;
+  } catch (error) {
+    if (child !== null) {
+      if (controller.daemon === child) controller.daemon = undefined;
+      void stopComputerDaemon(child, { force: true, log: ctx.log });
+    }
+    if (marked) {
+      try {
+        ctx.writeModel(selection.setRemoteLocalComputer(ctx.model, controller.key, false));
+      } catch (writeError) {
+        ctx.log("could not restore the saved Space after a failed pairing:", writeError.message);
+      }
+    }
+    if (saved) {
+      try {
+        await removePairing(ctx.binaryPath(), controller.home, record.spaceKey, {
+          computer: record.computer,
+        });
+      } catch (removeError) {
+        ctx.log("could not roll back the Local Computer pairing:", removeError.message);
+      }
+    }
+    controller.phase = "offline";
+    controller.status = "Offline";
+    controller.autoStart = false;
+    ctx.installMenu();
+    throw error;
+  }
+}
+
+/** Starts one paired controller again, without passing a Consent dialog. */
+function startLocalComputerFromMenu(key) {
+  if (key === selection.LOCAL_KEY) {
+    const controller = ctx.computerController(key);
+    controller.stoppedFromMenu = false;
+    controller.autoStart = true;
+    ctx.resumeLocalComputer();
+    return;
+  }
+  const controller = key === undefined ? null : ctx.computerController(key);
+  if (!controller) return;
+  const origin = ctx.spaceOriginFor(controller.key);
+  const state = ctx.pairingState(controller);
+  if (origin === null || !state.paired || state.error !== null) return;
+  controller.stoppedFromMenu = false;
+  controller.autoStart = true;
+  ctx.runLocalComputer(controller, origin);
+}
+
+/** Sends the code from a menu-triggered pairing to the Space page it belongs to. */
+function connectLocalComputerFromMenu() {
+  const active = ctx.activeComputerState();
+  if (!active || !active.canConnect) return;
+  void ctx.connectLocalComputer(active.key).then((result) => {
+    if (!result.ok) {
+      if (!result.cancelled) {
+        dialog.showErrorBox(
+          "Neha could not connect this computer",
+          logs.redactText(result.message || "The pairing did not start."),
+        );
+      }
+      return;
+    }
+    const view = ctx.spaces.get(active.key)?.view;
+    if (view && !view.webContents.isDestroyed()) {
+      view.webContents.send(CHANNELS.localComputerCode, { code: result.code });
+    }
+  }).catch((error) => {
+    dialog.showErrorBox(
+      "Neha could not connect this computer",
+      logs.redactText(error?.message || String(error)),
+    );
+  });
+}
+
+/** Restarts every daemon an aborted update stopped. */
+function resumeComputerControllers() {
+  for (const controller of ctx.computerControllers.values()) {
+    if (controller.key === selection.LOCAL_KEY) continue;
+    if (!controller.autoStart || controller.stoppedFromMenu || ctx.controllerBusy(controller)) continue;
+    const origin = ctx.spaceOriginFor(controller.key);
+    const state = ctx.pairingState(controller);
+    if (origin === null || !state.paired || state.error !== null) continue;
+    ctx.runLocalComputer(controller, origin);
+  }
+}
+
+/// Shows the same local-start failure in the window and the log tail, whether
+/// the start came from the chooser or from a saved local choice.
+function showLocalStartFailure(error) {
+  const tail = logs.tail(app);
+  dialog.showErrorBox(
+    "Neha could not start",
+    logs.redactText(
+      [
+        error?.message || String(error),
+        "",
+        `Logs: ${logs.logFile(app)}`,
+        tail ? `\n${tail}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    ),
+  );
+}
+
+// -------------------------------------------------------------------- choices ---
+
+
+  return { activeComputerState, aggregateComputerStatus, aggregateDriverState, beginLocalComputerPairing, computerController, computerWorkspaceFor, connectLocalComputer, connectLocalComputerFromMenu, controllerBusy, controllerDaemonLive, controllerOnline, emitComputerState, finishLocalComputerPairing, forgetComputerController, forgetOwnedPairing, installDriver, pairingCancelled, pairingFor, pairingKeyFor, pairingState, requestIsLive, requestTicket, restartControllerDaemon, resumeComputerControllers, resumeLocalComputer, runLocalComputer, runPairing, sessionCookieName, sessionIsLive, setControllerStatus, showLocalStartFailure, spaceOriginFor, stalePairing, startControllerDaemon, startLocalComputer, startLocalComputerFromMenu, stopAllLocalComputers, stopAllLocalComputersFromMenu, stopController, stopLocalComputerFromMenu, wait, waitForLocalComputerApproval, watchForLocalLogin, workspaceConflict, writeTicketFile };
+};
