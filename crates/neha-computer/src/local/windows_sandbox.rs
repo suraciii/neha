@@ -72,7 +72,9 @@ use super::process::RunningShell;
 use crate::win32::{JobObject, Win32Error, last_error_code};
 
 mod grants;
-pub(super) use grants::{ExtraRoot, grant_read_root, reconcile_grants, reconcile_read_grants};
+pub(super) use grants::{
+    ExtraRoot, grant_read_file, grant_read_root, reconcile_grants, reconcile_read_grants,
+};
 
 /// `GENERIC_WRITE | DELETE | FILE_DELETE_CHILD`, without `WRITE_DAC` or
 /// `WRITE_OWNER`. The confined child cannot rewrite the capability ACL.
