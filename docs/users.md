@@ -144,7 +144,9 @@ neha deployment reset-password --account <username-or-email> --data <data-direct
 neha deployment reset-authenticator --account <username-or-email> --data <data-directory>
 ```
 
-`reset-password` reads the new password twice without echo. In a script, pass `--password-stdin` and write the password to standard input; the password is never accepted as a command-line argument. Leave out `--data` when `NEHA_HOME` names the data directory. For a PostgreSQL deployment, set `NEHA_DATABASE_URL` instead. Both commands end every session, Space sign-in, and pending handoff of that Account, and the deployment refuses to run them while it is serving. Start the deployment again after the command finishes, or wait for the running service to close its sessions, and sign in with the new credential.
+`reset-password` reads the new password twice without echo. In a script, pass `--password-stdin` and write the password to standard input; the password is never accepted as a command-line argument. Leave out `--data` when `NEHA_HOME` names the data directory, and set `NEHA_DATABASE_URL` instead for a PostgreSQL deployment.
+
+Both commands end every session, Space sign-in, and pending handoff of that Account in the same transaction. On SQLite they refuse to run while a Space of the deployment is open. On PostgreSQL they take effect after the service restarts or its active WebSocket sessions close. Start the deployment again after the command finishes, or wait for a running PostgreSQL service to close its sessions, and sign in with the new credential.
 
 ## Sign in with an Authenticator
 

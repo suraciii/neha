@@ -1,3 +1,4 @@
+import { dynamic } from "@solidjs/web";
 import { createEffect, createSignal, Show } from "solid-js";
 import { ApiError, api } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
@@ -42,6 +43,9 @@ function roleName(role: string): string {
 }
 
 export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
+  // The standalone route is its own page, so it keeps the banner landmark; the
+  // Host root already renders the page's `<main>` around this body.
+  const Root = dynamic(() => (props.standalone ? "main" : "div"), { static: true });
   const [state, setState] = createSignal<ApprovalState>(
     normalizeDeviceCode(props.code ?? "") === "" ? "entry" : "ready",
   );
@@ -160,7 +164,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
   }
 
   return (
-    <div
+    <Root
       class={`terminal-approval${props.standalone ? " terminal-approval--standalone" : ""}`}
       aria-busy={busy() ? "true" : "false"}
     >
@@ -291,6 +295,6 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
           </Show>
         </div>
       </div>
-    </div>
+    </Root>
   );
 }

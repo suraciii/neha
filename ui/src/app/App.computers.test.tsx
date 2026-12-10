@@ -1018,6 +1018,7 @@ describe("App computer management", () => {
     expect(view.container.querySelector(".terminal-approval--standalone")).toBeTruthy();
     expect(view.container.querySelector(".terminal-approval__head .brand")).toBeTruthy();
     expect(view.container.querySelector(".terminal-approval__body")).toBeTruthy();
+    expect(view.container.querySelectorAll("main.terminal-approval")).toHaveLength(1);
     expect(location.pathname).toBe("/device");
     expect(view.container.querySelector("form.composer")).toBeNull();
   });

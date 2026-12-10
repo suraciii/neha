@@ -335,7 +335,7 @@ fn print_recovery_account(prefix: &str, recovered: &neha_space::hosting::Recover
         .as_deref()
         .or(account.username.as_deref())
         .unwrap_or(&account.display_name);
-    println!("{prefix} {name}.");
+    println!("{prefix} {}.", escape_text(name));
     println!(
         "Revoked {} Host Session(s), {} Space credential(s), and {} pending handoff(s).",
         recovered.recovery.revoked.sessions.len(),
@@ -359,7 +359,9 @@ fn backup(data: &Path, to: &Path, allow_running: bool) -> Result<()> {
     );
 
     if !allow_running {
-        ensure_stopped(&source)?;
+        ensure_stopped(&source).context(
+            "stop the deployment before backup, or pass --allow-running to skip runtime files",
+        )?;
     }
 
     let target = absolute_normalized(to)?;

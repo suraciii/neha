@@ -40,6 +40,9 @@ pub enum RecoveryError {
     /// The Host database or its password hashing failed.
     #[error(transparent)]
     Host(#[from] HostError),
+    /// Password hashing did not finish.
+    #[error("password hashing was interrupted")]
+    Interrupted,
     /// Password hashing failed.
     #[error(transparent)]
     Identity(#[from] crate::identity::IdentityError),
@@ -94,7 +97,11 @@ async fn recover_password_in(
         return Err(RecoveryError::PasswordTooShort);
     }
     let account = matching_account(store, identifier).await?;
-    let password_hash = crate::identity::hash_password(password)?;
+    let password = password.to_owned();
+    let password_hash =
+        tokio::task::spawn_blocking(move || crate::identity::hash_password(&password))
+            .await
+            .map_err(|_| RecoveryError::Interrupted)??;
     let recovery = store
         .recover_password_offline(account.id, &password_hash)
         .await?

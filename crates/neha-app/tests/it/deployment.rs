@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{COOKIE, HOST, ORIGIN, SET_COOKIE};
@@ -1166,8 +1166,26 @@ struct DeploymentServer {
 
 impl DeploymentServer {
     /// Starts `neha serve`, waits for its address and, on a fresh home, its
-    /// one-time Setup link.
+    /// one-time Setup link. A restarted home may race the previous process for
+    /// its port, so a start that dies before printing is retried.
     async fn start(home: &Path, port: u16) -> (Self, Option<String>) {
+        let mut failures = Vec::new();
+        for attempt in 1..=3 {
+            match Self::try_start(home, port).await {
+                Ok(started) => return started,
+                Err(error) => {
+                    failures.push(format!("start {attempt}: {error}"));
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+            }
+        }
+        panic!(
+            "neha serve did not start after 3 attempts:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    async fn try_start(home: &Path, port: u16) -> Result<(Self, Option<String>), String> {
         let mut child = Command::new(BIN)
             .args(["serve", "--port", &port.to_string()])
             .env("NEHA_HOME", home)
@@ -1182,8 +1200,11 @@ impl DeploymentServer {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("neha serve runs");
-        let stdout = child.stdout.take().expect("the server stdout");
+            .map_err(|error| format!("cannot run neha serve: {error}"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "neha serve has no stdout".to_owned())?;
         let (lines, received) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -1192,13 +1213,29 @@ impl DeploymentServer {
                 }
             }
         });
+        let errors = Arc::new(Mutex::new(Vec::new()));
         if let Some(stderr) = child.stderr.take() {
+            let errors = Arc::clone(&errors);
             std::thread::spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     eprintln!("[neha serve] {line}");
+                    if let Ok(mut known) = errors.lock() {
+                        known.push(line);
+                    }
                 }
             });
         }
+        let stderr = || {
+            errors
+                .lock()
+                .map(|lines| lines.join("\n"))
+                .unwrap_or_default()
+        };
+        let refuse = |child: &mut Child, reason: String| {
+            let _ = child.kill();
+            let _ = child.wait();
+            format!("{reason}\n{}", stderr())
+        };
 
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut url = None;
@@ -1207,7 +1244,12 @@ impl DeploymentServer {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let line = match received.recv_timeout(remaining) {
                 Ok(line) => line,
-                Err(error) => panic!("neha serve did not print its address: {error}"),
+                Err(error) => {
+                    return Err(refuse(
+                        &mut child,
+                        format!("neha serve did not print its address: {error}"),
+                    ));
+                }
             };
             if let Some(address) = line.strip_prefix("Neha is listening on ") {
                 url = Some(address.to_owned());
@@ -1227,7 +1269,12 @@ impl DeploymentServer {
                 Err(_) => break,
             }
         }
-        let url = url.expect("the address was read");
+        let Some(url) = url else {
+            return Err(refuse(
+                &mut child,
+                "neha serve printed no address".to_owned(),
+            ));
+        };
         let client = reqwest::Client::new();
         let mut healthy = false;
         for _ in 0..100 {
@@ -1242,15 +1289,20 @@ impl DeploymentServer {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(healthy, "neha serve did not answer /healthz on {url}");
-        (
+        if !healthy {
+            return Err(refuse(
+                &mut child,
+                format!("neha serve did not answer /healthz on {url}"),
+            ));
+        }
+        Ok((
             Self {
                 child,
                 _lines: received,
                 url,
             },
             setup,
-        )
+        ))
     }
 
     /// Stops the server and returns the port it used.
@@ -1452,18 +1504,53 @@ async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials(
         .execute(&mut database)
         .await
         .expect("the seeded handoff");
+        sqlx::query(
+            "INSERT INTO space_sessions \
+             (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen) \
+             VALUES ('44444444-4444-7444-8444-444444444444', ?, ?, ?, ?, 0, 0)",
+        )
+        .bind(vec![11_u8; 32])
+        .bind(&space_id)
+        .bind(&id)
+        .bind(&session_id)
+        .execute(&mut database)
+        .await
+        .expect("the seeded Space credential");
         database.close().await.expect("close the Host database");
         id
     };
+
+    // A refused recovery leaves every credential in place.
+    let unknown = reset_password(&home, "nobody", "a replacement password");
+    assert_failure(&unknown);
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("no Account matches"),
+        "an unknown Account is reported: {}",
+        String::from_utf8_lossy(&unknown.stderr)
+    );
+    let short = reset_password(&home, "Ada", "short");
+    assert_failure(&short);
+    assert!(
+        String::from_utf8_lossy(&short.stderr).contains("at least 8"),
+        "a short password is refused: {}",
+        String::from_utf8_lossy(&short.stderr)
+    );
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM sessions").await, 2);
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM handoffs").await, 1);
 
     let recovered = reset_password(&home, "Ada", "a replacement password");
     assert_success(&recovered);
     let stdout = String::from_utf8_lossy(&recovered.stdout).into_owned();
     assert!(stdout.contains("Reset the password for ada."), "{stdout}");
     assert!(stdout.contains("Revoked 2 Host Session(s)"), "{stdout}");
+    assert!(stdout.contains("1 Space credential(s)"), "{stdout}");
     assert!(stdout.contains("1 pending handoff"), "{stdout}");
     assert!(stdout.contains("Start the deployment again"), "{stdout}");
     assert_eq!(scalar(&home, "SELECT COUNT(*) FROM sessions").await, 0);
+    assert_eq!(
+        scalar(&home, "SELECT COUNT(*) FROM space_sessions").await,
+        0
+    );
     assert_eq!(scalar(&home, "SELECT COUNT(*) FROM handoffs").await, 0);
     // A password recovery keeps the Account's Authenticator; the second
     // command removes it.

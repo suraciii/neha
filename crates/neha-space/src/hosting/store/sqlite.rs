@@ -178,7 +178,6 @@ impl SqliteHostStore {
         let options = SqliteConnectOptions::new()
             .filename(&path)
             .create_if_missing(false)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
