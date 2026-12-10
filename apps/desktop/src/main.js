@@ -68,10 +68,11 @@ const { cliInvocation } = require("./cli-process");
 const { CHANNELS } = require("./ipc-channels");
 
 /**
- * The shell's runtime state and the functions its domain modules share.
+ * The shell's runtime state and the functions its domain modules share. It is
+ * empty until the constants below fill it and the domain modules are wired in.
  * @type {import("./shell-context").ShellContext}
  */
-const ctx = {};
+const ctx = /** @type {any} */ ({});
 ctx.REPO_ROOT = path.resolve(__dirname, "../../..");
 ctx.DRIVER_LABEL = {
   installing: "Installing app control driver…",

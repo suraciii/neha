@@ -1,0 +1,104 @@
+// The shell's page bridges.
+//
+// Generated from src/ipc-channels.js by scripts/generate-preload.mjs. Edit
+// src/preload.template.js or the shared table, then run pnpm run channels.
+//
+// The launcher and the Spaces picker are the shell's own pages, so they may read
+// the saved Space list, act on it, and update the shell. A Space page gets only
+// its own narrow methods: it can ask for the picker, learn its own label, hear
+// how much work waits elsewhere, and open its deployment's Your Spaces page. A
+// root page gets no bridge. Every call is authorized again in the main process
+// against the view it came from.
+const { contextBridge, ipcRenderer } = require("electron");
+
+// The channel names come from the shared table at generation time: a sandboxed
+// preload cannot require a local module, so scripts/generate-preload.mjs writes
+// this map into the file and desktop-check regenerates it.
+const CHANNELS = __CHANNELS__;
+
+const pageKind = process.argv.includes("--neha-root")
+  ? "root"
+  : process.argv.includes("--neha-space")
+    ? "space"
+    : "trusted";
+
+if (pageKind === "trusted" && window.location.protocol === "neha:") {
+  contextBridge.exposeInMainWorld("nehaDesktop", {
+    // Both choices are strict booleans: a page that omits the second keeps
+    // isolated Hosted Computers off, as a page from before it existed does.
+    chooseLocal: (useLocalComputer, useIsolatedComputers) =>
+      ipcRenderer.invoke(
+        CHANNELS.chooseLocal,
+        useLocalComputer === true,
+        useIsolatedComputers === true,
+      ),
+    // A Local Space that is already saved is opened from the list; these
+    // carry the same two choices to the launcher, which changes them for the
+    // next start without restarting the running Space.
+    localSettings: () => ipcRenderer.invoke(CHANNELS.localSettings),
+    setIsolatedComputers: (enabled) =>
+      ipcRenderer.invoke(CHANNELS.localSettingsSet, enabled === true),
+    connectRemote: (url) => ipcRenderer.invoke(CHANNELS.connectRemote, String(url)),
+    // The launcher reads the platform only to word what a Local Space's
+    // Local Computer consent enables on macOS and Windows.
+    platform: process.platform,
+  });
+
+  contextBridge.exposeInMainWorld("nehaSpaces", {
+    list: () => ipcRenderer.invoke(CHANNELS.spacesList),
+    open: (key) => ipcRenderer.invoke(CHANNELS.spacesOpen, String(key)),
+    add: (url) => ipcRenderer.invoke(CHANNELS.spacesAdd, String(url)),
+    remove: (key) => ipcRenderer.invoke(CHANNELS.spacesRemove, String(key)),
+    rename: (key, label) => ipcRenderer.invoke(CHANNELS.spacesRename, String(key), String(label)),
+    sync: () => ipcRenderer.invoke(CHANNELS.spacesSync),
+    hostedRoot: () => ipcRenderer.invoke(CHANNELS.spacesRoot),
+    openYourSpaces: () => ipcRenderer.invoke(CHANNELS.spacesOpenRoot),
+    close: () => ipcRenderer.invoke(CHANNELS.spacesClose),
+    onChanged: (callback) => {
+      const listener = () => callback();
+      ipcRenderer.on(CHANNELS.spacesChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.spacesChanged, listener);
+    },
+  });
+
+  contextBridge.exposeInMainWorld("nehaUpdater", {
+    state: () => ipcRenderer.invoke(CHANNELS.updaterState),
+    check: () => ipcRenderer.invoke(CHANNELS.updaterCheck),
+    install: (confirmed = false) =>
+      ipcRenderer.invoke(CHANNELS.updaterInstall, { confirmed: confirmed === true }),
+    dismiss: () => ipcRenderer.invoke(CHANNELS.updaterDismiss),
+    openReleaseNotes: () => ipcRenderer.invoke(CHANNELS.updaterReleaseNotes),
+    onChanged: (callback) => {
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on(CHANNELS.updaterChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.updaterChanged, listener);
+    },
+  });
+} else if (pageKind === "space") {
+  contextBridge.exposeInMainWorld("nehaDesktop", {
+    openSpaces: (rect) => ipcRenderer.invoke(CHANNELS.spaceOpenPicker, rect),
+    getSpaceLabel: () => ipcRenderer.invoke(CHANNELS.spaceLabel),
+    localComputerId: (candidateId) => ipcRenderer.invoke(CHANNELS.localComputerId, candidateId),
+    // One-click Local Computer pairing: the main process derives the Space from
+    // this view, asks the User in a native dialog, and returns only the one-use
+    // code. A menu-triggered pairing delivers that code through the event below.
+    pairLocalComputer: () => ipcRenderer.invoke(CHANNELS.localComputerConnect),
+    onLocalComputerCode: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on(CHANNELS.localComputerCode, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.localComputerCode, listener);
+    },
+    onLocalComputerState: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on(CHANNELS.localComputerState, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.localComputerState, listener);
+    },
+    hostedRoot: () => ipcRenderer.invoke(CHANNELS.hostedRoot),
+    openYourSpaces: () => ipcRenderer.invoke(CHANNELS.openYourSpaces),
+    onSpaceAttention: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on(CHANNELS.spaceAttention, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.spaceAttention, listener);
+    },
+  });
+}

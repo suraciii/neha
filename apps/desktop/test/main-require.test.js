@@ -6,6 +6,7 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -18,12 +19,12 @@ function stubModule(id, exports) {
   require.cache[resolved] = { id: resolved, filename: resolved, loaded: true, exports };
 }
 
-function fakeElectron(home, calls) {
+function fakeElectron(home, calls, options = {}) {
   class FakeWindow extends EventEmitter {
-    constructor(options) {
+    constructor(windowOptions) {
       super();
-      this.options = options;
-      this.title = options.title ?? "";
+      this.options = windowOptions;
+      this.title = windowOptions.title ?? "";
       this.contentView = {
         addChildView: () => {},
         removeChildView: () => {},
@@ -49,8 +50,8 @@ function fakeElectron(home, calls) {
   }
 
   class FakeView {
-    constructor(options) {
-      this.options = options;
+    constructor(viewOptions) {
+      this.options = viewOptions;
       this.webContents = new EventEmitter();
       Object.assign(this.webContents, {
         setWindowOpenHandler: () => {},
@@ -90,7 +91,7 @@ function fakeElectron(home, calls) {
       getPath: () => home,
       setPath: () => {},
       requestSingleInstanceLock: () => true,
-      on: () => {},
+      on: (name, handler) => calls.appHandlers.set(name, handler),
       once: () => {},
       whenReady: () => ({
         then: (callback) => {
@@ -113,7 +114,7 @@ function fakeElectron(home, calls) {
     },
     dialog: {
       showErrorBox: () => {},
-      showMessageBox: async () => ({ response: 1 }),
+      showMessageBox: async () => ({ response: options.dialogResponse ?? 1 }),
     },
     ipcMain: {
       handle: (name, handler) => calls.handlers.set(name, handler),
@@ -125,7 +126,10 @@ function fakeElectron(home, calls) {
     },
     session: {
       defaultSession: {
-        cookies: { get: async () => [], remove: async () => {} },
+        cookies: {
+          get: async () => options.cookies ?? [],
+          remove: async () => {},
+        },
         setPermissionRequestHandler: () => {},
         fetch: async () => new Response("{}", { status: 200 }),
       },
@@ -134,31 +138,22 @@ function fakeElectron(home, calls) {
   };
 }
 
-test("the shell starts through a real CommonJS require", async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-require-main-"));
-  const previousHome = process.env.NEHA_DESKTOP_HOME;
-  const previousBin = process.env.NEHA_BIN;
-  process.env.NEHA_DESKTOP_HOME = home;
-  // A missing CLI would still be handled; point it at a path that exists so the
-  // startup pairing prefetch answers instead of failing to spawn.
-  process.env.NEHA_BIN = process.execPath;
-  t.after(() => {
-    if (previousHome === undefined) delete process.env.NEHA_DESKTOP_HOME;
-    else process.env.NEHA_DESKTOP_HOME = previousHome;
-    if (previousBin === undefined) delete process.env.NEHA_BIN;
-    else process.env.NEHA_BIN = previousBin;
-    fs.rmSync(home, { recursive: true, force: true });
-    for (const id of [
-      "../src/main.js",
-      "../src/logs",
-      "../src/updater",
-    ]) {
-      delete require.cache[require.resolve(id)];
-    }
-    delete require.cache[require.resolve("electron")];
-  });
-
-  const calls = { windows: [], views: [], loaded: [], protocols: [], handlers: new Map() };
+function loadShell(t, env) {
+  const { electronOptions, NEHA_DESKTOP_HOME, ...environment } = env;
+  const home = NEHA_DESKTOP_HOME ?? fs.mkdtempSync(path.join(os.tmpdir(), "neha-require-main-"));
+  const previous = {};
+  for (const [name, value] of Object.entries({ ...environment, NEHA_DESKTOP_HOME: home })) {
+    previous[name] = process.env[name];
+    process.env[name] = value;
+  }
+  const calls = {
+    appHandlers: new Map(),
+    windows: [],
+    views: [],
+    loaded: [],
+    protocols: [],
+    handlers: new Map(),
+  };
   stubModule("../src/logs", {
     configure: () => ({ info: () => {}, scope: () => ({ error: () => {} }) }),
     redactText: String,
@@ -174,11 +169,48 @@ test("the shell starts through a real CommonJS require", async (t) => {
       getState: () => null,
     }),
   });
-  stubModule("electron", fakeElectron(home, calls));
+  stubModule("electron", fakeElectron(home, calls, electronOptions));
 
-  // The load itself is the first assertion: a shell function bound to something
-  // that does not exist in a real module would throw only when startup uses it.
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    for (const id of ["../src/main.js", "../src/logs", "../src/updater"]) {
+      delete require.cache[require.resolve(id)];
+    }
+    delete require.cache[require.resolve("electron")];
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
   require(path.join(SOURCE, "main.js"));
+  return { calls, home, previous };
+}
+
+function findTicket(root) {
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const full = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      const found = findTicket(full);
+      if (found !== null) return found;
+    } else if (entry.name === "local-computer.ticket") {
+      return full;
+    }
+  }
+  return null;
+}
+
+async function until(check, message, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(message);
+}
+
+test("the shell starts through a real CommonJS require", async (t) => {
+  const { calls } = loadShell(t, { NEHA_BIN: process.execPath });
   assert.equal(typeof calls.ready, "function", "the shell asked to start");
   await calls.ready();
 
@@ -197,4 +229,107 @@ test("the shell starts through a real CommonJS require", async (t) => {
     calls.loaded.some((url) => url === "neha://ui/desktop.html"),
     "the launcher page was loaded",
   );
+});
+
+test("the real module pairs the Local Space and writes the ticket it received", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-pairing-"));
+  const home = path.join(root, "home");
+  const ui = path.join(root, "ui");
+  const config = path.join(root, "config");
+  const workspace = path.join(root, "workspace");
+  for (const dir of [home, ui, config, workspace]) fs.mkdirSync(dir, { recursive: true });
+  for (const page of ["index.html", "desktop.html", "spaces.html"]) {
+    fs.writeFileSync(path.join(ui, page), "<!doctype html>");
+  }
+  const marker = path.join(root, "pair-calls.txt");
+  const script = path.join(root, "fake-neha.js");
+  fs.writeFileSync(
+    script,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "serve") {
+  console.log("Neha is listening on " + process.env.FAKE_SPACE_URL);
+  // startSpace waits a grace period after the line; stay up for it.
+  setTimeout(() => process.exit(0), 1500);
+} else if (args[0] === "computer" && args[1] === "pairings") {
+  process.stdout.write(JSON.stringify({ version: 2, spaces: [] }));
+} else if (args[0] === "computer" && args[1] === "pair") {
+  fs.appendFileSync(process.env.FAKE_PAIR_LOG, args.join(" ") + "\\n");
+  process.exit(0);
+} else {
+  process.exit(0);
+}
+`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(home, "desktop-space.json"),
+    JSON.stringify({
+      version: 3,
+      local: { localComputer: true, isolatedComputers: false },
+      remotes: [],
+      last: "local",
+    }),
+  );
+
+  const server = http.createServer((request, response) => {
+    if (request.method === "POST" && request.url === "/api/computer/ticket") {
+      assert.equal(request.headers.authorization, "Bearer session-cookie");
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ticket: "ticket-from-space" }));
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const loopback = `http://127.0.0.1:${port}`;
+  const canonical = `http://neha-abc.localhost:${port}`;
+
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith(loopback)) {
+      return new Response(null, { status: 302, headers: { location: `${canonical}/` } });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const { calls } = loadShell(t, {
+    NEHA_DESKTOP_HOME: home,
+    NEHA_BIN: script,
+    NEHA_UI_DIR: ui,
+    NEHA_HOME: path.join(home, "space"),
+    FAKE_SPACE_URL: loopback,
+    FAKE_PAIR_LOG: marker,
+    XDG_CONFIG_HOME: config,
+    LOCALAPPDATA: config,
+    // The launcher asks for a pairing only after the native consent dialog.
+    electronOptions: {
+      cookies: [{ name: "neha_host", value: "session-cookie" }],
+      dialogResponse: 1,
+    },
+  });
+  await calls.ready();
+
+  let ticket = null;
+  await until(
+    () => {
+      ticket = findTicket(config);
+      return ticket !== null;
+    },
+    "the pairing ticket was written",
+  );
+  assert.deepEqual(JSON.parse(fs.readFileSync(ticket, "utf8")), {
+    ticket: "ticket-from-space",
+    url: canonical,
+  });
+  await until(() => fs.existsSync(marker), "the pairing CLI ran");
+  assert.match(fs.readFileSync(marker, "utf8"), /computer pair .*--ticket-file/);
 });

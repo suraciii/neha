@@ -1,13 +1,9 @@
-// The desktop shell's shared surface.
-//
-// Every domain module receives this object: the shell's configuration and live
-// state (read through the index signature) and the functions the modules call
-// by name. Each named member is optional because the composition root fills it
-// after the modules exist; a function's declared parameters are what make
-// `tsc` reject a ctx call with the wrong arguments.
+// The desktop shell's shared surface: the functions the domain modules call by
+// name and the live state they read. Every member is optional because the
+// composition root fills it in after the modules exist; a function's declared
+// parameters are what make `tsc` reject a ctx call with the wrong arguments,
+// and an unknown name is not part of this interface.
 export interface ShellContext {
-  [name: string]: any;
-
   activeComputerState?: () => any;
   activeView?: () => any;
   addRemoteSpace?: (input: any) => Promise<any>;
@@ -45,7 +41,7 @@ export interface ShellContext {
   discoverOrigin?: (loopback: any) => Promise<any>;
   dropCatalogSpace?: (key: any) => Promise<any>;
   emitComputerState?: (controller: any, phase: any, message?: any) => any;
-  ensureLocalSpace?: (useLocalComputer: any, useIsolatedComputers?: any) => Promise<any>;
+  ensureLocalSpace?: (useLocalComputer: boolean, useIsolatedComputers?: boolean) => Promise<string>;
   evictBeyondCap?: () => any;
   fail?: (error: any) => any;
   finishLocalComputerPairing?: (session: any, computer: any) => Promise<any>;
@@ -64,7 +60,7 @@ export interface ShellContext {
   isTrustedPage?: (sender: any) => any;
   isUpdaterSender?: (event: any) => any;
   keyOf?: (sender: any) => any;
-  killTree?: (child: any, signal?: any) => any;
+  killTree?: (child: any, signal?: string) => any;
   labelFor?: (key: any) => any;
   layout?: () => any;
   legacyAccountFile?: () => any;
@@ -78,7 +74,7 @@ export interface ShellContext {
   navigationAllowed?: (spaceKey: any, value: any, viewRoot?: any) => any;
   navigationError?: (error: any) => any;
   notePage?: (entry: any, url: any) => any;
-  openLocalSpace?: (useLocalComputer: any, useIsolatedComputers?: any) => Promise<any>;
+  openLocalSpace?: (useLocalComputer: any, useIsolatedComputers?: boolean) => Promise<any>;
   openPicker?: (anchor: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
   openRoot?: (value: any, url?: any, returnKey?: any) => Promise<any>;
@@ -105,7 +101,7 @@ export interface ShellContext {
   reportSupervisorRegistrationFailed?: () => any;
   reportSupervisorUnavailable?: () => any;
   requestIsLive?: (request: any) => any;
-  requestTicket?: (origin: any, cookie: any, signal: any) => Promise<any>;
+  requestTicket?: (origin: string, cookie: { name: string; value: string }, signal: AbortSignal) => Promise<string>;
   restartControllerDaemon?: (controller: any) => any;
   resumeComputerControllers?: () => any;
   resumeLocalComputer?: () => any;
@@ -113,7 +109,7 @@ export interface ShellContext {
   returnToRootSpace?: () => Promise<any>;
   rootForSender?: (sender: any) => any;
   runLocalComputer?: (controller: any, spaceUrl: any) => any;
-  runPairing?: (controller: any, spaceUrl: any, ticketFile: any, signal: any) => Promise<any>;
+  runPairing?: (controller: any, spaceUrl: string, ticketFile: string, signal: AbortSignal) => Promise<boolean>;
   selectionFile?: () => any;
   sessionCookieName?: (origin: any) => any;
   sessionIsLive?: (session: any) => any;
@@ -124,8 +120,8 @@ export interface ShellContext {
   showLauncher?: () => any;
   showLocalStartFailure?: (error: any) => any;
   showMainWindow?: () => any;
-  showMessageDialog?: (options: any) => any;
-  showSpace?: (key: any, handoffUrl?: any, fromRoot?: any) => Promise<any>;
+  showMessageDialog?: (options: object) => Promise<any>;
+  showSpace?: (key: any, handoffUrl?: any, fromRoot?: boolean) => Promise<any>;
   spaceEntries?: () => any;
   spaceEnv?: () => any;
   spaceHome?: () => any;
@@ -134,16 +130,16 @@ export interface ShellContext {
   standardConfigDirectory?: () => any;
   startCatalogSync?: () => any;
   startControllerDaemon?: (controller: any, spaceUrl: any) => any;
-  startLocalComputer?: (controller: any, origin: any, cookie: any, signal: any) => Promise<any>;
+  startLocalComputer?: (controller: any, origin: string, cookie: { name: string; value: string }, signal: AbortSignal) => Promise<void>;
   startLocalComputerFromMenu?: (key: any) => any;
   startLocalSupervisor?: () => Promise<any>;
-  startSpace?: (useLocalComputer: any) => any;
+  startSpace?: (useLocalComputer: boolean) => Promise<any>;
   stopAllLocalComputers?: (p0?: any) => any;
   stopAllLocalComputersFromMenu?: () => any;
   stopController?: (controller: any, p1?: any) => any;
   stopLocalComputerFromMenu?: (key: any) => any;
   stopSpace?: () => any;
-  syncCatalog?: (force?: any) => any;
+  syncCatalog?: (force?: boolean) => any;
   syncCatalogNow?: () => Promise<any>;
   ticketFileFor?: (origin: any) => any;
   uiDir?: () => any;
@@ -156,5 +152,59 @@ export interface ShellContext {
   watchTitle?: (entry: any) => any;
   workspaceConflict?: (controller: any, workspace: any) => any;
   writeModel?: (next: any) => any;
-  writeTicketFile?: (origin: any, ticket: any) => Promise<any>;
+  writeTicketFile?: (origin: string, ticket: string) => Promise<string>;
+
+  // Live state and configuration the composition root fills in.
+  DRIVER_LABEL?: any;
+  LAUNCHER_KEY?: any;
+  LAUNCHER_URL?: any;
+  MAX_RESIDENT?: any;
+  PICKER_GAP?: any;
+  PICKER_HEIGHT?: any;
+  PICKER_MARGIN?: any;
+  PICKER_WIDTH?: any;
+  QUIESCE_MAX_ROUNDS?: any;
+  READY_GRACE_MS?: any;
+  REPO_ROOT?: any;
+  SPACES_URL?: any;
+  SPACE_STOP_TIMEOUT_MS?: any;
+  START_TIMEOUT_MS?: any;
+  UI_SCHEME?: any;
+  activeKey?: any;
+  catalogSync?: any;
+  cleanupDone?: any;
+  cleanupGeneration?: any;
+  cleanupTask?: any;
+  computerControllers?: any;
+  confirmingInstall?: any;
+  desktopLog?: any;
+  desktopUpdater?: any;
+  driverTask?: any;
+  driverTasksRunning?: any;
+  isolatedSupervisorUnavailable?: any;
+  lastCatalogSync?: any;
+  launcherView?: any;
+  localListening?: any;
+  localOrigin?: any;
+  localRecoveryTask?: any;
+  localSupervisor?: any;
+  localUrl?: any;
+  mainWindow?: any;
+  model?: any;
+  pairingSessions?: any;
+  pickerAnchor?: any;
+  pickerOpen?: any;
+  pickerView?: any;
+  quitting?: any;
+  removingSpaces?: any;
+  rootActive?: any;
+  rootOrigin?: any;
+  rootReturnKey?: any;
+  rootView?: any;
+  server?: any;
+  spaceStopTask?: any;
+  spaces?: any;
+  stoppingAllFromMenu?: any;
+  tray?: any;
+  userQuitting?: any;
 }
