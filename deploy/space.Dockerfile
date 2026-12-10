@@ -2,8 +2,9 @@
 # One Dockerfile builds the three Rust images. Each image has its own target
 # build stage so a Supervisor or Worker image never compiles the Space, the
 # database, or the browser client. All three stages mount the same BuildKit
-# Cargo caches, so `docker buildx bake` (deploy/docker-bake.hcl) still compiles
-# each shared crate once while a single `--target worker` or
+# Cargo caches, so a `docker buildx bake` (deploy/docker-bake.hcl) reuses
+# compatible Cargo artifacts across targets (a target whose feature set differs
+# recompiles only the units that differ), while a single `--target worker` or
 # `--target supervisor` build skips the rest of the workspace.
 FROM rust:1.99.0-bookworm AS rust-build-supervisor
 ARG TARGETARCH

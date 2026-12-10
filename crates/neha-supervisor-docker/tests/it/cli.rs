@@ -38,35 +38,60 @@ fn help_prints_the_supervisor_command_line_without_starting() {
 }
 
 #[test]
-fn diagnostics_are_initialized_before_the_command_line_is_parsed() {
-    // A parse error must still come after the JSON line shape is installed:
-    // the Supervisor process owns its diagnostics, so the container's first
-    // stderr line names its service even when clap refuses the arguments.
+fn the_command_line_is_parsed_before_diagnostics_are_initialized() {
+    // clap owns `--help`, `--version`, and parse errors, so they answer before
+    // a logging setting is read: a typo there cannot swallow help output.
+    for flag in ["--help", "--version"] {
+        let output = run(command().env("NEHA_LOG_FORMAT", "not-a-format").arg(flag));
+        assert!(output.status.success(), "{flag}: {}", stderr(&output));
+        assert!(
+            !stdout(&output).is_empty() && !stderr(&output).contains("NEHA_LOG_FORMAT"),
+            "{flag}: {}",
+            stderr(&output)
+        );
+    }
+
+    // A parse error is clap's, before the JSON line shape exists, so it does
+    // not carry the Supervisor's service identity.
     let output = run(command()
-        .env("NEHA_LOG", "debug")
+        .env("NEHA_LOG_FORMAT", "json")
         .arg("--definitely-not-a-flag"));
-    assert!(!output.status.success());
     assert_eq!(output.status.code(), Some(2));
     let text = stderr(&output);
-    assert!(text.contains("\"service\":\"neha-supervisor\""), "{text}");
     assert!(text.contains("unexpected argument"), "{text}");
+    assert!(!text.contains("\"service\":\"neha-supervisor\""), "{text}");
+}
+
+/// Reads the JSON diagnostic a refusal wrote, wherever the human line sits.
+fn refusal_event(output: &std::process::Output) -> serde_json::Value {
+    stderr(output)
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .find_map(|line| serde_json::from_str(line).ok())
+        .unwrap_or_else(|| panic!("no JSON diagnostic: {}", stderr(output)))
 }
 
 #[test]
-fn a_bad_mode_or_missing_token_refuses_with_exit_two() {
-    let output = run(command().args(["--mode", "nowhere", "--token", "secret"]));
-    assert_eq!(output.status.code(), Some(2));
-    assert!(
-        stderr(&output).contains("supervisor:"),
-        "{}",
-        stderr(&output)
-    );
+fn a_bad_mode_or_missing_token_refuses_with_a_json_diagnostic_and_exit_two() {
+    for (arguments, refusal) in [
+        (
+            &["--mode", "nowhere", "--token", "secret"][..],
+            "supervisor: ",
+        ),
+        (
+            &["--mode", "standalone"][..],
+            "NEHA_SUPERVISOR_TOKEN is required",
+        ),
+    ] {
+        let output = run(command().env("NEHA_LOG_FORMAT", "json").args(arguments));
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        let text = stderr(&output);
+        assert!(text.contains(refusal), "{arguments:?}: {text}");
 
-    let output = run(command().args(["--mode", "standalone"]));
-    assert_eq!(output.status.code(), Some(2));
-    assert!(
-        stderr(&output).contains("NEHA_SUPERVISOR_TOKEN is required"),
-        "{}",
-        stderr(&output)
-    );
+        let event = refusal_event(&output);
+        assert_eq!(event["service"], "neha-supervisor", "{arguments:?}");
+        assert_eq!(event["event"], "supervisor.start.failed", "{arguments:?}");
+        assert_eq!(event["level"], "ERROR", "{arguments:?}");
+        assert_eq!(event["error_kind"], "configuration", "{arguments:?}");
+    }
 }

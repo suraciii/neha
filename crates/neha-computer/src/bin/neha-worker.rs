@@ -72,8 +72,10 @@ fn run() -> Result<()> {
     // The WebSocket channel and the Bot's HTTP client share one rustls
     // provider; install it once before either can open a TLS connection.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = parse(&args)?;
+    let mut environment = std::env::args();
+    let program = environment.next().unwrap_or_default();
+    let args: Vec<String> = environment.collect();
+    let command = parse(program_name(&program), &args)?;
     match command {
         Command::Worker => {
             diag::init(Mode::Computer)?;
@@ -129,21 +131,42 @@ fn worker() -> Result<()> {
 ///
 /// The parser is hand-written because the binary links no argument library:
 /// the Worker image needs three fixed commands, and the CLI owns everything
-/// else.
-fn parse(args: &[String]) -> Result<Command> {
+/// else. `program` is the name the binary was invoked as: the image's
+/// `neha-worker` entry point defaults to the daemon, while the `neha` link a
+/// Bot's shell runs is a CLI and only enters the daemon when asked.
+fn parse(program: &str, args: &[String]) -> Result<Command> {
     let Some(first) = args.first().map(String::as_str) else {
-        // The image's ENTRYPOINT passes no argument; the default is the daemon.
-        return Ok(Command::Worker);
+        // The image's ENTRYPOINT passes no argument to `neha-worker`; the
+        // default there is the daemon. A Bot that runs `neha` with no command
+        // gets the command list instead of silently starting the daemon.
+        return if program == "neha-worker" {
+            Ok(Command::Worker)
+        } else {
+            print_help();
+            Ok(Command::Help)
+        };
     };
     match first {
-        "worker" => {
-            expect_end(&args[1..])?;
-            Ok(Command::Worker)
-        }
+        "worker" => match args.get(1).map(String::as_str) {
+            Some(word) if is_help_word(word) => {
+                print_help();
+                Ok(Command::Help)
+            }
+            Some(extra) => bail!("unexpected argument {extra:?}"),
+            None => Ok(Command::Worker),
+        },
         "computer" => match args.get(1).map(String::as_str) {
-            Some("worker") => {
-                expect_end(&args[2..])?;
-                Ok(Command::Worker)
+            Some("worker") => match args.get(2).map(String::as_str) {
+                Some(word) if is_help_word(word) => {
+                    print_help();
+                    Ok(Command::Help)
+                }
+                Some(extra) => bail!("unexpected argument {extra:?}"),
+                None => Ok(Command::Worker),
+            },
+            Some(word) if is_help_word(word) => {
+                print_help();
+                Ok(Command::Help)
             }
             Some(other) => {
                 bail!("unknown computer command {other:?}; a Worker serves `computer worker`")
@@ -152,7 +175,7 @@ fn parse(args: &[String]) -> Result<Command> {
         },
         "file" => match args.get(1).map(String::as_str) {
             Some("get") => file_get(&args[2..]),
-            Some("--help" | "-h") => {
+            Some(word) if is_help_word(word) => {
                 print_file_help();
                 Ok(Command::Help)
             }
@@ -163,7 +186,7 @@ fn parse(args: &[String]) -> Result<Command> {
         },
         "chat" => match args.get(1).map(String::as_str) {
             Some("send") => chat_send(&args[2..]),
-            Some("--help" | "-h") => {
+            Some(word) if is_help_word(word) => {
                 print_chat_help();
                 Ok(Command::Help)
             }
@@ -174,7 +197,7 @@ fn parse(args: &[String]) -> Result<Command> {
         },
         "page" => match args.get(1).map(String::as_str) {
             Some("save") => page_save(&args[2..]),
-            Some("--help" | "-h") => {
+            Some(word) if is_help_word(word) => {
                 print_page_help();
                 Ok(Command::Help)
             }
@@ -207,14 +230,20 @@ fn file_get(args: &[String]) -> Result<Command> {
     }
     let mut file = None;
     let mut out = None;
+    let mut options = true;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
-        if let Some((name, inline)) = long_flag(arg) {
+        if options && arg == "--" {
+            options = false;
+        } else if options && arg.starts_with("--") {
+            let Some((name, inline)) = long_flag(arg) else {
+                bail!("unknown option {arg:?} for `file get`");
+            };
             match name {
                 "out" => out = Some(PathBuf::from(take_value(args, &mut index, inline, "out")?)),
                 _ => bail!("unknown option --{name} for `file get`"),
             }
-        } else if arg.starts_with('-') {
+        } else if options && arg.starts_with('-') {
             bail!("unknown option {arg} for `file get`");
         } else if file.is_none() {
             file = Some(parse_id(arg, "File")?);
@@ -238,9 +267,15 @@ fn chat_send(args: &[String]) -> Result<Command> {
     let mut file = None;
     let mut chat = None;
     let mut text = None;
+    let mut options = true;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
-        if let Some((name, inline)) = long_flag(arg) {
+        if options && arg == "--" {
+            options = false;
+        } else if options && arg.starts_with("--") {
+            let Some((name, inline)) = long_flag(arg) else {
+                bail!("unknown option {arg:?} for `chat send`");
+            };
             match name {
                 "file" => {
                     file = Some(PathBuf::from(take_value(args, &mut index, inline, "file")?));
@@ -253,7 +288,7 @@ fn chat_send(args: &[String]) -> Result<Command> {
                 }
                 _ => bail!("unknown option --{name} for `chat send`"),
             }
-        } else if arg.starts_with('-') {
+        } else if options && arg.starts_with('-') {
             bail!("unknown option {arg} for `chat send`");
         } else if text.is_none() {
             text = Some(arg.clone());
@@ -282,9 +317,15 @@ fn page_save(args: &[String]) -> Result<Command> {
     let mut file = None;
     let mut title = None;
     let mut page = None;
+    let mut options = true;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
-        if let Some((name, inline)) = long_flag(arg) {
+        if options && arg == "--" {
+            options = false;
+        } else if options && arg.starts_with("--") {
+            let Some((name, inline)) = long_flag(arg) else {
+                bail!("unknown option {arg:?} for `page save`");
+            };
             match name {
                 "file" => {
                     file = Some(PathBuf::from(take_value(args, &mut index, inline, "file")?));
@@ -300,7 +341,7 @@ fn page_save(args: &[String]) -> Result<Command> {
                 }
                 _ => bail!("unknown option --{name} for `page save`"),
             }
-        } else if arg.starts_with('-') {
+        } else if options && arg.starts_with('-') {
             bail!("unknown option {arg} for `page save`");
         } else if file.is_none() {
             file = Some(PathBuf::from(arg));
@@ -328,9 +369,35 @@ fn long_flag(arg: &str) -> Option<(&str, Option<&str>)> {
     })
 }
 
+/// Returns the file name this process was invoked as, without `.exe`.
+///
+/// The Worker image installs the binary as `neha-worker` and links `neha` to
+/// it, so the invocation name decides whether a bare command is the container
+/// entry point or a Bot's CLI.
+fn program_name(argv0: &str) -> &str {
+    let name = std::path::Path::new(argv0)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(argv0);
+    name.strip_suffix(".exe").unwrap_or(name)
+}
+
 /// Returns whether a subcommand was asked for its own help.
+///
+/// The scan stops at `--`: everything after it is a positional value, so
+/// `chat send --file=x -- --help` sends the literal caption `--help`.
 fn wants_help(args: &[String]) -> bool {
-    args.iter().any(|arg| arg == "--help" || arg == "-h")
+    args.iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--help" || arg == "-h")
+}
+
+/// Returns whether one word in a no-argument position asks for help.
+///
+/// `help` is accepted here and not inside a command that takes text, so a Bot
+/// can still send the Message `help` with `chat send --file <path> help`.
+fn is_help_word(word: &str) -> bool {
+    matches!(word, "help" | "--help" | "-h")
 }
 
 /// Reads one option's value, either inline (`--name=value`) or the next word.
@@ -388,14 +455,6 @@ fn print_page_help() {
     println!("  --page ID     append a version to this Page instead");
 }
 
-/// Refuses arguments after a command that takes none.
-fn expect_end(args: &[String]) -> Result<()> {
-    match args.first() {
-        Some(extra) => bail!("unexpected argument {extra:?}"),
-        None => Ok(()),
-    }
-}
-
 /// Prints the commands the Worker image exposes.
 fn print_help() {
     println!("neha-worker — a Hosted Computer's daemon and its Bot CLI");
@@ -420,10 +479,33 @@ mod tests {
 
     #[test]
     fn the_entry_point_defaults_to_the_worker_daemon() {
-        assert!(matches!(parse(&[]).unwrap(), Command::Worker));
-        assert!(matches!(parse(&args("worker")).unwrap(), Command::Worker));
         assert!(matches!(
-            parse(&args("computer worker")).unwrap(),
+            parse("neha-worker", &[]).unwrap(),
+            Command::Worker
+        ));
+        assert!(matches!(
+            parse("neha-worker", &args("worker")).unwrap(),
+            Command::Worker
+        ));
+        assert!(matches!(
+            parse("neha-worker", &args("computer worker")).unwrap(),
+            Command::Worker
+        ));
+    }
+
+    #[test]
+    fn the_neha_alias_does_not_default_to_the_worker_daemon() {
+        // The `/usr/local/bin/neha` link is a Bot's CLI: with no command it
+        // prints the command list instead of entering the daemon.
+        assert!(matches!(parse("neha", &[]).unwrap(), Command::Help));
+        // An explicit worker command still enters the daemon, as it does
+        // through either name.
+        assert!(matches!(
+            parse("neha", &args("worker")).unwrap(),
+            Command::Worker
+        ));
+        assert!(matches!(
+            parse("neha.exe", &args("computer worker")).unwrap(),
             Command::Worker
         ));
     }
@@ -432,11 +514,17 @@ mod tests {
     fn help_and_version_exit_without_starting_the_daemon() {
         for line in ["help", "--help", "-h", "--version"] {
             assert!(
-                matches!(parse(&args(line)).unwrap(), Command::Help),
+                matches!(parse("neha-worker", &args(line)).unwrap(), Command::Help),
                 "{line}"
             );
         }
         for line in [
+            "worker --help",
+            "worker help",
+            "computer --help",
+            "computer help",
+            "computer worker --help",
+            "computer worker help",
             "file --help",
             "file get --help",
             "chat --help",
@@ -445,7 +533,7 @@ mod tests {
             "page save --help",
         ] {
             assert!(
-                matches!(parse(&args(line)).unwrap(), Command::Help),
+                matches!(parse("neha-worker", &args(line)).unwrap(), Command::Help),
                 "{line}"
             );
         }
@@ -458,22 +546,32 @@ mod tests {
             format!("chat send --file notes.txt --chat {file_id} hello"),
             format!("chat send --file=notes.txt --chat={file_id} hello"),
         ] {
-            let Command::ChatSend { file, chat, text } = parse(&args(&line)).unwrap() else {
+            let Command::ChatSend { file, chat, text } =
+                parse("neha-worker", &args(&line)).unwrap()
+            else {
                 panic!("a chat send");
             };
             assert_eq!(file, std::path::PathBuf::from("notes.txt"));
             assert_eq!(chat, Some(file_id));
             assert_eq!(text.as_deref(), Some("hello"));
         }
-        assert!(parse(&args("chat send --file=notes.txt --chat=not-an-id")).is_err());
+        assert!(
+            parse(
+                "neha-worker",
+                &args("chat send --file=notes.txt --chat=not-an-id")
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn a_file_get_accepts_an_inline_out_path() {
         let file_id = neha::id::Id::new();
-        let Command::FileGet { file, out } =
-            parse(&args(&format!("file get {file_id} --out=/tmp/out.md"))).unwrap()
-        else {
+        let Command::FileGet { file, out } = parse(
+            "neha-worker",
+            &args(&format!("file get {file_id} --out=/tmp/out.md")),
+        )
+        .unwrap() else {
             panic!("a file get");
         };
         assert_eq!(file, file_id);
@@ -503,10 +601,28 @@ mod tests {
     }
 
     #[test]
+    fn a_double_dash_makes_every_later_word_literal() {
+        let Command::ChatSend { text, .. } = parse(
+            "neha-worker",
+            &args("chat send --file=source.txt -- --help"),
+        )
+        .unwrap() else {
+            panic!("a chat send");
+        };
+        assert_eq!(text.as_deref(), Some("--help"));
+
+        // Before `--`, the same word is still help.
+        assert!(matches!(
+            parse("neha-worker", &args("chat send --file=source.txt --help")).unwrap(),
+            Command::Help
+        ));
+    }
+
+    #[test]
     fn a_new_page_needs_a_title_and_a_message_needs_a_file() {
         assert!(page_save(&args("--file page.html")).is_err());
         assert!(page_save(&args("--page 01890a5d-ac96-774b-bcce-b302099a8057")).is_err());
-        assert!(parse(&args("chat send hello")).is_err());
-        assert!(parse(&args("file get")).is_err());
+        assert!(parse("neha-worker", &args("chat send hello")).is_err());
+        assert!(parse("neha-worker", &args("file get")).is_err());
     }
 }

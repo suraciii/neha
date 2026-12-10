@@ -168,6 +168,7 @@ identifiers that connect it to the record, and no content.
 | `worker.image.pull_failed` | warn | `computer_id`, `error_message` | a waiting viewer ends because the Worker image pull failed (already scrubbed by `scrub_error`) |
 | `supervisor.start` | info | `mode`, `supervisor`, and `bridge` in Local mode | the Docker Supervisor serves |
 | `supervisor.stop` | info | `mode`, `reason` | a stop signal arrives |
+| `supervisor.start.failed` | error | `error_kind` | the Supervisor refuses its settings or cannot start |
 | `supervisor.docker` | info | `mode`, `docker`, `api_version`, `client_api`, `engine_version` | the Docker daemon answered at startup |
 | `supervisor.space.registered` | info | — | a Local Space registers its bridge origin |
 | `supervisor.epoch` | debug | `epoch` | the Space sends a fencing epoch |

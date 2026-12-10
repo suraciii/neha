@@ -158,7 +158,7 @@ supervisor   no published port; internal + workers; Docker socket; data bind mou
 workers      created by the Supervisor, not fixed Compose services
 ```
 
-The images are built from one checkout in `deploy/space.Dockerfile`. Three target build stages share the same BuildKit Cargo cache mounts (`neha-cargo-registry-${TARGETARCH}`, `neha-cargo-git-${TARGETARCH}`, `neha-target-${TARGETARCH}`), so a `docker buildx bake` compiles each shared crate once while a single-target build skips the images it does not need:
+The images are built from one checkout in `deploy/space.Dockerfile`. Three target build stages share the same BuildKit Cargo cache mounts (`neha-cargo-registry-${TARGETARCH}`, `neha-cargo-git-${TARGETARCH}`, `neha-target-${TARGETARCH}`), so a `docker buildx bake` reuses compatible Cargo artifacts across targets (a target whose feature set differs recompiles only the units that differ), while a single-target build skips the images it does not need:
 
 - `deploy/space.Dockerfile` (`--target space`, the default stage) builds `neha-app` with the `postgres` feature, packages `/usr/local/bin/neha`, and adds the browser client; the Space image runs as UID 10001.
 - `deploy/space.Dockerfile` (`--target supervisor`) builds `neha-supervisor-docker` with the `bin` feature, packages `/usr/local/bin/neha-supervisor-docker`, and starts `neha-supervisor-docker --mode standalone`. It links the Supervisor and the shared kernel, not the Space, the database, or the browser client; it runs as `root` for Docker socket and Workspace management.

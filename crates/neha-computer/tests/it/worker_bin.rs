@@ -18,6 +18,13 @@ use tokio::net::TcpListener;
 /// The binary Cargo built for the integration test.
 const BIN: &str = env!("CARGO_BIN_EXE_neha-worker");
 
+/// The File the stub Space records for one upload.
+const STUB_FILE_ID: &str = "0190a5d0-0000-7000-8000-000000000001";
+/// The Chat the stub Space names on a File summary.
+const STUB_CHAT_ID: &str = "0190a5d0-0000-7000-8000-000000000002";
+/// The Bot the stub Space records as the upload's author.
+const STUB_BOT_ID: &str = "0190a5d0-0000-7000-8000-000000000003";
+
 /// One request the stub Space received.
 #[derive(Clone, Debug)]
 struct Request {
@@ -160,17 +167,21 @@ fn answer(request: &Request) -> Vec<u8> {
 }
 
 /// The Space's answer to a Bot File upload.
+///
+/// The shape is the full `neha::surface::FileSummary` the full CLI parses,
+/// including `Author`'s `{kind, id}` tag, so the Worker cannot pass with a
+/// File the real client would refuse.
 fn file_summary() -> Value {
     json!({
-        "id": Id::new(),
-        "chat": Id::new(),
+        "id": STUB_FILE_ID,
+        "chat": STUB_CHAT_ID,
         "name": "notes.txt",
         "media_type": "text/plain",
         "size": 5,
         "sha256": "00",
-        "author": {"kind": "bot", "bot": Id::new()},
+        "author": {"kind": "bot", "id": STUB_BOT_ID},
         "at": "2026-01-01T00:00:00Z",
-        "seq": 1,
+        "seq": "1",
     })
 }
 
@@ -189,8 +200,23 @@ async fn run_bot_command(
         .env("NEHA_BOT_TOKEN", "run-token")
         .env("NEHA_SPACE_URL", space_url)
         .env("NEHA_CHAT", chat.to_string())
-        .args(arguments)
-        .kill_on_drop(true);
+        .args(arguments);
+    output_of(command).await
+}
+
+/// Runs one Worker-binary spelling with a clean environment.
+async fn run_binary(binary: &Path, arguments: &[&str]) -> std::process::Output {
+    let mut command = tokio::process::Command::new(binary);
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(arguments);
+    output_of(command).await
+}
+
+/// Runs one prepared command, bounded so a started daemon cannot hang a test.
+async fn output_of(mut command: tokio::process::Command) -> std::process::Output {
+    command.kill_on_drop(true);
     tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
         .await
         .expect("the Worker binary did not answer")
@@ -234,9 +260,8 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
         std::fs::read_to_string(workspace.join("hello.txt")).unwrap(),
         "the file's bytes"
     );
+    assert!(stdout(&output).contains("Wrote"));
     assert!(stdout(&output).contains("hello.txt"));
-    assert!(stdout(&output).contains("  file "));
-    assert!(stdout(&output).contains("(hello.txt)"));
     let requests = stub.requests();
     assert_eq!(requests[0].method, "GET");
     assert_eq!(requests[0].path, format!("/api/bot/files/{file}"));
@@ -244,6 +269,29 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
         requests[0].headers.get("authorization").map(String::as_str),
         Some("Bearer run-token")
     );
+
+    // `--out=` writes the Space's bytes to the local path, and the result is
+    // still only the full CLI's `Wrote ... (N bytes).` line.
+    let renamed = workspace.join("renamed.md");
+    let output = run_bot_command(
+        &workspace,
+        &stub.url,
+        chat,
+        &[
+            "file",
+            "get",
+            &file.to_string(),
+            &format!("--out={}", renamed.display()),
+        ],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        std::fs::read_to_string(&renamed).unwrap(),
+        "the file's bytes"
+    );
+    assert!(stdout(&output).contains("Wrote"));
+    assert!(!stdout(&output).contains("  file "), "{}", stdout(&output));
 
     // `neha chat send --file <path>` uploads the File, then posts the Message.
     let notes = bot_file(&workspace, "notes.txt", "hello");
@@ -254,16 +302,19 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
         &[
             "chat",
             "send",
-            "--file",
-            &notes.to_string_lossy(),
+            &format!("--file={}", notes.to_string_lossy()),
+            &format!("--chat={chat}"),
             "read this",
         ],
     )
     .await;
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stdout(&output).contains(&format!("Chat {chat}")));
-    assert!(stdout(&output).contains("  file "));
-    assert!(stdout(&output).contains("(notes.txt)"));
+    assert!(
+        stdout(&output).contains(&format!("  file {STUB_FILE_ID} (notes.txt)")),
+        "{}",
+        stdout(&output)
+    );
     let requests = stub.requests();
     let upload = requests
         .iter()
@@ -279,7 +330,7 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
     let body: Value = serde_json::from_slice(&message.body).unwrap();
     assert_eq!(body["chat"], json!(chat));
     assert_eq!(body["text"], json!("read this"));
-    assert!(body["file"].is_string());
+    assert_eq!(body["file"], json!(STUB_FILE_ID));
 
     // `neha page save --file <path> --title <title>` creates a Page.
     let page = bot_file(&workspace, "report.html", "<html>report</html>");
@@ -339,32 +390,123 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
 }
 
 #[tokio::test]
+async fn a_double_dash_sends_help_as_literal_caption_text() {
+    let stub = StubSpace::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let workspace = home.path().join("bot-folder");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let notes = bot_file(&workspace, "source.txt", "hello");
+    let chat = Id::new();
+
+    let output = run_bot_command(
+        &workspace,
+        &stub.url,
+        chat,
+        &[
+            "chat",
+            "send",
+            &format!("--file={}", notes.to_string_lossy()),
+            "--",
+            "--help",
+        ],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("Sent"), "{}", stdout(&output));
+    assert!(!stdout(&output).contains("Usage"), "{}", stdout(&output));
+    // The sent File's line names what the Space recorded, not the local path.
+    assert!(
+        stdout(&output).contains(&format!("  file {STUB_FILE_ID} (notes.txt)")),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!stdout(&output).contains("(source.txt)"));
+
+    let requests = stub.requests();
+    let message = requests
+        .iter()
+        .find(|request| request.path.starts_with("/api/bot/messages"))
+        .expect("the caption Message");
+    let body: Value = serde_json::from_slice(&message.body).unwrap();
+    assert_eq!(body["text"], json!("--help"));
+}
+
+#[tokio::test]
 async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
     for arguments in [
         &["--help"][..],
+        &["-h"][..],
+        &["help"][..],
+        &["worker", "--help"][..],
+        &["worker", "-h"][..],
+        &["worker", "help"][..],
+        &["computer", "--help"][..],
+        &["computer", "-h"][..],
+        &["computer", "help"][..],
+        &["computer", "worker", "--help"][..],
+        &["computer", "worker", "help"][..],
         &["file", "--help"][..],
         &["file", "get", "--help"][..],
+        &["file", "get", "-h"][..],
+        &["chat", "--help"][..],
         &["chat", "send", "--help"][..],
+        &["chat", "send", "-h"][..],
         &["page", "--help"][..],
         &["page", "save", "--help"][..],
+        &["page", "save", "-h"][..],
     ] {
-        let mut command = tokio::process::Command::new(BIN);
-        command
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .args(arguments)
-            .kill_on_drop(true);
-        let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
-            .await
-            .expect("the Worker binary did not answer")
-            .expect("the Worker binary did not start");
+        let output = run_binary(Path::new(BIN), arguments).await;
         assert!(
             output.status.success(),
             "{arguments:?}: {}",
             stderr(&output)
         );
-        assert!(!stdout(&output).contains("starting"), "{arguments:?}");
+        let text = stdout(&output);
+        assert!(
+            text.contains("neha") && !text.contains("Hosted Computer worker"),
+            "{arguments:?} printed no usage: {text}"
+        );
     }
+}
+
+/// Links the built binary under another name, as the Worker image links `neha`.
+fn aliased(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let target = Path::new(BIN)
+        .parent()
+        .expect("the built binary is in a directory");
+    let directory = tempfile::tempdir_in(target).expect("a directory beside the binary");
+    let alias = directory.path().join(name);
+    if std::fs::hard_link(BIN, &alias).is_err() {
+        std::fs::copy(BIN, &alias).expect("a copy of the built Worker binary");
+    }
+    (directory, alias)
+}
+
+#[tokio::test]
+async fn the_neha_link_never_defaults_to_the_worker_daemon() {
+    // The image installs `neha` as a link to `neha-worker`; a Bot's shell that
+    // runs it with no command gets usage, not the daemon it never asked for.
+    let name = if cfg!(windows) { "neha.exe" } else { "neha" };
+    let (_directory, alias) = aliased(name);
+    let output = run_binary(&alias, &[]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("neha file get"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!stderr(&output).contains("NEHA_WORKER_SPACE_URL"));
+
+    // An unknown command is refused too; only the worker command enters the
+    // daemon, which here would name the environment it is missing.
+    let output = run_binary(&alias, &["definitely-not-a-command"]).await;
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("unknown command"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!stderr(&output).contains("NEHA_WORKER_SPACE_URL"));
 }
 
 #[tokio::test]
@@ -374,16 +516,7 @@ async fn the_worker_binary_defaults_to_the_daemon_and_needs_its_container_enviro
     // environment it refuses before connecting anywhere, naming the variable
     // the Supervisor must inject.
     for arguments in [&[][..], &["worker"][..], &["computer", "worker"][..]] {
-        let mut command = tokio::process::Command::new(BIN);
-        command
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .args(arguments)
-            .kill_on_drop(true);
-        let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
-            .await
-            .expect("the worker daemon did not refuse in time")
-            .expect("the worker daemon did not start");
+        let output = run_binary(Path::new(BIN), arguments).await;
         assert!(!output.status.success(), "{arguments:?} started");
         assert!(
             stderr(&output).contains("NEHA_WORKER_SPACE_URL"),
@@ -400,12 +533,8 @@ async fn the_worker_binary_defaults_to_the_daemon_and_needs_its_container_enviro
         .env("NEHA_WORKER_SPACE_URL", "not-a-url")
         .env("NEHA_WORKER_COMPUTER", Id::new().to_string())
         .env("NEHA_WORKER_TOKEN", "worker-token")
-        .arg("worker")
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
-        .await
-        .expect("the worker daemon did not refuse in time")
-        .expect("the worker daemon did not start");
+        .arg("worker");
+    let output = output_of(command).await;
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("NEHA_WORKER_SPACE_URL is not usable"),

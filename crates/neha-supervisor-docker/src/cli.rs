@@ -156,13 +156,17 @@ pub struct Cli {
 impl Cli {
     /// Parses the process arguments and runs the Supervisor.
     pub async fn main() -> ExitCode {
+        // The command line is parsed before diagnostics are installed, as
+        // `neha` does: `--help`, `--version`, and a clap parse error answer
+        // without reading a logging setting, so a typo in `NEHA_LOG_FORMAT`
+        // cannot swallow help output.
+        let cli = Cli::parse();
         if let Err(error) = init_diagnostics() {
             // A malformed logging setting stops the process before it starts,
             // as `neha supervisor` always did; it is not a startup refusal.
             eprintln!("Error: {error}");
             return ExitCode::FAILURE;
         }
-        let cli = Cli::parse();
         match run(cli.supervisor).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -181,12 +185,12 @@ pub async fn run(command: Supervisor) -> anyhow::Result<()> {
         .map_err(|error| anyhow::anyhow!("cannot listen for a stop signal: {error}"))?;
     let config = match config(command) {
         Ok(config) => config,
-        Err(error) => fatal(error),
+        Err(error) => fatal("configuration", error),
     };
     let mode = config.mode;
     let running = match crate::start(config).await {
         Ok(running) => running,
-        Err(error) => fatal(error),
+        Err(error) => fatal("startup", error),
     };
     // The desktop launcher reads these lines in Local mode; keep each one a single token.
     println!(
@@ -305,7 +309,17 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 }
 
 /// Reports a startup refusal with the exit code the desktop launcher expects.
-fn fatal(error: impl std::fmt::Display) -> ! {
+///
+/// The human line below is product output and may name settings; the
+/// structured line is the diagnostic a container log pipeline reads, and it
+/// carries only the bounded classification, never the refusal text.
+fn fatal(error_kind: &'static str, error: impl std::fmt::Display) -> ! {
+    tracing::error!(
+        target: "neha::supervisor",
+        event = "supervisor.start.failed",
+        error_kind = error_kind,
+        "the Supervisor could not start"
+    );
     eprintln!("supervisor: {error}");
     std::process::exit(2);
 }
@@ -362,6 +376,10 @@ enum Format {
 }
 
 /// Installs the Supervisor's diagnostics.
+///
+/// [`Cli::main`] parses the command line first, so `--help`, `--version`, and
+/// a clap parse error never read a logging setting; every path that actually
+/// runs the Supervisor installs this once before it starts.
 ///
 /// A standalone Supervisor process owns its subscriber: the container starts
 /// `neha-supervisor-docker` directly, so this is the one place that reads

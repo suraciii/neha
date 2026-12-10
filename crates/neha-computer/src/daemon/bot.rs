@@ -16,6 +16,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use neha::id::Id;
+use neha::surface::FileSummary;
 use serde_json::Value;
 
 use super::SPACE_UNREACHABLE;
@@ -141,15 +142,7 @@ impl BotSession {
             .map(std::path::PathBuf::from)
             .filter(|path| path.is_dir())
             .context("a Bot's shell has no HOME folder")?;
-        let written = write_downloaded(name.as_deref(), bytes, out, Some(workspace))?;
-        let shown = written
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .or(name.as_deref())
-            .unwrap_or("File");
-        println!("  file {file} ({shown})");
-
-        Ok(())
+        write_downloaded(name.as_deref(), bytes, out, Some(workspace))
     }
 
     /// Uploads one File into the token's Chat and sends it as the Bot.
@@ -160,9 +153,9 @@ impl BotSession {
         text: Option<&str>,
     ) -> Result<()> {
         let chat = self.chat(requested)?;
-        let (uploaded, name) = self.upload(path).await?;
+        let uploaded = self.upload(path).await?;
         let mut body = serde_json::json!({"chat": chat, "text": text.unwrap_or_default()});
-        body["file"] = serde_json::json!(uploaded);
+        body["file"] = serde_json::json!(uploaded.id);
         let response = accepted(
             self.request(
                 reqwest::Method::POST,
@@ -184,7 +177,7 @@ impl BotSession {
             .and_then(|text| text.parse().ok())
             .context("the Space's answer has no Message id")?;
         println!("Sent {message} in Chat {chat}.");
-        println!("  file {uploaded} ({name})");
+        println!("  file {} ({})", uploaded.id, uploaded.name);
 
         Ok(())
     }
@@ -238,8 +231,9 @@ impl BotSession {
         })
     }
 
-    /// Uploads one File into the token's Chat and returns its id and name.
-    async fn upload(&self, path: &Path) -> Result<(Id, String)> {
+    /// Uploads one File into the token's Chat and returns what the Space
+    /// recorded, validated as the same `FileSummary` the full CLI reads.
+    async fn upload(&self, path: &Path) -> Result<FileSummary> {
         let bytes = read_for_upload(path)?;
         let name = path
             .file_name()
@@ -262,16 +256,10 @@ impl BotSession {
                 .context(SPACE_UNREACHABLE)?,
         )
         .await?;
-        let value = response
-            .json::<Value>()
+        response
+            .json::<FileSummary>()
             .await
-            .context("the Space's answer does not describe a File")?;
-        let id = value["id"]
-            .as_str()
-            .and_then(|id| id.parse().ok())
-            .context("the Space's answer has no File id")?;
-
-        Ok((id, name.to_owned()))
+            .context("the Space's answer does not describe a File")
     }
 }
 
@@ -317,7 +305,7 @@ fn write_downloaded(
     bytes: Vec<u8>,
     out: Option<&Path>,
     implicit_dir: Option<std::path::PathBuf>,
-) -> Result<std::path::PathBuf> {
+) -> Result<()> {
     let path = match out {
         Some(path) if !path.is_dir() => path.to_path_buf(),
         Some(directory) => directory.join(space_file_name(name)?),
@@ -342,10 +330,10 @@ fn write_downloaded(
         );
     }
     std::fs::write(&path, &bytes).with_context(|| format!("cannot write {}", path.display()))?;
-    let shown = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let shown = std::fs::canonicalize(&path).unwrap_or(path);
     println!("Wrote {} ({} bytes).", shown.display(), bytes.len());
 
-    Ok(path)
+    Ok(())
 }
 
 /// Reads the name the Space gave a File, as one path component.
