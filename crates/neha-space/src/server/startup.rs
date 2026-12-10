@@ -2488,7 +2488,7 @@ mod projected_store_tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_the_command_plane_and_projected_store_share_one_state() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();

@@ -4119,7 +4119,7 @@ fn run_row_with_origin(
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -4232,7 +4232,7 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_recreated_run_id_reconciles_old_actions() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -4304,7 +4304,7 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -4568,7 +4568,7 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -5304,7 +5304,7 @@ async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_and_sqlite_write_the_same_message_cursors() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pg_pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();

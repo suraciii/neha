@@ -28,11 +28,13 @@ use crate::projection::ProjectionMetadata;
 use crate::schema::SchemaError;
 use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State};
 
+pub(crate) mod append_rules;
 #[cfg(feature = "postgres")]
 pub(crate) mod postgres;
 pub(crate) mod preload;
 pub(crate) mod projected;
 pub(crate) mod read;
+pub(crate) mod rows;
 pub(crate) mod sqlite;
 
 pub(crate) use projected::EventPublisher;

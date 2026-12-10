@@ -21,6 +21,7 @@ use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection as _, Row as _, SqliteConnection};
 use thiserror::Error;
 
+pub(crate) mod host_rows;
 #[cfg(feature = "postgres")]
 pub(crate) mod postgres;
 #[cfg(test)]

@@ -12,9 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use neha::event::EventClass;
 use neha::id::Id;
-use neha::record::{Author, Event, EventDataError, EventDraft, EventKind, PageAccess};
+use neha::record::{Author, Event, EventDraft, PageAccess};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
@@ -52,6 +51,7 @@ use super::read::{
     read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
     standing_baseline_from_rows, total,
 };
+use super::rows::sqlite::{decode_event, decode_usage_row};
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
     MemberQuotaWrite, PageRouting, PlannedAppend, Projection, QuotaPolicyWrite, RawEvent,
@@ -2138,20 +2138,7 @@ async fn append(
     refuse_before_commit: bool,
     enforce_marker: bool,
 ) -> Result<PlannedAppend, StoreError> {
-    if request.events.is_empty() {
-        return Err(StoreError::EmptyCommand);
-    }
-    for draft in &request.events {
-        match draft.validate() {
-            Ok(()) => {}
-            Err(EventDataError::Version(_)) => {
-                return Err(StoreError::UpgradeRequired {
-                    kind: draft.kind.as_str().to_owned(),
-                });
-            }
-            Err(error) => return Err(StoreError::InvalidEvent(error.to_string())),
-        }
-    }
+    super::append_rules::validate(&request)?;
 
     // Take the write reservation before the first read: another writer (a
     // join's account write, a pairing) may commit between a read and the
@@ -2168,17 +2155,10 @@ async fn append(
 
     if let Some(row) = existing {
         let fingerprint: String = row.try_get("fingerprint")?;
-        if fingerprint != request.fingerprint {
-            return Err(StoreError::IdempotencyConflict(request.command));
-        }
         let first: i64 = row.try_get("first_seq")?;
         let last: i64 = row.try_get("last_seq")?;
         let stored: Option<String> = row.try_get("result")?;
-        let result = stored
-            .map(|text| {
-                serde_json::from_str(&text).map_err(|_| corrupt("command result is not JSON"))
-            })
-            .transpose()?;
+        let result = super::append_rules::replay_result(&request, &fingerprint, stored.as_deref())?;
         let events = load_range(&mut transaction, first, last).await?;
         transaction.commit().await?;
 
@@ -2195,7 +2175,7 @@ async fn append(
     let last_text: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
         .fetch_one(&mut *transaction)
         .await?;
-    let mut last: i64 = last_text
+    let last: i64 = last_text
         .parse()
         .map_err(|_| corrupt("last_seq is not a number"))?;
     let expected_seq = Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))?;
@@ -2223,34 +2203,10 @@ async fn append(
         .map_err(|_| StoreError::Closed)?;
     }
     let at = request.at.unwrap_or_else(Timestamp::now);
+    let finished_runs = super::append_rules::finished_runs(&request.events);
+    let events = super::append_rules::event_batch(&request, last, at)?;
+    let last = super::append_rules::last_seq(&events).as_i64();
     let drafts = request.events;
-    let mut events = Vec::with_capacity(drafts.len());
-    let finished_runs: Vec<String> = drafts
-        .iter()
-        .filter(|draft| draft.kind == EventKind::RunFinished)
-        .filter_map(|draft| {
-            draft
-                .data
-                .get("run")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .collect();
-
-    for draft in &drafts {
-        last += 1;
-        let seq = Seq::from_i64(last).ok_or_else(|| corrupt("sequence exhausted"))?;
-        events.push(Event {
-            seq,
-            kind: draft.kind,
-            version: draft.version,
-            at,
-            author: draft.author,
-            acting: draft.acting,
-            command: Some(request.command),
-            data: draft.data.clone(),
-        });
-    }
     let plan = if let Some(planner) = planner {
         Some(planner(expected_seq, &events, at)?)
     } else {
@@ -2271,11 +2227,7 @@ async fn append(
         .bind(last.to_string())
         .execute(&mut *transaction)
         .await?;
-    let stored_result = request
-        .result
-        .as_ref()
-        .map(|result| serde_json::to_string(result).map_err(|_| corrupt("command result")));
-    let stored_result = stored_result.transpose()?;
+    let stored_result = super::append_rules::stored_result(request.result.as_ref())?;
     sqlx::query(
         "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
          VALUES (?, ?, ?, ?, ?)",
@@ -2288,8 +2240,7 @@ async fn append(
     .execute(&mut *transaction)
     .await?;
     for confirmation in request.confirmations {
-        let stored =
-            serde_json::to_string(&confirmation.result).map_err(|_| corrupt("confirmed result"))?;
+        let stored = super::append_rules::confirmation_result(&confirmation.result)?;
         let updated = sqlx::query("UPDATE commands SET result = ? WHERE command_id = ?")
             .bind(stored)
             .bind(confirmation.command.to_string())
@@ -5498,53 +5449,6 @@ pub(crate) async fn read_raw_events_from(
     Ok(RawEventPage { events, next })
 }
 
-fn decode_event(row: &sqlx::sqlite::SqliteRow) -> Result<Option<Event>, StoreError> {
-    let kind_text: String = row.try_get("kind")?;
-    let class: String = row.try_get("class")?;
-    let kind: EventKind = match kind_text.parse() {
-        Ok(kind) => kind,
-        Err(_) if class == EventClass::Presentation.as_str() => return Ok(None),
-        Err(_) => {
-            return Err(StoreError::UpgradeRequired { kind: kind_text });
-        }
-    };
-
-    let seq = Seq::from_i64(row.try_get("seq")?).ok_or_else(|| corrupt("negative seq"))?;
-    let version = u16::try_from(row.try_get::<i64, _>("version")?)
-        .map_err(|_| corrupt("version out of range"))?;
-    let at = Timestamp::from_microseconds(row.try_get("at")?)
-        .ok_or_else(|| corrupt("timestamp out of range"))?;
-    let author_text: String = row.try_get("author")?;
-    let author: Author =
-        serde_json::from_str(&author_text).map_err(|_| corrupt("author is not valid JSON"))?;
-    let acting = parse_id(row.try_get("acting")?)?;
-    let command = parse_id(row.try_get("command")?)?;
-    let data_text: String = row.try_get("data")?;
-    let data = serde_json::from_str(&data_text).map_err(|_| corrupt("event data is not JSON"))?;
-    kind.check_version(version, &data)
-        .map_err(|error| match error {
-            EventDataError::Version(_) => StoreError::UpgradeRequired {
-                kind: kind.as_str().to_owned(),
-            },
-            error => corrupt(error.to_string()),
-        })?;
-    kind.validate_author(author, acting)
-        .map_err(|error| corrupt(error.to_string()))?;
-    kind.decode(&data)
-        .map_err(|error| corrupt(error.to_string()))?;
-
-    Ok(Some(Event {
-        seq,
-        kind,
-        version,
-        at,
-        author,
-        acting,
-        command,
-        data,
-    }))
-}
-
 fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
     text.map(|text| text.parse().map_err(|_| corrupt("id is not a UUID")))
         .transpose()
@@ -5605,7 +5509,7 @@ impl SqliteStore {
             query = query.bind(since);
         }
         let rows = query.fetch_all(&self.reader).await?;
-        rows.into_iter().map(decode_sqlite_usage_row).collect()
+        rows.into_iter().map(|row| decode_usage_row(&row)).collect()
     }
 
     async fn member_month_space_spend_inner(
@@ -5877,7 +5781,7 @@ impl SqliteStore {
         )
         .fetch_all(&self.reader)
         .await?;
-        rows.into_iter().map(decode_sqlite_usage_row).collect()
+        rows.into_iter().map(|row| decode_usage_row(&row)).collect()
     }
 
     async fn unsynced_deployment_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
@@ -5899,61 +5803,6 @@ impl SqliteStore {
             .map_err(|_| StoreError::WriterGone)?;
         answer.await.map_err(|_| StoreError::WriterGone)?
     }
-}
-
-fn decode_sqlite_usage_row(
-    row: sqlx::sqlite::SqliteRow,
-) -> Result<crate::billing::UsageRecordRow, StoreError> {
-    let id: String = row.try_get("id")?;
-    let acting: String = row.try_get("acting_user_id")?;
-    let bot: Option<String> = row.try_get("bot_id")?;
-    let run: Option<String> = row.try_get("run_id")?;
-    let provider: String = row.try_get("provider_id")?;
-    let call_kind: String = row.try_get("call_kind")?;
-    let scope: String = row.try_get("provider_scope")?;
-    let pricing_status: String = row.try_get("pricing_status")?;
-    Ok(crate::billing::UsageRecordRow {
-        id: id.parse().map_err(|_| corrupt("usage id"))?,
-        idempotency_key: row.try_get("idempotency_key")?,
-        created_at: row.try_get("created_at")?,
-        month_key: row.try_get("month_key")?,
-        day_key: row.try_get("day_key")?,
-        acting_user_id: acting
-            .parse()
-            .map_err(|_| corrupt("usage acting_user_id"))?,
-        bot_id: bot
-            .map(|s| s.parse())
-            .transpose()
-            .map_err(|_| corrupt("usage bot_id"))?,
-        bot_name: row.try_get("bot_name")?,
-        run_id: run
-            .map(|s| s.parse())
-            .transpose()
-            .map_err(|_| corrupt("usage run_id"))?,
-        call_kind: neha::usage::UsageCallKind::parse(&call_kind)
-            .ok_or_else(|| corrupt("usage call_kind"))?,
-        provider_scope: neha::usage::ProviderScope::parse(&scope)
-            .ok_or_else(|| corrupt("usage provider_scope"))?,
-        provider_id: provider.parse().map_err(|_| corrupt("usage provider_id"))?,
-        provider_name: row.try_get("provider_name")?,
-        model_name: row.try_get("model_name")?,
-        usage: neha::usage::Usage {
-            uncached_input: u64::try_from(row.try_get::<i64, _>("uncached_input")?.max(0))
-                .unwrap_or(0),
-            cache_read: u64::try_from(row.try_get::<i64, _>("cache_read")?.max(0)).unwrap_or(0),
-            cache_write: u64::try_from(row.try_get::<i64, _>("cache_write")?.max(0)).unwrap_or(0),
-            output: u64::try_from(row.try_get::<i64, _>("output")?.max(0)).unwrap_or(0),
-            reasoning: u64::try_from(row.try_get::<i64, _>("reasoning")?.max(0)).unwrap_or(0),
-        },
-        cost_micro_usd: u64::try_from(row.try_get::<i64, _>("cost_micro_usd")?.max(0)).unwrap_or(0),
-        cache_savings_micro_usd: u64::try_from(
-            row.try_get::<i64, _>("cache_savings_micro_usd")?.max(0),
-        )
-        .unwrap_or(0),
-        pricing_status: neha::usage::PricingStatus::parse(&pricing_status)
-            .ok_or_else(|| corrupt("usage pricing_status"))?,
-        deployment_synced: row.try_get::<i64, _>("deployment_synced")? != 0,
-    })
 }
 
 async fn sqlite_record_usage(

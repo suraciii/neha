@@ -1329,7 +1329,7 @@ mod tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_projected_append_orders_work_and_refuses_before_commit() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -1461,7 +1461,7 @@ mod tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -1576,7 +1576,7 @@ mod tests {
     async fn postgres_run_finished_deletes_children_under_non_c_collation() {
         use sqlx::Acquire as _;
 
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -1887,7 +1887,7 @@ mod tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_five_thousand_events_write_zero_cbor_snapshots_and_reopen_from_entities() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -1942,7 +1942,7 @@ mod tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();

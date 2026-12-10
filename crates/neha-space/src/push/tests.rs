@@ -1883,7 +1883,7 @@ fn a_push_request_has_a_vapid_and_encrypted_body() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL push test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };

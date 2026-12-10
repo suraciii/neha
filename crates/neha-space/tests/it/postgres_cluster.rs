@@ -35,7 +35,7 @@ static SCANNER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cluster_node_registration_uses_the_advertised_pod_address() {
-    let Some(url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+    let Some(url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping Pod address registration test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -86,7 +86,7 @@ async fn cluster_node_env_child() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_gateway_role_reads_every_lease_but_cannot_read_space_events() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL Gateway role test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -215,7 +215,7 @@ struct Fixture {
 
 impl Fixture {
     async fn open() -> Option<Self> {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = neha_space::test_support::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL Cluster test: NEHA_TEST_DATABASE_URL is not set");
             return None;
         };
@@ -623,7 +623,7 @@ async fn a_lifecycle_token_bump_fences_the_current_owner() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_activation_releases_its_lease_for_the_next_attempt() {
-    let Some(url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+    let Some(url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL activation-cleanup test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -807,7 +807,7 @@ async fn a_cold_space_keeps_its_due_wakeup_for_the_elected_scanner() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL cold-wake test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };

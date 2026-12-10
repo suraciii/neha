@@ -3,8 +3,7 @@
 
 use neha::id::Id;
 use neha::time::Timestamp;
-use neha::usage::Usage;
-use sqlx::{Row, SqliteConnection};
+use sqlx::SqliteConnection;
 
 use super::{HostError, SqliteHostStore};
 use crate::hosting::store::{
@@ -103,91 +102,13 @@ pub(super) async fn ensure_deployment_billing_schema(
     Ok(())
 }
 
-fn parse_id_col(raw: String) -> Result<Id, sqlx::Error> {
-    raw.parse().map_err(|_| sqlx::Error::RowNotFound)
-}
-
-fn provider_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<HostProviderRecord, sqlx::Error> {
-    Ok(HostProviderRecord {
-        id: parse_id_col(row.try_get("id")?)?,
-        name: row.try_get("name")?,
-        protocol: row.try_get("protocol")?,
-        base_url: row.try_get("base_url")?,
-        vendor: row.try_get("vendor")?,
-        sealed_api_key: row.try_get("sealed_api_key")?,
-        enabled: row.try_get::<i64, _>("enabled")? != 0,
-        created_at: row.try_get("created_at")?,
-        updated_at: row.try_get("updated_at")?,
-    })
-}
-
-fn model_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<HostModelRecord, sqlx::Error> {
-    let thinking_json: Option<String> = row.try_get("thinking_json")?;
-    let pricing_json: Option<String> = row.try_get("pricing_json")?;
-    Ok(HostModelRecord {
-        id: parse_id_col(row.try_get("id")?)?,
-        provider_id: parse_id_col(row.try_get("provider_id")?)?,
-        name: row.try_get("name")?,
-        display_name: row.try_get("display_name")?,
-        context_limit: u32::try_from(row.try_get::<i64, _>("context_limit")?).unwrap_or(0),
-        max_output: u32::try_from(row.try_get::<i64, _>("max_output")?).unwrap_or(0),
-        reads_images: row.try_get::<i64, _>("reads_images")? != 0,
-        tools: row.try_get::<i64, _>("tools")? != 0,
-        thinking: thinking_json.and_then(|raw| serde_json::from_str(&raw).ok()),
-        pricing: pricing_json.and_then(|raw| serde_json::from_str(&raw).ok()),
-        published: row.try_get::<i64, _>("published")? != 0,
-        created_at: row.try_get("created_at")?,
-        updated_at: row.try_get("updated_at")?,
-    })
-}
-
-fn credit_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<HostSpaceCreditRecord, sqlx::Error> {
-    Ok(HostSpaceCreditRecord {
-        space_id: parse_id_col(row.try_get("space_id")?)?,
-        granted_micro_usd: u64::try_from(row.try_get::<i64, _>("granted_micro_usd")?).unwrap_or(0),
-        spent_micro_usd: u64::try_from(row.try_get::<i64, _>("spent_micro_usd")?).unwrap_or(0),
-        suspended: row.try_get::<i64, _>("suspended")? != 0,
-        updated_at: row.try_get("updated_at")?,
-    })
-}
-
-fn grant_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<HostSpaceCreditGrant, sqlx::Error> {
-    let created_by: Option<String> = row.try_get("created_by")?;
-    Ok(HostSpaceCreditGrant {
-        id: parse_id_col(row.try_get("id")?)?,
-        space_id: parse_id_col(row.try_get("space_id")?)?,
-        kind: row.try_get("kind")?,
-        amount_micro_usd: row.try_get("amount_micro_usd")?,
-        note: row.try_get("note")?,
-        created_by: created_by.map(parse_id_col).transpose()?,
-        created_at: row.try_get("created_at")?,
-    })
-}
-
-fn usage_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<HostDeploymentUsageRow, sqlx::Error> {
-    let model_id: Option<String> = row.try_get("model_id")?;
-    Ok(HostDeploymentUsageRow {
-        id: parse_id_col(row.try_get("id")?)?,
-        idempotency_key: row.try_get("idempotency_key")?,
-        space_id: parse_id_col(row.try_get("space_id")?)?,
-        provider_id: parse_id_col(row.try_get("provider_id")?)?,
-        model_id: model_id.map(parse_id_col).transpose()?,
-        model_name: row.try_get("model_name")?,
-        usage: Usage {
-            uncached_input: u64::try_from(row.try_get::<i64, _>("uncached_input")?).unwrap_or(0),
-            cache_read: u64::try_from(row.try_get::<i64, _>("cache_read")?).unwrap_or(0),
-            cache_write: u64::try_from(row.try_get::<i64, _>("cache_write")?).unwrap_or(0),
-            output: u64::try_from(row.try_get::<i64, _>("output")?).unwrap_or(0),
-            reasoning: u64::try_from(row.try_get::<i64, _>("reasoning")?).unwrap_or(0),
-        },
-        cost_micro_usd: u64::try_from(row.try_get::<i64, _>("cost_micro_usd")?).unwrap_or(0),
-        cache_savings_micro_usd: u64::try_from(row.try_get::<i64, _>("cache_savings_micro_usd")?)
-            .unwrap_or(0),
-        created_at: row.try_get("created_at")?,
-        month_key: row.try_get("month_key")?,
-        day_key: row.try_get("day_key")?,
-    })
-}
+use crate::hosting::store::host_rows::{
+    ensure_grant_capacity, parse_id_col, positive_micro_usd,
+    sqlite::{
+        credit_from_row, deployment_config_from_row, grant_from_row, model_from_row,
+        provider_from_row, usage_from_row,
+    },
+};
 
 impl SqliteHostStore {
     pub async fn deployment_config(&self) -> Result<HostDeploymentConfig, HostError> {
@@ -201,25 +122,7 @@ impl SqliteHostStore {
         let Some(row) = row else {
             return Ok(HostDeploymentConfig::default());
         };
-        let default_model_id: Option<String> = row.try_get("default_model_id")?;
-        let registration_mode: Option<String> = row.try_get("registration_mode")?;
-        let registration_mode = registration_mode
-            .as_deref()
-            .map(crate::config::RegistrationMode::parse)
-            .transpose()
-            .map_err(|error| HostError::Invalid(error.to_string()))?;
-        let default_space_quota: Option<i64> = row.try_get("default_space_quota")?;
-        Ok(HostDeploymentConfig {
-            managed_models_paused: row.try_get::<i64, _>("managed_models_paused")? != 0,
-            default_initial_credit_micro_usd: u64::try_from(
-                row.try_get::<i64, _>("default_initial_credit_micro_usd")?,
-            )
-            .unwrap_or(0),
-            default_model_id: default_model_id.map(parse_id_col).transpose()?,
-            registration_mode,
-            default_space_quota: default_space_quota.and_then(|value| u32::try_from(value).ok()),
-            updated_at: row.try_get("updated_at")?,
-        })
+        deployment_config_from_row(&row)
     }
 
     pub async fn set_deployment_config(
@@ -571,14 +474,8 @@ impl SqliteHostStore {
         note: Option<&str>,
         created_by: Id,
     ) -> Result<HostSpaceCreditRecord, HostError> {
-        if amount_micro_usd == 0 {
-            return Err(HostError::Invalid(
-                "grant amount must be positive".to_owned(),
-            ));
-        }
+        let amount_i64 = positive_micro_usd(amount_micro_usd, "grant")?;
         let now = Timestamp::now().as_microseconds();
-        let amount_i64 = i64::try_from(amount_micro_usd)
-            .map_err(|_| HostError::Invalid("grant amount is out of range".to_owned()))?;
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
@@ -590,13 +487,7 @@ impl SqliteHostStore {
         .bind(&space_str)
         .fetch_optional(&mut *transaction)
         .await?;
-        if let Some(existing) = current_granted
-            && existing.checked_add(amount_i64).is_none()
-        {
-            return Err(HostError::Invalid(
-                "grant amount exceeds maximum credit balance".to_owned(),
-            ));
-        }
+        ensure_grant_capacity(current_granted, amount_i64)?;
         sqlx::query(
             "INSERT INTO host_space_credits \
              (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
@@ -642,14 +533,8 @@ impl SqliteHostStore {
         note: Option<&str>,
         created_by: Id,
     ) -> Result<HostSpaceCreditRecord, HostError> {
-        if amount_micro_usd == 0 {
-            return Err(HostError::Invalid(
-                "revoke amount must be positive".to_owned(),
-            ));
-        }
+        let amount_i64 = positive_micro_usd(amount_micro_usd, "revoke")?;
         let now = Timestamp::now().as_microseconds();
-        let amount_i64 = i64::try_from(amount_micro_usd)
-            .map_err(|_| HostError::Invalid("revoke amount is out of range".to_owned()))?;
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))

@@ -713,6 +713,9 @@ mod tests {
 
     struct Fixture {
         pool: Arc<PgPool>,
+        /// The owner pool used to inject physical history corruption: the
+        /// runtime role may append events but never rewrite them.
+        admin: PgPool,
         backend: PgSpaceBackend,
         space: Id,
         record: Arc<Store>,
@@ -731,13 +734,17 @@ mod tests {
                 .close()
                 .await
                 .unwrap();
+            self.admin.close().await;
             self.pool.close().await;
         }
     }
 
     async fn fixture() -> Option<Fixture> {
-        let url = std::env::var("NEHA_TEST_DATABASE_URL").ok()?;
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let url = crate::postgres::test_database_url()?;
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
         let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
@@ -796,6 +803,7 @@ mod tests {
         assert!(!bypass_rls, "the test runtime role must not bypass RLS");
         Some(Fixture {
             pool: pool.clone(),
+            admin,
             backend: PgSpaceBackend::new((*pool).clone(), control_pool),
             space,
             record,
@@ -1175,7 +1183,7 @@ mod tests {
             ),
             expected
         );
-        break_history_before_marker(&fixture.pool, fixture.space).await;
+        break_history_before_marker(&fixture.admin, fixture.space).await;
         assert!(
             read_projection(&fixture.pool, fixture.space).await.is_err(),
             "the fallback sentinel must reject the broken pre-marker history"
@@ -1558,7 +1566,7 @@ mod tests {
             Some(&initial_seq.as_i64().to_string()),
         )
         .await;
-        let original_history = break_history_before_marker(&fixture.pool, fixture.space).await;
+        let original_history = break_history_before_marker(&fixture.admin, fixture.space).await;
         assert!(
             read_projection(&fixture.pool, fixture.space).await.is_err(),
             "the stale fallback sentinel must reject the broken pre-marker history"
@@ -1576,7 +1584,7 @@ mod tests {
             database_snapshot(&fixture.pool, fixture.space).await,
             before
         );
-        restore_history_event(&fixture.pool, fixture.space, original_history).await;
+        restore_history_event(&fixture.admin, fixture.space, original_history).await;
 
         let unknown_seq = fixture.projected.seq().as_i64() + 1;
         space_raw_query(
@@ -1753,7 +1761,7 @@ mod tests {
             private_pages_deleted: 1,
             groups_needing_successor: 1,
         };
-        break_history_before_marker(&fixture.pool, fixture.space).await;
+        break_history_before_marker(&fixture.admin, fixture.space).await;
         let writer = {
             let projected = fixture.projected.clone();
             tokio::spawn(async move {

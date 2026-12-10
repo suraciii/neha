@@ -1973,7 +1973,7 @@ mod tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn drain_and_passivation_release_the_lease_and_remove_the_runtime() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL drain test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -2035,7 +2035,7 @@ mod tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn fencing_clears_an_in_flight_opening_without_waiting_for_it() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL opening-fence test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -2117,7 +2117,7 @@ mod tests {
     #[cfg(all(feature = "postgres", feature = "test-support"))]
     async fn postgres_hosting()
     -> Option<(tempfile::TempDir, Arc<Hosting>, Arc<sqlx::postgres::PgPool>)> {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL Hosting test: NEHA_TEST_DATABASE_URL is not set");
             return None;
         };

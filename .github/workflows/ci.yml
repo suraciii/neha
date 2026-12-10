@@ -405,6 +405,9 @@ jobs:
       # The configured endpoint must win: this URL is a trap.
       AWS_ENDPOINT_URL: 'http://127.0.0.1:1'
       NEHA_TEST_DATABASE_URL: 'postgres://postgres:neha@127.0.0.1:5432/postgres'
+      # Fail closed when the database is missing instead of skipping every
+      # PostgreSQL test and reporting green.
+      NEHA_TEST_REQUIRE_POSTGRES: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -521,6 +524,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
       NEHA_TEST_DATABASE_URL: 'postgres://postgres:neha@127.0.0.1:5432/postgres'
+      NEHA_TEST_REQUIRE_POSTGRES: '1'
       NEHA_TEST_S3_ENDPOINT: 'http://127.0.0.1:8333'
       NEHA_TEST_S3_BUCKET: 'chaos'
       NEHA_TEST_S3_REGION: 'us-east-1'

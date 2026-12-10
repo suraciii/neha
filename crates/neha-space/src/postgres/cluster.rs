@@ -577,7 +577,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_renewal_ack_cannot_move_the_watchdog_deadline() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL slow-ack test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };

@@ -243,6 +243,19 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
                     .to_owned(),
             ));
         }
+        if table == "neha_schema" && supported == crate::schema::SCHEMA_VERSION {
+            let guard: bool = sqlx::query_scalar(
+                "SELECT to_regprocedure('neha_purge_space_events(uuid)') IS NOT NULL",
+            )
+            .fetch_one(&mut *connection)
+            .await?;
+            if !guard {
+                return Err(PostgresError::Config(
+                    "the PostgreSQL schema has no event-delete guard; run owner-side schema setup or migrate-schema --expand"
+                        .to_owned(),
+                ));
+            }
+        }
         if table == "host_schema" && supported == crate::hosting::store::SCHEMA_VERSION {
             let v11_ready = found != crate::hosting::store::SCHEMA_VERSION - 2
                 || schema::host_v11_schema_present(&mut connection).await?;
@@ -363,6 +376,23 @@ pub(crate) async fn build_pool(
 }
 
 #[cfg(any(test, feature = "test-support"))]
+/// Returns the PostgreSQL test database URL, or `None` when none is configured.
+///
+/// Database-backed tests skip when `NEHA_TEST_DATABASE_URL` is absent. CI and
+/// `just test-pg` set `NEHA_TEST_REQUIRE_POSTGRES=1`, where a missing URL is a
+/// configuration error: panicking here fails the run instead of silently
+/// reporting green with every PostgreSQL case skipped.
+pub fn test_database_url() -> Option<String> {
+    let url = std::env::var("NEHA_TEST_DATABASE_URL").ok();
+    assert!(
+        url.is_some() || std::env::var_os("NEHA_TEST_REQUIRE_POSTGRES").is_none(),
+        "NEHA_TEST_REQUIRE_POSTGRES is set but NEHA_TEST_DATABASE_URL is missing; \
+         PostgreSQL tests must not silently skip"
+    );
+    url
+}
+
+#[cfg(any(test, feature = "test-support"))]
 async fn ensure_test_runtime_role(
     connection: &mut sqlx::PgConnection,
 ) -> Result<(), PostgresError> {
@@ -412,7 +442,8 @@ pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError
         "GRANT USAGE ON SCHEMA {schema} TO neha_runtime;\n\
          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO neha_runtime;\n\
-         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO neha_runtime;\n"
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO neha_runtime;\n\
+         REVOKE UPDATE, DELETE ON {schema}.events FROM neha_runtime;\n"
     )))
     .execute(&mut connection)
     .await?;
@@ -477,7 +508,8 @@ pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), Postgr
         "GRANT USAGE ON SCHEMA neha_contract TO neha_runtime;\n\
          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA neha_contract TO neha_runtime;\n\
          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA neha_contract TO neha_runtime;\n\
-         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA neha_contract TO neha_runtime;\n",
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA neha_contract TO neha_runtime;\n\
+         REVOKE UPDATE, DELETE ON neha_contract.events FROM neha_runtime;\n",
     )
     .execute(&mut scoped)
     .await?;
@@ -548,7 +580,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_fresh_and_expanded_baselines_keep_their_version_matrix() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL version matrix test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -612,7 +644,7 @@ mod tests {
     async fn postgres_login_rechecks_the_password_under_the_account_lock() {
         use sqlx::Connection as _;
 
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
@@ -668,7 +700,7 @@ mod tests {
     async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
         use sqlx::Connection as _;
 
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
@@ -788,7 +820,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_refuses_a_baseline_older_than_the_supported_rollout() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL upgrade: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -838,7 +870,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_record_round_trip_and_fail_closed_isolation() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL contract: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -953,7 +985,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_superuser_cannot_be_the_runtime_role() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL role test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -965,7 +997,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_bypassrls_role_cannot_be_the_runtime_role() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL BYPASSRLS test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -995,7 +1027,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_table_owner_cannot_be_the_runtime_role() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL table-owner test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -1045,7 +1077,7 @@ mod tests {
 
     #[tokio::test]
     async fn space_permits_reserve_capacity_for_other_spaces_and_heartbeats() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL fairness test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -1089,7 +1121,7 @@ mod tests {
 
     #[tokio::test]
     async fn control_pool_survives_a_full_business_pool() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL control-pool test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };

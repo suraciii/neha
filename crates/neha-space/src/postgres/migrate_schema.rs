@@ -13,10 +13,10 @@ use crate::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use super::PostgresError;
 use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
-    column_exists, enable_space_security, ensure_cluster_schema, ensure_host_schema,
-    ensure_migrate_reader, ensure_v37_schema, ensure_v38_schema, grant_runtime_role,
-    host_v11_schema_present, host_v12_schema_present, quote_pg_identifier, table_exists,
-    v37_tables_present, v38_tables_present,
+    column_exists, enable_space_security, ensure_cluster_schema, ensure_event_delete_guard,
+    ensure_host_schema, ensure_migrate_reader, ensure_v37_schema, ensure_v38_schema,
+    grant_runtime_role, host_v11_schema_present, host_v12_schema_present, quote_pg_identifier,
+    table_exists, v37_tables_present, v38_tables_present,
 };
 
 /// The rollout phase to run.
@@ -284,6 +284,7 @@ pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), Postgres
     ensure_host_schema(connection).await?;
     ensure_v37_schema(connection).await?;
     ensure_v38_schema(connection).await?;
+    ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
@@ -618,7 +619,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_expand_refuses_host_nine() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (runtime, schema) = test_pool(&url).await.unwrap();
@@ -655,7 +656,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v39_expand_preserves_previously_expanded_v37() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL v37 rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -837,7 +838,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v39_expand_refuses_v36_and_installs_missing_objects_on_v37() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL v36/v37 expand: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -901,7 +902,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v39_expand_and_contract_drop_retired_tables_and_advance_versions() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL schema rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -1137,10 +1138,21 @@ mod tests {
             .fetch_one(&*runtime)
             .await
             .unwrap();
-            assert!(
-                select && insert && update && delete,
-                "expand did not restore runtime privileges on {table}"
-            );
+            if table == "events" {
+                assert!(
+                    select && insert,
+                    "expand lost the runtime's append privileges on {table}"
+                );
+                assert!(
+                    !update && !delete,
+                    "expand restored UPDATE/DELETE on the append-only {table} table"
+                );
+            } else {
+                assert!(
+                    select && insert && update && delete,
+                    "expand did not restore runtime privileges on {table}"
+                );
+            }
             let count: i64 =
                 sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
                     .fetch_one(&*runtime)

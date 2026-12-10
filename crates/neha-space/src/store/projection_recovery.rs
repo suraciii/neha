@@ -1469,7 +1469,7 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
 /// and names the expansion, and adding it back lets a rolling restart proceed.
 #[tokio::test]
 async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_projection() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -1507,8 +1507,9 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
     let mut connection = admin.acquire().await.unwrap();
     crate::postgres::expand(&mut connection).await.unwrap();
     drop(connection);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime"
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
+         REVOKE UPDATE, DELETE ON {schema}.events FROM neha_runtime"
     )))
     .execute(&admin)
     .await
@@ -1525,7 +1526,7 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -1553,7 +1554,7 @@ async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_cor
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -1642,7 +1643,7 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_manifest_one_upgrade_rebuilds_subagent_projection_and_answers() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -1740,7 +1741,7 @@ async fn postgres_manifest_one_upgrade_rebuilds_subagent_projection_and_answers(
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_manifest_two_rebuilds_both_file_projections() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -1827,7 +1828,7 @@ async fn postgres_manifest_two_rebuilds_both_file_projections() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2001,7 +2002,7 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2046,7 +2047,7 @@ async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_old_writer_manifest_two_cannot_be_resigned_without_rebuild() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2877,7 +2878,7 @@ async fn sqlite_trusted_startup_rejects_a_missing_middle_event() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2983,7 +2984,7 @@ async fn postgres_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_all_unknown_presentation_rebuild_writes_settings_once() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -3068,10 +3069,13 @@ async fn postgres_all_unknown_presentation_rebuild_writes_settings_once() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_rebuild_rejects_a_missing_physical_authority_row() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
     let space = Id::new();
     let record = Store::open_postgres((*pool).clone(), space).await.unwrap();
     for index in 0..3 {
@@ -3087,7 +3091,7 @@ async fn postgres_rebuild_rejects_a_missing_physical_authority_row() {
     record.close().await.unwrap();
     crate::postgres::space_raw_query(space, "DELETE FROM events WHERE space_id = $1 AND seq = 2")
         .bind(*space.as_uuid())
-        .execute(&*pool)
+        .execute(&admin)
         .await
         .unwrap();
 
@@ -3108,12 +3112,13 @@ async fn postgres_rebuild_rejects_a_missing_physical_authority_row() {
     .await
     .unwrap();
     assert_eq!(marker, None);
+    admin.close().await;
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_rebuild_rejects_extra_tail_before_appending_future_state() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -3166,10 +3171,13 @@ async fn postgres_rebuild_rejects_extra_tail_before_appending_future_state() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_trusted_startup_rejects_a_missing_middle_event() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
@@ -3187,7 +3195,7 @@ async fn postgres_trusted_startup_rejects_a_missing_middle_event() {
     drop(record);
     crate::postgres::space_raw_query(space, "DELETE FROM events WHERE space_id = $1 AND seq = 2")
         .bind(*space.as_uuid())
-        .execute(&*pool)
+        .execute(&admin)
         .await
         .unwrap();
 
@@ -3199,12 +3207,13 @@ async fn postgres_trusted_startup_rejects_a_missing_middle_event() {
         .close()
         .await
         .unwrap();
+    admin.close().await;
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_seq0_fresh_rejects_events_without_cursor() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -3242,7 +3251,7 @@ async fn postgres_seq0_fresh_rejects_events_without_cursor() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_raw_append_marker_guard_returns_closed_until_rebuild() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -3311,7 +3320,7 @@ async fn postgres_raw_append_marker_guard_returns_closed_until_rebuild() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -3894,7 +3903,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically_to_replay() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();

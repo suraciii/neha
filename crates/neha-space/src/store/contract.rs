@@ -3427,6 +3427,388 @@ async fn unsynced_deployment_spend_tracks_only_unsynced_deployment_rows<F: Contr
     );
 }
 
+fn billing_row(
+    user: Id,
+    provider: Id,
+    run: Option<Id>,
+    scope: neha::usage::ProviderScope,
+    cost: u64,
+    pricing: neha::usage::PricingStatus,
+    created_at: i64,
+) -> crate::billing::UsageRecordRow {
+    crate::billing::UsageRecordRow {
+        id: Id::new(),
+        idempotency_key: format!("contract:billing:{}", Id::new()),
+        created_at,
+        month_key: "2026-12".to_owned(),
+        day_key: "2026-12-10".to_owned(),
+        acting_user_id: user,
+        bot_id: None,
+        bot_name: None,
+        run_id: run,
+        call_kind: neha::usage::UsageCallKind::Chat,
+        provider_scope: scope,
+        provider_id: provider,
+        provider_name: "Provider".to_owned(),
+        model_name: "model".to_owned(),
+        usage: neha::usage::Usage {
+            uncached_input: 100,
+            output: 50,
+            ..neha::usage::Usage::default()
+        },
+        cost_micro_usd: cost,
+        cache_savings_micro_usd: cost / 10,
+        pricing_status: pricing,
+        deployment_synced: false,
+    }
+}
+
+/// The immutable usage ledger, its aggregates, and the quota configuration are
+/// byte-for-byte backend-neutral through the shared record contract.
+async fn billing_ledger_aggregates_and_quota_configuration<F: ContractFixture>() {
+    use crate::billing::{StoredMemberQuota, StoredQuotaPolicy};
+    use neha::surface::MemberQuotaMode;
+    use neha::usage::{PricingStatus, ProviderScope};
+
+    let fixture = F::open().await;
+    let user = Id::new();
+    let other_user = Id::new();
+    let provider = Id::new();
+    let run_a = Id::new();
+    let run_b = Id::new();
+    let first = billing_row(
+        user,
+        provider,
+        Some(run_a),
+        ProviderScope::Space,
+        100,
+        PricingStatus::Priced,
+        1_800_000_000_000_000,
+    );
+    let second = billing_row(
+        user,
+        provider,
+        Some(run_a),
+        ProviderScope::Deployment,
+        250,
+        PricingStatus::Unpriced,
+        1_800_000_001_000_000,
+    );
+    let third = billing_row(
+        other_user,
+        provider,
+        Some(run_b),
+        ProviderScope::Personal,
+        400,
+        PricingStatus::Priced,
+        1_800_000_002_000_000,
+    );
+    for row in [&first, &second, &third] {
+        fixture.store.record_usage(row).await.unwrap();
+    }
+    // A repeated idempotency key is the same ledger row, not a second debit.
+    fixture.store.record_usage(&second).await.unwrap();
+
+    let all = fixture
+        .store
+        .usage_records(None, None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        all.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![first.id, second.id, third.id]
+    );
+    let space_provided = fixture
+        .store
+        .usage_records(Some(user), None, true)
+        .await
+        .unwrap();
+    assert_eq!(space_provided.len(), 2, "personal rows are excluded");
+    let since = fixture
+        .store
+        .usage_records(None, Some(third.created_at), false)
+        .await
+        .unwrap();
+    assert_eq!(since.len(), 1);
+    assert_eq!(since[0].id, third.id);
+
+    assert_eq!(
+        fixture
+            .store
+            .member_month_space_spend(user, "2026-12")
+            .await
+            .unwrap(),
+        350
+    );
+    let by_member = fixture
+        .store
+        .all_members_month_space_spend("2026-12")
+        .await
+        .unwrap();
+    assert_eq!(by_member.get(&user), Some(&350));
+    assert_eq!(
+        by_member.get(&other_user),
+        None,
+        "personal spend is not Member Space spend"
+    );
+
+    let costs = fixture
+        .store
+        .run_costs(&[run_a, run_b, Id::new()])
+        .await
+        .unwrap();
+    let run_a_costs = costs.get(&run_a).expect("Run A costs");
+    assert_eq!(run_a_costs.cost_micro_usd, 350);
+    assert_eq!(run_a_costs.cache_savings_micro_usd, 35);
+    assert_eq!(run_a_costs.unpriced_calls, 1);
+    assert_eq!(
+        run_a_costs.provider_scope,
+        Some(ProviderScope::Deployment),
+        "the ledger reports the lexicographically first scope"
+    );
+    assert_eq!(
+        costs.get(&run_b).expect("Run B costs").provider_scope,
+        Some(ProviderScope::Personal)
+    );
+
+    assert_eq!(
+        fixture.store.quota_policy().await.unwrap(),
+        StoredQuotaPolicy::default()
+    );
+    let policy = StoredQuotaPolicy {
+        default_monthly_limit_micro_usd: Some(12_000_000),
+        default_deployment_model: Some(Id::new()),
+        updated_at: 1_800_000_003_000_000,
+        updated_by: Some(user),
+    };
+    fixture.store.set_quota_policy(&policy).await.unwrap();
+    assert_eq!(fixture.store.quota_policy().await.unwrap(), policy);
+
+    let quota = StoredMemberQuota {
+        user_id: other_user,
+        mode: MemberQuotaMode::Custom,
+        monthly_limit_micro_usd: Some(3_000_000),
+        updated_at: 1_800_000_004_000_000,
+        updated_by: user,
+    };
+    fixture.store.set_member_quota(&quota).await.unwrap();
+    assert_eq!(fixture.store.member_quotas().await.unwrap(), vec![quota]);
+    fixture.store.delete_member_quota(other_user).await.unwrap();
+    assert!(fixture.store.member_quotas().await.unwrap().is_empty());
+}
+
+/// Every core `ReadRequest` variant the client path uses returns the rows the
+/// append-only record describes, identically on SQLite and PostgreSQL.
+async fn projection_reads_serve_the_recorded_corpus<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let message_one = Id::new();
+    let message_two = Id::new();
+    let file = Id::new();
+    let task = Id::new();
+    let run = Id::new();
+    let page = Id::new();
+    let computer = Id::new();
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "reads:corpus",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Reads"}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "managed",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": group,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message_one, "chat": group, "text": "first"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": message_two,
+                        "chat": group,
+                        "text": "second",
+                        "reply_to": message_one,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file,
+                        "chat": group,
+                        "name": "report.csv",
+                        "media_type": "text/csv",
+                        "size": 7,
+                        "sha256": sha,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({
+                        "task": task,
+                        "group": group,
+                        "root_message": message_one,
+                        "owner": owner,
+                        "tags": [],
+                        "needs": [],
+                        "state": "ready",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message_one,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "owner": owner,
+                        "bot": bot,
+                        "source_chat": group,
+                        "title": "Report",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "version": 1,
+                        "media_type": "text/html",
+                        "size": 5,
+                        "sha256": sha,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+
+    let messages = reader
+        .messages_after(group, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| message.id)
+            .collect::<Vec<_>>(),
+        vec![message_one, message_two]
+    );
+    assert_eq!(messages[1].reply_to, Some(message_one));
+
+    let threads = reader.threads_for_group(group).await.unwrap();
+    assert_eq!(
+        threads
+            .iter()
+            .map(|thread| thread.thread.id)
+            .collect::<Vec<_>>(),
+        vec![message_one],
+        "the reply folds into its anchor Message's Thread"
+    );
+    assert_eq!(threads[0].thread.reply_count, 1);
+
+    let files = reader.files_after(group, Seq::ZERO).await.unwrap();
+    assert_eq!(
+        files.iter().map(|file| file.id).collect::<Vec<_>>(),
+        vec![file]
+    );
+    assert_eq!(files[0].name, "report.csv");
+
+    let tasks = reader.tasks_for_groups(&[group], false).await.unwrap();
+    assert_eq!(
+        tasks.iter().map(|task| task.task).collect::<Vec<_>>(),
+        vec![task]
+    );
+    let ready = reader.tasks_for_groups(&[group], true).await.unwrap();
+    assert_eq!(ready.len(), 1, "the ready Task remains readable");
+    assert_eq!(reader.task_by_id(task).await.unwrap().unwrap().task, task);
+    assert_eq!(
+        reader
+            .message_by_id(message_one)
+            .await
+            .unwrap()
+            .unwrap()
+            .text,
+        "first"
+    );
+    let stored_run = reader
+        .run_by_id(run)
+        .await
+        .unwrap()
+        .expect("the finished Run");
+    assert_eq!(stored_run.status, neha::record::RunStatus::Succeeded);
+    assert_eq!(reader.file_by_id(file).await.unwrap().unwrap().id, file);
+    let stored_page = reader.page_by_id(page).await.unwrap().expect("the Page");
+    assert_eq!(stored_page.id, page);
+    assert_eq!(stored_page.title, "Report");
+    let library = reader.page_library(bot).await.unwrap();
+    assert_eq!(
+        library.pages.iter().map(|page| page.id).collect::<Vec<_>>(),
+        vec![page]
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -3659,6 +4041,24 @@ macro_rules! contract_tests {
                 }
                 super::unsynced_deployment_spend_tracks_only_unsynced_deployment_rows::<$fixture>()
                     .await;
+            }
+
+            #[tokio::test]
+            async fn billing_ledger_aggregates_and_quota_configuration() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::billing_ledger_aggregates_and_quota_configuration::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn projection_reads_serve_the_recorded_corpus() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::projection_reads_serve_the_recorded_corpus::<$fixture>().await;
             }
         }
     };

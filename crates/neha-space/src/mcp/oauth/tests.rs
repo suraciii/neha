@@ -1350,7 +1350,7 @@ async fn a_strict_client_refuses_an_ip_literal_before_connecting() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn remembering_a_nonce_sweeps_expired_bindings() {
-    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
