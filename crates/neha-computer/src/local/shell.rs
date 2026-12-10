@@ -854,6 +854,18 @@ impl LocalRuntime {
         process.process_group(0);
         #[cfg(windows)]
         if sandboxed {
+            // A private script lives in the system temporary directory, where
+            // its inherited ACL grants the machine user alone; the
+            // read-restricted token needs one read ACE for the Workspace's
+            // capability SID before it can open the file.
+            for file in &_temporary_files {
+                if let Err(error) = super::windows_sandbox::grant_read_file(&self.root, file.path())
+                {
+                    return ActionResult::failed(format!(
+                        "cannot let the fenced shell read its private script: {error}"
+                    ));
+                }
+            }
             release();
             return self.run_windows_sandbox_shell(process).await;
         }

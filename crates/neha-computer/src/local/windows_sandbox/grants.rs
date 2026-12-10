@@ -336,6 +336,21 @@ pub(in crate::local) fn grant_read_root(root: &Path, folder: &Path) -> Result<()
     super::apply_read_root(&opened, &sid).map_err(|error| error.to_string())
 }
 
+/// Lets the fenced token read one private temporary file.
+///
+/// A script staged in the system temporary directory is created by the daemon,
+/// so its inherited ACL grants the machine user but no SID the read-restricted
+/// token carries. One read ACE for the Workspace's capability SID makes the
+/// staged script readable and nothing else.
+pub(in crate::local) fn grant_read_file(root: &Path, file: &Path) -> Result<(), String> {
+    let sid = parse_sid(&super::workspace_write_sid(root)).map_err(|error| error.to_string())?;
+    let opened = super::OpenedPath::open(file).map_err(|error| error.to_string())?;
+    let _guard = super::ACL_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    super::apply_read_root(&opened, &sid).map_err(|error| error.to_string())
+}
+
 /// Removes the read capability of folders the owner revoked.
 ///
 /// The table remembers the last authoritative read-only list, exactly as the

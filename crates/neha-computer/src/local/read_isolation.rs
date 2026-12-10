@@ -363,6 +363,9 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let home = fixture.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
+        // `/var` is a symlink to `/private/var` on macOS: the tests judge the
+        // paths the isolation resolves, so they use the canonical spelling.
+        let home = std::fs::canonicalize(&home).unwrap();
         (fixture, home)
     }
 
@@ -430,6 +433,8 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&real).unwrap();
         symlink(&real, home.join(".ssh")).unwrap();
+        let home = std::fs::canonicalize(&home).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
         let isolation = ReadIsolation::for_home(&home);
         assert!(isolation.refuses(&real.join("id_ed25519")));
     }
@@ -445,6 +450,8 @@ mod tests {
         std::fs::create_dir_all(home.join(".rustup")).unwrap();
         std::fs::create_dir_all(&real).unwrap();
         symlink(&real, home.join(".rustup/toolchains")).unwrap();
+        let home = std::fs::canonicalize(&home).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
         let isolation = ReadIsolation::for_home(&home);
         assert!(isolation.allows_ambient_read(&real.join("stable/bin/rustc")));
         assert!(!isolation.allows_ambient_read(&home.join(".rustup/registry")));
