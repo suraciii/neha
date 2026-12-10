@@ -781,7 +781,7 @@ async fn pairing_start_validates_its_fields_and_limits_each_source() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn pairing_start_counts_the_address_a_trusted_proxy_forwards() {
+async fn pairing_start_ignores_an_untrusted_forwarded_address() {
     let dir = tempfile::tempdir().unwrap();
     let running = start_with_ui_public(
         test_home(dir.path()),
@@ -811,21 +811,28 @@ async fn pairing_start_counts_the_address_a_trusted_proxy_forwards() {
         }
     };
 
-    // The loopback peer is the trusted proxy; the bound counts the forwarded
-    // address, so one client cannot fill another client's slots.
-    assert_eq!(start("203.0.113.5").await.status(), reqwest::StatusCode::OK);
-    assert_eq!(start("203.0.113.5").await.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        start("203.0.113.5").await.status(),
-        reqwest::StatusCode::TOO_MANY_REQUESTS
-    );
-    assert_eq!(start("203.0.113.6").await.status(), reqwest::StatusCode::OK);
-
     // A Windows machine's Workspace is absolute on that machine, though this
     // Space runs on Linux.
     let (device, _code) =
         pair_machine_as(&running, "windows-laptop", r"C:\Users\ada\neha\workspace").await;
     assert!(!device.is_empty());
+
+    // No proxy is configured, so the loopback peer names itself: every
+    // request shares one bucket no matter what `X-Forwarded-For` claims. A
+    // sandboxed process on this machine cannot pick a fresh address per
+    // attempt to bypass the pairing limit.
+    let mut allowed = 0;
+    while start("203.0.113.5").await.status() == reqwest::StatusCode::OK {
+        allowed += 1;
+        assert!(allowed < 100, "the pairing limit never engaged");
+    }
+    assert!(allowed >= 1, "the pairing limit refused every attempt");
+    // A different forwarded value does not start a new bucket.
+    assert_eq!(
+        start("203.0.113.6").await.status(),
+        reqwest::StatusCode::TOO_MANY_REQUESTS,
+        "an untrusted forwarded value does not start a new bucket"
+    );
 
     running.shutdown().await;
 }

@@ -27,7 +27,9 @@ A Local Space listens on loopback behind its stable `.localhost` origin. A Hoste
 
 A public origin names the TLS proxy in front; the Operator keeps the Space's listener off the public network. A SingleOrigin origin also serves `/api/host/*` for the Control Plane and shares one Host Session cookie with the default Space.
 
-In Local and Standalone deployments, a loopback peer is trusted as the Space's own machine. An Operator MAY name other proxies by address, CIDR, or authenticated internal proxy identity.
+A Space trusts a forwarded client address only from a proxy the Operator names in `NEHA_TRUSTED_PROXIES`. A loopback peer is not a proxy by itself: a same-host proxy MUST be named explicitly, including one that connects over loopback.
+
+Any process on the machine, including a sandboxed one, shares that peer address. An Operator MAY name proxies by address, CIDR, or authenticated internal proxy identity.
 
 Cluster deployments MUST NOT rely on single-lookup proxy DNS where proxy Pods change address. In Cluster mode, `NEHA_TRUSTED_PROXIES` MUST contain only IP addresses or CIDR ranges. A Cluster Space MUST refuse to start when `NEHA_GATEWAY_SECRET` is absent or invalid.
 
@@ -35,7 +37,7 @@ The Space reads a forwarded client address only from a trusted peer, and only fr
 
 The signed header is `X-Neha-Gateway-Signature: t=<unix-seconds>,v=<hex-hmac-sha256>`. Its HMAC covers `<method> <request-target>\n<t>\n<host>`, where the request target includes the path and query. The timestamp MUST be within 30 seconds of the Space's clock.
 
-When `NEHA_GATEWAY_SECRET` is set, forwarded addresses and `/internal/*` routes require both a valid signature and a source in `NEHA_TRUSTED_PROXIES`. Cluster loopback peers have no exception. When the secret is absent, Local and Standalone keep the loopback and configured-proxy behavior.
+When `NEHA_GATEWAY_SECRET` is set, forwarded addresses and `/internal/*` routes require both a valid signature and a source in `NEHA_TRUSTED_PROXIES`. Cluster loopback peers have no exception. When the secret is absent, Local and Standalone trust only the proxies named in `NEHA_TRUSTED_PROXIES`; a loopback peer is not trusted implicitly.
 
 A Cluster TLS edge and Gateway MUST configure a WebSocket idle timeout of at least 300 seconds.
 
@@ -267,6 +269,8 @@ One `neha` binary supports role selection (`all`, `host`, `space`, `gateway`) in
 9. The Gateway bounds waiting for upstream response headers (`504 Gateway Timeout`) and does not retry timed-out requests. Active request-body streaming extends that deadline, while response streams and upgraded WebSockets remain unbounded by it.
 
 Cross-Pod administrative actions MUST commit durable state in PostgreSQL first, then send a signed internal control request. Hosts send this request directly to the Owner Pod; the Gateway `/internal/*` entry requires a valid signature from a configured trusted-proxy CIDR (`NEHA_GATEWAY_TRUSTED_PROXIES` or `NEHA_TRUSTED_PROXIES`).
+
+Only a Cluster deployment serves `/internal` and `/internal/*`. A Local or Standalone Space answers `404` for the whole tree: its owner applies control in-process and it has no signed Gateway in front of it. A loopback request from a sandboxed Bot therefore cannot reach `session-revoke`, `stop-workers`, or another cross-tenant control action.
 
 - Space disable, Space delete, and departing Member cleanup MUST NOT activate a cold or disabled Space; the Gateway answers `204` when `owner_pod_id IS NULL`, and the Host direct path completes without activation.
 - Account disable and root Session revocation fan out to every owned Space the Account belongs to so open sockets close immediately. Each open Space cancels the Account's queued and running Runs; a Space that fails to finish the fan-out answers the Operator with `503` so disabling can be retried.

@@ -370,6 +370,31 @@ async fn a_multi_space_pool_refuses_a_loopback_destination() {
     server.abort();
 }
 
+/// A multi-Space Standalone deployment runs its Owner's control in-process.
+/// The internal routes exist only on Cluster Space Pods, behind the signed
+/// Gateway, so a loopback request from a Bot's sandbox cannot revoke sessions
+/// or stop another Space's Workers.
+#[tokio::test]
+async fn a_multi_space_standalone_refuses_the_internal_control_routes() {
+    let fixture = Fixture::start_multi().await;
+    let space = "01890a5d-ac96-774b-bcce-b302099a8057";
+    for action in ["session-revoke", "stop-workers", "unfreeze", "wake"] {
+        let response = fixture
+            .post(
+                &format!("/internal/spaces/{space}/{action}"),
+                DOMAIN,
+                None,
+                json!({"keep_data": true, "epoch": 1}),
+            )
+            .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{action} must be absent on a multi-Space Standalone deployment"
+        );
+    }
+}
+
 const DOMAIN: &str = "neha.test";
 const ORIGIN: &str = "https://neha.test";
 const CLIENT_RELEASE: &str = "hosting-test";

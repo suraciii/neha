@@ -2806,14 +2806,13 @@ impl Hosting {
         request: Request<Body>,
     ) -> Response {
         let path = request.uri().path();
-        if hosting.single_origin()
-            && (path == "/internal" || path.starts_with("/internal/"))
-            && !hosting.proxy.deployment().is_cluster()
-        {
-            return StatusCode::NOT_FOUND.into_response();
-        }
         if path == "/internal" || path.starts_with("/internal/") {
-            if hosting.role == Role::Host {
+            // The internal control surface exists only on Cluster Space Pods,
+            // behind the signed Gateway. A Local or Standalone deployment has
+            // no Gateway in front of it and applies its owner's control
+            // in-process, so the routes are absent rather than reachable by
+            // any loopback request.
+            if hosting.role == Role::Host || !hosting.proxy.deployment().is_cluster() {
                 return StatusCode::NOT_FOUND.into_response();
             }
             let allowed = hosting.proxy.internal_allowed(
@@ -2821,7 +2820,7 @@ impl Hosting {
                 request.method(),
                 request.uri(),
                 request.headers(),
-            ) || (!hosting.proxy.internal_auth_required() && peer.ip().is_loopback());
+            );
             if !allowed {
                 return StatusCode::FORBIDDEN.into_response();
             }
