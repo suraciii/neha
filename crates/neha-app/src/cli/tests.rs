@@ -203,6 +203,33 @@ fn approval_card(tool: &str, reason: &str) -> ApprovalCard {
 }
 
 #[test]
+fn a_read_card_names_its_reason_and_read_scope() {
+    let view = json!({
+        "approval": Id::new().to_string(),
+        "tool": "read_file",
+        "reason": "read_grant",
+        "summary": "read_file: /home/ada/notes.txt",
+        "lasting_scope": {"read_grant": {"folder": "/home/ada"}},
+        "arguments": {"path": "/home/ada/notes.txt"},
+    });
+    let card = ApprovalCard::from_view(&view).unwrap();
+    assert_eq!(
+        card.lasting_scope,
+        LastingScope::Named("reads under /home/ada".to_owned())
+    );
+    let rendered = card.render();
+    assert!(
+        rendered.contains("reason: a folder you have not granted to read"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("Always allow covers: reads under /home/ada"),
+        "{rendered}"
+    );
+    assert!(card.offers_always(), "{rendered}");
+}
+
+#[test]
 fn provider_connect_catalog_and_bot_model_parse() {
     let connect = Cli::try_parse_from([
         "neha",

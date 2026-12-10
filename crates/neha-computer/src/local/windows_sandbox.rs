@@ -22,7 +22,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::os::windows::process::ExitStatusExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -43,7 +43,7 @@ use windows_sys::Win32::Security::{
     SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetTokenInformation,
     TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenDefaultDacl, TokenGroups, TokenIntegrityLevel,
-    WinAuthenticatedUserSid, WinBuiltinUsersSid, WinLowLabelSid, WinMediumLabelSid, WinWorldSid,
+    WinBuiltinUsersSid, WinLowLabelSid, WinMediumLabelSid, WinWorldSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,

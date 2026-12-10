@@ -3875,21 +3875,31 @@ async fn a_protected_read_is_refused_without_a_card() {
             .is_empty(),
         "a protected path never offers a card"
     );
+    // The Run finished, so nothing is in flight: the record itself says the
+    // read failed without an action ever starting on the Computer.
+    let shown = command(&mut local.socket, Id::new(), CommandCall::RunShow { run }).await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+    let refused = shown["actions"]
+        .as_array()
+        .expect("the Run lists its actions")
+        .iter()
+        .find(|action| action["tool"] == "read_file")
+        .expect("the refused read is recorded");
+    assert_eq!(refused["status"], "failed", "{shown}");
     assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            next_host_frame(&mut local.device)
-        )
-        .await
-        .is_err(),
-        "a protected read never reaches the Computer"
+        shown["actions"]
+            .as_array()
+            .expect("the Run lists its actions")
+            .iter()
+            .all(|action| action["status"] != "unknown"),
+        "a protected read never starts on the Computer: {shown}"
     );
     let resumed = recorded.lock().unwrap().last().cloned().unwrap();
     assert!(
         serde_json::to_string(&resumed)
             .unwrap()
-            .contains("protected"),
-        "the Model reads why the read was refused: {resumed}"
+            .contains("the path is hidden from this Computer"),
+        "the Model reads the file tools' hidden refusal: {resumed}"
     );
 
     local.device.close(None).await.unwrap();

@@ -126,6 +126,9 @@ pub struct LocalRuntime {
     /// Read-only folders the owner granted for this request, opened as
     /// directory descriptors so a later rename cannot point a read elsewhere.
     read_roots: Vec<(PathBuf, std::fs::File)>,
+    /// The read roots a standing grant keeps for the shell's mounts; a
+    /// one-off read root serves the file tools alone.
+    standing_read_roots: Vec<PathBuf>,
     timeout: Duration,
     /// The process group id of the shell that is running, or 0.
     ///
@@ -299,6 +302,7 @@ impl LocalRuntime {
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -405,6 +409,7 @@ impl LocalRuntime {
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -445,6 +450,7 @@ impl LocalRuntime {
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -523,6 +529,44 @@ impl LocalRuntime {
     pub fn probe_sandbox_with_hidden(hidden: &[PathBuf]) -> Result<(), RuntimeError> {
         let report = Self::windows_probe_report(hidden)?;
         Self::log_windows_probe(report);
+        Self::windows_grant_containment(hidden)?;
+        Ok(())
+    }
+
+    /// Proves a grant that contains a protected store is refused before a
+    /// fence is built.
+    ///
+    /// The read-restricted token inherits a granted folder's read ACE into
+    /// every child, so a grant of a parent that holds `.ssh`, a cloud
+    /// credential, or a browser profile would re-open the store the token
+    /// exists to close. A clean sibling folder must still be accepted, so the
+    /// refusal is about the protected store and not about all grants.
+    #[cfg(windows)]
+    fn windows_grant_containment(hidden: &[PathBuf]) -> Result<(), RuntimeError> {
+        let directory = tempfile::tempdir().map_err(RuntimeError::Io)?;
+        let home = directory.path().join("home");
+        std::fs::create_dir_all(home.join(".ssh")).map_err(RuntimeError::Io)?;
+        std::fs::write(home.join(".ssh/id_ed25519"), b"probe").map_err(RuntimeError::Io)?;
+        std::fs::create_dir_all(home.join("project")).map_err(RuntimeError::Io)?;
+        std::fs::write(home.join("project/notes.txt"), b"readable").map_err(RuntimeError::Io)?;
+        let runtime = Self::machine_with_hidden(&home.join("project"), hidden.to_vec())?
+            .with_read_isolation(ReadIsolation::for_home(&home));
+        let home_text = home.to_string_lossy().into_owned();
+        let refused = runtime
+            .with_request_access(false, &[home_text], &[], None, &[], &[])
+            .err()
+            .is_some_and(|error| error.to_string().contains("user-sensitive"));
+        if !refused {
+            return Err(RuntimeError::NoSandbox(
+                "the Windows fence accepted a grant over a protected store".to_owned(),
+            ));
+        }
+        let project = home.join("project").to_string_lossy().into_owned();
+        runtime
+            .with_request_access(false, &[project], &[], None, &[], &[])
+            .map_err(|error| {
+                RuntimeError::NoSandbox(format!("the Windows fence refused a clean grant: {error}"))
+            })?;
         Ok(())
     }
 
@@ -667,6 +711,7 @@ impl LocalRuntime {
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -742,6 +787,7 @@ impl LocalRuntime {
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -906,6 +952,7 @@ impl LocalRuntime {
             denied: self.denied.clone(),
             isolation: self.isolation.clone(),
             read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: self.timeout,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -991,6 +1038,13 @@ impl LocalRuntime {
                     root.display()
                 )));
             }
+            if let Some(protected) = self.protected_below(&root) {
+                return Err(RuntimeError::Access(format!(
+                    "the granted folder contains a user-sensitive path ({}): {}",
+                    protected.display(),
+                    root.display()
+                )));
+            }
             #[cfg(windows)]
             if _current_grants
                 .iter()
@@ -1030,15 +1084,26 @@ impl LocalRuntime {
                     root.display()
                 )));
             }
-            // A read-only grant the owner keeps is a standing capability on
-            // Windows: the token is read-restricted, so the folder needs one
-            // read ACE for the Workspace's SID. A one-off read root (this run
-            // only) stays a file-tool root and grants no shell capability.
-            #[cfg(windows)]
-            if _current_read_grants
+            if let Some(protected) = self.protected_below(&root) {
+                return Err(RuntimeError::Access(format!(
+                    "the granted read-only folder contains a user-sensitive path ({}): {}",
+                    protected.display(),
+                    root.display()
+                )));
+            }
+            // A read-only grant the owner keeps is a standing capability: the
+            // shell mounts it on Linux, and on Windows the read-restricted
+            // token needs one read ACE for the Workspace's SID. A one-off read
+            // root (this action only) serves the file tools and is never a
+            // shell mount or a standing capability.
+            let standing = _current_read_grants
                 .iter()
-                .any(|current| current.eq_ignore_ascii_case(grant))
-            {
+                .any(|current| current.eq_ignore_ascii_case(grant));
+            if standing {
+                self.standing_read_roots.push(root.clone());
+            }
+            #[cfg(windows)]
+            if standing {
                 windows_sandbox::grant_read_root(&self.root, &root).map_err(|error| {
                     RuntimeError::Access(format!(
                         "cannot grant read access to {}: {error}",
@@ -1057,6 +1122,8 @@ impl LocalRuntime {
                     .iter()
                     .any(|(write, _)| path_within(root, write))
         });
+        self.standing_read_roots
+            .retain(|standing| read_roots.iter().any(|(root, _)| root == standing));
         self.read_roots = read_roots;
         Ok(())
     }
@@ -1105,6 +1172,13 @@ impl LocalRuntime {
         {
             return Err(RuntimeError::Access(format!(
                 "the working directory contains a hidden path: {}",
+                path.display()
+            )));
+        }
+        if let Some(protected) = self.protected_below(&path) {
+            return Err(RuntimeError::Access(format!(
+                "the working directory contains a user-sensitive path ({}): {}",
+                protected.display(),
                 path.display()
             )));
         }
@@ -1334,6 +1408,7 @@ pub mod test_support {
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: std::sync::atomic::AtomicU32::new(0),
             #[cfg(windows)]
@@ -1377,6 +1452,11 @@ pub mod test_support {
     /// The Computer's own configuration roots a granted runtime hides.
     pub fn system_hidden(runtime: &LocalRuntime) -> &[PathBuf] {
         &runtime.system_hidden
+    }
+
+    /// Whether a listing hides one child of a folder it lists.
+    pub fn hides_listed_child(runtime: &LocalRuntime, child: &Path) -> bool {
+        runtime.hides_listed_child(child)
     }
 
     /// Whether the owner gave this Bot the machine user's rights.

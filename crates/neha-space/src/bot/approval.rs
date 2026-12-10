@@ -1125,11 +1125,11 @@ pub(crate) fn read_grant_for(target: ReadTarget<'_>) -> ReadDecision {
     if call.tool != neha_loop::tools::READ_FILE && call.tool != neha_loop::tools::LIST_FILES {
         return ReadDecision::Allowed;
     }
-    let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
+    let Some(requested) = call.arguments.get("path").and_then(Value::as_str) else {
         return ReadDecision::Allowed;
     };
     // A path this Computer cannot name is the daemon's refusal, not a card.
-    let Some(path) = action_path_for(path, style) else {
+    let Some(path) = action_path_for(requested, style) else {
         return ReadDecision::Allowed;
     };
     let recorded_cwd = cwd.and_then(|cwd| recorded_cwd_for(cwd, style));
@@ -1196,10 +1196,13 @@ pub(crate) fn read_grant_for(target: ReadTarget<'_>) -> ReadDecision {
         .iter()
         .any(|root| path_is_within(&resolved, root, style))
     {
-        return ReadDecision::Refused(
-            "this path is protected on the Computer and cannot be read; choose another file"
-                .to_owned(),
-        );
+        // The daemon's file tools answer a hidden, denied, or protected path
+        // with this sentence. Keep it here too: the Space refuses the read
+        // before writing a card, and the Run records the same refusal the
+        // daemon would have given.
+        return ReadDecision::Refused(format!(
+            "the path is hidden from this Computer: {requested}"
+        ));
     }
 
     // The card names the directory the Bot wants to read: the listed folder
@@ -1845,7 +1848,11 @@ mod read_tests {
         ] {
             match decide(&access(), None, &call("read_file", path), &report()) {
                 ReadDecision::Refused(reason) => {
-                    assert!(reason.contains("protected"), "{reason}");
+                    assert!(
+                        reason.contains("the path is hidden from this Computer"),
+                        "{reason}"
+                    );
+                    assert!(reason.ends_with(path), "{reason}");
                 }
                 other => panic!("{path} must be refused, got {other:?}"),
             }

@@ -725,6 +725,10 @@ fn scope_text(scope: &Value) -> Option<String> {
         let folder = grant.get("folder")?.as_str()?;
         return Some(format!("writes under {folder}"));
     }
+    if let Some(grant) = kind.get("read_grant") {
+        let folder = grant.get("folder")?.as_str()?;
+        return Some(format!("reads under {folder}"));
+    }
     None
 }
 
@@ -836,6 +840,7 @@ impl ApprovalCard {
         }
         if self.reason != "rule"
             && self.reason != "grant"
+            && self.reason != "read_grant"
             && self.reason != "first_script_run"
             && self.reason != "first_mcp_call"
             && self.reason != "first_screen_use"
@@ -882,6 +887,8 @@ impl ApprovalCard {
             "a rule you set".to_owned()
         } else if self.reason == "grant" {
             "a folder you have not granted".to_owned()
+        } else if self.reason == "read_grant" {
+            "a folder you have not granted to read".to_owned()
         } else if self.reason == "first_script_run" {
             "the first run of a skill's script".to_owned()
         } else if self.reason == "first_mcp_call" {

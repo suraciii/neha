@@ -1975,6 +1975,18 @@ fn a_granted_sandbox_mounts_a_minimal_rootfs() {
         .unwrap();
     assert_eq!(shown[protected_at - 1], "--tmpfs", "{shown:?}");
     assert!(grant_at < protected_at, "the overlay comes last: {shown:?}");
+    let remount = shown
+        .windows(2)
+        .position(|pair| pair[0] == "--remount-ro" && pair[1] == "/")
+        .expect("every path not mounted writable is read-only");
+    assert!(
+        remount > protected_at,
+        "the read-only root comes after every mount: {shown:?}"
+    );
+    for flag in ["--unshare-ipc", "--new-session"] {
+        let at = shown.iter().position(|argument| argument == flag);
+        assert!(at.is_some_and(|at| at < remount), "{flag}: {shown:?}");
+    }
     // The toolchain is a read-only host path mounted before the fresh `/tmp`
     // replaces the host's.
     let toolchain_at = shown
@@ -3863,7 +3875,8 @@ async fn a_skill_script_runs_under_the_sandbox() {
 mod read_isolation {
     use neha_computer::test_support::{ReadIsolation, file_runtime, request_access};
 
-    use super::outside_tempdir;
+    use super::{machine_runtime_with_hidden, outside_tempdir};
+    use neha_computer::test_support::hides_listed_child;
     use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
 
     fn write(path: &std::path::Path, text: &str) {
@@ -4065,6 +4078,98 @@ mod read_isolation {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_real_sandbox_shell_has_no_terminal_and_a_private_ipc_namespace() {
+        let Some((_directory, runtime, _hidden)) = machine_runtime_with_hidden() else {
+            return;
+        };
+        // `--new-session` makes the sandbox's init process (pid 1 in the
+        // private PID namespace) a session leader: field 6 of
+        // `/proc/<pid>/stat` is that new session's id. A command also cannot
+        // open the machine's controlling terminal.
+        let command = "test \"$(cut -d' ' -f6 /proc/self/stat)\" = 1 && echo SESSION:new; true 2>/dev/null < /dev/tty || echo TTY:none";
+        let result = runtime
+            .execute(Action::Shell {
+                command: command.to_owned(),
+            })
+            .await;
+        assert!(
+            result.output.text.contains("SESSION:new"),
+            "the sandbox shell must lead its own session: {}",
+            result.output.text
+        );
+        assert!(
+            result.output.text.contains("TTY:none"),
+            "the sandbox must not reach a controlling terminal: {}",
+            result.output.text
+        );
+
+        // A System V shared memory segment made on the machine is not in the
+        // sandbox's IPC namespace. `ipcmk` may be absent; the failure to
+        // create is a skip, not a reason to fail the fence test.
+        let created = std::process::Command::new("ipcmk")
+            .args(["-M", "4096"])
+            .output();
+        let Ok(created) = created else {
+            eprintln!("skipping the IPC half: ipcmk is not installed");
+            return;
+        };
+        if !created.status.success() {
+            eprintln!("skipping the IPC half: ipcmk failed");
+            return;
+        }
+        let id = String::from_utf8_lossy(&created.stdout)
+            .split_whitespace()
+            .last()
+            .unwrap_or_default()
+            .to_owned();
+        let visible = runtime
+            .execute(Action::Shell {
+                command: format!("ipcs -m | grep -c '{id}'; true"),
+            })
+            .await;
+        let _ = std::process::Command::new("ipcrm")
+            .args(["-m", &id])
+            .output();
+        assert!(
+            visible.output.text.contains("0"),
+            "the machine's IPC segment {id} must not be visible in the sandbox: {}",
+            visible.output.text
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_real_sandbox_shell_cannot_write_beside_the_bot_folder() {
+        let Some((directory, runtime, _hidden)) = machine_runtime_with_hidden() else {
+            return;
+        };
+        // The Bot's folder is the only writable mount in its part of the
+        // sandbox: a `..` out of it lands in a read-only directory.
+        let escaped = directory.path().join("escaped.txt");
+        let result = runtime
+            .execute(Action::Shell {
+                command: "echo bad > ../escaped.txt".to_owned(),
+            })
+            .await;
+        assert_eq!(
+            result.status,
+            ActionStatus::Failed,
+            "a write beside the Bot's folder must fail: {result:?}"
+        );
+        assert!(
+            result.output.text.contains("Read-only file system"),
+            "{}",
+            result.output.text
+        );
+        assert!(
+            !escaped.exists(),
+            "the write must not reach the machine: {}",
+            escaped.display()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_real_sandbox_shell_does_not_expose_a_toolchain_credential() {
         let fixture = Fixture::new();
         let credential = fixture.home.join(".cargo/credentials.toml");
@@ -4136,38 +4241,41 @@ mod read_isolation {
             "the refusal names the read boundary: {home:?}"
         );
 
-        // The protected store stays unreadable even when the Bot holds a grant
-        // over the directory that contains it.
-        let granted = request_access(&runtime, false, &[], &[path(&fixture.home)], None).unwrap();
-        let secret = granted
+        // A grant over the directory that holds the protected store is
+        // refused instead: an inherited capability must not widen it.
+        let error = request_access(&runtime, false, &[], &[path(&fixture.home)], None)
+            .err()
+            .expect("a grant over the home must be refused");
+        assert!(
+            error.to_string().contains("user-sensitive"),
+            "a grant over the home must name why it is refused: {error}"
+        );
+        // A folder that does not contain a protected store is accepted.
+        let shared = fixture.home.join("shared");
+        write(&shared.join("readable.txt"), "shared");
+        let granted = request_access(&runtime, false, &[], &[path(&shared)], None).unwrap();
+        let readable = granted
             .execute(Action::ReadFile {
-                path: path(&fixture.home.join(".ssh/id_ed25519")),
+                path: path(&shared.join("readable.txt")),
             })
             .await;
-        assert_eq!(secret.status, ActionStatus::Failed, "{secret:?}");
-        assert!(!secret.output.text.contains("private key"), "{secret:?}");
+        assert_eq!(readable.status, ActionStatus::Succeeded, "{readable:?}");
+        assert_eq!(readable.output.text, "shared");
     }
 
-    #[tokio::test]
-    async fn listing_a_granted_home_omits_protected_and_hidden_entries() {
+    #[test]
+    fn listing_hides_a_protected_or_hidden_child() {
         let fixture = Fixture::new();
-        let runtime = fixture
-            .runtime()
-            .with_machine_access(false, &[], None)
-            .unwrap();
-        let granted = request_access(&runtime, false, &[], &[path(&fixture.home)], None).unwrap();
-
-        let listing = granted
-            .execute(Action::ListFiles {
-                path: path(&fixture.home),
-            })
-            .await;
-        assert_eq!(listing.status, ActionStatus::Succeeded, "{listing:?}");
-        assert!(listing.output.text.contains("notes.txt"), "{listing:?}");
-        assert!(
-            !listing.output.text.contains(".ssh"),
-            "a protected entry leaked its existence: {listing:?}"
-        );
+        let runtime = fixture.runtime();
+        assert!(hides_listed_child(&runtime, &fixture.home.join(".ssh")));
+        assert!(hides_listed_child(
+            &runtime,
+            &fixture.config.join("computer.json")
+        ));
+        assert!(!hides_listed_child(
+            &runtime,
+            &fixture.home.join("notes.txt")
+        ));
     }
 
     #[tokio::test]
@@ -4196,41 +4304,41 @@ mod read_isolation {
     }
 
     #[tokio::test]
-    async fn a_write_through_a_grant_cannot_reach_a_protected_path() {
+    async fn a_grant_or_run_directory_containing_a_protected_store_is_refused() {
         let fixture = Fixture::new();
-        // The hidden root sits outside the home, so the owner's grant over the
-        // home is accepted; the protected store inside it is still refused.
+        // The hidden root sits outside the home, so only the protected store
+        // can refuse these roots.
         let outside_config = fixture.base.join("daemon-config");
         std::fs::create_dir_all(&outside_config).unwrap();
         let runtime = file_runtime(&fixture.bot, &outside_config)
-            .with_read_isolation(ReadIsolation::for_home(&fixture.home))
-            .with_machine_access(false, &[path(&fixture.home)], None)
-            .unwrap();
+            .with_read_isolation(ReadIsolation::for_home(&fixture.home));
 
-        let write = runtime
-            .execute(Action::WriteFile {
-                path: path(&fixture.home.join(".ssh/authorized_keys")),
-                content: "ssh-ed25519 AAAA".to_owned(),
-            })
-            .await;
-        assert_eq!(write.status, ActionStatus::Failed, "{write:?}");
-        assert!(!fixture.home.join(".ssh/authorized_keys").exists());
-    }
-
-    /// APFS resolves a case variant to the protected directory, so the check
-    /// must judge the opened path rather than the spelling that was typed.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn a_case_variant_of_a_protected_path_is_refused() {
-        let fixture = Fixture::new();
-        let runtime =
-            request_access(&fixture.runtime(), false, &[], &[path(&fixture.home)], None).unwrap();
-        let secret = runtime
-            .execute(Action::ReadFile {
-                path: path(&fixture.home.join(".SSH/id_ed25519")),
-            })
-            .await;
-        assert_eq!(secret.status, ActionStatus::Failed, "{secret:?}");
-        assert!(!secret.output.text.contains("private key"), "{secret:?}");
+        let home = path(&fixture.home);
+        for (what, error) in [
+            (
+                "a write grant over the home",
+                runtime
+                    .with_machine_access(false, std::slice::from_ref(&home), None)
+                    .err()
+                    .expect("a write grant over the home must be refused"),
+            ),
+            (
+                "a read grant over the home",
+                request_access(&runtime, false, &[], std::slice::from_ref(&home), None)
+                    .err()
+                    .expect("a read grant over the home must be refused"),
+            ),
+            (
+                "a run directory in the home",
+                request_access(&runtime, false, &[], &[], Some(&home))
+                    .err()
+                    .expect("a run directory in the home must be refused"),
+            ),
+        ] {
+            assert!(
+                error.to_string().contains("user-sensitive"),
+                "{what} must be refused: {error}"
+            );
+        }
     }
 }

@@ -1207,6 +1207,10 @@ fn read_isolation_report(
     if !isolation.is_enabled() {
         return None;
     }
+    // A Workspace reached through a symlink would otherwise report the typed
+    // spelling while the action paths are canonical, and the Space would ask a
+    // card for a folder the Bot already reads.
+    let workspace = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
     let mut denied_roots: Vec<String> = isolation
         .protected()
@@ -1219,7 +1223,7 @@ fn read_isolation_report(
     denied_roots.dedup();
 
     Some(crate::channel::ReadIsolationReport {
-        workspace: Some(text(workspace)),
+        workspace: Some(text(&workspace)),
         home: isolation.home().map(text),
         toolchain: isolation
             .toolchain()

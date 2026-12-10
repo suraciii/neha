@@ -279,11 +279,25 @@ impl LocalRuntime {
         self.isolation.refuses(path)
     }
 
+    /// Returns the user-sensitive store a root would inherit over, if any.
+    ///
+    /// A grant, a run directory, or the run's working directory that holds one
+    /// of these paths would let a platform capability inherit across it — on
+    /// Windows the folder's read ACE would be inherited by `~/.ssh`, a cloud
+    /// credential, or a browser profile. Every platform refuses such a root.
+    pub(super) fn protected_below(&self, root: &Path) -> Option<&Path> {
+        self.isolation
+            .protected()
+            .iter()
+            .map(PathBuf::as_path)
+            .find(|protected| path_within(protected, root))
+    }
+
     /// Whether a directory listing must hide one child.
     ///
     /// A full-access Bot sees the computer as its user does, the Computer's
     /// own configuration included, so only a granted runtime hides anything.
-    fn hides_listed_child(&self, child: &Path) -> bool {
+    pub(super) fn hides_listed_child(&self, child: &Path) -> bool {
         !self.full_access
             && (self.is_hidden(child) || self.is_denied(child) || self.is_protected(child))
     }

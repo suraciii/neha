@@ -116,9 +116,15 @@ A Computer that reports no allowlist, or a full-access Bot, asks nothing for a r
 
 An allowed-once read reaches its action as a read root and never as a write root. A lasting answer records a read-only grant for the action's directory, so a later run reads it without asking.
 
+A reported hidden, denied, or protected path is refused with the file tools' own sentence, `the path is hidden from this Computer`. A read the Space refuses then fails the same way the daemon would refuse it, and no card can allow it.
+
+A grant, the run's directory, or the run's working directory that contains a protected path is refused when the access decision opens it. An inherited platform capability would otherwise reach `~/.ssh`, a cloud credential, or a browser profile through the parent, and no card MAY offer it.
+
 On Linux the shell starts in a minimal root file system. The system directories are mounted read-only, and `/dev`, `/proc`, a fresh `/tmp`, and `/dev/shm` are the sandbox's own.
 
-Only the Bot's folder, read-write grants, and the run's directory are writable; read-only grants and the toolchain are mounted read-only.
+Only the Bot's folder, read-write grants, and the run's directory are writable; read-only grants and the toolchain are mounted read-only. Every other path is remounted read-only after the mounts, including the sandbox's own root.
+
+A private IPC namespace and a fresh session keep System V shared memory, POSIX message queues, and the machine's controlling terminal out of the sandbox.
 
 The machine user's home, `/run`, and `/run/user/$UID` are not in the sandbox's namespace. The session bus, Docker and Podman sockets, keyrings, and unshared files are therefore absent rather than merely denied.
 
@@ -146,7 +152,7 @@ A read-write root grants the capability read, write, and delete rights, denies a
 
 Other request roots, including a one-off working directory, receive a command-specific SID. Command cleanup removes its ACL additions and restores the original mandatory label, and a revoked read-only grant loses its read ACE on the next authoritative snapshot.
 
-A one-off read root reaches its action through the same read ACE as a standing read-only grant: it carries no write or delete right, and the token's capability SID keeps the read inside the restricting check. The Windows fence is therefore read-restricted for the profile without a second mount namespace.
+A one-off read root serves the file tools for the action that asked, and is never a shell mount or a standing capability. Only a standing read-only grant widens the shell: on Windows it is one read ACE for the Workspace capability SID, and on Linux it is a read-only bind.
 
 The file tools enforce hidden, denied, and protected paths with daemon path checks. The restricted token is the shell's read boundary, and the Low read label on the Computer's own configuration roots is a second layer for them; the daemon never writes an access-control entry into a user-sensitive directory.
 

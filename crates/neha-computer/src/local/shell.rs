@@ -582,9 +582,14 @@ impl LocalRuntime {
                                 root.clone(),
                             ));
                         }
-                        // A read-only grant is mounted read-only: the shell can
-                        // list and read the folder, and cannot change it.
-                        for (root, file) in &self.read_roots {
+                        // A standing read-only grant is mounted read-only: the
+                        // shell can list and read the folder, and cannot change
+                        // it. A one-off read root serves the file tools alone.
+                        for (root, file) in self.read_roots.iter().filter(|(root, _)| {
+                            self.standing_read_roots
+                                .iter()
+                                .any(|standing| standing == root)
+                        }) {
                             let fd = file.as_raw_fd();
                             grant_fds.push(fd);
                             read_roots.push((
@@ -1223,6 +1228,14 @@ pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>,
         "--tmpfs",
         "/dev/shm",
         "--unshare-pid",
+        // System V shared memory and POSIX message queues are a second
+        // channel beside the filesystem; a private IPC namespace keeps them
+        // out of the machine's.
+        "--unshare-ipc",
+        // A fresh session drops the controlling terminal, so a command cannot
+        // reach the daemon's terminal through `/dev/tty` even though it runs
+        // on the same machine.
+        "--new-session",
         "--die-with-parent",
     ]));
     for (source, target) in policy.read_roots {
@@ -1260,6 +1273,11 @@ pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>,
         }
         arguments.push(root.as_os_str().to_owned());
     }
+    // Every path the mounts above did not make writable is read-only: the
+    // sandbox's own root, including the directories bubblewrap created for
+    // mounts, cannot hold a file. A `..` out of the Bot's folder therefore
+    // fails instead of landing in a writable scratch directory.
+    arguments.extend(os_arguments(["--remount-ro", "/"]));
     arguments.push(OsString::from("--chdir"));
     arguments.push(policy.cwd.as_os_str().to_owned());
     arguments.push(OsString::from("--"));
@@ -1380,6 +1398,8 @@ fn hosted_sandbox_args(
             "--tmpfs",
             "/dev/shm",
             "--unshare-pid",
+            "--unshare-ipc",
+            "--new-session",
             "--die-with-parent",
         ]
         .into_iter()

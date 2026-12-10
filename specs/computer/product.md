@@ -223,6 +223,8 @@ A user-sensitive path such as `~/.ssh`, a cloud credential store, a keychain, or
 
 A read outside what the Computer lets the Bot read waits for its owner when the Computer states that reach. The card offers one read, a lasting read-only grant of the folder, or Deny. A read of the Computer's configuration or a user-sensitive path is refused without a card.
 
+A grant, the run's directory, or the run's working directory MUST NOT contain a user-sensitive path. The Computer refuses such a root, so an inherited capability cannot reach the store through its parent.
+
 A Windows Local Computer's shell runs under a read-and-write restricted token at Low integrity. It reads the Bot folder, its grants, the selected toolchain, and the system directories, and it cannot read the rest of the machine user's profile.
 
 It can write and delete in the Bot folder, a private temporary directory, and granted or run directories that pass the Windows fence checks.
