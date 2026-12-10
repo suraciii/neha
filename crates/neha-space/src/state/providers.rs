@@ -158,7 +158,7 @@ pub(super) fn apply_added<S: StateAccess>(
             discovery_mode,
             owner: data.owner,
             scope,
-            name: data.name,
+            name: None,
             enabled: None,
         },
     );

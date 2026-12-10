@@ -883,9 +883,6 @@ async fn record_provider(
     if let Some(owner) = owner {
         data["owner"] = json!(owner);
     }
-    if let Some(name) = &name {
-        data["name"] = json!(name);
-    }
     ensure_event_fits(&data)?;
     let mut result = json!({
         "provider": provider,
@@ -905,8 +902,26 @@ async fn record_provider(
         .secrets
         .seal_provider_key_write(provider, &api_key)
         .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
-    let draft = EventDraft::new(EventKind::ProviderAdded, Author::User(account.id), data);
-    let mut request = AppendRequest::new(command_id, fingerprint, vec![draft])
+    // The connection's name is a Provider update beside the add, so the
+    // recorded event shapes stay the ones every reader already knows.
+    let mut drafts = vec![EventDraft::new(
+        EventKind::ProviderAdded,
+        Author::User(account.id),
+        data,
+    )];
+    if let Some(name) = &name {
+        let mut update = json!({"provider": provider, "name": name});
+        if let Some(owner) = owner {
+            update["owner"] = json!(owner);
+        }
+        ensure_event_fits(&update)?;
+        drafts.push(EventDraft::new(
+            EventKind::ProviderUpdated,
+            Author::User(account.id),
+            update,
+        ));
+    }
+    let mut request = AppendRequest::new(command_id, fingerprint, drafts)
         .with_result(result.clone())
         .with_secret_writes(vec![secret_write]);
     // If a Space Provider sets an explicit Space default Model, clear any

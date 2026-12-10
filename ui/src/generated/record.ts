@@ -1570,10 +1570,6 @@ provider: string,
  */
 owner?: string | null, 
 /**
- * The friendly name the connection stated; absent uses the endpoint name.
- */
-name?: string | null, 
-/**
  * The catalog vendor this Provider came from.
  */
 vendor: string | null, 
