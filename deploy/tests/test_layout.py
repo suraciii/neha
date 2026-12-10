@@ -218,6 +218,23 @@ class DeploymentLayoutTests(unittest.TestCase):
             bake,
             r'variable "CARGO_PROFILE"\s*\{\s*default\s*=\s*"release-fast"\s*\}',
         )
+        self.assertRegex(
+            bake,
+            r'variable "REGISTRY"\s*\{\s*default\s*=\s*"ghcr\.io/suraciii"\s*\}',
+        )
+        self.assertRegex(
+            bake,
+            r'variable "PLATFORMS"\s*\{\s*default\s*=\s*"linux/amd64,linux/arm64"\s*\}',
+        )
+        self.assertRegex(bake, r'variable "EXTRA_TAGS"\s*\{\s*default\s*=\s*""\s*\}')
+        # The registry defaults to the published one; an empty REGISTRY keeps the
+        # local, unprefixed image names that deploy/compose.yml builds.
+        for image in ("neha-space", "neha-supervisor", "neha-worker", "neha-supervisor-k8s"):
+            self.assertIn(
+                f'REGISTRY == "" ? "{image}:${{TAG}}" : "${{REGISTRY}}/{image}:${{TAG}}"',
+                bake,
+            )
+            self.assertIn(f'"{image}:${{tag}}"', bake)
         for expected in (
             'targets = ["space", "supervisor", "worker"]',
             'targets = ["space", "worker", "supervisor-k8s"]',
@@ -287,6 +304,43 @@ class DeploymentLayoutTests(unittest.TestCase):
             "- neha-spaces:/spaces:rw",
         ):
             self.assertIn(expected, macos_supervisor)
+
+
+class ReleaseWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+
+    def test_one_tag_drives_stable_and_beta_releases(self) -> None:
+        self.assertIn("'v[0-9]+.[0-9]+.[0-9]+'", self.workflow)
+        self.assertIn("'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'", self.workflow)
+        self.assertIn("Existing Stable or Beta tag to rebuild", self.workflow)
+        self.assertIn('--prerelease="$PRERELEASE"', self.workflow)
+        self.assertIn("isPrerelease", self.workflow)
+
+    def test_linux_and_container_assets_are_built_before_publish(self) -> None:
+        for job in ("  linux:\n", "  containers:\n", "  android:\n", "  windows:\n"):
+            self.assertIn(job, self.workflow)
+        self.assertIn(
+            "needs: [validate, windows, linux, android, containers]", self.workflow
+        )
+        self.assertIn("target/release/neha", self.workflow)
+        self.assertIn("neha-v${VERSION}-linux-x86_64.tar.gz", self.workflow)
+        self.assertIn("scripts/e2e/smoke.mjs", self.workflow)
+        self.assertIn(
+            "for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do",
+            self.workflow,
+        )
+        self.assertIn('ghcr.io/suraciii/${image}:${VERSION}', self.workflow)
+        self.assertIn("docker/bake-action@", self.workflow)
+        self.assertIn("deploy/docker-bake.hcl", self.workflow)
+
+    def test_an_attested_job_never_adds_a_mutable_rust_cache(self) -> None:
+        # zizmor runs in CI; a cache action in an attestation job is the exact
+        # regression the release plan forbids.
+        self.assertNotIn("Swatinem/rust-cache", self.workflow)
+        self.assertIn("actions/attest-build-provenance@", self.workflow)
 
 
 if __name__ == "__main__":

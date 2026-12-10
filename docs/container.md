@@ -33,10 +33,10 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 From the repository root:
 
 ```bash
-docker buildx bake -f deploy/docker-bake.hcl
+REGISTRY= TAG=dev docker buildx bake -f deploy/docker-bake.hcl
 ```
 
-The bake file builds each image's own Rust binary in `release-fast` mode over shared BuildKit Cargo caches and tags `neha-space:dev`, `neha-supervisor:dev`, and `neha-worker:dev` in parallel. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
+The bake file builds each image's own Rust binary in `release-fast` mode over shared BuildKit Cargo caches and tags `neha-space:dev`, `neha-supervisor:dev`, and `neha-worker:dev` in parallel. `REGISTRY` defaults to `ghcr.io/suraciii`; set it empty for those local names, which is what `deploy/compose.yml` builds. `TAG` selects the immutable version tag, `EXTRA_TAGS` adds comma-separated channel tags such as `beta` or `latest`, and `PLATFORMS` defaults to `linux/amd64,linux/arm64`. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
 
 ```bash
 docker build -f deploy/space.Dockerfile -t neha-space:dev .
@@ -48,7 +48,7 @@ The Space and worker images run as UID 10001. The `supervisor`, `worker`, and de
 
 The `supervisor` target skips the browser client build and runs `neha supervisor --mode standalone` as `root` for Docker socket and Workspace management. The build needs network access for the Rust and browser dependencies. The first build takes a few minutes; later builds reuse the BuildKit layer and Cargo caches.
 
-Every target builds natively on `linux/amd64` and `linux/arm64`. `docker build` on an Apple Silicon Mac produces an arm64 image; publish a multi-architecture manifest with `docker buildx build --platform linux/amd64,linux/arm64` when one registry tag must serve both. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
+Every target builds for `linux/amd64` and `linux/arm64`; the bake file requests both by default and the release workflow pushes them under one manifest. `docker build` on an Apple Silicon Mac produces an arm64 image. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
 
 The tags are local names. A release can publish the same images under registry names and change `NEHA_WORKER_IMAGE` and the `build:` entries in `deploy/compose.yml`; this guide uses local images.
 
@@ -518,7 +518,7 @@ The volume names above are the explicit `name:` values in `compose.macos.yml`, n
 Build the new images from the repository root first:
 
 ```bash
-docker buildx bake -f deploy/docker-bake.hcl
+REGISTRY= TAG=dev docker buildx bake -f deploy/docker-bake.hcl
 cd deploy
 ```
 

@@ -1,0 +1,16 @@
+{
+  "name": "@neha/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The browser smoke gate that drives the real neha serve entry point.",
+  "type": "module",
+  "scripts": {
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.57.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
