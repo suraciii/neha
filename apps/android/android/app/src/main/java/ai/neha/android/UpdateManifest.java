@@ -15,15 +15,17 @@ final class UpdateManifest {
     static final long MAX_APK_BYTES = 128L * 1024L * 1024L;
     private static final String INVALID = "The update manifest is invalid.";
     private static final String NUMBER = "(0|[1-9][0-9]*)";
-    private static final String VERSION_BODY = NUMBER + "\\." + NUMBER + "\\." + NUMBER;
+    private static final String VERSION_BODY =
+        NUMBER + "\\." + NUMBER + "\\." + NUMBER + "(?:-beta\\.(" + NUMBER + "))?";
     private static final Pattern VERSION = Pattern.compile("^" + VERSION_BODY + "$");
     private static final Pattern APK = Pattern.compile("^Neha-(" + VERSION_BODY + ")-release\\.apk$");
     private static final Pattern SHA256 = Pattern.compile("^[0-9a-f]{64}$");
     private static final String RELEASES = "https://github.com/suraciii/neha/releases";
     private static final int MIN_YEAR = 2026;
-    private static final int MAX_YEAR = 21474;
+    private static final int MAX_YEAR = 2214;
     private static final int MAX_MONTH = 12;
     private static final int MAX_SEQUENCE = 999;
+    private static final int MAX_BETA = 98;
 
     private final String version;
     private final int versionCode;
@@ -102,7 +104,7 @@ final class UpdateManifest {
         if (size <= 0 || size > MAX_APK_BYTES) throw invalid();
         if (!SHA256.matcher(sha256).matches()) throw invalid();
         Matcher apkMatcher = APK.matcher(apk);
-        if (!apkMatcher.matches() || !version.equals(apkMatcher.group(1))) throw invalid();
+        if (!apkMatcher.matches() || !version.equals(versionOf(apkMatcher))) throw invalid();
         if (versionCode != versionCodeOf(version)) throw invalid();
 
         return new UpdateManifest(version, versionCode, minSdk, apk, size, sha256);
@@ -174,9 +176,9 @@ final class UpdateManifest {
     /**
      * The one deterministic Android version-code formula used by releases and cache cleanup.
      *
-     * <p>Stable versions are the calendar version {@code YYYY.M.N}; the code is
-     * {@code YYYY * 100_000 + M * 1_000 + N}, which stays inside a signed 32-bit integer
-     * for every accepted year.
+     * <p>The code is {@code (YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + P},
+     * where {@code P} is the Beta number {@code 1..98} or {@code 99} for a Stable
+     * release. It stays inside a signed 32-bit integer through 2214.
      */
     static int versionCodeOf(String version) {
         if (version == null) throw invalid();
@@ -185,11 +187,19 @@ final class UpdateManifest {
         BigInteger year = new BigInteger(matcher.group(1));
         BigInteger month = new BigInteger(matcher.group(2));
         BigInteger sequence = new BigInteger(matcher.group(3));
+        BigInteger beta = matcher.group(4) == null ? null : new BigInteger(matcher.group(4));
         if (year.compareTo(BigInteger.valueOf(MIN_YEAR)) < 0
             || year.compareTo(BigInteger.valueOf(MAX_YEAR)) > 0) throw invalid();
         if (month.signum() <= 0 || month.compareTo(BigInteger.valueOf(MAX_MONTH)) > 0) throw invalid();
-        if (sequence.signum() <= 0 || sequence.compareTo(BigInteger.valueOf(MAX_SEQUENCE)) > 0) throw invalid();
-        long code = year.longValue() * 100_000L + month.longValue() * 1_000L + sequence.longValue();
+        if (sequence.signum() < 0 || sequence.compareTo(BigInteger.valueOf(MAX_SEQUENCE)) > 0) throw invalid();
+        if (beta != null && (beta.signum() <= 0 || beta.compareTo(BigInteger.valueOf(MAX_BETA)) > 0)) {
+            throw invalid();
+        }
+        int patch = beta == null ? 99 : beta.intValue();
+        long code = (year.longValue() - 2000L) * 10_000_000L
+            + month.longValue() * 100_000L
+            + sequence.longValue() * 100L
+            + patch;
         if (code > Integer.MAX_VALUE) throw invalid();
         return (int) code;
     }
@@ -203,7 +213,18 @@ final class UpdateManifest {
             "\"sha256\":\"" + sha256 + "\"}";
     }
 
-    private static int compareVersions(String left, String right) {
+    static boolean isValidVersion(String value) {
+        return value != null && VERSION.matcher(value).matches() && validRange(value);
+    }
+
+    static boolean isPrerelease(String version) {
+        Matcher matcher = VERSION.matcher(version);
+        if (!matcher.matches()) throw invalid();
+        return matcher.group(4) != null;
+    }
+
+    /** A strict SemVer comparison: Stable is above its own Beta; Beta numbers order. */
+    static int compareVersions(String left, String right) {
         Matcher a = VERSION.matcher(left);
         Matcher b = VERSION.matcher(right);
         if (!a.matches() || !b.matches()) throw invalid();
@@ -211,7 +232,26 @@ final class UpdateManifest {
             int comparison = Integer.compare(Integer.parseInt(a.group(part)), Integer.parseInt(b.group(part)));
             if (comparison != 0) return comparison;
         }
-        return 0;
+        boolean aBeta = a.group(4) != null;
+        boolean bBeta = b.group(4) != null;
+        if (aBeta != bBeta) return aBeta ? -1 : 1;
+        if (!aBeta) return 0;
+        return Integer.compare(Integer.parseInt(a.group(4)), Integer.parseInt(b.group(4)));
+    }
+
+    private static boolean validRange(String version) {
+        try {
+            versionCodeOf(version);
+            return true;
+        } catch (IllegalArgumentException invalidOrOutOfRange) {
+            return false;
+        }
+    }
+
+    private static String versionOf(Matcher matcher) {
+        String version = matcher.group(1) + "." + matcher.group(2) + "." + matcher.group(3);
+        if (matcher.group(4) != null) version += "-beta." + matcher.group(4);
+        return version;
     }
 
     private static IllegalArgumentException invalid() {

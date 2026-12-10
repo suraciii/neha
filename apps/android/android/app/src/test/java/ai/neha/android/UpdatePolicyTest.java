@@ -308,22 +308,22 @@ public class UpdatePolicyTest {
 
     @Test
     public void dismissalIsScopedToTheExactVersionCode() {
-        assertFalse(UpdatePolicy.isDismissed(202612002, 202612001));
-        assertTrue(UpdatePolicy.isDismissed(202612001, 202612001));
-        assertFalse(UpdatePolicy.isDismissed(202612001, 0));
+        assertFalse(UpdatePolicy.isDismissed(261200299, 261200199));
+        assertTrue(UpdatePolicy.isDismissed(261200199, 261200199));
+        assertFalse(UpdatePolicy.isDismissed(261200199, 0));
     }
 
     @Test
     public void cacheNamesAndColdStartCleanupFollowTheVersionCode() {
         assertEquals("Neha-2026.12.1-release.apk", UpdatePolicy.apkName("2026.12.1"));
         assertEquals("Neha-2026.12.1-release.apk.part", UpdatePolicy.partName("2026.12.1"));
-        assertTrue(UpdatePolicy.shouldClean("anything.part", 202612001));
-        assertTrue(UpdatePolicy.shouldClean("Neha-2026.11.999-release.apk", 202612001));
-        assertTrue(UpdatePolicy.shouldClean("Neha-2026.12.1-release.apk", 202612001));
-        assertFalse(UpdatePolicy.shouldClean("Neha-2026.12.2-release.apk", 202612001));
+        assertTrue(UpdatePolicy.shouldClean("anything.part", 261200199));
+        assertTrue(UpdatePolicy.shouldClean("Neha-2026.11.999-release.apk", 261200199));
+        assertTrue(UpdatePolicy.shouldClean("Neha-2026.12.1-release.apk", 261200199));
+        assertFalse(UpdatePolicy.shouldClean("Neha-2026.12.2-release.apk", 261200199));
         assertFalse(UpdatePolicy.shouldClean("unrelated.txt", 1));
         // Old pre-CalVer names are not interpreted as versions; prune removes them.
-        assertFalse(UpdatePolicy.shouldClean("Neha-0.1.0-release.apk", 202612001));
+        assertFalse(UpdatePolicy.shouldClean("Neha-0.1.0-release.apk", 261200199));
     }
 
     @Test
@@ -337,7 +337,7 @@ public class UpdatePolicyTest {
             File unrelated = new File(directory, "keep.txt");
             for (File file : new File[] { old, current, newer, part, unrelated }) assertTrue(file.createNewFile());
 
-            UpdatePolicy.clean(directory, 202612001);
+            UpdatePolicy.clean(directory, 261200199);
             assertFalse(old.exists());
             assertFalse(current.exists());
             assertFalse(part.exists());
@@ -354,6 +354,24 @@ public class UpdatePolicyTest {
             if (files != null) for (File file : files) file.delete();
             directory.delete();
         }
+    }
+
+    @Test
+    public void betaPreferenceDefaultsFollowTheBuildAndTheStoredChoiceWins() {
+        assertTrue(UpdatePolicy.receiveBeta(null, true));
+        assertFalse(UpdatePolicy.receiveBeta(null, false));
+        assertTrue(UpdatePolicy.receiveBeta(Boolean.TRUE, false));
+        assertFalse(UpdatePolicy.receiveBeta(Boolean.FALSE, true));
+    }
+
+    @Test
+    public void onlyAStableOrBetaReleaseBuildChecksForUpdates() {
+        assertTrue(UpdatePolicy.supportsAutomaticUpdates(false, "stable"));
+        assertTrue(UpdatePolicy.supportsAutomaticUpdates(false, "beta"));
+        assertFalse(UpdatePolicy.supportsAutomaticUpdates(false, "nightly"));
+        assertFalse(UpdatePolicy.supportsAutomaticUpdates(false, "debug"));
+        assertFalse(UpdatePolicy.supportsAutomaticUpdates(true, "stable"));
+        assertFalse(UpdatePolicy.supportsAutomaticUpdates(true, "beta"));
     }
 
     @Test
