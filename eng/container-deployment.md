@@ -92,6 +92,8 @@ A worker container runs with:
 
 In Standalone `auto` egress mode the start has one exception: the Worker image's entry point installs the network policy described under [Network](#network), then drops to UID/GID 10001 and empties its capability sets before the daemon runs. The container is created as `0:0` with `cap-drop=ALL` and the guard's four capabilities (`NET_ADMIN` to write the rules, `SETUID` and `SETGID` to become the Worker user, and `SETPCAP` to clear the capability sets), so the guard is the only privileged step; the process serving Bots is the same unprivileged one as in every other mode.
 
+The Worker container runs with Docker's `init` (`Init: true`), so PID 1 is the small `docker-init` reaper running as root; the Worker daemon is its child and is the process that drops to `10001:10001`. The capability check and the guard both apply to the daemon process, not to the reaper. The image carries `org.neha.egress-guard=1`; the Supervisor refuses an `auto` Worker image without that label, so a Supervisor upgraded ahead of its Worker image fails the create or start with a readable `502` instead of starting an image that would ignore the guard.
+
 A worker also carries the desktop each Bot sees: a headless X server, a window
 manager, one browser, and CJK fonts. The X server serves pixels only — it
 accepts no keyboard, pointer, or clipboard input — so a client watching a screen
@@ -151,14 +153,14 @@ Reset clears every entry in the Computer's Workspace and keeps the root, and onl
 
 The Supervisor does not delete orphan containers on its own. An operator who deletes the Space's data directory must remove `neha-worker-*` containers explicitly; the guide says how.
 
-Space, Supervisor, and worker images ship as one version. A worker with a mismatched channel version refuses to serve; a mixed-version deployment is not supported.
+Space, Supervisor, and worker images ship as one version. A worker with a mismatched channel version refuses to serve; a mixed-version deployment is not supported. In `auto` egress mode the Supervisor additionally refuses a Worker image without the `org.neha.egress-guard=1` label, because an older image would ignore the guard request and serve without the network policy; the create or start fails with a readable `502` and starts nothing.
 
 ## Images and Compose
 
 The deployment is one Docker host with fixed Compose services and dynamic workers:
 
 ```text
-caddy        published 80/443; TLS certificates in a volume; edge + internal + workers
+caddy        published 80/443; TLS certificates in a volume; edge + internal
 space        no published port; internal + workers; data bind mount
 supervisor   no published port; internal only; Docker socket; data bind mount
 workers      created by the Supervisor, not fixed Compose services

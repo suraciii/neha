@@ -374,6 +374,7 @@ mod tests {
     use crate::config::Resources;
     use crate::docker::{Docker, DockerError, DockerRequest};
     use crate::supervisor::Settings;
+    use crate::worker::{WORKER_EGRESS_GUARD_LABEL, WORKER_EGRESS_GUARD_LABEL_VALUE};
     use axum::body::Body;
     use axum::http::{Method, Request as HttpRequest};
     use futures_util::future::BoxFuture;
@@ -429,7 +430,10 @@ mod tests {
             return Ok(json!({"Volumes": []}));
         }
         if request.path.starts_with("/images/") {
-            return Ok(json!({"Id": "image-id"}));
+            return Ok(json!({
+                "Id": "image-id",
+                "Config": {"Labels": {WORKER_EGRESS_GUARD_LABEL: WORKER_EGRESS_GUARD_LABEL_VALUE}},
+            }));
         }
         if request.path.starts_with("/volumes/") {
             return Err(DockerError::http(request, 404, "no such volume"));

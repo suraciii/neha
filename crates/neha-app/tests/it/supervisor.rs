@@ -251,6 +251,21 @@ mod unix_subprocess {
                         Json(json!({"message": "no such container"})),
                     );
                 }
+                // `auto` verifies the Worker image's egress-guard label before
+                // it creates or starts anything; the mock image carries it.
+                if method == "GET"
+                    && rel
+                        .strip_prefix("/images/")
+                        .is_some_and(|rest| rest.ends_with("/json"))
+                {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "Id": "sha256:mock",
+                            "Config": {"Labels": {"org.neha.egress-guard": "1"}},
+                        })),
+                    );
+                }
                 if method == "POST" && rel == "/containers/create" {
                     let name = query.strip_prefix("name=").unwrap_or("worker").to_owned();
                     let body = body.unwrap_or(Value::Null);

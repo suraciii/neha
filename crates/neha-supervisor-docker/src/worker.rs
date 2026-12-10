@@ -51,6 +51,16 @@ pub const WORKER_GUARD_CAPABILITIES: [&str; 4] = ["NET_ADMIN", "SETUID", "SETGID
 /// The environment variable that asks the Worker to install its egress policy.
 pub const WORKER_EGRESS_GUARD_ENV: &str = "NEHA_WORKER_EGRESS_GUARD";
 
+/// The image label that proves a Worker image carries the `auto` egress guard.
+///
+/// The Supervisor refuses any `auto` Worker image without it: an older image
+/// would ignore [`WORKER_EGRESS_GUARD_ENV`] and serve unguarded, even though
+/// the container was created as root with the guard capabilities.
+pub const WORKER_EGRESS_GUARD_LABEL: &str = "org.neha.egress-guard";
+
+/// The label value this Supervisor accepts.
+pub const WORKER_EGRESS_GUARD_LABEL_VALUE: &str = "1";
+
 /// The hardened tmpfs mount options for a Worker's `/tmp`.
 pub const WORKER_TMPFS_OPTIONS: &str = "rw,noexec,nosuid,nodev,size=256m";
 
@@ -346,9 +356,12 @@ pub fn plan_worker(
 pub struct CreateContainer {
     /// The image reference.
     pub image: String,
-    /// Explicit non-root `uid:gid` (`10001:10001`).
+    /// The `uid:gid` the container starts as.
+    ///
+    /// `10001:10001`, except in `auto` egress mode where the startup guard
+    /// begins as `0:0` and drops to the Worker user before the daemon serves.
     pub user: String,
-    /// The five Worker environment entries.
+    /// The Worker environment entries (`auto` adds the guard request).
     pub env: Vec<String>,
     /// The directory the Worker starts in.
     pub working_dir: String,
