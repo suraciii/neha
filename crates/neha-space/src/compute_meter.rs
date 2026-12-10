@@ -103,9 +103,32 @@ pub struct ComputeMeter {
     last_policy: Mutex<Option<ComputePolicy>>,
     settle_interval_micros: AtomicU64,
     sessions: Mutex<HashMap<Id, ActiveSession>>,
+    /// Final slices whose rate was unknown at disconnect. They are written
+    /// once the Control Plane answers, so an outage never silently drops a long
+    /// session.
+    pending_final: Mutex<Vec<PendingFinalSlice>>,
     /// Serializes settlement so two ticks cannot bill the same elapsed time.
     settlement: tokio::sync::Mutex<()>,
 }
+
+/// One final slice awaiting an authoritative rate.
+#[derive(Clone, Debug)]
+struct PendingFinalSlice {
+    computer: Id,
+    session_id: String,
+    slice_index: u64,
+    created_at: i64,
+    month_key: String,
+    day_key: String,
+    owner: Id,
+    computer_name: String,
+    is_default: bool,
+    duration_seconds: u64,
+    billing_scope: ComputeBillingScope,
+}
+
+/// The most unverified final slices one Space keeps in memory.
+const MAX_PENDING_FINAL_SLICES: usize = 64;
 
 impl ComputeMeter {
     /// Builds a meter with the production 60-second slice interval.
@@ -148,6 +171,7 @@ impl ComputeMeter {
                 u64::try_from(settle_interval.as_micros()).unwrap_or(u64::MAX),
             ),
             sessions: Mutex::new(HashMap::new()),
+            pending_final: Mutex::new(Vec::new()),
             settlement: tokio::sync::Mutex::new(()),
         })
     }
@@ -297,10 +321,26 @@ impl ComputeMeter {
                 "a Hosted Computer connected again without a disconnect; the previous session was closed unbilled"
             );
         }
-        self.check_allowed(computer, owner, owner)
+        let refusal = self
+            .check_allowed(computer, owner, owner)
             .await
             .err()
-            .map(ComputeRefusal::privacy_safe)
+            .map(ComputeRefusal::privacy_safe);
+        if refusal.is_none()
+            && !rate_known
+            && let Ok(policy) = self.policy_result().await
+            && let Some(session) = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_mut(&computer)
+        {
+            // The admission check read the policy successfully: the session's
+            // unbilled span can now be priced at the authoritative rate.
+            session.segment_rate = policy.rate_micro_usd_per_hour;
+            session.rate_known = true;
+        }
+        refusal
     }
 
     /// Settles the final slice and closes the session when its channel drops.
@@ -332,6 +372,7 @@ impl ComputeMeter {
     /// billed; the runtime marks each one draining and stops its Worker.
     pub async fn settle_due(&self) -> Vec<(Id, ComputeRefusal)> {
         let _settlement = self.settlement.lock().await;
+        self.flush_pending_final().await;
         let now = Timestamp::now().as_microseconds();
         let due: Vec<Id> = {
             let sessions = self
@@ -371,6 +412,7 @@ impl ComputeMeter {
         for computer in computers {
             self.settle_session(computer, true).await;
         }
+        self.flush_pending_final().await;
         self.sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -415,6 +457,8 @@ impl ComputeMeter {
         {
             return None;
         }
+        let elapsed_micros = now_micros.saturating_sub(snapshot.boundary_at);
+        let delta_seconds = u64::try_from(elapsed_micros / 1_000_000).unwrap_or(0);
         let policy = match self.policy_result().await {
             Ok(policy) => policy,
             Err(error) => {
@@ -442,12 +486,17 @@ impl ComputeMeter {
                         None
                     });
                 let Some(known_rate) = known_rate else {
+                    if delta_seconds > 0 {
+                        self.queue_pending_final(&snapshot, delta_seconds, now_micros, computer);
+                    }
                     tracing::warn!(
                         target: "neha::compute",
-                        event = "compute.final_slice_unverified",
+                        event = "compute.final_slice_deferred",
                         %computer,
+                        session_id = %snapshot.session_id,
+                        duration_seconds = delta_seconds,
                         error = %error,
-                        "dropping the final Hosted Compute slice because its rate was never known"
+                        "deferring the final Hosted Compute slice until its rate is known"
                     );
                     return None;
                 };
@@ -464,8 +513,6 @@ impl ComputeMeter {
                 }
             }
         };
-        let elapsed_micros = now_micros.saturating_sub(snapshot.boundary_at);
-        let delta_seconds = u64::try_from(elapsed_micros / 1_000_000).unwrap_or(0);
         if delta_seconds == 0 {
             self.commit_settlement(&computer, &snapshot, now_micros, None);
             return None;
@@ -513,7 +560,10 @@ impl ComputeMeter {
                 error = %error,
                 "cannot write a Hosted Compute settlement row; the next tick retries the same span"
             );
-            return None;
+            // The slice will be retried, but eligibility may still have
+            // changed: a suspended Space must drain even while its local
+            // ledger write is failing.
+            return self.eligibility_refusal(computer, snapshot.owner).await;
         }
         if billing_scope == ComputeBillingScope::Deployment {
             self.push_debit(&row).await;
@@ -524,16 +574,17 @@ impl ComputeMeter {
             now_micros,
             Some((delta_seconds, &charge)),
         );
-        // The settlement has no caller, so its refusal must never carry the
-        // owner's amounts: the Worker runtime only relays its message to
-        // whoever triggered the running action. Entry points check again with
-        // the real acting User and show the owner the exact amounts. A store
-        // outage is not a reason to stop a paid Worker.
-        match self
-            .check_allowed(computer, snapshot.owner, snapshot.owner)
-            .await
-        {
-            Err(ComputeRefusal::StoreUnavailable) | Ok(()) => None,
+        self.eligibility_refusal(computer, snapshot.owner).await
+    }
+
+    /// Checks eligibility for a settlement that has no caller.
+    ///
+    /// A store outage is not a reason to stop a paid Worker, and the refusal
+    /// must never carry the owner's amounts because the Worker runtime relays
+    /// it to whoever triggered the running action.
+    async fn eligibility_refusal(&self, computer: Id, owner: Id) -> Option<ComputeRefusal> {
+        match self.check_allowed(computer, owner, owner).await {
+            Ok(()) | Err(ComputeRefusal::StoreUnavailable) => None,
             Err(refusal) => Some(refusal.privacy_safe()),
         }
     }
@@ -607,6 +658,119 @@ impl ComputeMeter {
                     error = %error,
                     "deferred the Hosted Compute credit debit; reconciliation retries"
                 );
+            }
+        }
+    }
+
+    /// Keeps one final slice whose rate was unknown when its channel ended.
+    fn queue_pending_final(
+        &self,
+        snapshot: &ActiveSession,
+        duration_seconds: u64,
+        created_at: i64,
+        computer: Id,
+    ) {
+        let now = Timestamp::from_microseconds(created_at).unwrap_or_else(Timestamp::now);
+        let entry = PendingFinalSlice {
+            computer,
+            session_id: snapshot.session_id.clone(),
+            slice_index: snapshot.slice_index,
+            created_at,
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+            owner: snapshot.owner,
+            computer_name: snapshot.computer_name.clone(),
+            is_default: snapshot.is_default,
+            duration_seconds,
+            billing_scope: if self.delegated.is_some() {
+                ComputeBillingScope::Deployment
+            } else {
+                ComputeBillingScope::Space
+            },
+        };
+        let mut pending = self
+            .pending_final
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.len() >= MAX_PENDING_FINAL_SLICES {
+            let dropped = pending.remove(0);
+            tracing::warn!(
+                target: "neha::compute",
+                event = "compute.pending_final_dropped",
+                computer = %dropped.computer,
+                session_id = %dropped.session_id,
+                duration_seconds = dropped.duration_seconds,
+                "dropping the oldest unverified Hosted Compute slice at the cap"
+            );
+        }
+        pending.push(entry);
+    }
+
+    /// Writes the final slices collected during a Control Plane outage once
+    /// the rate is readable again.
+    async fn flush_pending_final(&self) {
+        let pending = {
+            let mut pending = self
+                .pending_final
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if pending.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *pending)
+        };
+        let Ok(policy) = self.policy_result().await else {
+            // Still offline: put every slice back and retry on the next tick.
+            let mut queue = self
+                .pending_final
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            queue.extend(pending);
+            return;
+        };
+        for entry in pending {
+            let row = ComputeUsageRecordRow {
+                id: Id::new(),
+                idempotency_key: format!(
+                    "compute:{}:{}:{}",
+                    self.space_key(),
+                    entry.session_id,
+                    entry.slice_index
+                ),
+                created_at: entry.created_at,
+                month_key: entry.month_key.clone(),
+                day_key: entry.day_key.clone(),
+                owner_user_id: entry.owner,
+                computer_id: entry.computer,
+                computer_name: entry.computer_name.clone(),
+                is_default: entry.is_default,
+                session_id: entry.session_id.clone(),
+                slice_index: entry.slice_index,
+                duration_seconds: entry.duration_seconds,
+                billing_scope: entry.billing_scope,
+                rate_micro_usd_per_hour: policy.rate_micro_usd_per_hour,
+                cost_micro_usd: calculate_compute_cost_micro_usd(
+                    entry.duration_seconds,
+                    policy.rate_micro_usd_per_hour,
+                ),
+                deployment_synced: entry.billing_scope == ComputeBillingScope::Space,
+            };
+            if let Err(error) = self.store.record_compute_usage(row.clone()).await {
+                tracing::warn!(
+                    target: "neha::compute",
+                    event = "compute.pending_final_write_failed",
+                    computer = %row.computer_id,
+                    error = %error,
+                    "cannot write a deferred final Hosted Compute slice; keeping it for the next tick"
+                );
+                self.pending_final
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(entry);
+                continue;
+            }
+            if row.billing_scope == ComputeBillingScope::Deployment {
+                self.push_debit(&row).await;
             }
         }
     }
@@ -1121,6 +1285,16 @@ mod tests {
                 .is_empty(),
             "a session whose rate was never known must not record a guessed Free slice"
         );
+
+        // The deferred final slice lands at the authoritative rate once the
+        // Control Plane answers; it is not silently dropped.
+        delegated.policy_ok.store(true, Ordering::SeqCst);
+        assert!(meter.settle_due().await.is_empty());
+        let rows = store.compute_usage_records(None, None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_seconds, 30);
+        assert_eq!(rows[0].rate_micro_usd_per_hour, 60_000);
+        assert_eq!(rows[0].cost_micro_usd, 500);
     }
 
     #[tokio::test]

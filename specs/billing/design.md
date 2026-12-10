@@ -36,6 +36,8 @@ The Control Plane ledgers hold billing metadata only: no chat content, no Bot na
 
 A Compute session opens at channel registration and closes on stop, disconnect, or shutdown. A session does not survive a Space restart: a reconnect opens a new session, and a crash loses at most its open slice.
 
+A final slice whose rate cannot be read defers instead of recording a guessed one. The Space keeps a bounded queue of those slices in memory and writes each at the next authoritative rate; it never writes a permanent Free row from an outage.
+
 | Slice field | Contract |
 | --- | --- |
 | `idempotency_key` | `compute:{space_id}:{session_id}:{slice_index}`, unique, where `space_id` is `space` without a Control Plane seam |

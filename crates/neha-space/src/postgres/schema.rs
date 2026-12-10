@@ -990,6 +990,17 @@ pub(super) async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(
     for statement in V40_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
     }
+    // An unshipped draft of schema 40 created these columns as `INTEGER`.
+    // Widening them is idempotent and keeps a database expanded by that draft
+    // from silently clamping the immutable amounts once this build writes i64.
+    for statement in [
+        "ALTER TABLE compute_usage_records ALTER COLUMN slice_index TYPE BIGINT",
+        "ALTER TABLE compute_usage_records ALTER COLUMN duration_seconds TYPE BIGINT",
+        "ALTER TABLE compute_usage_records ALTER COLUMN rate_micro_usd_per_hour TYPE BIGINT",
+        "ALTER TABLE compute_usage_records ALTER COLUMN cost_micro_usd TYPE BIGINT",
+    ] {
+        sqlx::query(statement).execute(&mut *connection).await?;
+    }
     Ok(())
 }
 
@@ -4110,6 +4121,52 @@ mod tests {
             .unwrap();
         assert!(store.all_spaces().await.unwrap().is_empty());
 
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn v40_expand_widens_a_draft_integer_compute_ledger() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        for column in [
+            "slice_index",
+            "duration_seconds",
+            "rate_micro_usd_per_hour",
+            "cost_micro_usd",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE compute_usage_records ALTER COLUMN {column} TYPE INTEGER"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+
+        super::ensure_v40_schema(&mut connection).await.unwrap();
+
+        let widened: Vec<String> = sqlx::query_scalar(
+            "SELECT data_type FROM information_schema.columns \
+             WHERE table_schema = current_schema() \
+               AND table_name = 'compute_usage_records' \
+               AND column_name IN ('slice_index', 'duration_seconds', \
+                                   'rate_micro_usd_per_hour', 'cost_micro_usd')",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(widened.len(), 4);
+        assert!(
+            widened.iter().all(|data_type| data_type == "bigint"),
+            "the v40 expand widens the draft integer columns: {widened:?}"
+        );
+        drop(connection);
         admin.close().await;
     }
 }
