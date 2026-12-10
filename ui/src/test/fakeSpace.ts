@@ -4755,6 +4755,7 @@ export class FakeCommands {
           },
           deployment_credit: space.deploymentCredit ?? undefined,
           allow_personal_providers: space.allowPersonalProviders,
+          hosted_compute_paused: false,
         } satisfies CommandResultMap["quota_status"];
       }
       case "usage_summary": {

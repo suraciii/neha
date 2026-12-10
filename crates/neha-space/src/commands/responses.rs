@@ -499,6 +499,11 @@ pub struct BotCreatedView {
     pub full_access: bool,
     /// Extra folders outside its Workspace it may write.
     pub grants: Vec<String>,
+    /// Extra folders it may read. A create answer may omit the field; the
+    /// projection that names the Bot supplies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_grants: Option<Vec<String>>,
     /// Its thinking level.
     pub thinking: Option<ThinkingLevel>,
     /// Its Model.
@@ -2064,9 +2069,11 @@ pub enum McpCredentialKind {
 
 /// Why a call by one reader would not reach an MCP server.
 ///
-/// The Space reduces HTTP failures to these codes and a broken stdio package to
-/// its own explanation; an explanation reads as [`Self::Failed`] here so the
-/// typed client keeps a closed set.
+/// The Space reduces HTTP failures to these codes, but a broken stdio package
+/// can carry its own explanation sentence on the wire. The typed client keeps
+/// the closed set by reading an explanation as [`Self::Failed`]; browser
+/// selectors must still guard against the raw sentence an older or mismatched
+/// Space can send at runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[ts(export_to = "commands.ts")]
 #[serde(rename_all = "snake_case")]
@@ -3506,8 +3513,26 @@ mod tests {
         }
 
         let names = commands();
+        assert_eq!(
+            names.len(),
+            crate::commands::admission::SPEC_ARMS,
+            "the result map and the command admission arms disagree"
+        );
         let unique: BTreeSet<&str> = names.iter().copied().collect();
         assert_eq!(unique.len(), names.len(), "a command is named twice");
+        for name in names {
+            // A name the decoder does not know fails with "unknown variant";
+            // every other failure is a missing or wrong argument and still
+            // proves the tag is real.
+            if let Err(error) = serde_json::from_value::<neha::surface::CommandCall>(
+                json!({"name": name, "args": {}}),
+            ) {
+                assert!(
+                    !error.to_string().contains("unknown variant"),
+                    "{name} is not a command: {error}"
+                );
+            }
+        }
     }
 
     #[test]

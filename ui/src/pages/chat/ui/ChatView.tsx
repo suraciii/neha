@@ -467,7 +467,7 @@ export default function ChatView(props: ChatViewProps) {
         return;
       }
       let live = true;
-      void Promise.resolve(props.commands.command<ComputerCapability>("computer_capabilities"))
+      void Promise.resolve(props.commands.command("computer_capabilities"))
         .then((answer) => {
           if (live && answer && typeof answer === "object") setComputerCapability(answer);
         })

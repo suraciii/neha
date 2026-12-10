@@ -4112,6 +4112,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // lists: a list that cannot be read leaves the Bot on the screen.
     const createdBot: Bot = {
       ...created.bot,
+      read_grants: created.bot.read_grants ?? [],
       created: new Date().toISOString(),
       skills: [],
       mcps: [],

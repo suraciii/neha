@@ -270,6 +270,11 @@ full_access: boolean,
  */
 grants: Array<string>, 
 /**
+ * Extra folders it may read. A create answer may omit the field; the
+ * projection that names the Bot supplies it.
+ */
+read_grants?: Array<string>, 
+/**
  * Its thinking level.
  */
 thinking: ThinkingLevel | null, 
@@ -372,6 +377,10 @@ full_access: boolean,
  * Extra folders outside its Workspace it may write.
  */
 grants: Array<string>, 
+/**
+ * Extra folders outside its Workspace it may read but not write.
+ */
+read_grants: Array<string>, 
 /**
  * Its thinking level; absent uses the Space's default.
  */
@@ -505,6 +514,10 @@ full_access: boolean,
  */
 grants: Array<string>, 
 /**
+ * Extra folders outside its Workspace it may read but not write.
+ */
+read_grants: Array<string>, 
+/**
  * Its thinking level; absent uses the Space's default.
  */
 thinking: ThinkingLevel | null, 
@@ -632,6 +645,10 @@ full_access: boolean,
  * Extra folders outside its Workspace it may write.
  */
 grants: Array<string>, 
+/**
+ * Extra folders outside its Workspace it may read but not write.
+ */
+read_grants: Array<string>, 
 /**
  * Its thinking level; absent uses the Space's default.
  */
@@ -1368,9 +1385,11 @@ credential?: string, };
 /**
  * Why a call by one reader would not reach an MCP server.
  *
- * The Space reduces HTTP failures to these codes and a broken stdio package to
- * its own explanation; an explanation reads as [`Self::Failed`] here so the
- * typed client keeps a closed set.
+ * The Space reduces HTTP failures to these codes, but a broken stdio package
+ * can carry its own explanation sentence on the wire. The typed client keeps
+ * the closed set by reading an explanation as [`Self::Failed`]; browser
+ * selectors must still guard against the raw sentence an older or mismatched
+ * Space can send at runtime.
  */
 export type McpConnectionReason = "auth_required" | "unreachable" | "failed";
 
