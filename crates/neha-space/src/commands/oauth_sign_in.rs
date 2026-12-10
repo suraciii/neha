@@ -234,8 +234,8 @@ pub(crate) fn sweep_sign_ins(signins: &mut HashMap<Id, PendingSignIn>) {
 /// Records the events and sealed credential a finished MCP sign-in writes.
 ///
 /// A sign-in is not a client command: it has no recorded answer to replay, so
-/// it appends under a fresh id and keeps nothing. The caller broadcasts the
-/// returned events to the open clients.
+/// it appends under a fresh id and keeps nothing. The store publishes the
+/// returned events to the open clients when the append commits.
 pub(crate) async fn record_sign_in(
     store: &ProjectedStore,
     drafts: Vec<EventDraft>,
@@ -347,7 +347,7 @@ pub(crate) struct SignInWrites<'a> {
 ///
 /// The credential is stored before the append and put back when the record
 /// refuses it, the order `mcp_add` uses for the same decision. The returned
-/// events are the record's; the caller broadcasts them.
+/// events are the record's; the store publishes them when the append commits.
 pub(crate) async fn complete_sign_in(
     writes: SignInWrites<'_>,
     pending: &PendingExchange,

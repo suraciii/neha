@@ -316,6 +316,7 @@ async fn serve_viewer(
         let _assignment = server.computer_assignments.lock().await;
         let current = {
             let Ok(state) = server.state.read() else {
+                discard_viewer_session(&server, &session);
                 return;
             };
             state.bots.get(&bot).map(|bot| bot.computer)

@@ -623,7 +623,7 @@ pub async fn fail_queued_run(
 
 /// Records a waiting run as failed because the user denied its action.
 ///
-/// The caller publishes the returned events exactly once.
+/// The store publishes the returned events when the append commits.
 pub async fn fail_denied_run(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
@@ -689,7 +689,7 @@ pub async fn fail_denied_run(
 
 /// Records a waiting run as failed because it could not be resumed.
 ///
-/// The caller publishes the returned events exactly once.
+/// The store publishes the returned events when the append commits.
 pub(crate) async fn fail_resume(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
@@ -709,7 +709,7 @@ pub(crate) async fn fail_resume(
 
 /// Writes a Bot Message and a failed [`EventKind::RunFinished`] for one run.
 ///
-/// The caller publishes the returned events exactly once.
+/// The store publishes the returned events when the append commits.
 pub(crate) async fn fail_run(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
