@@ -322,8 +322,15 @@ fn question_answer(
     })
 }
 
+/// Whether a recovered final reply may finish without a Message.
+///
+/// Recovery reads the same permission as live completion: a Handoff with no
+/// newer steer, or an unaddressed silent-eligible Run that took no visible
+/// Action and received no explicit steer. A Run that must answer cannot end
+/// silently on an empty reply, so the recovery planner reports it instead of
+/// recording a silent success.
 pub(crate) fn allows_silent(state: &State, run: &crate::state::RunView) -> bool {
-    run.allow_silent || state.run_may_finish_silently(run.id)
+    state.view_may_end_silently(run)
 }
 
 /// Whether one never-returned action can be checked from a file.

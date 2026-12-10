@@ -917,12 +917,9 @@ impl State {
             let Some(message) = self.message(*steer, view.chat) else {
                 return false;
             };
-            message.all_bots
-                || message.mentions.contains(&view.bot)
-                || message.reply_to.is_some_and(|reply_to| {
-                    self.message(reply_to, view.chat)
-                        .is_some_and(|parent| parent.author == neha::record::Author::Bot(view.bot))
-                })
+            // A Reply is an explicit form of address, matching admission:
+            // a Run whose Message replies to anything is not unaddressed.
+            message.all_bots || message.mentions.contains(&view.bot) || message.reply_to.is_some()
         })
     }
 
@@ -949,12 +946,23 @@ impl State {
     /// would notice.
     #[must_use]
     pub fn run_may_end_silently(&self, run: Id) -> bool {
-        if self.run_handed_off_without_later_steer(run) {
+        self.runs
+            .get(&run)
+            .is_some_and(|view| self.view_may_end_silently(view))
+    }
+
+    /// Whether one Run view may end without a Message.
+    ///
+    /// Recovery reads a Run view it may not have projected yet, so the rule
+    /// takes the view itself and reads the indexes by id.
+    #[must_use]
+    pub fn view_may_end_silently(&self, view: &crate::state::RunView) -> bool {
+        if self.run_handed_off_without_later_steer(view.id) {
             return true;
         }
-        self.runs.get(&run).is_some_and(|view| view.allow_silent)
-            && !self.run_addressed_by_steer(run)
-            && !self.run_has_visible_side_effect(run)
+        view.allow_silent
+            && !self.run_addressed_by_steer(view.id)
+            && !self.run_has_visible_side_effect(view.id)
     }
 
     /// Whether one Action leaves nothing for a silent reply to hide.
