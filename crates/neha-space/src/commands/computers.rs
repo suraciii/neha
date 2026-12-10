@@ -552,7 +552,7 @@ pub(super) async fn computer_create(
     }
     // Serialize with Bot creation and moves, so the quota count and the new
     // Computer cannot race another one.
-    let _assignment = context.computer_assignments.lock().await;
+    let _assignment = context.locks.computer_assignments().await;
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
     {
@@ -628,7 +628,7 @@ pub(super) async fn computer_update(
     {
         return Ok(outcome);
     }
-    let _assignment = context.computer_assignments.lock().await;
+    let _assignment = context.locks.computer_assignments().await;
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
     {
@@ -1383,7 +1383,7 @@ async fn computer_delete_with_space(
     }
     // A Bot create or move takes this lock too, so a Bot cannot join the
     // Desktop between the emptiness check and the deletion.
-    let _assignment = context.computer_assignments.lock().await;
+    let _assignment = context.locks.computer_assignments().await;
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
     {

@@ -144,9 +144,7 @@ pub(crate) struct RunDeps {
     pub(crate) tool_timeout: Duration,
     pub(crate) links: Arc<ComputerLinks>,
     pub(crate) screens: Arc<Screens>,
-    pub(crate) approvals: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) groups: Arc<crate::commands::GroupLocks>,
-    pub(crate) provider_commit: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) locks: Arc<crate::commands::Locks>,
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
     pub(crate) standing: Arc<crate::standing::StandingControl>,
@@ -464,16 +462,20 @@ impl RunQueue {
     /// The caller holds the guard while it computes the place, records the
     /// run, and wakes the pump, so two commands never read the same place.
     ///
-    /// Global lock order: this Bot admit lock comes before
-    /// `CommandContext::computer_assignments`.
-    pub async fn admit(&self, bot: Id) -> tokio::sync::OwnedMutexGuard<()> {
+    /// Global lock order: this Bot admit lock comes before the command plane's
+    /// computer-assignment lock.
+    pub async fn admit(&self, bot: Id) -> crate::commands::OwnedLockGuard<()> {
         let admit = {
             let mut bots = self.bots.lock().expect("run queue lock");
             Arc::clone(&bots.entry(bot).or_insert_with(Pump::new).admit)
         };
         #[cfg(feature = "test-support")]
         let waiting = AdmitWaiter::new(bot);
-        let admit = admit.lock_owned().await;
+        let admit = crate::commands::OwnedLockGuard::acquire(
+            crate::commands::LockKey::keyed(crate::commands::Rank::Admit, bot),
+            admit,
+        )
+        .await;
         #[cfg(feature = "test-support")]
         drop(waiting);
 
@@ -486,7 +488,7 @@ impl RunQueue {
     /// status and records its events: the run's own loop, a stop, a start, and
     /// a run's end. The record therefore never holds an event a run wrote after
     /// it ended, and a stop is never overwritten by the step it interrupted.
-    pub async fn gate(&self, bot: Id) -> tokio::sync::OwnedMutexGuard<()> {
+    pub async fn gate(&self, bot: Id) -> crate::commands::OwnedLockGuard<()> {
         let gate = {
             let mut bots = self.bots.lock().expect("run queue lock");
             Arc::clone(&bots.entry(bot).or_insert_with(Pump::new).gate)
@@ -494,7 +496,11 @@ impl RunQueue {
 
         #[cfg(feature = "test-support")]
         let waiting = GateWaiter::new(bot);
-        let gate = gate.lock_owned().await;
+        let gate = crate::commands::OwnedLockGuard::acquire(
+            crate::commands::LockKey::keyed(crate::commands::Rank::Gate, bot),
+            gate,
+        )
+        .await;
         #[cfg(feature = "test-support")]
         drop(waiting);
 
@@ -1286,7 +1292,13 @@ fn wake_child_slot(deps: &RunDeps, bot: Id, lane: Lane) {
     }
 }
 
-async fn work(
+async fn work(deps: RunDeps, bot: Id, lane: Lane, wake: Arc<Notify>, stop: watch::Receiver<bool>) {
+    // `tokio::spawn` does not inherit task-locals, so the pump enters its own
+    // lock-order root here before it can take an admit lock or a gate.
+    crate::commands::pump_root(work_inner(deps, bot, lane, wake, stop)).await;
+}
+
+async fn work_inner(
     deps: RunDeps,
     bot: Id,
     lane: Lane,
@@ -1566,7 +1578,7 @@ async fn work(
                         match commands::schedule_group(
                             &deps.store,
                             &deps.state,
-                            &deps.groups,
+                            deps.locks.groups(),
                             &deps.runs,
                             run.chat,
                         )
@@ -1728,7 +1740,7 @@ async fn work(
                     // A Provider commit takes this lock too. The snapshot and
                     // the recorded start therefore see one state, while a slow
                     // Provider read holds only provider_writes.
-                    let commit = deps.provider_commit.lock().await;
+                    let commit = deps.locks.provider_commit().await;
                     let record = deps.store.record();
                     let pending = match resume_pending_with_billing(
                         Some(record.as_ref()),
@@ -1995,7 +2007,7 @@ async fn work(
                         match commands::schedule_group(
                             &deps.store,
                             &deps.state,
-                            &deps.groups,
+                            deps.locks.groups(),
                             &deps.runs,
                             run.chat,
                         )

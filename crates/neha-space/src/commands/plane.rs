@@ -29,7 +29,7 @@ use crate::state::{SharedRuntime, State};
 use crate::store::ProjectedStore;
 use crate::workers::WorkerRuntime;
 
-use super::{CommandContext, GroupLocks, McpToolsCache, PendingSignIn};
+use super::{CommandContext, Locks, McpToolsCache, PendingSignIn};
 
 /// Returns whether one local Account still belongs to its delegated Space.
 pub(crate) async fn member_active(
@@ -211,17 +211,10 @@ pub struct CommandPlane {
     pub(crate) screens: Arc<Screens>,
     pub(crate) presence: Presence,
     pub(crate) pairings: tokio::sync::Mutex<PairingAttempts>,
-    pub(crate) approvals: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) groups: Arc<GroupLocks>,
-    pub(crate) board_attachments: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) computer_assignments: tokio::sync::Mutex<()>,
-    pub(crate) management: tokio::sync::Mutex<()>,
+    /// The command-plane locks, in the one global order.
+    pub(crate) locks: Arc<Locks>,
     pub(crate) worker_runtime: Option<Arc<WorkerRuntime>>,
-    pub(crate) provider_writes: tokio::sync::Mutex<()>,
-    pub(crate) provider_commit: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) library: tokio::sync::Mutex<()>,
     pub(crate) mcp_tools: McpToolsCache,
-    pub(crate) roles: tokio::sync::Mutex<()>,
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
     pub(crate) standing: Arc<StandingControl>,
@@ -231,7 +224,6 @@ pub struct CommandPlane {
     pub(crate) catalog: Arc<CatalogStore>,
     pub(crate) package_indexes: PackageIndexCache,
     pub(crate) signins: tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
-    pub(crate) signin_start: tokio::sync::Mutex<()>,
     pub(crate) oauth: OAuthClient,
     pub(crate) authority: Arc<dyn SessionAuthority>,
     pub(crate) directory: Arc<dyn SpaceDirectory>,
@@ -294,19 +286,11 @@ impl CommandPlane {
             presence: &self.presence,
             connection,
             pairings: &self.pairings,
-            approvals: &self.approvals,
-            groups: &self.groups,
-            board_attachments: &self.board_attachments,
-            computer_assignments: &self.computer_assignments,
-            management: &self.management,
+            locks: &self.locks,
             management_held: false,
             workers: self.worker_runtime.is_some(),
             worker: self.worker_runtime.as_deref(),
-            provider_writes: &self.provider_writes,
-            provider_commit: &self.provider_commit,
-            library: &self.library,
             mcp_tools: &self.mcp_tools,
-            roles: &self.roles,
             runs: &self.runs,
             run_wake: None,
             expiry: self.expiry.clone(),
@@ -316,7 +300,6 @@ impl CommandPlane {
             catalog: &self.catalog,
             plugin_indexes: &self.package_indexes,
             signins: &self.signins,
-            signin_start: &self.signin_start,
             oauth: &self.oauth,
             browser_origin: self.browser_origin(),
             authority: self.authority.as_ref(),

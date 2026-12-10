@@ -15,6 +15,15 @@ use super::{
 };
 use crate::error::ErrorCause;
 
+/// Seeds the debug lock-order root for one HTTP request.
+///
+/// The request's handler runs in this task, so a command-plane lock it takes
+/// is checked against the global order. `tokio::spawn` starts a new task that
+/// does not inherit the root; a spawned task seeds itself.
+pub(super) async fn lock_order_root(request: Request, next: Next) -> Response {
+    crate::commands::command_root(next.run(request)).await
+}
+
 /// Records the matched route template on the response.
 ///
 /// The raw path is client-controlled and can name a file; only the router's

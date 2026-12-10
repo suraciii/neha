@@ -336,8 +336,8 @@ pub(crate) struct SignInWrites<'a> {
     pub state: crate::state::StateRef<'a>,
     /// The Vault.
     pub secrets: &'a Secrets,
-    /// Serializes library changes.
-    pub library: &'a tokio::sync::Mutex<()>,
+    /// The command-plane locks the finished sign-in writes under.
+    pub locks: &'a crate::commands::Locks,
     /// Successful MCP tool listings invalidated by the finished credential.
     pub mcp_tools: &'a super::McpToolsCache,
 }
@@ -355,7 +355,7 @@ pub(crate) async fn complete_sign_in(
 ) -> Result<(Id, Vec<Event>), String> {
     // A connection changes what the Space holds, so it takes the same lock a
     // library change takes: the checks below and the append are one decision.
-    let _library = writes.library.lock().await;
+    let _library = writes.locks.library().await;
     let (server_id, user, scope) = match pending.server {
         Some(existing) => {
             let found = writes
@@ -498,7 +498,7 @@ pub(super) async fn mcp_sign_in_start(
     // start's own lock, not the library's: it is held across discovery, but a
     // sign-in that finishes later takes the library lock only after the
     // network step.
-    let _start = context.signin_start.lock().await;
+    let _start = context.locks.signin_start().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(start_replay(outcome));
     }
@@ -1062,7 +1062,7 @@ pub(super) async fn mcp_sign_in_finish(
         store: context.store,
         state: context.state,
         secrets: context.secrets,
-        library: context.library,
+        locks: context.locks,
         mcp_tools: context.mcp_tools,
     };
     match exchange_and_commit(context.oauth, context.signins, &pending, &code, writes).await {

@@ -96,7 +96,7 @@ pub(crate) async fn rule_add(
     // Answers and rule changes serialize together: two clients cannot add one
     // rule twice. The network step above ran before this lock was taken, and a
     // delivery that finished while it ran replays its recorded answer here.
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -629,7 +629,7 @@ pub(crate) async fn rule_remove(
     fingerprint: String,
     rule: Id,
 ) -> Result<Outcome, ApiError> {
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

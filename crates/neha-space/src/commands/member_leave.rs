@@ -154,6 +154,17 @@ pub(crate) async fn remove_account(
     account: &Account,
     generation: i64,
 ) -> Result<(), ApiError> {
+    // Departure cleanup reaches here from a hosting background task as well
+    // as from an HTTP request; a spawn does not inherit task-locals, so the
+    // disposal enters its own command root.
+    crate::commands::command_root(remove_account_inner(server, account, generation)).await
+}
+
+async fn remove_account_inner(
+    server: &SpaceServer,
+    account: &Account,
+    generation: i64,
+) -> Result<(), ApiError> {
     let context = server.command_context();
     let exists = context
         .state
@@ -171,7 +182,7 @@ pub(crate) async fn remove_account(
     // Take the role lock for the whole disposal. A concurrent transfer would
     // otherwise make the captured Owner stale and the final UserRemoved
     // unreplayable, or let this cleanup dispose the new Owner's resources.
-    let _roles = context.roles.lock().await;
+    let _roles = context.locks.roles().await;
     let owner = context
         .state
         .read()
@@ -221,7 +232,7 @@ pub(crate) async fn remove_account(
         // can never be transferred to the Space Owner.
         #[cfg(feature = "test-support")]
         pause_page_transfer(account.id).await;
-        let _library = context.library.lock().await;
+        let _library = context.locks.library().await;
         for page in shared_pages(&context, account.id)? {
             let access = context
                 .state
@@ -375,7 +386,7 @@ pub(crate) async fn remove_account(
         .keys()
         .copied()
         .collect::<Vec<_>>();
-    let _groups = context.groups.lock_many(&groups).await;
+    let _groups = context.locks.groups().lock_many(&groups).await;
     let had_secret_writes = !secret_writes.is_empty();
     let appended = append_with_secrets(
         context.store,
@@ -541,7 +552,7 @@ pub(crate) async fn notify_affected_creators(
     }
     // Group deletion takes the same Group lock, so the existence check and the
     // append below cannot interleave with it.
-    let _groups = context.groups.lock_many(&conversations).await;
+    let _groups = context.locks.groups().lock_many(&conversations).await;
     let notices = affected_work_by_others(context, account)?;
     let draft_groups =
         affected_work_drafts(context, &notices, "its Bot's owner left this Space", false)?;

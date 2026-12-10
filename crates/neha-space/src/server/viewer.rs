@@ -106,91 +106,113 @@ pub(super) async fn screen(
         .on_upgrade(move |socket| {
             let live_socket = Arc::clone(&live_socket);
             async move {
-                // Registration and a move cannot interleave: the move holds
-                // this lock while it commits, so a watch either registered
-                // before the move (and ends with it) or reads the new
-                // assignment here.
-                let _assignment = server.computer_assignments.lock().await;
-                let (current, kind) = {
-                    let Ok(state) = server.state.read() else {
-                        return;
-                    };
-                    (
-                        state.bots.get(&bot).map(|bot| bot.computer),
-                        state
-                            .computers
-                            .get(&computer)
-                            .map(|computer| computer.kind.clone()),
-                    )
-                };
-                // The refusals are decided under the assignment lock, but the
-                // frames are written after it is dropped: a viewer that stopped
-                // reading must not hold a Bot's move or a new watch behind it.
-                let is_local = kind.as_deref() == Some("local");
-                let watchable = if is_local {
-                    server.links.supports_local_viewing(computer)
-                } else {
-                    server
-                        .links
-                        .offers_screen(computer, kind.as_deref().unwrap_or_default())
-                };
-                let refusal = if current != Some(computer) {
-                    Some(
-                        serde_json::json!({
-                            "error": "the Bot moved",
-                            "code": "moved",
-                        })
-                        .to_string(),
-                    )
-                } else if !watchable {
-                    Some(
-                        serde_json::json!({
-                            "error": if kind.as_deref() == Some("local") {
-                                "remote viewing of this Local screen is unavailable"
-                            } else { "this Computer has no screen" },
-                            "code": "no_screen",
-                        })
-                        .to_string(),
-                    )
-                } else {
-                    None
-                };
-                if let Some(text) = refusal {
-                    drop(_assignment);
-                    let (mut sink, _) = socket.split();
-                    let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
-                    return;
-                }
-                // The watch's start is recorded before it registers: a manager
-                // task that observes the new watcher can record a pull failure
-                // before the wait begins, and that failure belongs to this
-                // watch.
-                let wait_started = std::time::Instant::now();
-                let viewer = server
-                    .screens
-                    .open_scoped(computer, bot, account_id, is_local);
-                // A watch is demand for the Desktop it shows: the worker
-                // manager wakes a sleeping Computer without waiting out its
-                // idle reconcile interval. A Local Computer runs no worker, so
-                // its watch asks no worker to wake.
-                if !is_local && let Some(workers) = &server.worker_runtime {
-                    workers.notify_demand();
-                }
-                drop(_assignment);
-                serve_viewer(
+                // The upgrade callback runs in a new task; task-locals do not
+                // cross the spawn, so this task enters its own command root.
+                crate::commands::command_root(attach_viewer(
                     server,
-                    bot,
-                    viewer,
                     socket,
-                    session.clone(),
-                    is_local,
-                    wait_started,
-                )
+                    bot,
+                    computer,
+                    account_id,
+                    session,
+                    live_socket,
+                ))
                 .await;
-                // The stop waits for this handler to end before it returns.
-                drop(live_socket);
             }
         }))
+}
+
+/// Registers one viewer under the assignment lock, then serves its screen.
+#[allow(clippy::too_many_arguments)]
+async fn attach_viewer(
+    server: Arc<SpaceServer>,
+    socket: WebSocket,
+    bot: Id,
+    computer: Id,
+    account_id: Id,
+    credential: crate::identity::Session,
+    live_socket: Arc<AcceptedSocket>,
+) {
+    // Registration and a move cannot interleave: the move holds this lock
+    // while it commits, so a watch either registered before the move (and ends
+    // with it) or reads the new assignment here.
+    let _assignment = server.locks.computer_assignments().await;
+    let (current, kind) = {
+        let Ok(state) = server.state.read() else {
+            return;
+        };
+        (
+            state.bots.get(&bot).map(|bot| bot.computer),
+            state
+                .computers
+                .get(&computer)
+                .map(|computer| computer.kind.clone()),
+        )
+    };
+    // The refusals are decided under the assignment lock, but the frames are
+    // written after it is dropped: a viewer that stopped reading must not hold
+    // a Bot's move or a new watch behind it.
+    let is_local = kind.as_deref() == Some("local");
+    let watchable = if is_local {
+        server.links.supports_local_viewing(computer)
+    } else {
+        server
+            .links
+            .offers_screen(computer, kind.as_deref().unwrap_or_default())
+    };
+    let refusal = if current != Some(computer) {
+        Some(
+            serde_json::json!({
+                "error": "the Bot moved",
+                "code": "moved",
+            })
+            .to_string(),
+        )
+    } else if !watchable {
+        Some(
+            serde_json::json!({
+                "error": if kind.as_deref() == Some("local") {
+                    "remote viewing of this Local screen is unavailable"
+                } else { "this Computer has no screen" },
+                "code": "no_screen",
+            })
+            .to_string(),
+        )
+    } else {
+        None
+    };
+    if let Some(text) = refusal {
+        drop(_assignment);
+        let (mut sink, _) = socket.split();
+        let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+        return;
+    }
+    // The watch's start is recorded before it registers: a manager task that
+    // observes the new watcher can record a pull failure before the wait
+    // begins, and that failure belongs to this watch.
+    let wait_started = std::time::Instant::now();
+    let viewer = server
+        .screens
+        .open_scoped(computer, bot, account_id, is_local);
+    // A watch is demand for the Desktop it shows: the worker manager wakes a
+    // sleeping Computer without waiting out its idle reconcile interval. A
+    // Local Computer runs no worker, so its watch asks no worker to wake.
+    if !is_local && let Some(workers) = &server.worker_runtime {
+        workers.notify_demand();
+    }
+    drop(_assignment);
+    serve_viewer(
+        server,
+        bot,
+        viewer,
+        socket,
+        credential,
+        is_local,
+        wait_started,
+    )
+    .await;
+    // The stop waits for this handler to end before it returns.
+    drop(live_socket);
 }
 
 /// Copies a viewer's screen both ways until either end stops.
@@ -329,7 +351,7 @@ async fn serve_viewer(
     // last word on that belongs to the move's own lock, so the assignment, the
     // session's cancel signal, and the request are settled in one step.
     {
-        let _assignment = server.computer_assignments.lock().await;
+        let _assignment = server.locks.computer_assignments().await;
         let current = {
             let Ok(state) = server.state.read() else {
                 discard_viewer_session(&server, &session);

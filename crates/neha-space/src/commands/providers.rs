@@ -328,7 +328,7 @@ pub(super) async fn provider_update(
     // A key replacement is a Provider write: it waits for the same lock as an
     // add, refresh, default change, or removal, so no other Provider write
     // lands between the check below and the event.
-    let _provider_write = context.provider_writes.lock().await;
+    let _provider_write = context.locks.provider_writes().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
@@ -372,7 +372,7 @@ pub(super) async fn provider_update(
     );
     // Commit the sealed key and its event in one transaction under the commit
     // lock: a queued Run sees either the old key or the recorded new one.
-    let _commit = context.provider_commit.lock().await;
+    let _commit = context.locks.provider_commit().await;
     let appended = append_with_secrets(
         context.store,
         command_id,
@@ -423,7 +423,7 @@ pub(super) async fn provider_edit(
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
-    let _provider_write = context.provider_writes.lock().await;
+    let _provider_write = context.locks.provider_writes().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
@@ -535,7 +535,7 @@ pub(super) async fn provider_edit(
     ensure_event_fits(&data)?;
     let mut result = data.clone();
     result["scope"] = json!(if owner.is_some() { "personal" } else { "space" });
-    let _commit = context.provider_commit.lock().await;
+    let _commit = context.locks.provider_commit().await;
     let appended = append(
         context.store,
         command_id,
@@ -571,10 +571,10 @@ pub(super) async fn provider_remove(
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
-    let _provider_write = context.provider_writes.lock().await;
+    let _provider_write = context.locks.provider_writes().await;
     // A Bot selection and an approval answer change under the approvals lock.
     // Holding it orders this removal against them; the removal reads no Bots.
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
@@ -601,7 +601,7 @@ pub(super) async fn provider_remove(
         .secrets
         .delete_provider_key_write(provider)
         .map_err(|_| ApiError::internal("cannot remove the Provider key"))?;
-    let _commit = context.provider_commit.lock().await;
+    let _commit = context.locks.provider_commit().await;
     let appended = append_with_secrets(
         context.store,
         command_id,
@@ -643,10 +643,10 @@ pub(super) async fn model_default(
         return existing_outcome(context.store, command_id, record).await;
     }
     let outcome = {
-        let _provider_write = context.provider_writes.lock().await;
+        let _provider_write = context.locks.provider_writes().await;
         // A default change and a Bot's own selection both change what a Bot runs
         // with. Holding this lock orders them.
-        let _decisions = context.approvals.lock().await;
+        let _decisions = context.locks.approvals().await;
         if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
             return existing_outcome(context.store, command_id, record).await;
         }
@@ -716,7 +716,7 @@ pub(super) async fn model_default(
                 updated_at: context.expiry.clock().now().as_microseconds(),
                 updated_by: Some(account.id),
             });
-            let _commit = context.provider_commit.lock().await;
+            let _commit = context.locks.provider_commit().await;
             let appended = append_request(context.store, request).await?;
             if appended.existing {
                 return recorded_outcome(context.store, command_id).await;

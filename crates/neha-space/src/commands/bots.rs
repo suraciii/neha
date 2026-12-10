@@ -302,8 +302,8 @@ pub(super) async fn bot_create(
     // Provider refresh take, so the answer stays true through the event; the
     // assignment lock then keeps two creates from making the same Space
     // Computer twice. Nothing takes the assignment lock before this one.
-    let _decisions = context.approvals.lock().await;
-    let _assignment = context.computer_assignments.lock().await;
+    let _decisions = context.locks.approvals().await;
+    let _assignment = context.locks.computer_assignments().await;
     if let Some(outcome) =
         replay_owned_bot_create(context.store, command_id, &fingerprint, account).await?
     {
@@ -512,8 +512,8 @@ pub async fn ensure_primary_bot(
     // cannot land on either side of a User's own choice. The assignment lock
     // is the one every Bot create and Computer assignment takes, so a join or
     // a connection that races another cannot make a second Space Computer or Bot.
-    let _decisions = context.approvals.lock().await;
-    let _assignment = context.computer_assignments.lock().await;
+    let _decisions = context.locks.approvals().await;
+    let _assignment = context.locks.computer_assignments().await;
     let has_local_default = {
         let state = context
             .state
@@ -683,7 +683,7 @@ pub(super) async fn user_primary_bot_set(
     // A Bot's delete holds this lock while it reads the Bot and appends its
     // end, so the check below cannot admit a pointer to a Bot that is gone by
     // the time the pointer lands.
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(bot) = bot {
         let state = context
             .state
@@ -770,7 +770,7 @@ pub(super) async fn bot_move(
     // The Computer's sharing and occupancy are read under the assignment lock:
     // a ComputerUpdate that holds it could otherwise switch this Computer to
     // Exclusive between the snapshot and the move.
-    let _assignment = context.computer_assignments.lock().await;
+    let _assignment = context.locks.computer_assignments().await;
     let (bot_view, from_view, to_view) = {
         let state = context
             .state
@@ -992,10 +992,10 @@ pub(super) async fn bot_delete_inner(
     let _management = if context.management_held {
         None
     } else {
-        Some(context.management.lock().await)
+        Some(context.locks.management().await)
     };
-    let _library = context.library.lock().await;
-    let _decisions = context.approvals.lock().await;
+    let _library = context.locks.library().await;
+    let _decisions = context.locks.approvals().await;
     let groups = {
         let state = context
             .state
@@ -1008,14 +1008,14 @@ pub(super) async fn bot_delete_inner(
         groups.sort_unstable();
         groups
     };
-    let _groups = context.groups.lock_many(&groups).await;
+    let _groups = context.locks.groups().lock_many(&groups).await;
     let _admit = context.runs.admit(bot).await;
     let _gate = context.runs.gate(bot).await;
     // Viewer registration and its final ScreenOpen take this lock. The
     // per-Bot admit serializes the chains; after it, the gate precedes
     // assignments as documented on `CommandContext::computer_assignments`,
     // so a watch cannot attach between deletion's inspection and its commit.
-    let _assignment = context.computer_assignments.lock().await;
+    let _assignment = context.locks.computer_assignments().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -1207,7 +1207,7 @@ pub(super) async fn bot_sharing(
     }
     // A Bot's global access no longer changes Group Grants or ends Group work.
     // The decision lock still orders the read with an Approval answer.
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     let _admit = context.runs.admit(arguments.bot).await;
     let _gate = context.runs.gate(arguments.bot).await;
     let usage = bot_usage_for_caller(context, account.id, arguments.bot).await?;
@@ -1309,7 +1309,7 @@ pub(super) async fn bot_update(
     // Taking the management capability away waits for a management write that
     // already passed its check, so the two cannot interleave.
     let _management = match update.manage_bots {
-        Some(false) if !context.management_held => Some(context.management.lock().await),
+        Some(false) if !context.management_held => Some(context.locks.management().await),
         _ => None,
     };
     let checked = check_update(&update)?;
@@ -1325,7 +1325,7 @@ pub(super) async fn bot_update(
     // access, so two commands that arrive together never lose each other's
     // change. The lock is the one an approval's lasting grant takes, so a
     // decision and an update cannot write the same list twice.
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     // A run start snapshots the Bot's access under its admit lock; take the
     // same lock for the read and the event, so the record's order decides
     // whether a starting run keeps an access this command is removing.
@@ -1333,7 +1333,7 @@ pub(super) async fn bot_update(
     // This update takes no gate; the admit-then-assignments order is the one
     // `CommandContext::computer_assignments` states, so the final Computer
     // stays stable through the check.
-    let _assignment = context.computer_assignments.lock().await;
+    let _assignment = context.locks.computer_assignments().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

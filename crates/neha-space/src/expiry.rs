@@ -195,28 +195,37 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
         .map(|(_, request)| request)
         .collect();
     if !due.is_empty() {
-        let _answers = server.approvals.lock().await;
-        for request in due {
-            if server.is_closed() {
-                return Ok(tokio::spawn(async {}));
-            }
-            let _gate = server.runs.gate(request.bot).await;
-            if server.is_closed() {
-                return Ok(tokio::spawn(async {}));
-            }
-            let first_use = approval_first_use(&server, request.wait);
-            if expire_request(&server.store, &server.state, &server.expiry, request.wait)
-                .await?
-                .is_some()
-            {
-                if let Some(key) = first_use {
-                    server.runs.release_first_use(key);
+        // The startup scan runs in the starting task; a spawn does not inherit
+        // task-locals, so it enters its own command root here.
+        let closed = crate::commands::command_root(async {
+            let _answers = server.locks.approvals().await;
+            for request in due {
+                if server.is_closed() {
+                    return Ok::<bool, String>(true);
                 }
-                server.runs.enqueue_deps(&server.run_deps(), request.bot);
+                let _gate = server.runs.gate(request.bot).await;
+                if server.is_closed() {
+                    return Ok(true);
+                }
+                let first_use = approval_first_use(&server, request.wait);
+                if expire_request(&server.store, &server.state, &server.expiry, request.wait)
+                    .await?
+                    .is_some()
+                {
+                    if let Some(key) = first_use {
+                        server.runs.release_first_use(key);
+                    }
+                    server.runs.enqueue_deps(&server.run_deps(), request.bot);
+                }
             }
+            Ok(false)
+        })
+        .await?;
+        if closed {
+            return Ok(tokio::spawn(async {}));
         }
     }
-    Ok(tokio::spawn(async move {
+    Ok(tokio::spawn(crate::commands::command_root(async move {
         let mut backoff = Duration::ZERO;
         let mut next_stale_scan = server.expiry.clock().now();
         loop {
@@ -227,7 +236,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
             let due = take_due(&mut deadlines, now);
             let mut failed = false;
             if !due.is_empty() {
-                let _answers = server.approvals.lock().await;
+                let _answers = server.locks.approvals().await;
                 for wait in due {
                     if server.is_closed() {
                         return;
@@ -325,7 +334,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                 } => {}
             }
         }
-    }))
+    })))
 }
 
 /// Closes Running runs whose pump is gone and last event is old. The

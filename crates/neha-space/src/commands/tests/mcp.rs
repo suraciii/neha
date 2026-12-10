@@ -949,7 +949,7 @@ async fn a_probe_does_not_hold_the_library_lock_during_its_handshake() {
         arrived.notified().await;
         let acquired = tokio::time::timeout(
             std::time::Duration::from_millis(200),
-            context.library.lock(),
+            context.locks.library(),
         )
         .await;
         let unlocked = acquired.is_ok();

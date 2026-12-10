@@ -37,6 +37,18 @@ async fn no_store_api(request: axum::extract::Request, next: axum::middleware::N
     response
 }
 
+/// Seeds the debug lock-order root for one Hosting request.
+///
+/// A Hosting handler may open a Space in-process and take its command-plane
+/// locks; the request task enters the root so those acquisitions are checked.
+/// A task the handler spawns does not inherit the root and seeds itself.
+async fn lock_order_root(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    crate::commands::command_root(next.run(request)).await
+}
+
 pub(super) fn router(hosting: Arc<Hosting>) -> Router {
     let router = Router::new()
         .route("/healthz", get(health))
@@ -202,6 +214,7 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
     router
         .fallback(get(static_file))
         .layer(axum::middleware::from_fn(no_store_api))
+        .layer(axum::middleware::from_fn(lock_order_root))
         .with_state(hosting)
 }
 

@@ -9,8 +9,6 @@
 //! Recorder: a resumed Run reads the answer it recorded instead of writing
 //! again.
 
-use std::sync::Arc;
-
 use neha::record::{Author, EventKind, MAX_GROUP_CANVAS_BYTES, MemoryAnswered};
 use neha::time::Timestamp;
 use neha_computer::ToolOutput;
@@ -49,7 +47,7 @@ async fn read(log: &RunLog<'_>, step: u32, call: &LoopCall) -> Result<ToolOutput
     if let Some(answer) = recorded_answer(log, step, call)? {
         return Ok(ToolOutput::full(answer));
     }
-    let _write = log.approvals.lock().await;
+    let _write = log.locks.approvals().await;
     if let Some(answer) = recorded_answer(log, step, call)? {
         return Ok(ToolOutput::full(answer));
     }
@@ -82,7 +80,7 @@ async fn edit(
     if let Some(answer) = recorded_answer(log, step, call)? {
         return Ok(ToolOutput::full(answer));
     }
-    let _write = log.approvals.lock().await;
+    let _write = log.locks.approvals().await;
     if let Some(answer) = recorded_answer(log, step, call)? {
         return Ok(ToolOutput::full(answer));
     }
@@ -95,15 +93,7 @@ async fn edit(
     }
     // The command surface takes the same Group lock, so a client's save and
     // this Run's save never plan from one revision and write two.
-    let groups = log
-        .deps
-        .as_ref()
-        .map(|deps| Arc::clone(&deps.groups))
-        .or_else(|| log.plane.map(|plane| Arc::clone(&plane.groups)));
-    let _group = match &groups {
-        Some(groups) => Some(groups.lock_many(&[log.chat]).await),
-        None => None,
-    };
+    let _group = log.locks.groups().lock_many(&[log.chat]).await;
     if let Some(answer) = recorded_answer(log, step, call)? {
         return Ok(ToolOutput::full(answer));
     }

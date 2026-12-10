@@ -85,7 +85,7 @@ pub(super) async fn user_set_role(
     user: Id,
     role: neha::role::Role,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.roles.lock().await;
+    let _roles = context.locks.roles().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         sync_record_directory(context).await?;
         return Ok(outcome);
@@ -173,7 +173,7 @@ pub(super) async fn user_transfer(
     fingerprint: String,
     user: Id,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.roles.lock().await;
+    let _roles = context.locks.roles().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         sync_record_directory(context).await?;
         return Ok(outcome);
@@ -282,7 +282,7 @@ pub(super) async fn space_update(
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append: the projection must accept what the
     // command writes.
-    let _roles = context.roles.lock().await;
+    let _roles = context.locks.roles().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -348,7 +348,7 @@ pub(super) async fn space_quotas_update(
 ) -> Result<Outcome, ApiError> {
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append.
-    let _roles = context.roles.lock().await;
+    let _roles = context.locks.roles().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

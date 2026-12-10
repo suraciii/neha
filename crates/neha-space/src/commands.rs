@@ -10,7 +10,9 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -80,6 +82,7 @@ mod board;
 mod bots;
 mod chats;
 mod computers;
+mod locks;
 mod mcp;
 mod mcp_app;
 mod mcp_tools;
@@ -90,6 +93,8 @@ mod oauth_sign_in;
 pub mod plane;
 pub(crate) mod space_management;
 pub(crate) use admission::{admit_write_gate, spec};
+pub use locks::OwnedLockGuard;
+pub(crate) use locks::{GroupLocks, LockGuard, LockKey, Locks, Rank, command_root, pump_root};
 pub use plane::CommandPlane;
 // The tests drive the delegated check and the unkeyed fingerprint on their
 // own, so the module keeps both reachable without exporting them to callers.
@@ -366,24 +371,8 @@ pub struct CommandContext<'a> {
     pub connection: Id,
     /// The Space's pairing attempts.
     pub pairings: &'a tokio::sync::Mutex<PairingAttempts>,
-    /// Serializes answers and rule changes, so two clients cannot decide one
-    /// approval or add one rule twice.
-    pub approvals: &'a tokio::sync::Mutex<()>,
-    /// Serializes Group membership and sends, in Group-id order.
-    pub groups: &'a GroupLocks,
-    /// Serializes Board attachment changes and deletion, including a Group
-    /// created while a deletion is deciding its audience.
-    pub board_attachments: &'a tokio::sync::Mutex<()>,
-    /// Serializes Computer creation and Bot assignment, so an exclusive
-    /// Computer cannot take two Bots and a create cannot race a move.
-    ///
-    /// A per-Bot admit lock serializes the chains for one Bot. After it, take
-    /// the Bot's gate before `computer_assignments`.
-    pub computer_assignments: &'a tokio::sync::Mutex<()>,
-    /// Serializes a management write with the moment its authority is taken
-    /// away. A Bot that loses `manage_bots` cannot finish a write that started
-    /// under the old answer.
-    pub management: &'a tokio::sync::Mutex<()>,
+    /// The command-plane locks, in the one global order.
+    pub(crate) locks: &'a Locks,
     /// Whether the caller already holds the management lock.
     pub(crate) management_held: bool,
     /// Whether this Space runs Hosted Computers in worker containers. It
@@ -392,25 +381,8 @@ pub struct CommandContext<'a> {
     pub workers: bool,
     /// The worker runtime, when this Space runs managed Desktops.
     pub worker: Option<&'a crate::workers::WorkerRuntime>,
-    /// Serializes Provider writes: a refresh reads the record's default before
-    /// its HTTP call and writes after it, so nothing else may write a Provider
-    /// in between.
-    pub provider_writes: &'a tokio::sync::Mutex<()>,
-    /// Serializes a Provider write's append with a queued Run's snapshot and
-    /// recorded start; a write holds it only for its append.
-    pub provider_commit: &'a tokio::sync::Mutex<()>,
-    /// Serializes changes to the Space's libraries: skills, MCP servers, and
-    /// packages. One mutex covers every one of them, so a decision that reads
-    /// what the Space offers and appends the change cannot interleave with
-    /// another such decision. Acquire `roles` first and `approvals` last.
-    pub library: &'a tokio::sync::Mutex<()>,
     /// Successful MCP tool listings, shared by every command connection.
     pub(crate) mcp_tools: &'a McpToolsCache,
-    /// Serializes role changes and the transfer. The authorization check, the
-    /// event, and the account rows must not interleave: two valid commands
-    /// could otherwise append events the record's own projection refuses.
-    /// This lock precedes `library` in the global command lock order.
-    pub roles: &'a tokio::sync::Mutex<()>,
     /// The run queue. A command that changes a Bot's authority takes the Bot's
     /// admit lock, so its read and its event cannot interleave with a run
     /// start's read and event: the record's order then decides which access a
@@ -437,11 +409,6 @@ pub struct CommandContext<'a> {
     pub plugin_indexes: &'a crate::package_index::PackageIndexCache,
     /// The browser sign-ins the Space is waiting on, by sign-in.
     pub(crate) signins: &'a tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
-    /// Serializes the planning of one sign-in start, so two deliveries of one
-    /// command cannot both discover and register before either records its
-    /// answer. It never covers the `library` lock, which sign-in completion
-    /// takes after the network step.
-    pub(crate) signin_start: &'a tokio::sync::Mutex<()>,
     /// The OAuth client that plans and finishes a browser sign-in.
     pub oauth: &'a crate::oauth::OAuthClient,
     /// The origin the browser client uses to reach this Space.
@@ -495,36 +462,34 @@ impl From<crate::conversation::Error> for ApiError {
     }
 }
 
-/// Per-Group locks held across a membership decision and its record append.
-#[derive(Debug, Default)]
-pub struct GroupLocks {
-    locks: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
-}
-
-impl GroupLocks {
-    /// Locks Groups in a stable order.
-    pub async fn lock_many(&self, groups: &[Id]) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
-        let mut ids = groups.to_vec();
-        ids.sort_unstable();
-        ids.dedup();
-        let mut guards = Vec::with_capacity(ids.len());
-        for id in ids {
-            let lock = {
-                let mut locks = self.locks.lock().expect("Group locks");
-                Arc::clone(
-                    locks
-                        .entry(id)
-                        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-                )
-            };
-            guards.push(lock.lock_owned().await);
-        }
-        guards
+/// Runs one command for an account.
+pub async fn execute(
+    context: &CommandContext<'_>,
+    account: &Account,
+    session: &crate::identity::Session,
+    command_id: Id,
+    command: CommandCall,
+) -> Result<Outcome, ApiError> {
+    #[cfg(debug_assertions)]
+    {
+        // The one command entry: a task that reaches a handler outside an
+        // already-seeded socket, HTTP request, or pump enters its own root
+        // here. The handler's future is large, so it is boxed to keep the
+        // debug lock-order scope out of the test runner's stack budget.
+        command_root(Box::pin(execute_inner(
+            context, account, session, command_id, command,
+        )))
+        .await
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        // A release build compiles the lock-order guard out, so the command
+        // takes the direct path with no extra allocation.
+        execute_inner(context, account, session, command_id, command).await
     }
 }
 
-/// Runs one command for an account.
-pub async fn execute(
+async fn execute_inner(
     context: &CommandContext<'_>,
     account: &Account,
     session: &crate::identity::Session,

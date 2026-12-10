@@ -997,8 +997,12 @@ impl ComputerLinks {
     }
 
     /// Holds channel registration still while a Computer is revoked.
-    pub async fn lock_revocations(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.revocations.lock().await
+    ///
+    /// The guard carries the `revocations` rank, so a writer that takes it
+    /// under the command plane's own order is checked like any other lock.
+    pub(crate) async fn lock_revocations(&self) -> crate::commands::LockGuard<'_> {
+        crate::commands::LockGuard::single(&self.revocations, crate::commands::Rank::Revocations)
+            .await
     }
 
     /// Removes every channel and capability the Computer had.

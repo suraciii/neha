@@ -45,7 +45,7 @@ pub(super) async fn skill_add(
     // One change to a library at a time: the checks below and the append must
     // not interleave with another client's. A retry of this same command may
     // have finished while this one waited, so ask again under the lock.
-    let _library = context.library.lock().await;
+    let _library = context.locks.library().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -311,7 +311,7 @@ pub(super) async fn skill_update(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.library.lock().await;
+    let _library = context.locks.library().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -442,7 +442,7 @@ pub(super) async fn skill_remove(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.library.lock().await;
+    let _library = context.locks.library().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -512,7 +512,7 @@ pub(super) async fn bot_skill(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.library.lock().await;
+    let _library = context.locks.library().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

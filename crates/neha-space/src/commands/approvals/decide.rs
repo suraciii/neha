@@ -15,7 +15,7 @@ pub(crate) async fn approval_decide(
     lasting: bool,
 ) -> Result<Outcome, ApiError> {
     // One answer per approval even when two clients answer at once.
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -63,7 +63,7 @@ pub(crate) async fn approval_decide(
         ));
     }
     let _group = if group {
-        Some(context.groups.lock_many(&[view.chat]).await)
+        Some(context.locks.groups().lock_many(&[view.chat]).await)
     } else {
         None
     };
@@ -108,7 +108,7 @@ pub(crate) async fn approval_decide(
     // this answer; assignments then keep the Bot's final Computer stable below
     // a resumed run.
     let _gate = context.runs.gate(view.bot).await;
-    let _assignment = context.computer_assignments.lock().await;
+    let _assignment = context.locks.computer_assignments().await;
     let due = {
         let state = context
             .state

@@ -71,7 +71,7 @@ pub(crate) async fn resume_run(
         secrets,
         events,
         links,
-        provider_commit,
+        locks,
         runs,
         plane,
         ..
@@ -84,7 +84,7 @@ pub(crate) async fn resume_run(
     let secrets: &Secrets = secrets;
     let events: &tokio::sync::broadcast::Sender<Event> = events;
     let links: &ComputerLinks = links;
-    let provider_commit: &tokio::sync::Mutex<()> = provider_commit;
+    let locks: &crate::commands::Locks = locks;
     let runs: &RunQueue = runs;
     let plane: &Arc<CommandPlane> = plane;
     if !plane.delegated_member_active(run.acting).await? {
@@ -127,7 +127,7 @@ pub(crate) async fn resume_run(
         // The run's Model is resolved once, before its tools are chosen: the
         // offer and the adapter must name the same Model.
         let pending = {
-            let _commit = provider_commit.lock().await;
+            let _commit = locks.provider_commit().await;
             let record = store.record();
             resume_pending_with_billing(
                 Some(record.as_ref()),
@@ -219,7 +219,7 @@ pub(crate) async fn resume_run(
     // A run whose final answer the record already holds finishes without a
     // Model, so a missing Model is only an error for a run that continues.
     let pending = {
-        let _commit = provider_commit.lock().await;
+        let _commit = locks.provider_commit().await;
         let record = store.record();
         resume_pending_with_billing(
             Some(record.as_ref()),

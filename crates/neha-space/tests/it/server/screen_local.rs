@@ -690,11 +690,7 @@ async fn a_viewer_registration_during_delete_cannot_attach_after_it() {
         .await
         .expect("the delete waits after inspecting its screen");
     assert!(
-        running
-            .test_fields()
-            .computer_assignments
-            .try_lock()
-            .is_err(),
+        running.test_fields().computer_assignments_held_for_test(),
         "the delete holds viewer registration behind its commit"
     );
 

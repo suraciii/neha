@@ -1393,13 +1393,13 @@ pub(super) async fn install_read(
     // disposal and Bot deletion; no holder of `approvals` takes the other two.
     // The plan, the File store writes, and the append below all run under
     // these three locks; none of them takes a lock of its own.
-    let _roles = context.roles.lock().await;
+    let _roles = context.locks.roles().await;
     require_still_administers(context, account, "only the Admin installs a package")?;
     // The install adds to the Space's library, so it takes the same lock a
     // skill add or remove takes: its checks and its append are one decision. A
     // retry of this same command may have finished while this one read, so ask
     // again under the lock.
-    let _library = context.library.lock().await;
+    let _library = context.locks.library().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -1407,7 +1407,7 @@ pub(super) async fn install_read(
     // Keep that lock through the rule snapshot and append so a package update
     // cannot delete a rule twice or miss one added while it was deciding.
     // `approvals` is innermost: its holders never acquire `library` or `roles`.
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
 
     let plan = plan_install(context, &prepared, expected_installed_digest.as_deref())?;
     let published = publish_package(context, &prepared, &plan).await?;
@@ -2120,14 +2120,14 @@ pub(super) async fn plugin_remove(
     // append makes the role that admitted the command the role that writes it.
     // The global order is `roles` -> `library` -> `approvals`, matching member
     // disposal and Bot deletion; no holder of `approvals` takes the other two.
-    let _roles = context.roles.lock().await;
+    let _roles = context.locks.roles().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         require_still_administers(context, account, "only the Admin removes a package")?;
         return Ok(outcome);
     }
     // A removal takes skills away, so it takes the same lock a skill change
     // takes: its read and its append are one decision.
-    let _library = context.library.lock().await;
+    let _library = context.locks.library().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         require_still_administers(context, account, "only the Admin removes a package")?;
         return Ok(outcome);
@@ -2135,7 +2135,7 @@ pub(super) async fn plugin_remove(
     require_still_administers(context, account, "only the Admin removes a package")?;
     // Package removal deletes rules in the same append. Serialize with rule
     // changes using the same `library` -> `approvals` order as Bot deletion.
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     let view = {
         let state = context
             .state
@@ -2239,7 +2239,7 @@ pub(super) async fn plugin_set_enabled(
     }
     // What a package offers changes with this switch, so its read and its
     // append are one decision under the same lock a library change takes.
-    let _library = context.library.lock().await;
+    let _library = context.locks.library().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

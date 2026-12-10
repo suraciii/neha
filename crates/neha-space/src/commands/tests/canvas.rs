@@ -140,7 +140,7 @@ fn log(space: &CanvasSpace) -> crate::runs::RunLog<'_> {
         runs: &space.space.runs,
         links: &space.space.links,
         blobs: &space.space.blobs,
-        approvals: &space.space.approvals,
+        locks: &space.space.locks,
         expiry: space.space.expiry.clone(),
         standing: &space.space.standing,
         bot: space.bot,

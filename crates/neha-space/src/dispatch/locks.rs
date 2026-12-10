@@ -15,8 +15,8 @@
 //! [`LockPlan::release`] before it waits for the recorded outcome; otherwise
 //! it would hold the Group and gates while the writer that finishes it runs.
 
+use crate::commands::OwnedLockGuard;
 use neha::id::Id;
-use tokio::sync::OwnedMutexGuard;
 
 use crate::commands::GroupLocks;
 use crate::runs::RunQueue;
@@ -26,9 +26,9 @@ use crate::runs::RunQueue;
 pub(crate) struct LockPlan {
     // Reverse acquisition order, so a plan dropped without `release` wakes in
     // the same order an explicit release does.
-    gates: Vec<OwnedMutexGuard<()>>,
-    admits: Vec<OwnedMutexGuard<()>>,
-    groups: Vec<OwnedMutexGuard<()>>,
+    gates: Vec<OwnedLockGuard<()>>,
+    admits: Vec<OwnedLockGuard<()>>,
+    groups: Vec<OwnedLockGuard<()>>,
 }
 
 impl LockPlan {

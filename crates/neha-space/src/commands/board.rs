@@ -226,7 +226,7 @@ pub(super) async fn task_create(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _group_lock = context.groups.lock_many(&[group]).await;
+    let _group_lock = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -370,7 +370,7 @@ pub(super) async fn task_promote(
             return Err(ApiError::invalid_argument("a Task belongs to a Group"));
         }
     }
-    let _group_lock = context.groups.lock_many(&[group]).await;
+    let _group_lock = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -548,7 +548,7 @@ pub(super) async fn task_update(
         }
         (view.group, view.root_message)
     };
-    let _group_lock = context.groups.lock_many(&[group]).await;
+    let _group_lock = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -855,7 +855,7 @@ pub(super) async fn task_cancel(
         }
         view.group
     };
-    let _group_lock = context.groups.lock_many(&[group]).await;
+    let _group_lock = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -1134,7 +1134,7 @@ pub(super) async fn board_delete(
     // Serialize with every attach/detach, including a Group created while
     // this deletion waits. The audience and the detach events must describe
     // the attachments at the commit.
-    let _attachments = context.board_attachments.lock().await;
+    let _attachments = context.locks.board_attachments().await;
     let group_ids = {
         let state = context
             .state
@@ -1142,7 +1142,7 @@ pub(super) async fn board_delete(
             .map_err(|_| ApiError::internal("state lock"))?;
         state.groups.keys().copied().collect::<Vec<_>>()
     };
-    let _group_locks = context.groups.lock_many(&group_ids).await;
+    let _group_locks = context.locks.groups().lock_many(&group_ids).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -1268,8 +1268,8 @@ pub(super) async fn group_board_set(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _attachments = context.board_attachments.lock().await;
-    let _group_lock = context.groups.lock_many(&[group]).await;
+    let _attachments = context.locks.board_attachments().await;
+    let _group_lock = context.locks.groups().lock_many(&[group]).await;
     {
         let state = context
             .state
@@ -1321,7 +1321,7 @@ async fn schedule_ready(context: &CommandContext<'_>, group: Id) -> Result<Vec<I
     schedule_group(
         context.store,
         context.state,
-        context.groups,
+        context.locks.groups(),
         context.runs,
         group,
     )

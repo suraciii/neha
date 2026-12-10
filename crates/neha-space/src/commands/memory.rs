@@ -63,7 +63,7 @@ pub(super) async fn memory_save(
         return Err(ApiError::invalid_argument("memory text is empty"));
     }
     let replaces: Vec<Id> = replaces.into_iter().collect();
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -206,7 +206,7 @@ pub(super) async fn memory_remove(
     bot: Id,
     memory: Id,
 ) -> Result<Outcome, ApiError> {
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

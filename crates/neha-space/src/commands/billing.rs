@@ -244,7 +244,7 @@ pub(super) async fn space_quota_default_set(
     fingerprint: String,
     arguments: SpaceQuotaDefaultSet,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.roles.lock().await;
+    let _roles = context.locks.roles().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
     }
@@ -302,7 +302,7 @@ pub(super) async fn space_quota_member_set(
     fingerprint: String,
     arguments: SpaceQuotaMemberSet,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.roles.lock().await;
+    let _roles = context.locks.roles().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
     }

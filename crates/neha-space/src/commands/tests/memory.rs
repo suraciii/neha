@@ -2204,7 +2204,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
         runs: &space.runs,
         links: &space.links,
         blobs: &space.blobs,
-        approvals: &space.approvals,
+        locks: &space.locks,
         expiry: space.expiry.clone(),
         standing: &space.standing,
         bot,

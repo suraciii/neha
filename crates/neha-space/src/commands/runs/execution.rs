@@ -65,8 +65,7 @@ pub(crate) async fn finish_quiet_run(
         tool_timeout,
         links,
         screens,
-        approvals,
-        groups,
+        locks,
         runs,
         expiry,
         standing,
@@ -85,8 +84,7 @@ pub(crate) async fn finish_quiet_run(
     let tool_timeout: Duration = *tool_timeout;
     let links: &ComputerLinks = links;
     let screens: &crate::screens::Screens = screens;
-    let approvals: &tokio::sync::Mutex<()> = approvals;
-    let groups: &crate::commands::GroupLocks = groups;
+    let locks: &crate::commands::Locks = locks;
     let runs: &RunQueue = runs;
     let expiry: &Expiry = expiry;
     let standing: &crate::standing::StandingControl = standing;
@@ -203,7 +201,7 @@ pub(crate) async fn finish_quiet_run(
         runs,
         links,
         blobs,
-        approvals,
+        locks,
         expiry: expiry.clone(),
         standing,
         bot: pending.bot.id,
@@ -256,7 +254,7 @@ pub(crate) async fn finish_quiet_run(
         instructions_only,
         acting: pending.acting,
         secrets: Some(secrets),
-        groups,
+        groups: locks.groups(),
         deps: Some(deps),
         log: Some(log.clone()),
         mcp: McpCatalog::default(),
@@ -552,7 +550,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         model,
         events,
         links,
-        approvals,
+        locks,
         runs,
         expiry,
         standing,
@@ -568,7 +566,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let model: &ModelClient = model;
     let events: &tokio::sync::broadcast::Sender<Event> = events;
     let links: &ComputerLinks = links;
-    let approvals: &tokio::sync::Mutex<()> = approvals;
+    let locks: &crate::commands::Locks = locks;
     let runs: &RunQueue = runs;
     let expiry: &Expiry = expiry;
     let standing: &crate::standing::StandingControl = standing;
@@ -610,7 +608,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         runs,
         links,
         blobs,
-        approvals,
+        locks,
         expiry: expiry.clone(),
         standing,
         bot: pending.bot.id,
@@ -720,8 +718,7 @@ pub(super) async fn finish_run_with(
         tool_timeout,
         links,
         screens,
-        approvals,
-        groups,
+        locks,
         runs,
         expiry,
         standing,
@@ -740,8 +737,7 @@ pub(super) async fn finish_run_with(
     let tool_timeout: Duration = *tool_timeout;
     let links: &ComputerLinks = links;
     let screens: &crate::screens::Screens = screens;
-    let approvals: &tokio::sync::Mutex<()> = approvals;
-    let groups: &crate::commands::GroupLocks = groups;
+    let locks: &crate::commands::Locks = locks;
     let runs: &RunQueue = runs;
     let expiry: &Expiry = expiry;
     let standing: &crate::standing::StandingControl = standing;
@@ -875,7 +871,7 @@ pub(super) async fn finish_run_with(
         runs,
         links,
         blobs,
-        approvals,
+        locks,
         expiry: expiry.clone(),
         standing,
         bot: pending.bot.id,
@@ -922,7 +918,7 @@ pub(super) async fn finish_run_with(
         instructions_only,
         acting: pending.acting,
         secrets: Some(secrets),
-        groups,
+        groups: locks.groups(),
         deps: Some(deps),
         log: Some(log.clone()),
         mcp: offered.mcp.clone(),
