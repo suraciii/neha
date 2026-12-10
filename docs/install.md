@@ -102,7 +102,7 @@ The Windows build packages the desktop shell, a Space sidecar, and the Local Com
 1. Download `Neha-Setup-<version>.exe` from the release. The release also publishes its `.blockmap` and `latest.yml` for the desktop updater; you need only the `.exe` to install by hand.
 2. Run it. The installer is not code-signed, so Windows SmartScreen warns: choose **More info**, then **Run anyway**.
 3. The first launch offers **This computer** for a Local Space or **Add a Space** for a Space you already run. The bundled Local Computer checkbox is explicit and unchecked.
-4. Turn on the Local Computer only if you want a Bot to act on this machine; Windows uses a read-and-write restricted token at Low integrity, and the Local Computer stays Experimental until real-machine checks pass. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the write fence, and [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
+4. Turn on the Local Computer only if you want a Bot to act on this machine. Windows uses a Low-integrity read-and-write restricted token, not an AppContainer, and the shell needs PowerShell 7. The Local Computer stays Experimental until real-machine checks pass; [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the fence and its known Windows deviations, and [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
 
 The macOS desktop build is packaged from source with [Building and verification](building.md#package-the-desktop-app-for-macos). It is Experimental too, and the release publishes no macOS asset.
 

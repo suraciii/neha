@@ -67,7 +67,7 @@ A Local Computer is not part of this home. On its machine, back up its pairing f
 | Component | This preview writes | Compatibility |
 | --- | --- | --- |
 | Host database schema | 12 | A newer Host database refuses an older build |
-| Space record schema | 39 | A newer record refuses an older build |
+| Space record schema | 40 | A newer record refuses an older build |
 | Client-Space Protocol | 28 | The client and the Space must match exactly |
 | Computer channel | 12 | The Space accepts version 12 and version 11 from a Computer |
 
@@ -121,7 +121,7 @@ When the record is newer than the build, the Space refuses to start and names bo
 Error: the Space cannot start
 
 Caused by:
-    0: record error: schema error: schema version 40 is newer than 39
+    0: record error: schema error: schema version 41 is newer than 40
 ```
 
 Install the newer build, or restore the snapshot and run the build that wrote it.
@@ -129,6 +129,8 @@ Install the newer build, or restore the snapshot and run the build that wrote it
 ## Upgrade a Local Computer or Worker
 
 A Local Computer's daemon is not part of the Space's home. Replace its binary with the one from the Space's release, then start `neha computer run` again. The saved pairing stays; re-pair only if the ticket expired or the Space was restored from a snapshot. The Space accepts a daemon one channel behind, so update the Space before the machine.
+
+The granted-mode fence also changed in this build. After the upgrade, a Bot reads only its Workspace, its granted folders, a selected toolchain, and the system runtime; the machine user's home stays unreadable, and the Computer configuration and user-sensitive paths stay denied even inside a grant. Linux needs `bubblewrap`, macOS needs a working `sandbox-exec` policy, and Windows needs PowerShell 7 with its Low-integrity read-and-write restricted token. The Windows fence scans existing entries up to 10,000 entries and depth 8 and fails a larger tree closed; a one-off command restores the existing entries it changed but not files it created, and a standing write grant keeps its capability ACE and Low label after revoke. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) owns the fence's limits and its Experimental deviations, and the [Computer contract](../specs/computer/product.md#what-a-bot-can-do) owns the product boundary.
 
 A Worker-backed Hosted Computer runs from a Worker image. Use the Worker image released for the same version as the Space and Supervisor, and let the Supervisor create fresh Workers. Remove old Worker containers before starting the new Deployment, following [Run a Space in containers](container.md#clean-up-orphan-workers). A Worker the Supervisor replaces gets the new image; a stale container keeps the old one.
 

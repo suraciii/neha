@@ -51,9 +51,17 @@ A value in the Vault never enters a Bot's context: the Space writes it once, rea
 
 On a Standalone deployment, each Space seals its Provider keys, Vault values, push key, and Worker secrets under `spaces/<id>/secrets/master.key`, or under the deployment KEK when one is configured. The key and the database usually sit on the same machine, so a host compromise exposes both. Encryption at rest protects a copied disk or a stolen backup, not a running host. Keep the key and the database under the same access control and back both up.
 
-### A granted Local Computer limits reads by policy
+### A granted Local Computer limits reads and writes by policy
 
-In granted mode, the shell sandbox and the file tools allow reads inside the Bot's Workspace, the folders its owner granted, selected read-only toolchain directories, and the system runtime directories the sandbox mounts read-only. Writes stay inside the Workspace, its granted folders, and the run's `--cwd` directory. The machine's home directory is not readable by default. The Computer's configuration directory and protected paths such as SSH keys, cloud credentials, keychains, and browser profiles stay denied even inside a granted folder. This is an application boundary over the machine's user, not an operating-system account separation. A kernel bug, a process outside the sandbox, or `full_access` bypasses it, and `full_access` runs commands directly as the machine's user. Screen and application control act outside the file sandbox. [Computers](docs/computer.md#the-local-computers-workspace-and-the-write-fence) states the write fence and the grants.
+In granted mode, the shell sandbox and the file tools allow reads only inside the Bot's Workspace, the folders its owner granted, selected read-only toolchain directories, and the system runtime directories the sandbox mounts read-only. Writes stay inside the Workspace, its granted folders, and the run's `--cwd` directory. The machine user's home is not readable by default, and the Computer's configuration directory and protected paths such as SSH keys, cloud credentials, keychains, and browser profiles stay denied even inside a granted folder.
+
+Each platform enforces that allowlist differently:
+
+- Linux starts the shell from a minimal root file system. The machine's home and `/run` are absent, so the session bus, `/run/user/<uid>/bus`, and the Docker socket are not reachable.
+- macOS uses a Seatbelt profile that denies the home directory, another process's information, signals to processes outside the sandbox, AppleEvents, and the login keychain.
+- Windows uses a read-and-write restricted token at Low integrity, not an AppContainer. The shell needs PowerShell 7; `cmd.exe`'s `start` builtin can be refused because it asks that shell to launch the program. Existing entries in every write root get the capability ACE and Low label within a bounded scan (10,000 entries, depth 8), and a tree beyond it fails the command closed. A one-off command restores the existing entries it changed, in reverse order, but files it created during that command are outside the restored snapshot. A standing write grant keeps the ACE and Low label on its existing entries after the command, and revoking the grant does not remove them; this is an Experimental deviation.
+
+This is an application boundary over the machine's user, not an operating-system account separation. A kernel bug, a process outside the sandbox, or `full_access` bypasses it, and `full_access` runs commands directly as the machine's user. Screen and application control act outside the file sandbox. [Computers](docs/computer.md#the-local-computers-workspace-and-the-write-fence) states the fences and grants, and [the Computer contract](specs/computer/product.md#what-a-bot-can-do) states the product boundary.
 
 ### Update checks trust the release channel, not a signature on every platform
 
