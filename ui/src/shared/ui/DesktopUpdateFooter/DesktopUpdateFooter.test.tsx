@@ -135,7 +135,9 @@ describe("DesktopUpdateFooter", () => {
     fireEvent.click(button(view, "Download v2026.12.0-beta.1"));
     await waitFor(() => expect(shell.api.download).toHaveBeenCalledTimes(1));
 
-    fireEvent.click(view.container.querySelector<HTMLInputElement>(".desktop-update__toggle input")!);
+    const toggle = view.container.querySelector<HTMLInputElement>(".desktop-update__toggle input");
+    if (toggle === null) throw new Error("the Beta switch is missing");
+    fireEvent.click(toggle);
     await waitFor(() => expect(shell.api.setReceiveBeta).toHaveBeenCalledWith(false));
   });
 

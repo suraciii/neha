@@ -179,7 +179,7 @@ const core = {
   "desktop.update.available": "Neha v{version} is available",
   "desktop.update.beta": "Receive Beta previews",
   "desktop.update.betaHint":
-    "Beta builds download only when you choose. Turning this off returns to the Stable channel with the next Stable release; it never downgrades. Back up your data before updating: neha deployment backup.",
+    "Beta builds download only when you choose. Turning this off returns to the Stable channel with the next Stable release; it never downgrades. Back up your data before updating:",
   "desktop.update.confirm":
     "Restart Neha to install v{version}? Local Space and Local Computer will stop temporarily.",
   "desktop.update.confirmRemote": "The current remote viewing or control session will disconnect.",

@@ -156,7 +156,7 @@ function createUpdater(options) {
   let libraryQuitPending = false;
   let failedLibraryQuit = false;
 
-  /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} */
+  /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} */
   const state = {
     status: STATUS.IDLE,
     currentVersion,

@@ -290,7 +290,9 @@ export default function DesktopUpdateFooter() {
                 />
                 <span>{t("desktop.update.beta")}</span>
               </label>
-              <p class="desktop-update__hint">{t("desktop.update.betaHint")}</p>
+              <p class="desktop-update__hint">
+                {t("desktop.update.betaHint")} <code>neha deployment backup</code>
+              </p>
             </div>
           </Show>
         </footer>
