@@ -3133,3 +3133,22 @@ fn approval_show_prints_the_review_reason() {
         "the reason cannot drive the terminal"
     );
 }
+
+#[test]
+fn approval_show_prints_a_group_review_reason_before_its_early_return() {
+    let approval = json!({
+        "approval": Id::new(),
+        "conversation": Id::new(),
+        "waiting_on": Id::new(),
+        "can_answer": true,
+        "review_reason": "the request asked outside the group",
+    });
+    let mut out = Vec::new();
+    write_approval_details(&mut out, &approval).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("  review the request asked outside the group"),
+        "{out}"
+    );
+    assert!(out.contains("  conversation "), "{out}");
+}

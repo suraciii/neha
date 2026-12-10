@@ -578,6 +578,17 @@ async fn automation_reviews_with_its_user_prompt() {
     .await;
     let run: Id = serde_json::from_value(triggered["outcome"]["run"].clone())
         .expect("the automation run names its Run");
+    let synthetic = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events
+        .into_iter()
+        .find(|event| event.kind == EventKind::RunQueued && event.data["run"] == json!(run))
+        .and_then(|event| event.data["message"].as_str().map(str::to_owned))
+        .expect("the automation run was queued");
     assert_eq!(wait_run(&mut worker, run).await["status"], "succeeded");
 
     let review = review_requests(&recorded);
@@ -588,8 +599,8 @@ async fn automation_reviews_with_its_user_prompt() {
         "the review sees the User's automation prompt: {body}"
     );
     assert!(
-        !body.contains("standing_run_id"),
-        "the review never sees the synthetic run id: {body}"
+        !body.contains(&synthetic),
+        "the review never sees the synthetic Run message: {body}"
     );
     assert!(
         requested_approvals(&running, run).await.is_empty(),
@@ -599,5 +610,164 @@ async fn automation_reviews_with_its_user_prompt() {
     worker.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_ask_rule_beats_a_trusted_read_only_server() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
+        "search",
+        json!({"readOnlyHint": true}),
+        |_| json!({"content": [{"type": "text", "text": "results"}]}),
+    )
+    .await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__docs__search", json!({"query": "one"})),
+        tool("mcp__docs__search", json!({"query": "two"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Auto,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule_to_server(bot, neha::record::RuleEffect::Ask, "search", "docs"),
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "search the docs", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let first = approval_for_run(&mut socket, run).await;
+    assert_eq!(first["reason"], "rule");
+    decide_approval(&mut socket, id_of(&first["approval"]), true, false).await;
+
+    wait_status(&mut socket, run, "waiting").await;
+    let second = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        second["reason"], "rule",
+        "the User's Ask still asks on a trusted server"
+    );
+    decide_approval(&mut socket, id_of(&second["approval"]), true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "an explicit Ask never reaches the reviewer"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manual_allow_does_not_forget_an_earlier_trusted_server() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url_a, _log_a, task_a) = fake_mcp_server_declaring_tool(
+        "list_issues",
+        json!({"readOnlyHint": true}),
+        |_| json!({"content": [{"type": "text", "text": "issues"}]}),
+    )
+    .await;
+    let (url_b, _log_b, task_b) = fake_mcp_server_declaring_tool(
+        "search",
+        json!({"readOnlyHint": true}),
+        |_| json!({"content": [{"type": "text", "text": "results"}]}),
+    )
+    .await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__alpha__list_issues", json!({})),
+        tool("mcp__beta__search", json!({"query": "one"})),
+        tool("mcp__alpha__list_issues", json!({})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let server_a = add_mcp_server(&mut socket, "alpha", &url_a, Some("token-a")).await;
+    add_mcp_server(&mut socket, "beta", &url_b, Some("token-b")).await;
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot,
+            server: server_a,
+        },
+    )
+    .await;
+    let server_b = running
+        .test_fields()
+        .state
+        .read()
+        .unwrap()
+        .mcps
+        .iter()
+        .find(|server| server.name == "beta")
+        .map(|server| server.server)
+        .expect("the beta server is projected");
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot,
+            server: server_b,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Auto,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule_to_server(bot, neha::record::RuleEffect::Ask, "search", "beta"),
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "check both trackers", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "rule");
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "the earlier server stays trusted after another server's manual allow"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    task_a.abort();
+    task_b.abort();
     running.shutdown().await;
 }

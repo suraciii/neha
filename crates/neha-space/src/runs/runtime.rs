@@ -1890,6 +1890,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         recorded_takeover_wait: false,
         compactor,
         trusted_mcp_servers,
+        trusted_mcp_servers_loaded: false,
         meter: review_meter,
         tainted,
     };

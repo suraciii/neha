@@ -214,6 +214,8 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   // when it knows them: a Group member reads the source instead of a bare tool.
   const subagentTitle = text("subagent_title");
   if (subagentTitle) view.subagent_title = subagentTitle;
+  const reviewReason = text("review_reason");
+  if (reviewReason) view.review_reason = reviewReason;
   const thread = text("thread");
   if (thread) view.thread = thread;
   return view;

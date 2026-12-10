@@ -227,7 +227,13 @@ pub(crate) fn run_tainted(state: &crate::state::State, run: &RunView) -> bool {
 
 /// Returns whether one recorded memory answer is a Canvas read.
 fn canvas_read_answer(answer: &str) -> bool {
-    serde_json::from_str::<Value>(answer).is_ok_and(|value| {
+    // A Canvas read has two plain-text refusals; both still mean the Run asked
+    // for text another member wrote, so a restart keeps the taint.
+    matches!(
+        answer,
+        "This tool reads a Group's Canvas; this Run works in a Chat."
+            | "You no longer read this Group, so its Canvas is not available."
+    ) || serde_json::from_str::<Value>(answer).is_ok_and(|value| {
         value.get("revision").is_some()
             && value.get("content").is_some()
             && value.get("updated_by").is_some()
@@ -401,7 +407,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
             run.standing_work
                 .and_then(|work| state.standing_work.get(&work))
                 .filter(|work| work.creator == run.acting)
-                .map(|work| work.prompt.clone())
+                .map(|work| (work.prompt.clone(), work.work, work.creator))
         });
         (
             run.chat,
@@ -416,7 +422,11 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
     // lives on the Standing Work. A deleted work has no verifiable creator, so
     // it fails closed rather than trusting a replay-only instruction.
     if let Some(prompt) = automation {
-        return prompt.map(|prompt| (prompt, bot_name, bot_role));
+        let (prompt, work, creator) = prompt?;
+        if !automation_prompt_belongs_to(log, work, creator).await {
+            return None;
+        }
+        return Some((prompt, bot_name, bot_role));
     }
     let read = log
         .store
@@ -431,6 +441,35 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
         return None;
     }
     Some((source.text.clone(), bot_name, bot_role))
+}
+
+/// Returns whether the current prompt was last written by the creator.
+///
+/// A Bot owner may edit another User's Standing Work, and the Run still acts
+/// for the original creator. The prompt is the authorizing request only when
+/// every recorded prompt edit came from that creator; an old or unreadable
+/// record fails closed.
+async fn automation_prompt_belongs_to(log: &RunLog<'_>, work: Id, creator: Id) -> bool {
+    let Ok(page) = log.store.events_from(neha::seq::Seq::ZERO, 100_000).await else {
+        return false;
+    };
+    if page.events.len() == 100_000 {
+        return false;
+    }
+    prompt_edits_belong_to(&page.events, work, creator)
+}
+
+/// Returns whether every recorded prompt edit of one work came from `creator`.
+fn prompt_edits_belong_to(events: &[neha::record::Event], work: Id, creator: Id) -> bool {
+    events.iter().all(|event| {
+        event.kind != neha::record::EventKind::StandingWorkUpdated
+            || event.data.get("work") != Some(&Value::String(work.to_string()))
+            || !event
+                .data
+                .get("prompt")
+                .is_some_and(|prompt| !prompt.is_null())
+            || event.acting == Some(creator)
+    })
 }
 
 /// Replaces the value of every sensitive argument key with one marker.
@@ -619,7 +658,7 @@ mod tests {
 
     use super::{
         MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, action_taints, canvas_read_answer,
-        clip_action, mask_sensitive, parse_verdict,
+        clip_action, mask_sensitive, parse_verdict, prompt_edits_belong_to,
     };
 
     #[test]
@@ -703,6 +742,41 @@ mod tests {
         ));
         assert!(!canvas_read_answer(r#"{"scope":"group","messages":[]}"#));
         assert!(!canvas_read_answer("not json"));
+    }
+
+    #[test]
+    fn an_automation_prompt_edit_by_another_user_is_not_creator_authored() {
+        let work = neha::id::Id::new();
+        let creator = neha::id::Id::new();
+        let owner = neha::id::Id::new();
+        let event = |prompt: bool, acting: neha::id::Id| neha::record::Event {
+            seq: neha::seq::Seq::ZERO,
+            kind: neha::record::EventKind::StandingWorkUpdated,
+            version: 1,
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            author: neha::record::Author::Bot(neha::id::Id::new()),
+            acting: Some(acting),
+            command: None,
+            data: json!({
+                "work": work,
+                "prompt": prompt.then_some("edited"),
+            }),
+        };
+        assert!(prompt_edits_belong_to(
+            &[event(true, creator)],
+            work,
+            creator
+        ));
+        assert!(!prompt_edits_belong_to(
+            &[event(true, owner)],
+            work,
+            creator
+        ));
+        assert!(prompt_edits_belong_to(
+            &[event(false, owner)],
+            work,
+            creator
+        ));
     }
 
     #[test]

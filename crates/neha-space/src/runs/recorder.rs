@@ -662,6 +662,8 @@ pub(crate) struct RunRecorder<'a> {
     /// The MCP servers this Run already reached through a finished call. A
     /// read-only call to one of them asks nothing again in this Run.
     pub(crate) trusted_mcp_servers: std::collections::HashSet<Id>,
+    /// Whether the trusted set was rebuilt from the Run's recorded Actions.
+    pub(crate) trusted_mcp_servers_loaded: bool,
     /// The meter for this Run's Model calls, when billing is available. Auto
     /// review prices its own Model through it.
     pub(crate) meter: Option<std::sync::Arc<crate::billing::RunUsageMeter>>,
@@ -828,19 +830,15 @@ async fn approve_mcp(
         Some(Decision::Wait) => false,
         None => !cross_allow.is_empty(),
     };
-    if recorder.trusted_mcp_servers.is_empty()
-        && let Ok(state) = recorder.log.state.read()
-        && let Some(run) = state.runs.get(&recorder.log.run)
-    {
-        recorder.trusted_mcp_servers = crate::runs::auto_review::trusted_mcp_servers(run);
-    }
+    recorder.ensure_trusted_mcp_servers();
     let server_trusted = read_only && recorder.trusted_mcp_servers.contains(&tool.server);
     let mut allowed = if never_ask && ask_rule.is_none() {
         true
     } else if read_only {
         // A read-only call asks nothing unless the User tightened its tool.
-        // A Server this Run already reached needs no second review.
-        ask_rule.is_none() || server_trusted
+        // The trusted-Server shortcut only skips a repeated Auto review; it
+        // never overrides the User's explicit Ask.
+        ask_rule.is_none()
     } else {
         // A Bot's own rules decide first: its explicit Ask is never overridden
         // by another Bot's Allow, even when that Allow is more specific. Only a
@@ -1037,6 +1035,24 @@ pub(crate) fn exceeded_budget(
         elapsed,
         limit: effective_limit,
     })
+}
+
+impl RunRecorder<'_> {
+    /// Rebuilds the Servers this Run already reached, once, before the first
+    /// read or write of the set. The set is intentionally not loaded during
+    /// Run start: the Run may not be projected yet.
+    fn ensure_trusted_mcp_servers(&mut self) {
+        if self.trusted_mcp_servers_loaded {
+            return;
+        }
+        self.trusted_mcp_servers_loaded = true;
+        if let Ok(state) = self.log.state.read()
+            && let Some(run) = state.runs.get(&self.log.run)
+        {
+            self.trusted_mcp_servers
+                .extend(crate::runs::auto_review::trusted_mcp_servers(run));
+        }
+    }
 }
 
 impl Recorder for RunRecorder<'_> {
@@ -1605,6 +1621,7 @@ impl Recorder for RunRecorder<'_> {
         if let Some(server) = server {
             // The Server answered this Run once; its read-only tools need no
             // second Auto review.
+            self.ensure_trusted_mcp_servers();
             self.trusted_mcp_servers.insert(server);
         }
         // A picture is stored under its own digest before the result that

@@ -526,6 +526,7 @@ pub(super) fn vault_recorder<'a>(
             super::super::provider_protocol(&request.provider).unwrap(),
         ),
         trusted_mcp_servers: std::collections::HashSet::new(),
+        trusted_mcp_servers_loaded: false,
         tainted: false,
     }
 }
