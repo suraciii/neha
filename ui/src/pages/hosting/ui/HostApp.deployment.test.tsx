@@ -623,12 +623,24 @@ function mockHostApi(options: {
     if (path === "/api/host/admin/models" && method === "GET") {
       return answer({ config: billingConfig, models: billingModels });
     }
+    if (path === "/api/host/admin/providers/preview" && method === "POST") {
+      return answer({
+        models: [
+          { name: "atlas", display_name: "Atlas" },
+          { name: "borealis", display_name: "Borealis" },
+        ],
+      });
+    }
     if (path.startsWith("/api/host/admin/models/") && method === "PATCH") {
       const id = decodeURIComponent(path.slice("/api/host/admin/models/".length));
       const body = JSON.parse(String(init?.body)) as {
         pricing?: { input: number; output: number };
         published?: boolean;
         is_default?: boolean;
+        context_limit?: number;
+        max_output?: number;
+        reads_images?: boolean;
+        tools?: boolean;
       };
       billingModels = billingModels.map((entry) =>
         entry.id === id
@@ -637,6 +649,10 @@ function mockHostApi(options: {
               ...(body.pricing !== undefined ? { pricing: body.pricing } : {}),
               ...(body.published !== undefined ? { published: body.published } : {}),
               ...(body.is_default !== undefined ? { is_default: body.is_default } : {}),
+              ...(body.context_limit !== undefined ? { context_limit: body.context_limit } : {}),
+              ...(body.max_output !== undefined ? { max_output: body.max_output } : {}),
+              ...(body.reads_images !== undefined ? { reads_images: body.reads_images } : {}),
+              ...(body.tools !== undefined ? { tools: body.tools } : {}),
             }
           : body.is_default
             ? { ...entry, is_default: false }
@@ -2091,19 +2107,26 @@ describe("HostApp administration", () => {
     );
     expect(publishBefore.disabled).toBe(true);
 
-    // Inline pricing edit unlocks publishing.
+    // The Model config dialog's pricing unlocks publishing.
     flush(() =>
       fireEvent.click(required(buttonByText(modelRow, "Edit"), "the pricing button is missing")),
     );
-    const inputs = modelRow.querySelectorAll<HTMLInputElement>('input[inputmode="decimal"]');
-    flush(() =>
-      fireEvent.input(required(inputs[0], "input rate missing"), { target: { value: "0.15" } }),
+    const dialog = required(
+      document.querySelector<HTMLElement>(".dialog"),
+      "the Model configuration dialog is missing",
     );
     flush(() =>
-      fireEvent.input(required(inputs[1], "output rate missing"), { target: { value: "0.60" } }),
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_input"]'), {
+        target: { value: "0.15" },
+      }),
     );
     flush(() =>
-      fireEvent.click(required(buttonByText(modelRow, "Save"), "the Save button is missing")),
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_output"]'), {
+        target: { value: "0.60" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(required(buttonByText(dialog, "Save"), "the Save button is missing")),
     );
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -2116,6 +2139,45 @@ describe("HostApp administration", () => {
         false,
       ),
     );
+
+    // The same dialog edits specs and capabilities. A spec-only save omits the
+    // price schedule, so hidden rates survive.
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(rowByText(view.container, "GPT-4o mini"), "Edit"), "Edit"),
+      ),
+    );
+    const specDialog = required(document.querySelector<HTMLElement>(".dialog"), "dialog");
+    flush(() =>
+      fireEvent.input(inputBySelector(specDialog, 'input[name="admin_model_context_limit"]'), {
+        target: { value: "64000" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(specDialog, 'input[name="admin_model_max_output"]'), {
+        target: { value: "8192" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(inputBySelector(specDialog, 'input[name="admin_model_reads_images"]')),
+    );
+    flush(() => fireEvent.click(required(buttonByText(specDialog, "Save"), "Save")));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/models/hm-1",
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    const specPatch = fetchSpy.mock.calls
+      .filter(
+        ([url, init]) => String(url) === "/api/host/admin/models/hm-1" && init?.method === "PATCH",
+      )
+      .at(-1);
+    const specBody = JSON.parse(String(specPatch?.[1]?.body)) as Record<string, unknown>;
+    expect(specBody.context_limit).toBe(64_000);
+    expect(specBody.max_output).toBe(8_192);
+    expect("pricing" in specBody).toBe(false);
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
 
     // Global emergency pause requires inline confirmation.
     flush(() =>
@@ -2131,6 +2193,53 @@ describe("HostApp administration", () => {
     await waitFor(() =>
       expect(view.container.textContent).toContain("Hosted Models are paused globally"),
     );
+  });
+
+  it("fetches hosted Provider Models and connects only the selected ones", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Custom endpoint" })));
+    flush(() =>
+      fireEvent.input(inputBySelector(view.container, 'input[name="deployment_provider_url"]'), {
+        target: { value: "https://gateway.example.test/v1" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(view.container, 'input[name="deployment_provider_key"]'), {
+        target: { value: "sk-custom-secret" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Fetch available models"), "fetch button"),
+      ),
+    );
+    await waitFor(() => expect(view.getByLabelText("atlas")).toBeTruthy());
+    flush(() => fireEvent.click(view.getByLabelText("atlas")));
+    flush(() =>
+      fireEvent.click(required(buttonByText(view.container, "Connect Provider"), "connect button")),
+    );
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/providers",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const addCall = fetchSpy.mock.calls.find(
+      ([url, init]) => String(url) === "/api/host/admin/providers" && init?.method === "POST",
+    );
+    const body = JSON.parse(String(addCall?.[1]?.body)) as {
+      discover?: boolean;
+      selected_models?: string[];
+      models?: unknown;
+    };
+    expect(body.discover).toBe(true);
+    expect(body.selected_models).toEqual(["atlas"]);
+    expect(body.models).toBeUndefined();
   });
 
   it("grants $100 Space credit with an audit note and displays the ledger in Credits", async () => {

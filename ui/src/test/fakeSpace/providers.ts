@@ -268,6 +268,7 @@ type ProviderCommandName =
   | "provider_preview"
   | "provider_add"
   | "provider_connect"
+  | "provider_edit"
   | "provider_update"
   | "provider_remove"
   | "provider_refresh"
@@ -503,6 +504,54 @@ export function providerCommand<T>(
       emit("neha.provider.added", { provider: provider.id });
       ensureInitialBot();
       return { provider, models, default_model: defaultName } as T;
+    }
+    case "provider_edit": {
+      const asked = args as {
+        provider: string;
+        name?: string | null;
+        enabled?: boolean;
+        base_url?: string;
+        protocol?: Provider["protocol"];
+        metadata_vendor?: string | null;
+        api_key?: string;
+        add_models?: { name: string }[];
+        remove_models?: string[];
+      };
+      state.providers = state.providers.map((provider) =>
+        provider.id === asked.provider
+          ? {
+              ...provider,
+              ...(asked.name !== undefined ? { name: asked.name } : {}),
+              ...(asked.base_url !== undefined ? { base_url: asked.base_url } : {}),
+              ...(asked.protocol !== undefined ? { protocol: asked.protocol } : {}),
+              ...(asked.metadata_vendor !== undefined
+                ? { metadata_vendor: asked.metadata_vendor }
+                : {}),
+              ...(asked.enabled !== undefined ? { enabled: asked.enabled } : {}),
+            }
+          : provider,
+      );
+      if (asked.api_key !== undefined) {
+        state.replaces.push({ provider: asked.provider, api_key: asked.api_key });
+      }
+      const removed = new Set(asked.remove_models ?? []);
+      state.models = state.models.filter(
+        (model) => !(model.provider === asked.provider && removed.has(model.name)),
+      );
+      const added = (asked.add_models ?? []).map((declaration, index) =>
+        storedModel(
+          fallbackModel(declaration.name),
+          `m-edit-${asked.provider}-${index}`,
+          asked.provider,
+          false,
+        ),
+      );
+      state.models = [...state.models, ...added];
+      emit("neha.provider.updated", { provider: asked.provider });
+      if (added.length > 0 || removed.size > 0) {
+        emit("neha.provider.models_updated", { provider: asked.provider });
+      }
+      return { provider: asked.provider, models: added } as T;
     }
     case "provider_update": {
       const asked = args as { provider: string; api_key: string };

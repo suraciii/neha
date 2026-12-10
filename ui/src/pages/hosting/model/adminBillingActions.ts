@@ -8,6 +8,8 @@ import type {
   AdminCatalogVendor,
   AdminCreditsOverview,
   AdminModelView,
+  AdminPreviewModel,
+  AdminPreviewProviderInput,
   AdminProviderView,
   AdminSpaceCreditDetail,
   AdminSpaceCreditRow,
@@ -33,6 +35,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   );
   const [expandedCreditSpace, setExpandedCreditSpace] = createSignal<string | null>(null);
   const [loadingModels, setLoadingModels] = createSignal(false);
+  const [previewingProvider, setPreviewingProvider] = createSignal(false);
   const [loadingCredits, setLoadingCredits] = createSignal(false);
   const [armedGlobalPause, setArmedGlobalPause] = createSignal(false);
   const [armedRemoveProvider, setArmedRemoveProvider] = createSignal<string | null>(null);
@@ -152,6 +155,22 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     return added;
   }
 
+  async function previewProviderModels(
+    input: AdminPreviewProviderInput,
+  ): Promise<AdminPreviewModel[]> {
+    setPreviewingProvider(true);
+    try {
+      const answer = await call<{ models: AdminPreviewModel[] }>(
+        "POST",
+        "/api/host/admin/providers/preview",
+        input,
+      );
+      return answer.models;
+    } finally {
+      setPreviewingProvider(false);
+    }
+  }
+
   async function removeProvider(provider: AdminProviderView): Promise<void> {
     if (deps.busy()) return;
     if (armedRemoveProvider() !== provider.id) {
@@ -251,6 +270,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     creditDetails,
     expandedCreditSpace,
     loadingModels,
+    previewingProvider,
     loadingCredits,
     armedGlobalPause,
     setArmedGlobalPause,
@@ -264,6 +284,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     toggleGlobalPause,
     saveInitialCredit,
     addProvider,
+    previewProviderModels,
     removeProvider,
     updateModel,
     adjustCredit,

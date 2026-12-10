@@ -1193,6 +1193,7 @@ fn provider_add_overrides(
 /// The `provider_edit` parameters that state only whether a Provider is enabled.
 fn provider_state_edit(provider: Id, enabled: bool) -> ProviderEdit {
     ProviderEdit {
+        api_key: None,
         provider,
         name: None,
         enabled: Some(enabled),
@@ -1232,6 +1233,7 @@ fn provider_edit(
         bail!("provider edit changes either the Provider's fields or its Models, not both");
     }
     Ok(ProviderEdit {
+        api_key: None,
         provider,
         name,
         enabled: None,
