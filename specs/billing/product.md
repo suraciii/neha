@@ -77,7 +77,7 @@ Billing decides every entrance that can start Hosted Compute. A refusal stops th
 
 A paused Deployment refuses every entrance. A Free rate passes unless the Deployment is paused or the Space is suspended.
 
-A Space with no remaining credit refuses, a suspended Space refuses, and a reached Member limit refuses. A Space that cannot read its balance refuses.
+A Space with no remaining credit refuses a nonzero rate, a suspended Space refuses, and a reached Member limit refuses. A Space that cannot read its balance refuses.
 
 A refusal names the amount spent, the limit, and the reset date to the Computer's owner. Another caller reads that the Computer reached its owner's monthly limit and whom to ask, with no amount.
 

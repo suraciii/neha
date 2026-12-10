@@ -103,6 +103,9 @@ pub struct ComputeMeter {
     last_policy: Mutex<Option<ComputePolicy>>,
     settle_interval_micros: AtomicU64,
     sessions: Mutex<HashMap<Id, ActiveSession>>,
+    /// Serializes connection replacement for one Computer, so two
+    /// simultaneous reconnects cannot both read and replace the same session.
+    connections: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     /// Final slices whose rate was unknown at disconnect. They are written
     /// once the Control Plane answers, so an outage never silently drops a long
     /// session.
@@ -125,6 +128,16 @@ struct PendingFinalSlice {
     is_default: bool,
     duration_seconds: u64,
     billing_scope: ComputeBillingScope,
+}
+
+/// The identity and admission result of one newly opened Compute session.
+#[derive(Clone, Debug)]
+pub struct ConnectedSession {
+    /// The session this connection opened; pass it back on disconnect so a
+    /// replaced channel can never settle or remove the newer session.
+    pub session_id: String,
+    /// The refusal found at the first admission check, if any.
+    pub refusal: Option<ComputeRefusal>,
 }
 
 /// The most unverified final slices one Space keeps in memory.
@@ -171,9 +184,22 @@ impl ComputeMeter {
                 u64::try_from(settle_interval.as_micros()).unwrap_or(u64::MAX),
             ),
             sessions: Mutex::new(HashMap::new()),
+            connections: Mutex::new(HashMap::new()),
             pending_final: Mutex::new(Vec::new()),
             settlement: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// Returns the per-Computer connection replacement lock.
+    async fn lock_connection(&self, computer: Id) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut connections = self
+                .connections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(connections.entry(computer).or_default())
+        };
+        lock.lock_owned().await
     }
 
     /// Shortens or lengthens the slice interval; tests inject a short one.
@@ -271,7 +297,28 @@ impl ComputeMeter {
         owner: Id,
         computer_name: String,
         is_default: bool,
-    ) -> Option<ComputeRefusal> {
+    ) -> ConnectedSession {
+        // The channel is already live when the socket calls this; capture the
+        // connection time before any policy await so a slow Control Plane
+        // never leaves the first seconds unbilled.
+        let connected_at = Timestamp::now().as_microseconds();
+        // One reconnect owns one Computer at a time: a second connection must
+        // wait, not race the first one's replacement.
+        let _connection = self.lock_connection(computer).await;
+        // Settle the replaced channel at once, before a slow policy read: the
+        // old session must not stay eligible for another slice while this
+        // channel is already live. Its span ends at this connection's time, so
+        // the two sessions never overlap.
+        let previous_id = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&computer)
+            .map(|session| session.session_id.clone());
+        if let Some(previous_id) = previous_id {
+            self.settle_previous(computer, &previous_id, connected_at)
+                .await;
+        }
         let (computer_name, is_default) = match self.state.read() {
             Ok(state) => match state.computers.get(&computer) {
                 Some(view) => (view.name.clone(), view.space),
@@ -293,12 +340,13 @@ impl ComputeMeter {
                 (cached.unwrap_or(self.fixed_policy), cached.is_some())
             }
         };
-        let now = Timestamp::now().as_microseconds();
+        let now = connected_at;
+        let session_id = Id::new().to_string();
         let session = ActiveSession {
             owner,
             computer_name,
             is_default,
-            session_id: Id::new().to_string(),
+            session_id: session_id.clone(),
             opened_at: now,
             boundary_at: now,
             settled_at: now,
@@ -321,49 +369,81 @@ impl ComputeMeter {
                 "a Hosted Computer connected again without a disconnect; the previous session was closed unbilled"
             );
         }
+        // The Computer is now owned by this session. Admission can wait on the
+        // Control Plane without blocking the next reconnect; a newer channel
+        // replaces this one and the socket ignores a stale refusal.
+        drop(_connection);
         let refusal = self
             .check_allowed(computer, owner, owner)
             .await
             .err()
             .map(ComputeRefusal::privacy_safe);
-        if refusal.is_none()
-            && !rate_known
-            && let Ok(policy) = self.policy_result().await
-            && let Some(session) = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_mut(&computer)
-        {
-            // The admission check read the policy successfully: the session's
-            // unbilled span can now be priced at the authoritative rate.
-            session.segment_rate = policy.rate_micro_usd_per_hour;
-            session.rate_known = true;
+        ConnectedSession {
+            session_id,
+            refusal,
         }
-        refusal
     }
 
     /// Settles the final slice and closes the session when its channel drops.
     ///
     /// Returns the refusal discovered at settlement, so the Worker runtime can
     /// explain why the Computer will not reconnect.
-    pub async fn on_disconnected(&self, computer: Id) -> Option<ComputeRefusal> {
+    pub async fn on_disconnected(
+        &self,
+        computer: Id,
+        session_id: Option<&str>,
+    ) -> Option<ComputeRefusal> {
+        // Capture the disconnect time before waiting for the settlement lock:
+        // time spent behind another settlement is not this channel's runtime.
+        let now_micros = Timestamp::now().as_microseconds();
+        let _connection = self.lock_connection(computer).await;
         let _settlement = self.settlement.lock().await;
-        {
+        let current_id = {
             let sessions = self
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !sessions.contains_key(&computer) {
-                return None;
-            }
+            sessions.get(&computer)?.session_id.clone()
+        };
+        if session_id.is_some_and(|expected| expected != current_id) {
+            // The channel that dropped was already replaced. Its session was
+            // settled by the reconnect, and the current session belongs to the
+            // new link.
+            return None;
         }
-        let refusal = self.settle_session(computer, true).await;
-        self.sessions
+        let refusal = self
+            .settle_session(computer, true, now_micros, Some(&current_id))
+            .await;
+        let mut sessions = self
+            .sessions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&computer);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sessions
+            .get(&computer)
+            .is_some_and(|session| session.session_id == current_id)
+        {
+            sessions.remove(&computer);
+        }
         refusal
+    }
+
+    /// Settles the session a reconnect replaced, while the caller holds the
+    /// Computer's connection lock.
+    async fn settle_previous(&self, computer: Id, session_id: &str, now_micros: i64) {
+        let _settlement = self.settlement.lock().await;
+        let _ = self
+            .settle_session(computer, true, now_micros, Some(session_id))
+            .await;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sessions
+            .get(&computer)
+            .is_some_and(|session| session.session_id == session_id)
+        {
+            sessions.remove(&computer);
+        }
     }
 
     /// Settles every session whose slice interval elapsed.
@@ -371,9 +451,11 @@ impl ComputeMeter {
     /// The returned refusals live only for the computers a settlement just
     /// billed; the runtime marks each one draining and stops its Worker.
     pub async fn settle_due(&self) -> Vec<(Id, ComputeRefusal)> {
+        // The tick's instant is fixed before any wait: a slow pending flush
+        // must not extend an old channel's slice past a replacement.
+        let now = Timestamp::now().as_microseconds();
         let _settlement = self.settlement.lock().await;
         self.flush_pending_final().await;
-        let now = Timestamp::now().as_microseconds();
         let due: Vec<Id> = {
             let sessions = self
                 .sessions
@@ -389,7 +471,7 @@ impl ComputeMeter {
         };
         let mut refusals = Vec::new();
         for computer in due {
-            if let Some(refusal) = self.settle_session(computer, false).await {
+            if let Some(refusal) = self.settle_session(computer, false, now, None).await {
                 refusals.push((computer, refusal));
             }
         }
@@ -401,6 +483,7 @@ impl ComputeMeter {
     /// Called on the graceful start of a Space stop: sessions are not durable,
     /// so the final slices must reach the local ledger while the store is open.
     pub async fn flush_all(&self) {
+        let now = Timestamp::now().as_microseconds();
         let _settlement = self.settlement.lock().await;
         let computers: Vec<Id> = self
             .sessions
@@ -410,7 +493,7 @@ impl ComputeMeter {
             .copied()
             .collect();
         for computer in computers {
-            self.settle_session(computer, true).await;
+            self.settle_session(computer, true, now, None).await;
         }
         self.flush_pending_final().await;
         self.sessions
@@ -443,15 +526,24 @@ impl ComputeMeter {
     ///
     /// The caller holds [`Self::settlement`], so reading a settlement boundary
     /// and advancing it cannot interleave with another settlement.
-    async fn settle_session(&self, computer: Id, force: bool) -> Option<ComputeRefusal> {
-        let now = Timestamp::now();
-        let now_micros = now.as_microseconds();
+    async fn settle_session(
+        &self,
+        computer: Id,
+        force: bool,
+        now_micros: i64,
+        expected_session: Option<&str>,
+    ) -> Option<ComputeRefusal> {
+        let now = Timestamp::from_microseconds(now_micros).unwrap_or_else(Timestamp::now);
         let snapshot = {
             let sessions = self
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            sessions.get(&computer)?.clone()
+            let session = sessions.get(&computer)?;
+            if expected_session.is_some_and(|expected| expected != session.session_id) {
+                return None;
+            }
+            session.clone()
         };
         if !force && now_micros.saturating_sub(snapshot.settled_at) < self.settle_interval_micros()
         {
@@ -777,6 +869,9 @@ impl ComputeMeter {
 
     /// The identifier the idempotency key names; Space-scoped billing uses `space`.
     fn space_key(&self) -> String {
+        if self.delegated.is_none() {
+            return "space".to_owned();
+        }
         self.space_id
             .map_or_else(|| "space".to_owned(), |space_id| space_id.to_string())
     }
@@ -788,12 +883,16 @@ impl ComputeMeter {
     /// lands, so a Computer stops on the same event that spent the last
     /// credit instead of waiting for its next 60-second slice. The refusals are
     /// privacy-safe: the manager relays them to shared-Bot callers.
-    pub async fn check_all_running(&self) -> Vec<(Id, ComputeRefusal)> {
+    pub async fn check_all_running(
+        &self,
+        owners: Option<&std::collections::HashSet<Id>>,
+    ) -> Vec<(Id, ComputeRefusal)> {
         let sessions: Vec<(Id, Id)> = self
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
+            .filter(|(_, session)| owners.is_none_or(|owners| owners.contains(&session.owner)))
             .map(|(computer, session)| (*computer, session.owner))
             .collect();
         let mut refusals = Vec::new();
@@ -1058,7 +1157,7 @@ mod tests {
         advance(&meter, computer, 30);
         // The slice interval has not elapsed, so only the disconnect settles.
         assert!(meter.settle_due().await.is_empty());
-        assert_eq!(meter.on_disconnected(computer).await, None);
+        assert_eq!(meter.on_disconnected(computer, None).await, None);
         let rows = store
             .compute_usage_records(None, Some(owner))
             .await
@@ -1068,7 +1167,7 @@ mod tests {
         assert_eq!(rows[0].owner_user_id, owner);
         assert_eq!(rows[0].cost_micro_usd, 500);
         assert!(meter.awake_since(computer).is_none());
-        assert!(meter.on_disconnected(computer).await.is_none());
+        assert!(meter.on_disconnected(computer, None).await.is_none());
     }
 
     #[tokio::test]
@@ -1197,7 +1296,7 @@ mod tests {
         let refused = meter
             .on_connected(Id::new(), Id::new(), "Default Computer".to_owned(), true)
             .await;
-        assert!(refused.is_none());
+        assert!(refused.refusal.is_none());
 
         // A pause that arrives between connections is seen at the handshake.
         let computer = Id::new();
@@ -1221,7 +1320,8 @@ mod tests {
         assert!(matches!(
             paused_meter
                 .on_connected(computer, Id::new(), "Default Computer".to_owned(), true)
-                .await,
+                .await
+                .refusal,
             Some(ComputeRefusal::Paused)
         ));
     }
@@ -1243,10 +1343,10 @@ mod tests {
         let _ = meter
             .on_connected(computer, owner, "Default Computer".to_owned(), true)
             .await;
-        assert!(meter.check_all_running().await.is_empty());
+        assert!(meter.check_all_running(None).await.is_empty());
 
         delegated.exhausted.store(true, Ordering::SeqCst);
-        let refusals = meter.check_all_running().await;
+        let refusals = meter.check_all_running(None).await;
         assert_eq!(refusals.len(), 1);
         assert_eq!(refusals[0].0, computer);
         assert!(matches!(
@@ -1276,7 +1376,7 @@ mod tests {
             .await;
         advance(&meter, computer, 30);
 
-        assert!(meter.on_disconnected(computer).await.is_none());
+        assert!(meter.on_disconnected(computer, None).await.is_none());
         assert!(
             store
                 .compute_usage_records(None, None)
@@ -1330,5 +1430,52 @@ mod tests {
         assert_eq!(refusals.len(), 1);
         assert_eq!(refusals[0].0, computer);
         assert!(matches!(refusals[0].1, ComputeRefusal::SpaceSuspended));
+    }
+
+    #[tokio::test]
+    async fn a_replaced_channel_cannot_settle_the_new_session() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter: Arc<dyn DelegatedModels> = delegated.clone();
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(meter),
+            ComputePolicy::free(),
+            Duration::from_secs(3_600),
+        );
+        let owner = Id::new();
+        let computer = Id::new();
+        let first = meter
+            .on_connected(computer, owner, "Default Computer".to_owned(), true)
+            .await;
+        advance(&meter, computer, 30);
+
+        // A second channel replaces the first; the replacement settles the
+        // first session's tail and takes ownership of the Computer.
+        let second = meter
+            .on_connected(computer, owner, "Default Computer".to_owned(), true)
+            .await;
+        assert!(meter.awake_since(computer).is_some());
+        // The stale handler for the replaced channel must become a no-op.
+        assert!(
+            meter
+                .on_disconnected(computer, Some(&first.session_id))
+                .await
+                .is_none()
+        );
+        assert!(meter.awake_since(computer).is_some());
+        let rows = store.compute_usage_records(None, None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_seconds, 30);
+
+        assert!(
+            meter
+                .on_disconnected(computer, Some(&second.session_id))
+                .await
+                .is_none()
+        );
+        assert!(meter.awake_since(computer).is_none());
     }
 }

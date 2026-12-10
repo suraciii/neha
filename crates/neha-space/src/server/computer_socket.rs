@@ -470,6 +470,7 @@ async fn handle_computer_socket(
     // Computer channel. A Computer this Space is already draining is stopped
     // instead: a Worker that reconnects after its credit ran out must not keep
     // running as an unbilled orphan.
+    let mut compute_session: Option<String> = None;
     if server.links.hosted_workers() {
         let hosted = server.state.read().is_ok_and(|state| {
             state
@@ -494,7 +495,13 @@ async fn handle_computer_socket(
                         )
                     })
                     .unwrap_or_default();
-                if let Some(refusal) = meter.on_connected(computer, owner, name, is_default).await {
+                let connected = meter.on_connected(computer, owner, name, is_default).await;
+                compute_session = Some(connected.session_id);
+                let current_link = server
+                    .links
+                    .link(computer)
+                    .is_some_and(|current| Arc::ptr_eq(&current, &link));
+                if current_link && let Some(refusal) = connected.refusal {
                     // The first connection check after a crash or a policy
                     // change stops the Worker now instead of letting it run
                     // until its next slice. A store outage is not evidence
@@ -736,12 +743,13 @@ async fn handle_computer_socket(
         }
     }
 
-    server.links.disconnect(&link);
-    // A dropped channel settles its last Hosted Compute slice immediately. A
-    // refusal found at settlement keeps the Computer draining: its next
-    // reconnect stops the Worker instead of opening a new session.
-    if let Some(meter) = server.compute_meter()
-        && let Some(refusal) = meter.on_disconnected(computer).await
+    let _ = server.links.disconnect(&link);
+    // A handler that opened a session always settles its own token. The meter
+    // ignores a token another connection already replaced, so a replaced link
+    // can neither lose its last slice nor close the new session.
+    if let Some(session_id) = &compute_session
+        && let Some(meter) = server.compute_meter()
+        && let Some(refusal) = meter.on_disconnected(computer, Some(session_id)).await
         && let Some(runtime) = &server.worker_runtime
     {
         runtime.mark_draining(computer, &refusal.message());

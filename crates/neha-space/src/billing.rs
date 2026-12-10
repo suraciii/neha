@@ -1964,6 +1964,16 @@ impl UsageMeter for RunUsageMeter {
                     false
                 }
             };
+            // A Space-provided Model call also spends the owner's monthly
+            // limit, and a Space Model never reaches a Control Plane debit.
+            // Wake the owner's running Hosted Computers even when this call
+            // leaves the shared credit untouched.
+            if persisted
+                && self.scope == ProviderScope::Space
+                && let Some(space_id) = self.space_id
+            {
+                crate::workers::notify_owner_demand_for_space(space_id, self.acting_user_id);
+            }
             if is_deployment
                 && let (Some(delegated), Some(space_id)) =
                     (self.delegated_models.as_ref(), self.space_id)
@@ -2010,6 +2020,15 @@ impl UsageMeter for RunUsageMeter {
                     }
                     Err(error) => {
                         mark_space_unsynced(space_id);
+                        // The local row still counts against the owner's
+                        // monthly limit even though the credit debit is
+                        // deferred.
+                        if persisted {
+                            crate::workers::notify_owner_demand_for_space(
+                                space_id,
+                                self.acting_user_id,
+                            );
+                        }
                         tracing::warn!(
                             target: "neha::billing",
                             event = "billing.deployment_debit_deferred",

@@ -486,7 +486,10 @@ fn build_run_usage_meter(
 ) -> Arc<crate::billing::RunUsageMeter> {
     let (space_id, delegated_models) = match deps.plane.delegated_models() {
         Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
-        None => (None, None),
+        // A single-Space deployment has no delegated seam but still has a
+        // stable Space identity. The usage meter keeps it so a Model debit can
+        // wake the owner's running Hosted Computer.
+        None => (deps.plane.space_id.parse::<Id>().ok(), None),
     };
     let is_group = matches!(pending.chat, crate::state::ConversationView::Group(_));
     Arc::new(

@@ -835,6 +835,11 @@ impl SpaceServer {
             )
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
+        // A single-Space worker-backed deployment registers its runtime and
+        // billing meter under the same stable Space identity a delegated
+        // deployment uses, so a Model debit can wake its manager.
+        let worker_config =
+            worker_config.map(|config| config.with_registration_space(space_id.clone()));
         let runtime = SharedRuntime::default();
         store.add_commit_observer({
             let runtime = Arc::clone(&runtime);

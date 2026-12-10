@@ -49,6 +49,10 @@ pub struct WorkerConfig {
     supervisor_url: String,
     supervisor_token: String,
     space_id: Option<String>,
+    /// The identity the in-process manager registry uses for billing
+    /// notifications. A single-Space deployment sets it without adding a
+    /// Supervisor query parameter.
+    register_space: Option<String>,
     public_host: Option<String>,
     image: Option<String>,
     reset_lost_window: Duration,
@@ -133,15 +137,29 @@ pub fn notify_demand_for_space(space_id: Id) {
     }
 }
 
+/// Wakes one Space's Worker manager because one owner's monthly limit may have
+/// been spent by a Space-provided Model call.
+pub fn notify_owner_demand_for_space(space_id: Id, owner: Id) {
+    let runtime = RUNTIMES
+        .lock()
+        .ok()
+        .and_then(|runtimes| runtimes.get(&space_id).and_then(Weak::upgrade));
+    if let Some(runtime) = runtime {
+        runtime.notify_owner_billing_change(owner);
+    }
+}
+
 /// Registers a Worker runtime so a Model debit can wake its manager.
 ///
-/// A runtime without a Space identifier cannot be named by a delegated debit;
-/// a Local or single-Space process simply has none to register.
+/// A single-Space deployment registers with its own Space identity without
+/// adding a Supervisor query parameter; a runtime with no identity at all
+/// cannot be named by a billing debit.
 fn register_runtime(runtime: &Arc<WorkerRuntime>) {
     let Some(space_id) = runtime
         .config
-        .space_id
+        .register_space
         .as_deref()
+        .or(runtime.config.space_id.as_deref())
         .and_then(|value| value.parse::<Id>().ok())
     else {
         return;
@@ -192,6 +210,7 @@ impl WorkerConfig {
             supervisor_url,
             supervisor_token,
             space_id: None,
+            register_space: None,
             public_host: None,
             image,
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
@@ -217,6 +236,7 @@ impl WorkerConfig {
             supervisor_url: supervisor_url.into(),
             supervisor_token: supervisor_token.into(),
             space_id: None,
+            register_space: None,
             public_host: None,
             image: None,
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
@@ -232,7 +252,17 @@ impl WorkerConfig {
     /// Binds this Space's workers to one hosted Space identifier.
     #[must_use]
     pub fn with_space(mut self, space_id: impl Into<String>) -> Self {
-        self.space_id = Some(space_id.into());
+        let space_id = space_id.into();
+        self.space_id = Some(space_id.clone());
+        self.register_space = Some(space_id);
+        self
+    }
+
+    /// Binds this runtime to a Space identity for in-process billing
+    /// notifications without changing the Supervisor request shape.
+    #[must_use]
+    pub fn with_registration_space(mut self, space_id: impl Into<String>) -> Self {
+        self.register_space = Some(space_id.into());
         self
     }
 
@@ -928,6 +958,16 @@ struct DrainState {
     deadline: Option<Instant>,
 }
 
+/// The running Computers one billing event must re-check.
+#[derive(Default)]
+pub(crate) struct BillingRecheck {
+    /// Re-check every Computer because the shared Space credit changed.
+    pub(crate) all: bool,
+    /// Re-check only these owners' Computers because their monthly limit
+    /// changed.
+    pub(crate) owners: std::collections::HashSet<Id>,
+}
+
 /// The one worker runtime a Space uses: the Supervisor client, each Desktop's
 /// phase, and the manual holds that keep a Desktop awake without work.
 pub struct WorkerRuntime {
@@ -956,7 +996,10 @@ pub struct WorkerRuntime {
     demand: tokio::sync::Notify,
     /// Set when another resource spent the shared credit or limit, so the
     /// manager re-checks every running Computer before its next slice.
-    billing_recheck: AtomicBool,
+    billing_recheck_all: AtomicBool,
+    /// Owners whose monthly limit a Space Model call may have reached, so the
+    /// manager re-checks only their running Computers.
+    billing_recheck_owners: Mutex<HashSet<Id>>,
     /// Computers whose Hosted Compute eligibility was revoked: they take no
     /// new Worker and stop the running one after its in-flight Action.
     draining: Mutex<HashMap<Id, DrainState>>,
@@ -997,7 +1040,8 @@ impl WorkerRuntime {
             pull_changes: tokio::sync::watch::channel(0).0,
             reconcile: Mutex::new(HashSet::new()),
             demand: tokio::sync::Notify::new(),
-            billing_recheck: AtomicBool::new(false),
+            billing_recheck_all: AtomicBool::new(false),
+            billing_recheck_owners: Mutex::new(HashSet::new()),
             draining: Mutex::new(HashMap::new()),
             lifecycle: Mutex::new(HashMap::new()),
         });
@@ -1016,13 +1060,30 @@ impl WorkerRuntime {
     /// Wakes the manager to re-check every running Computer's eligibility
     /// after a Model debit or another billing event spent the shared limit.
     pub fn notify_billing_change(&self) {
-        self.billing_recheck.store(true, Ordering::SeqCst);
+        self.billing_recheck_all.store(true, Ordering::SeqCst);
         self.notify_demand();
     }
 
-    /// Takes the pending billing re-check flag.
-    pub(crate) fn take_billing_recheck(&self) -> bool {
-        self.billing_recheck.swap(false, Ordering::SeqCst)
+    /// Wakes the manager to re-check one owner's running Computers after a
+    /// Space Model call spent part of that owner's monthly limit.
+    pub fn notify_owner_billing_change(&self, owner: Id) {
+        self.billing_recheck_owners
+            .lock()
+            .map(|mut owners| owners.insert(owner))
+            .ok();
+        self.notify_demand();
+    }
+
+    /// Takes the pending billing re-check targets.
+    pub(crate) fn take_billing_recheck(&self) -> BillingRecheck {
+        BillingRecheck {
+            all: self.billing_recheck_all.swap(false, Ordering::SeqCst),
+            owners: self
+                .billing_recheck_owners
+                .lock()
+                .map(|mut owners| std::mem::take(&mut *owners))
+                .unwrap_or_default(),
+        }
     }
 
     /// The Computers currently draining their Workers.
@@ -1777,13 +1838,19 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
             // Wake or channel change.
             let follow_up = tokio::select! {
                 _ = runtime.wait_demand() => {
-                    // Another resource spent the shared credit or limit: every
-                    // running Computer checks again now, without waiting for
-                    // its own next slice.
-                    if runtime.take_billing_recheck()
+                    // Another resource spent the shared credit or one owner's
+                    // monthly limit: the affected running Computers check
+                    // again now, without waiting for their next slice.
+                    let billing = runtime.take_billing_recheck();
+                    if (billing.all || !billing.owners.is_empty())
                         && let Some(meter) = server.compute_meter()
                     {
-                        for (computer, refusal) in meter.check_all_running().await {
+                        let refusals = if billing.all {
+                            meter.check_all_running(None).await
+                        } else {
+                            meter.check_all_running(Some(&billing.owners)).await
+                        };
+                        for (computer, refusal) in refusals {
                             let reason = refusal.message();
                             runtime.mark_draining(computer, &reason);
                             crate::bot::run::fail_queued_runs_on_computer(
