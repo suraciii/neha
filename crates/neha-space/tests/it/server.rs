@@ -548,6 +548,11 @@ fn tool(name: &str, arguments: Value) -> ScriptedReply {
     }
 }
 
+/// A `screen_act` call that runs one action without a trailing picture.
+fn act(action: Value) -> Value {
+    json!({"actions": [action], "observe": false})
+}
+
 fn text(text: &str) -> ScriptedReply {
     ScriptedReply::Text(text.to_owned())
 }

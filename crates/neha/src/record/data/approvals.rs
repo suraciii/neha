@@ -229,7 +229,7 @@ fn old_scope(said: &str) -> ApprovalScope {
 }
 
 /// The data of `neha.approval.requested`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(try_from = "ApprovalRequestedWire")]
 pub struct ApprovalRequested {
@@ -511,7 +511,7 @@ pub struct ApprovalExpired {
 }
 
 /// The data of `neha.approval.decided`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalDecided {

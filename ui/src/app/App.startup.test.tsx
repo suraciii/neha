@@ -7,7 +7,13 @@ import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "@/app/App";
-import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
+import {
+  ApiError,
+  api,
+  type DeploymentConfig,
+  type HostAccount,
+  type RecordEvent,
+} from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
   button,
@@ -36,6 +42,8 @@ const hostAccount: HostAccount = {
   display_name: "Ada",
   is_operator: true,
   space_quota: 1,
+  status: "active",
+  created_at: 0,
 };
 
 const config: DeploymentConfig = {
@@ -44,9 +52,16 @@ const config: DeploymentConfig = {
   address_mode: "single_origin",
   require_email: false,
   email_delivery: false,
+  email_otp_enabled: false,
+  registration_mode: "invite_only",
+  default_space_quota: 0,
   passkey_enabled: false,
   default_space_id: "s1",
   root_origin: window.location.origin,
+  domain: "neha.test",
+  origin: window.location.origin,
+  email_verification: false,
+  account: null,
 };
 
 function answer(body: unknown, status = 200): Response {
@@ -431,7 +446,7 @@ describe("App startup", () => {
       at: "2026-01-01T00:00:01.000Z",
       author: { kind: "user", id: "u1" },
       data: { provider: space.providers[0]?.id ?? "p1" },
-    });
+    } as unknown as RecordEvent);
     try {
       await waitFor(() => expect(view.container.querySelector(".banner__retry")).toBeTruthy());
       expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
@@ -462,7 +477,7 @@ describe("App startup", () => {
         at: "2026-01-01T00:00:01.000Z",
         author: { kind: "user", id: "u1" },
         data: { provider: space.providers[0]?.id ?? "p1" },
-      });
+      } as unknown as RecordEvent);
       await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     } finally {
       space.refuse = {};
@@ -487,7 +502,7 @@ describe("App startup", () => {
         at: "2026-01-01T00:00:01.000Z",
         author: { kind: "user", id: "u1" },
         data: { provider: "p1" },
-      });
+      } as unknown as RecordEvent);
       await waitFor(() =>
         expect(view.container.querySelector(".setup .banner__retry")).toBeTruthy(),
       );
@@ -534,7 +549,7 @@ describe("App startup", () => {
         at: "2026-01-01T00:00:01.000Z",
         author: { kind: "user", id: "u1" },
         data: { provider: "p1" },
-      });
+      } as unknown as RecordEvent);
       let refusals = 1;
       space.refuse = new Proxy(
         {},

@@ -203,9 +203,9 @@ After a task with several steps, a User can ask the Bot to save the process as a
 
 ## The screen
 
-A Bot on a worker-backed Hosted Computer has a screen of its own. It looks at the screen as a picture and names coordinates in that picture. It moves the pointer, clicks, double-clicks, triple-clicks, presses and releases a button, drags, and scrolls.
+A Bot on a worker-backed Hosted Computer has a screen of its own, and the built-in `screenshot` and `screen_act` tools work it. `screenshot` returns a picture; `screen_act` batches click, type, key, scroll, and wait actions in order. A Bot types text its keyboard map cannot produce and presses one key or a chord.
 
-It types text, including text its keyboard map cannot produce, and presses one key or a chord. A screenshot is an action result the record keeps like any other.
+A coordinate names a point in the last screenshot's picture. A call runs one to sixteen actions and stops at the first failure. A screenshot is an action result the record keeps like any other.
 
 A Hosted Computer runs screen actions without asking. An Ask rule the User sets for a screen tool makes that tool wait; Allow runs that action once, and Always allow covers later actions of that tool.
 

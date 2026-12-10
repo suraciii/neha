@@ -54,9 +54,16 @@ const deployment: DeploymentConfig = {
   address_mode: "single_origin",
   require_email: false,
   email_delivery: false,
+  email_otp_enabled: false,
+  registration_mode: "invite_only",
+  default_space_quota: 0,
   passkey_enabled: false,
   default_space_id: "s1",
   root_origin: window.location.origin,
+  domain: "neha.test",
+  origin: window.location.origin,
+  email_verification: false,
+  account: null,
 };
 const bot: Bot = {
   id: "b1",
@@ -113,8 +120,8 @@ const sessions: Session[] = [
     id: "s1",
     kind: "browser",
     name: "This browser",
-    created_at: 1_700_000_000_000_000,
-    last_seen: 1_700_000_001_000_000,
+    createdAt: 1_700_000_000_000_000,
+    lastSeen: 1_700_000_001_000_000,
     current: true,
   },
 ];
@@ -567,6 +574,8 @@ describe("SettingsDialog section boundaries", () => {
       created_at: Date.parse("2026-01-01T00:00:00Z") * 1_000,
       expires_at: Date.parse("2026-01-08T00:00:00Z") * 1_000,
       status: "pending" as const,
+      max_uses: 0,
+      use_count: 0,
     };
     const failed = renderDialog("invitations", {
       state: { invitations: [invitation], invitationsStatus: "error" },
@@ -593,6 +602,8 @@ describe("SettingsDialog section boundaries", () => {
       created_at: Date.parse("2026-01-01T00:00:00Z") * 1_000,
       expires_at: Date.parse("2026-01-08T00:00:00Z") * 1_000,
       status: "pending" as const,
+      max_uses: 0,
+      use_count: 0,
     };
     const view = renderDialog("invitations", {
       state: { invitations: [invitation] },
@@ -886,6 +897,8 @@ describe("SettingsDialog section boundaries", () => {
       created_at: Date.parse("2026-01-01T00:00:00Z") * 1_000,
       expires_at: Date.parse("2026-01-08T00:00:00Z") * 1_000,
       status: "pending" as const,
+      max_uses: 0,
+      use_count: 0,
     };
     const view = renderDialog("invitations", {
       mobile: true,

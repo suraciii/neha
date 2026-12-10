@@ -183,7 +183,11 @@ export default function MembersSection(
                       </Show>
                     </span>
                     <span class="row__meta">{member.username ?? member.email ?? ""}</span>
-                    <span class="row__meta">{roleLabel(member.role)}</span>
+                    <span class="row__meta">
+                      {roleLabel(
+                        member.role === "owner" || member.role === "admin" ? member.role : "member",
+                      )}
+                    </span>
                     <Show when={member.is_operator}>
                       <span class="chip chip--default">{t("settings.members.operator")}</span>
                     </Show>

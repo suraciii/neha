@@ -592,6 +592,32 @@ deleted_by: string,
 groups: Array<string>, };
 
 /**
+ * The data of `neha.bot.mcp.disabled`.
+ */
+export type BotMcpDisabled = { 
+/**
+ * The Bot.
+ */
+bot: string, 
+/**
+ * The server it may no longer call.
+ */
+server: string, };
+
+/**
+ * The data of `neha.bot.mcp.enabled`.
+ */
+export type BotMcpEnabled = { 
+/**
+ * The Bot.
+ */
+bot: string, 
+/**
+ * The server whose tools it may call.
+ */
+server: string, };
+
+/**
  * The data of `neha.bot.moved`.
  */
 export type BotMoved = { 
@@ -620,6 +646,32 @@ bot: string,
  * Its new name.
  */
 name: string, };
+
+/**
+ * The data of `neha.bot.skill.disabled`.
+ */
+export type BotSkillDisabled = { 
+/**
+ * The Bot.
+ */
+bot: string, 
+/**
+ * The skill it no longer uses.
+ */
+skill: string, };
+
+/**
+ * The data of `neha.bot.skill.enabled`.
+ */
+export type BotSkillEnabled = { 
+/**
+ * The Bot.
+ */
+bot: string, 
+/**
+ * The skill it may use.
+ */
+skill: string, };
 
 /**
  * The data of `neha.bot.updated`.
@@ -921,6 +973,11 @@ command?: string | null,
 data: Record<string, unknown>, };
 
 /**
+ * The data each event kind carries.
+ */
+export type EventData = { "kind": "neha.user.joined", "data": UserJoined } | { "kind": "neha.user.removed", "data": UserRemoved } | { "kind": "neha.user.updated", "data": UserUpdated } | { "kind": "neha.user.transferred", "data": UserTransferred } | { "kind": "neha.invitation.changed", "data": InvitationChanged } | { "kind": "neha.space.updated", "data": SpaceUpdated } | { "kind": "neha.space.quotas_updated", "data": SpaceQuotasUpdated } | { "kind": "neha.provider.added", "data": ProviderAdded } | { "kind": "neha.provider.models_updated", "data": ProviderModelsUpdated } | { "kind": "neha.provider.updated", "data": ProviderUpdated } | { "kind": "neha.provider.key_replaced", "data": ProviderKeyReplaced } | { "kind": "neha.provider.removed", "data": ProviderRemoved } | { "kind": "neha.bot.created", "data": BotCreated } | { "kind": "neha.bot.moved", "data": BotMoved } | { "kind": "neha.bot.updated", "data": BotUpdated } | { "kind": "neha.bot.renamed", "data": BotRenamed } | { "kind": "neha.bot.access.changed", "data": BotAccessChanged } | { "kind": "neha.bot.deleted", "data": BotDeleted } | { "kind": "neha.computer.created", "data": ComputerCreated } | { "kind": "neha.computer.updated", "data": ComputerUpdated } | { "kind": "neha.computer.renamed", "data": ComputerRenamed } | { "kind": "neha.computer.deleted", "data": ComputerDeleted } | { "kind": "neha.chat.created", "data": ChatCreated } | { "kind": "neha.group.created", "data": GroupCreated } | { "kind": "neha.group.member_added", "data": GroupMemberAdded } | { "kind": "neha.group.member_removed", "data": GroupMemberRemoved } | { "kind": "neha.group.deleted", "data": GroupDeleted } | { "kind": "neha.group.grant_set", "data": GroupGrantSet } | { "kind": "neha.group.grant_revoked", "data": GroupGrantRevoked } | { "kind": "neha.group.bot_subscription_set", "data": GroupBotSubscriptionSet } | { "kind": "neha.group.state_changed", "data": GroupStateChanged } | { "kind": "neha.group.board_set", "data": GroupBoardSet } | { "kind": "neha.group.canvas_saved", "data": GroupCanvasSaved } | { "kind": "neha.task.created", "data": TaskCreated } | { "kind": "neha.task.updated", "data": TaskUpdated } | { "kind": "neha.task.state_changed", "data": TaskStateChanged } | { "kind": "neha.board.created", "data": BoardCreated } | { "kind": "neha.board.updated", "data": BoardUpdated } | { "kind": "neha.board.deleted", "data": BoardDeleted } | { "kind": "neha.message.added", "data": MessageAdded } | { "kind": "neha.file.added", "data": FileAdded } | { "kind": "neha.page.created", "data": PageCreated } | { "kind": "neha.page.saved", "data": PageSaved } | { "kind": "neha.page.renamed", "data": PageRenamed } | { "kind": "neha.page.access.changed", "data": PageAccessChanged } | { "kind": "neha.page.deleted", "data": PageDeleted } | { "kind": "neha.page.transferred", "data": PageTransferred } | { "kind": "neha.page.archived", "data": PageArchived } | { "kind": "neha.run.queued", "data": RunQueued } | { "kind": "neha.run.started", "data": RunStarted } | { "kind": "neha.run.context", "data": RunContext } | { "kind": "neha.run.access", "data": RunAccess } | { "kind": "neha.run.finished", "data": RunFinished } | { "kind": "neha.run.step", "data": RunStep } | { "kind": "neha.action.started", "data": ActionStarted } | { "kind": "neha.action.finished", "data": ActionFinished } | { "kind": "neha.run.reply", "data": RunReply } | { "kind": "neha.run.steered", "data": RunSteered } | { "kind": "neha.subagent.answered", "data": SubagentAnswered } | { "kind": "neha.approval.requested", "data": ApprovalRequested } | { "kind": "neha.approval.decided", "data": ApprovalDecided } | { "kind": "neha.approval.expired", "data": ApprovalExpired } | { "kind": "neha.rule.added", "data": RuleAdded } | { "kind": "neha.rule.removed", "data": RuleRemoved } | { "kind": "neha.skill.added", "data": SkillAdded } | { "kind": "neha.skill.updated", "data": SkillUpdated } | { "kind": "neha.skill.removed", "data": SkillRemoved } | { "kind": "neha.bot.skill.enabled", "data": BotSkillEnabled } | { "kind": "neha.bot.skill.disabled", "data": BotSkillDisabled } | { "kind": "neha.mcp.server.added", "data": McpServerAdded } | { "kind": "neha.mcp.server.updated", "data": McpServerUpdated } | { "kind": "neha.mcp.server.removed", "data": McpServerRemoved } | { "kind": "neha.bot.mcp.enabled", "data": BotMcpEnabled } | { "kind": "neha.bot.mcp.disabled", "data": BotMcpDisabled } | { "kind": "neha.plugin.installed", "data": PluginInstalled } | { "kind": "neha.plugin.updated", "data": PluginUpdated } | { "kind": "neha.plugin.removed", "data": PluginRemoved } | { "kind": "neha.plugin.enabled", "data": PluginEnabled } | { "kind": "neha.plugin.disabled", "data": PluginDisabled } | { "kind": "neha.plugin.reported", "data": PluginReported } | { "kind": "neha.memory.added", "data": MemoryAdded } | { "kind": "neha.memory.removed", "data": MemoryRemoved } | { "kind": "neha.memory.answered", "data": MemoryAnswered } | { "kind": "neha.chat.compacted", "data": Compacted } | { "kind": "neha.run.planned", "data": RunPlanned } | { "kind": "neha.vault.requested", "data": VaultRequested } | { "kind": "neha.vault.saved", "data": VaultSaved } | { "kind": "neha.vault.answered", "data": VaultAnswered } | { "kind": "neha.vault.declined", "data": VaultDeclined } | { "kind": "neha.credential.expired", "data": CredentialExpired } | { "kind": "neha.vault.removed", "data": VaultRemoved } | { "kind": "neha.vault.used", "data": VaultUsed } | { "kind": "neha.vault.updated", "data": VaultUpdated } | { "kind": "neha.computer.control", "data": ScreenControl } | { "kind": "neha.run.waiting", "data": RunWaiting } | { "kind": "neha.run.resumed", "data": RunResumed } | { "kind": "neha.question.requested", "data": QuestionRequested } | { "kind": "neha.question.decided", "data": QuestionDecided } | { "kind": "neha.question.expired", "data": QuestionExpired } | { "kind": "neha.standing_work.added", "data": StandingWorkAdded } | { "kind": "neha.standing_work.updated", "data": StandingWorkUpdate } | { "kind": "neha.standing_work.removed", "data": StandingWorkRemoved } | { "kind": "neha.standing_work.fired", "data": StandingWorkFired } | { "kind": "neha.standing_work.fingerprint", "data": StandingWorkFingerprint } | { "kind": "neha.standing_work.auto_paused", "data": StandingWorkAutoPaused } | { "kind": "neha.standing_work.stopped", "data": StandingWorkStopped } | { "kind": "neha.notification.muted", "data": NotificationMuted } | { "kind": "neha.user.in_flight_mode", "data": UserInFlightMode } | { "kind": "neha.user.approval_mode", "data": UserApprovalMode } | { "kind": "neha.user.primary_bot_set", "data": UserPrimaryBotSet };
+
+/**
  * The kinds of event the record carries.
  */
 export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.standing_work.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.primary_bot_set";
@@ -1167,9 +1224,155 @@ command: string, };
 export type InFlightMode = "steer" | "queue";
 
 /**
+ * The data of `neha.invitation.changed`.
+ *
+ * The event says the pending invitation moved; the invitation itself stays
+ * out of the record, so no secret or digest reaches an event.
+ */
+export type InvitationChanged = Record<symbol, never>;
+
+/**
  * Where an MCP server's credential and tools belong.
  */
 export type McpScope = "space" | "user";
+
+/**
+ * The data of `neha.mcp.server.added`.
+ */
+export type McpServerAdded = { 
+/**
+ * The server.
+ */
+server: string, 
+/**
+ * Its name, unique in the Space.
+ */
+name: string, 
+/**
+ * The address it speaks Streamable HTTP at, when it is an HTTP server.
+ *
+ * A record written before stdio servers were supported always carries
+ * one; a stdio server carries none.
+ */
+url?: string | null, 
+/**
+ * The executable a stdio server launches, when it is a stdio server.
+ */
+command?: string | null, 
+/**
+ * A stdio server's arguments, with `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`
+ * left for the launch to expand.
+ */
+args?: Array<string>, 
+/**
+ * A stdio server's environment, with the placeholders left for the launch
+ * to expand.
+ */
+env?: { [key in string]: string }, 
+/**
+ * A stdio server's working directory under its root, `/`-separated.
+ */
+cwd?: string | null, 
+/**
+ * Whether a stdio server's working directory hangs from the plugin data
+ * directory rather than the plugin root.
+ */
+data_cwd: boolean, 
+/**
+ * Where its credential belongs.
+ */
+scope: McpScope, 
+/**
+ * The User it belongs to, when its scope is one User's.
+ */
+user?: string | null, 
+/**
+ * The account that connected it.
+ */
+by: string, 
+/**
+ * The package that brought it, when one did.
+ */
+plugin?: string | null, 
+/**
+ * The fixed headers the package configures, which are visible data.
+ */
+headers?: { [key in string]: string }, };
+
+/**
+ * The data of `neha.mcp.server.removed`.
+ */
+export type McpServerRemoved = { 
+/**
+ * The server.
+ */
+server: string, 
+/**
+ * Where the server's credential belonged, when the writer knew it.
+ *
+ * The payload names no person, so the event stream uses this to decide
+ * whether every member may see the removal: only a Space-wide server's
+ * removal is every member's. A record written before this field has none
+ * and stays its author's.
+ */
+scope: McpScope | null, };
+
+/**
+ * The data of `neha.mcp.server.updated`.
+ */
+export type McpServerUpdated = { 
+/**
+ * The server.
+ */
+server: string, 
+/**
+ * Its new address, when the address changed.
+ */
+url?: string | null, 
+/**
+ * Its new fixed headers, when the HTTP configuration changed.
+ */
+headers?: { [key in string]: string } | null, 
+/**
+ * Its new executable, when the stdio configuration changed.
+ */
+command?: string | null, 
+/**
+ * A stdio server's complete new arguments.
+ */
+args?: Array<string>, 
+/**
+ * A stdio server's complete new environment.
+ */
+env?: { [key in string]: string }, 
+/**
+ * A stdio server's complete new working directory.
+ */
+cwd?: string | null, 
+/**
+ * Whether the new working directory hangs from the plugin data directory.
+ */
+data_cwd?: boolean, 
+/**
+ * Whether the update replaced its credential.
+ */
+credential: boolean, 
+/**
+ * The account that changed it.
+ */
+by: string, 
+/**
+ * Where the credential the update names belongs, when the writer knew it.
+ *
+ * The payload names no person, so the event stream uses this to decide
+ * whether every member may see the change: only a Space credential's
+ * change is every member's. A personal credential attached to a Space
+ * server records [`McpScope::User`], so the stream never broadcasts who
+ * attached it. The projection ignores this field: it describes the
+ * credential change, not the server's own scope. A record written before
+ * this field has none and stays its author's.
+ */
+scope: McpScope | null, };
 
 /**
  * The data of `neha.memory.added`.
@@ -1467,6 +1670,23 @@ previous: PageAccess,
 access: PageAccess, };
 
 /**
+ * The data of `neha.page.archived`.
+ */
+export type PageArchived = { 
+/**
+ * The Page that outlived its author Bot.
+ */
+page: string, 
+/**
+ * The Bot that authored it.
+ */
+bot: string, 
+/**
+ * The Bot owner who left the Space.
+ */
+archived_by: string, };
+
+/**
  * The Page and version a `page` Card names in its input.
  */
 export type PageCardReference = { 
@@ -1560,6 +1780,27 @@ size: number,
 media_type: string, };
 
 /**
+ * The data of `neha.page.transferred`.
+ */
+export type PageTransferred = { 
+/**
+ * The Page whose ownership moved.
+ */
+page: string, 
+/**
+ * The User who left the Space.
+ */
+from: string, 
+/**
+ * The Space Owner who received the read-only archive.
+ */
+to: string, 
+/**
+ * The non-private access the Page had when the transfer was decided.
+ */
+access: PageAccess, };
+
+/**
  * One entry of a plan.
  */
 export type PlanEntry = { 
@@ -1576,6 +1817,136 @@ state: PlanState, };
  * The state of one plan entry.
  */
 export type PlanState = "pending" | "doing" | "done";
+
+/**
+ * The data of `neha.plugin.disabled`.
+ */
+export type PluginDisabled = { 
+/**
+ * The package.
+ */
+plugin: string, };
+
+/**
+ * The data of `neha.plugin.enabled`.
+ */
+export type PluginEnabled = { 
+/**
+ * The package.
+ */
+plugin: string, };
+
+/**
+ * The data of `neha.plugin.installed`.
+ */
+export type PluginInstalled = { 
+/**
+ * The package.
+ */
+plugin: string, 
+/**
+ * Its name from `plugin.json`.
+ */
+name: string, 
+/**
+ * Its version from `plugin.json`, when it names one.
+ */
+version: string | null, 
+/**
+ * The digest of the package's bytes.
+ */
+digest: string, 
+/**
+ * The commit the package was fetched at, when it came from a repository.
+ */
+commit: string | null, 
+/**
+ * The source it came from.
+ */
+source: string, 
+/**
+ * The exact index, repository, or directory identity it came from.
+ *
+ * A record written before this field has no identity.
+ */
+source_identity?: string | null, 
+/**
+ * The MCP servers it brought.
+ */
+servers: Array<string>, 
+/**
+ * The skills it brought into the Space's library.
+ */
+skills: Array<string>, };
+
+/**
+ * The data of `neha.plugin.removed`.
+ */
+export type PluginRemoved = { 
+/**
+ * The package.
+ */
+plugin: string, };
+
+/**
+ * The data of `neha.plugin.reported`.
+ *
+ * The install's own report of the parts it skipped, one line each. It is a
+ * kind of its own rather than a field of `neha.plugin.installed`, so a record
+ * written by a build that knows only the first version of that event still
+ * reads: the report is an added event, not a changed one.
+ */
+export type PluginReported = { 
+/**
+ * The package.
+ */
+plugin: string, 
+/**
+ * The parts the install skipped, one line each.
+ */
+skipped: Array<string>, };
+
+/**
+ * The data of `neha.plugin.updated`.
+ */
+export type PluginUpdated = { 
+/**
+ * The package, whose identity the update keeps.
+ */
+plugin: string, 
+/**
+ * Its name from `plugin.json`.
+ */
+name: string, 
+/**
+ * Its version from `plugin.json`, when it names one.
+ */
+version: string | null, 
+/**
+ * The digest of the package's bytes.
+ */
+digest: string, 
+/**
+ * The commit the package was fetched at, when it came from a repository.
+ */
+commit: string | null, 
+/**
+ * The source it came from.
+ */
+source: string, 
+/**
+ * The stable origin identity used to decide whether the update may reuse
+ * component ids.
+ */
+source_identity?: string | null, 
+/**
+ * The MCP servers it brings now.
+ */
+servers: Array<string>, 
+/**
+ * The skills it brings now.
+ */
+skills: Array<string>, };
 
 /**
  * The data of `neha.provider.added`.
@@ -2190,6 +2561,33 @@ decision?: number | null,
 consumed_deliveries?: Array<string>, };
 
 /**
+ * Why a run that stood aside resumed its work.
+ */
+export type RunResumeReason = "control" | "takeover_declined" | "takeover_accepted";
+
+/**
+ * The data of `neha.run.resumed`.
+ *
+ * A run that stood aside is marked ready to continue, and the event keeps the
+ * sentence its first request reads: the User is done with the screen and it
+ * looks again, or the User could not take over. A record without the event
+ * keeps the wait, so a restart knows which runs still wait for a User.
+ */
+export type RunResumed = { 
+/**
+ * The run.
+ */
+run: string, 
+/**
+ * Why the wait ended.
+ */
+reason: RunResumeReason, 
+/**
+ * The sentence the run's first request reads.
+ */
+instruction: string, };
+
+/**
  * The data of `neha.run.started`.
  */
 export type RunStarted = { 
@@ -2384,9 +2782,146 @@ stdout_truncated: boolean,
 stdout_complete: boolean, };
 
 /**
+ * The data of `neha.skill.added`.
+ */
+export type SkillAdded = { 
+/**
+ * The skill.
+ */
+skill: string, 
+/**
+ * The library that holds it.
+ */
+library: SkillLibrary, 
+/**
+ * The Bot whose library holds it, when it is a Bot's.
+ */
+bot?: string | null, 
+/**
+ * Its name, as the Agent Skills frontmatter spells it.
+ */
+name: string, 
+/**
+ * What it does and when to use it.
+ */
+description: string, 
+/**
+ * The body of its `SKILL.md`, without the frontmatter.
+ */
+body: string, 
+/**
+ * The scripts it carries.
+ */
+scripts: Array<SkillScript>, 
+/**
+ * The reference documents it carries.
+ */
+references?: Array<SkillFile>, 
+/**
+ * The assets it carries.
+ */
+assets?: Array<SkillFile>, 
+/**
+ * The package that brought it, when one did.
+ */
+plugin?: string | null, };
+
+/**
+ * A reference or asset a skill carries, stored in the File store by digest.
+ */
+export type SkillFile = { 
+/**
+ * The skill-relative path of the file.
+ */
+name: string, 
+/**
+ * The digest of its bytes in the File store.
+ */
+sha256: string, };
+
+/**
  * The libraries that hold skills.
  */
 export type SkillLibrary = "space" | "bot";
+
+/**
+ * The data of `neha.skill.removed`.
+ */
+export type SkillRemoved = { 
+/**
+ * The skill.
+ */
+skill: string, 
+/**
+ * The library the skill left, when the writer knew it.
+ *
+ * The payload names no person, so the event stream uses this to decide
+ * whether every member may see the removal: only a Space skill's
+ * removal is every member's. A record written before this field has
+ * none and stays its author's.
+ */
+library: SkillLibrary | null, };
+
+/**
+ * A script a skill carries, stored in the File store by digest.
+ */
+export type SkillScript = { 
+/**
+ * The script's file name within the skill, one path component.
+ */
+name: string, 
+/**
+ * The digest of its bytes in the File store.
+ */
+sha256: string, };
+
+/**
+ * The data of `neha.skill.updated`.
+ *
+ * The library, Bot, package, and author stay the ones the addition recorded;
+ * this event replaces only the skill's document and files.
+ */
+export type SkillUpdated = { 
+/**
+ * The skill.
+ */
+skill: string, 
+/**
+ * The library that holds it.
+ */
+library: SkillLibrary, 
+/**
+ * The Bot whose library holds it, when it is a Bot's.
+ */
+bot?: string | null, 
+/**
+ * Its name, as the Agent Skills frontmatter spells it.
+ */
+name: string, 
+/**
+ * What it does and when to use it.
+ */
+description: string, 
+/**
+ * The body of its `SKILL.md`, without the frontmatter.
+ */
+body: string, 
+/**
+ * The scripts it carries.
+ */
+scripts: Array<SkillScript>, 
+/**
+ * The reference documents it carries.
+ */
+references?: Array<SkillFile>, 
+/**
+ * The assets it carries.
+ */
+assets?: Array<SkillFile>, 
+/**
+ * The package that brought it, when one did.
+ */
+plugin?: string | null, };
 
 /**
  * One tool call a step did not run, and the text the Model read in place of
@@ -2708,6 +3243,30 @@ prompt?: string | null,
 paused?: boolean | null, };
 
 /**
+ * The exact answer one Subagent tool call returned.
+ *
+ * The parent Run's reply history is pruned when it finishes, so recovery reads
+ * this record instead of inferring the answer from today's projection.
+ */
+export type SubagentAnswered = { 
+/**
+ * The parent Run.
+ */
+run: string, 
+/**
+ * The step number, starting at one.
+ */
+step: number, 
+/**
+ * The call identifier.
+ */
+call: string, 
+/**
+ * The tool result text the Model read.
+ */
+answer: string, };
+
+/**
  * What the acting User answered a takeover request.
  */
 export type TakeoverAnswer = "take_control" | "not_now";
@@ -2863,6 +3422,19 @@ user: string,
  * The Bot the User chose, or none.
  */
 bot: string | null, };
+
+/**
+ * The data of `neha.user.removed`.
+ */
+export type UserRemoved = { 
+/**
+ * The User who left.
+ */
+user: string, 
+/**
+ * The Space Owner who receives shared Pages and succeeds to owned Groups.
+ */
+owner: string, };
 
 /**
  * The data of `neha.user.transferred`.
@@ -3128,3 +3700,6 @@ bot: string,
  * The Computer the action ran on.
  */
 computer: string, };
+
+/** One recorded event, with the payload its kind decides. */
+export type RecordEvent = Omit<Event, "kind" | "data"> & EventData;

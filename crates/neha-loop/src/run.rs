@@ -31,7 +31,7 @@ mod request;
 mod resume;
 
 pub use calls::call_id;
-use calls::{StepCall, screen_input};
+use calls::{StepCall, refuses_before_observation, screen_input};
 use projection::Anchor;
 pub use projection::{
     chars_of, context_threshold, estimate_tokens, estimate_tokens_with_system, message_chars,
@@ -436,6 +436,15 @@ pub enum QuestionAnswer {
     Wait,
 }
 
+/// What one `load_mcp_tools` call added to the run.
+#[derive(Clone, Debug)]
+pub struct LoadedMcpTools {
+    /// The text the Model reads as the tool result.
+    pub text: String,
+    /// The schemas the loop appends to the run's tools.
+    pub tools: Vec<ToolSpec>,
+}
+
 /// The record seam the loop writes through.
 pub trait Recorder {
     /// Records one completed step.
@@ -637,6 +646,22 @@ pub trait Recorder {
         call: &RecordedCall,
     ) -> impl Future<Output = Result<QuestionAnswer, LoopError>> + Send;
 
+    /// Loads the schemas of MCP tools the Model named, or searches the catalog.
+    ///
+    /// A load is a record operation: it asks no approval, starts no action,
+    /// and never reaches the Computer. The answer is kept with the record so a
+    /// replay appends the same schemas instead of running the call again.
+    fn load_mcp_tools(
+        &mut self,
+        _step: u32,
+        _call: &RecordedCall,
+        _request: &tools::LoadMcpToolsCall,
+    ) -> impl Future<Output = Result<LoadedMcpTools, LoopError>> + Send {
+        std::future::ready(Err(LoopError::Resume(
+            "this run cannot load MCP tools".to_owned(),
+        )))
+    }
+
     /// Returns the instruction the next ordinary request reads, rebuilt from
     /// the record, or `None` when the request keeps the one it carries.
     ///
@@ -791,13 +816,14 @@ pub trait Runtime: ComputerRuntime {
 ///
 /// A plain action does, and so does a skill's script: the Space delivers the
 /// script to the Computer as an action, so it must stand aside for a User who
-/// holds the screen exactly like one. A skill's body, a takeover request, an
-/// MCP call, a memory write, and a plan write are served by the Space and run
-/// nothing on the Computer.
+/// holds the screen exactly like one. A `screen_act` batch runs its commands
+/// there too. A skill's body, a takeover request, an MCP call, a memory write,
+/// and a plan write are served by the Space and run nothing on the Computer.
 fn runs_on_computer(call: &Result<tools::Call, String>) -> bool {
     matches!(
         call,
-        Ok(tools::Call::Computer(_) | tools::Call::Space(tools::SpaceCall::Script { .. }))
+        Ok(tools::Call::Computer(_)
+            | tools::Call::Space(tools::SpaceCall::Script { .. } | tools::SpaceCall::ScreenAct(_)))
     )
 }
 
@@ -827,6 +853,9 @@ where
         allow_silent,
         allow_empty,
     } = request;
+    // A load appends schemas to the run's tools; the earlier declarations
+    // keep their order so the prompt prefix stays stable.
+    let mut tools = tools;
     let mut messages = Vec::with_capacity(history.len() + 8);
     messages.push(Message::system(system));
     messages.extend(history);
@@ -1021,6 +1050,28 @@ where
                         }
                     }
                 }
+                // Loading MCP schemas is a record operation like a memory
+                // write: it asks no approval and starts no action. The
+                // loaded schemas append to the run's tools, never reorder
+                // them, and the same call answers from the record on replay.
+                // A call whose arguments failed to parse falls through and is
+                // recorded as the failed action it is.
+                if call.recorded.server.is_none()
+                    && tools::is_load_mcp_tools(&call.recorded.tool)
+                    && let Ok(tools::Call::Space(tools::SpaceCall::LoadMcpTools(request))) =
+                        &call.parsed
+                {
+                    let loaded = recorder
+                        .load_mcp_tools(step, &call.recorded, request)
+                        .await?;
+                    messages.push(Message::tool_result(call.recorded.call, loaded.text));
+                    for tool in loaded.tools {
+                        if !tools.iter().any(|offered| offered.name == tool.name) {
+                            tools.push(tool);
+                        }
+                    }
+                    continue;
+                }
                 // The action the User approved runs under its recorded identifier
                 // and is not asked for again, even when a tool it needed is no
                 // longer offered: the card, the action's start, and its result
@@ -1054,7 +1105,10 @@ where
                 // screen: an input action cannot run on what the User left
                 // behind. It is skipped the same way, and the next request
                 // can take the screenshot the run needs.
-                if observing && call.recorded.refused.is_none() && screen_input(&call.parsed) {
+                if observing
+                    && call.recorded.refused.is_none()
+                    && refuses_before_observation(&call.parsed)
+                {
                     skipped.push(neha::record::SkippedCall {
                         call: call.recorded.call.clone(),
                         text: HANDOFF_INPUT_REFUSED.to_owned(),
@@ -1201,8 +1255,15 @@ where
                         result
                     }
                     (None, false, Ok(tools::Call::Space(space_call))) => {
+                        // A screen_act batch takes its trailing picture through
+                        // the same runtime slot a plain screenshot uses; the
+                        // Model reads it beside the batch's result.
+                        let is_screen_act = matches!(&space_call, tools::SpaceCall::ScreenAct(_));
                         let result = runtime.serve(action, space_call).await?;
                         aside = runtime.standing_aside();
+                        if is_screen_act {
+                            picture = runtime.take_picture();
+                        }
                         result
                     }
                     (None, false, Ok(tools::Call::Memory(_))) => {
@@ -1223,6 +1284,7 @@ where
                     (None, false, Err(error)) => ActionResult::failed(error),
                 };
                 let observation = tools::observes_screen(&call.recorded.tool, picture.is_some());
+                let clears_observation = tools::clears_observation(&call.recorded.tool);
                 recorder
                     .action_finished(
                         step,
@@ -1246,6 +1308,7 @@ where
                 ));
                 if observation
                     && call.recorded.server.is_none()
+                    && clears_observation
                     && result.status == ActionStatus::Succeeded
                 {
                     observed = true;

@@ -36,7 +36,14 @@ import {
   spaceReturnFromLocation,
   tookReturnAttempt,
 } from "../model/hostLocation";
-import type { Account, Config, Invitation, Space } from "../model/hostTypes";
+import type {
+  Account,
+  Config,
+  Invitation,
+  Space,
+  SpacesResponse,
+  UrlResponse,
+} from "../model/hostTypes";
 import { createJoinFlow, type JoinRefs } from "../model/joinFlow";
 import { createOperatorInvitations, type OperatorRefs } from "../model/operatorInvitations";
 import { createSpaceActions, type SpaceActionRefs } from "../model/spaceActions";
@@ -338,7 +345,7 @@ export default function HostApp() {
   }
 
   async function loadSpaces() {
-    const value = await call<{ spaces: Space[] }>("GET", "/api/host/spaces");
+    const value = await call<SpacesResponse>("GET", "/api/host/spaces");
     setSpaces(value.spaces);
   }
 
@@ -381,7 +388,7 @@ export default function HostApp() {
       let availableSpaces: Space[] | undefined;
       let target: Space | undefined;
       try {
-        const answer = await call<{ spaces: Space[] }>("GET", "/api/host/spaces");
+        const answer = await call<SpacesResponse>("GET", "/api/host/spaces");
         availableSpaces = answer.spaces;
         target = availableSpaces.find((space) => space.id === spaceId);
       } catch (reason) {
@@ -397,7 +404,7 @@ export default function HostApp() {
         return;
       }
       try {
-        const answer = await call<{ url: string }>(
+        const answer = await call<UrlResponse>(
           "POST",
           `/api/host/spaces/${encodeURIComponent(target.id)}/enter`,
         );

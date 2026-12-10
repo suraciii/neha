@@ -893,7 +893,7 @@ describe("App with approvals", () => {
           rule: null,
           undoable: "no",
         },
-      },
+      } as unknown as RecordEvent,
     ] as RecordEvent[]);
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
     expect(lines(view, ".approval__caution")).toEqual(["This can't be undone"]);

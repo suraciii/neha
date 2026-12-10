@@ -402,6 +402,22 @@ impl Runtime for FakeRuntime {
         _action: Id,
         call: SpaceCall,
     ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send {
+        // A screen_act batch runs its commands the way the Space's runtime
+        // does, so a test reads the same action list a plain screen tool
+        // produced before the tool was consolidated.
+        if let SpaceCall::ScreenAct(batch) = &call {
+            let mut actions = self.actions.lock().unwrap();
+            for command in &batch.commands {
+                actions.push(Action::Screen {
+                    command: command.clone(),
+                });
+            }
+            if batch.observe {
+                actions.push(Action::Screen {
+                    command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                });
+            }
+        }
         self.served.lock().unwrap().push(call);
         async move { Ok(ActionResult::succeeded(ToolOutput::full("the skill body"))) }
     }
@@ -3246,12 +3262,26 @@ async fn a_served_takeover_request_stands_the_run_aside_and_is_not_served_again(
     assert_eq!(resume_model.requests.lock().unwrap().len(), 1);
 }
 
+/// One `screen_act` call that runs a single action without a trailing
+/// picture, as a reply that needs only the input writes it.
+fn act(action: Value) -> Value {
+    json!({"actions": [action], "observe": false})
+}
+
 /// The calls of a reply made just before a User took the screen.
 fn pre_handoff_calls() -> Vec<RecordedCall> {
     vec![
         recorded("call-1", "screenshot", json!({})),
-        recorded("call-2", "left_click", json!({"x": 10, "y": 20})),
-        recorded("call-3", "type", json!({"text": "hello"})),
+        recorded(
+            "call-2",
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
+        recorded(
+            "call-3",
+            "screen_act",
+            act(json!({"kind": "type", "text": "hello"})),
+        ),
     ]
 }
 
@@ -3262,7 +3292,11 @@ async fn the_loop_marks_which_computer_actions_change_the_screen() {
     let model = FakeModel::with(vec![
         calls_reply(vec![
             call("call-1", "shell", json!({"command": "pwd"})),
-            call("call-2", "left_click", json!({"x": 1, "y": 2})),
+            call(
+                "call-2",
+                "screen_act",
+                act(json!({"kind": "left_click", "x": 1, "y": 2})),
+            ),
         ]),
         reply("done"),
     ]);
@@ -3289,6 +3323,90 @@ async fn the_loop_marks_which_computer_actions_change_the_screen() {
         *runtime.input_checks.lock().unwrap(),
         vec![false, true],
         "only the click changes the screen's desktop"
+    );
+}
+
+#[tokio::test]
+async fn a_handoff_resume_refuses_a_read_only_batch_until_a_screenshot_runs() {
+    // A cursor_position batch sends no input, but it is still a screen_act:
+    // only the built-in screenshot satisfies the look the resumed run owes.
+    let calls = vec![recorded(
+        "call-2",
+        "screen_act",
+        act(json!({"kind": "left_click", "x": 1, "y": 2})),
+    )];
+    let model = FakeModel::with(vec![
+        calls_reply(vec![call(
+            "call-9",
+            "screen_act",
+            act(json!({"kind": "cursor_position"})),
+        )]),
+        call_reply("screenshot", json!({})),
+        calls_reply(vec![call(
+            "call-10",
+            "screen_act",
+            act(json!({"kind": "type", "text": "hi"})),
+        )]),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        picture: Some(screenshot_picture()),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: None,
+        calls,
+        from: 0,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: false,
+        handoff: true,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100)
+                .with_tools(tools::screen_specs())
+                .with_observe_before_input(true)
+                .with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [
+            Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            },
+            Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Type {
+                    text: "hi".to_owned()
+                }
+            },
+        ],
+        "the batch is refused and only the screenshot unlocks the guard"
+    );
+    let skipped: Vec<&neha::record::SkippedCall> = recorder
+        .skipped
+        .iter()
+        .flat_map(|(_, calls)| calls.iter())
+        .collect();
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert!(
+        skipped[1].text.contains("Take a screenshot first"),
+        "the refusal tells the Model what to do: {:?}",
+        skipped[1]
     );
 }
 
@@ -3381,7 +3499,11 @@ async fn a_replayed_screenshot_after_the_handoff_counts_as_the_observation() {
     let picture = screenshot_picture();
     let calls = vec![
         recorded("call-1", "screenshot", json!({})),
-        recorded("call-2", "left_click", json!({"x": 10, "y": 20})),
+        recorded(
+            "call-2",
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
     ];
     let history = vec![Message::tool_result_with_picture(
         "call-1",
@@ -3389,7 +3511,10 @@ async fn a_replayed_screenshot_after_the_handoff_counts_as_the_observation() {
         Some(picture),
     )];
     let model = FakeModel::with(vec![
-        call_reply("left_click", json!({"x": 10, "y": 20})),
+        call_reply(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         reply("done"),
     ]);
     let runtime = FakeRuntime::default();
@@ -3469,7 +3594,10 @@ async fn a_screenshot_taken_before_the_handoff_is_no_observation() {
     let model = FakeModel::with(vec![
         // The decision made after the picture: it clicks on coordinates the
         // old picture showed.
-        call_reply("left_click", json!({"x": 10, "y": 20})),
+        call_reply(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         call_reply("screenshot", json!({})),
         reply("done"),
     ]);
@@ -3556,7 +3684,11 @@ async fn a_control_wait_resume_does_not_count_an_older_screenshot() {
     let picture = screenshot_picture();
     let calls = vec![
         recorded("call-1", "screenshot", json!({})),
-        recorded("call-2", "left_click", json!({"x": 10, "y": 20})),
+        recorded(
+            "call-2",
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
     ];
     let history = vec![Message::tool_result_with_picture(
         "call-1",
@@ -3564,7 +3696,10 @@ async fn a_control_wait_resume_does_not_count_an_older_screenshot() {
         Some(picture),
     )];
     let model = FakeModel::with(vec![
-        call_reply("left_click", json!({"x": 10, "y": 20})),
+        call_reply(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         call_reply("screenshot", json!({})),
         reply("done"),
     ]);
@@ -3700,9 +3835,17 @@ async fn a_handoff_resume_refuses_input_before_the_screen_was_observed() {
     // The resumed step met a click it no longer runs, and the Model then
     // asked for typing without looking: the loop refuses it and takes the
     // screenshot the run needs.
-    let calls = vec![recorded("call-2", "left_click", json!({"x": 1, "y": 2}))];
+    let calls = vec![recorded(
+        "call-2",
+        "screen_act",
+        act(json!({"kind": "left_click", "x": 1, "y": 2})),
+    )];
     let model = FakeModel::with(vec![
-        calls_reply(vec![call("call-9", "type", json!({"text": "hi"}))]),
+        calls_reply(vec![call(
+            "call-9",
+            "screen_act",
+            act(json!({"kind": "type", "text": "hi"})),
+        )]),
         call_reply("screenshot", json!({})),
         reply("done"),
     ]);
@@ -3805,9 +3948,16 @@ async fn a_post_handoff_reply_acts_only_after_the_model_decides_again() {
     let model = FakeModel::with(vec![
         calls_reply(vec![
             call("call-1", "screenshot", json!({})),
-            call("call-2", "left_click", json!({"x": 10, "y": 20})),
+            call(
+                "call-2",
+                "screen_act",
+                act(json!({"kind": "left_click", "x": 10, "y": 20})),
+            ),
         ]),
-        call_reply("left_click", json!({"x": 10, "y": 20})),
+        call_reply(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         reply("done"),
     ]);
     let runtime = FakeRuntime {
@@ -3881,7 +4031,10 @@ async fn a_post_handoff_reply_acts_only_after_the_model_decides_again() {
 async fn a_failed_screenshot_does_not_clear_the_handoff_guard() {
     let model = FakeModel::with(vec![
         call_reply("screenshot", json!({})),
-        call_reply("left_click", json!({"x": 1, "y": 2})),
+        call_reply(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 1, "y": 2})),
+        ),
         reply("done"),
     ]);
     let runtime = FakeRuntime {

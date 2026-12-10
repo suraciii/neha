@@ -1035,7 +1035,10 @@ async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
         ]),
         // The resume does not act on the picture taken before the takeover:
         // the click is refused, and the next decision takes a fresh picture.
-        tool("left_click", json!({"x": 10, "y": 20})),
+        tool(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         tool("screenshot", json!({})),
         text("done"),
     ])
@@ -2248,7 +2251,10 @@ async fn an_approval_resume_reads_the_skip_the_step_already_recorded() {
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         tools(&[
-            ("left_click", json!({"x": 10, "y": 20})),
+            (
+                "screen_act",
+                act(json!({"kind": "left_click", "x": 10, "y": 20})),
+            ),
             ("screenshot", json!({})),
         ]),
         text("done"),
@@ -2298,7 +2304,7 @@ async fn an_approval_resume_reads_the_skip_the_step_already_recorded() {
     assert!(
         started
             .iter()
-            .all(|event| event.data["tool"] != "left_click"),
+            .all(|event| event.data["tool"] != "screen_act"),
         "the click the reply made never starts: {started:?}"
     );
     let screenshots: Vec<_> = started

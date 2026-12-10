@@ -180,6 +180,16 @@ The Record, an Approval rule, and a call name a tool by its server's id and the 
 
 A tool's result enters the Record as an Action's result: text as text, an image as a File, and anything else as JSON text.
 
+When a Run discovers at most 20 model-visible MCP tools, the Space includes them directly in the Run's initial tool list. When a Run discovers more than 20 model-visible MCP tools, the Space MUST withhold their schemas initially and offer the built-in `load_mcp_tools` tool.
+
+The Space MUST append a deterministic compact catalog to the system prompt: per-tool one-line summaries up to 120 tools and 8 KiB, or server tool counts above either bound.
+
+`load_mcp_tools` accepts exact catalog names (`tools`, up to 16 per call) or a keyword search (`query`, returning up to 15 matches without loading). It MUST enforce the same `model_visible` and credential-fit filters as direct exposure, and MUST NOT trigger Approval or taint the Run.
+
+It MUST append newly loaded native `mcp__<server>__<tool>` definitions to the Run's tool list without reordering existing tools.
+
+Each `load_mcp_tools` answer is recorded as a `neha.memory.answered` Event carrying the loaded tool names. On replay or resume after an Approval wait or restart, the Space MUST reconstruct the loaded MCP tools from those recorded answers before resuming the step.
+
 ## Credentials
 
 An MCP server's credential belongs to the Space or to one User. An Admin connects a server for the Space; a User connects it with their own credential.

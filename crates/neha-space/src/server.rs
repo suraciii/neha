@@ -63,9 +63,9 @@ use computer_socket::{computer_screen, computer_socket};
 pub(crate) use computer_socket::{
     pause_attach_for_test, pause_claim_for_test, pause_inherit_for_test, pause_restate_for_test,
 };
-pub(crate) use directory::{
-    SpaceDirectory, SpaceDirectoryError, SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated,
-    SpaceDirectoryMember, SpaceTransferLock,
+pub(crate) use directory::{SpaceDirectory, SpaceDirectoryError, SpaceTransferLock};
+pub use directory::{
+    SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
 };
 pub(crate) use fanout::FanoutRouter;
 use files::{

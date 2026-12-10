@@ -960,7 +960,7 @@ fn a_restart_reads_the_skips_a_wait_recorded() {
                 "step": 1,
                 "content": null,
                 "calls": [
-                    {"call": "call-1", "tool": "left_click", "arguments": {"x": 1, "y": 2}, "refused": null},
+                    {"call": "call-1", "tool": "screen_act", "arguments": {"actions": [{"kind": "left_click", "x": 1, "y": 2}], "observe": false}, "refused": null},
                     {"call": "call-2", "tool": "request_takeover", "arguments": arguments, "refused": null},
                 ],
                 "usage": null,
@@ -1203,7 +1203,7 @@ fn a_restart_after_a_screenshot_keeps_the_handoff_guard_on() {
     let (state, view) = resumed_after_handoff_events(
         json!([
             {"call": "same", "tool": "screenshot", "arguments": {}, "refused": null},
-            {"call": "same", "tool": "left_click", "arguments": {"x": 1, "y": 2}, "refused": null},
+            {"call": "same", "tool": "screen_act", "arguments": {"actions": [{"kind": "left_click", "x": 1, "y": 2}], "observe": false}, "refused": null},
         ]),
         8,
         &[(screenshot, "screenshot", true)],
@@ -1599,7 +1599,7 @@ fn a_restart_after_a_later_action_reads_the_skip_the_action_started_with() {
     // their positions even though the Model gave the calls one identifier.
     let (mut state, view) = resumed_after_handoff_events(
         json!([
-            {"call": "same", "tool": "left_click", "arguments": {"x": 1, "y": 2}, "refused": null},
+            {"call": "same", "tool": "screen_act", "arguments": {"actions": [{"kind": "left_click", "x": 1, "y": 2}], "observe": false}, "refused": null},
             {"call": "same", "tool": "screenshot", "arguments": {}, "refused": null},
         ]),
         8,
@@ -2485,6 +2485,89 @@ fn a_recovery_resumes_after_a_recorded_memory_answer() {
 }
 
 #[test]
+fn a_recovery_resumes_after_a_recorded_load_mcp_tools_answer() {
+    // The load answered, then the Space stopped before the shell call ran:
+    // the answer replays and the scan continues at the shell call.
+    let (mut state, run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(
+            Id::new(),
+            "write_file",
+            json!({"path": "a", "content": "a"}),
+        )],
+        Some((
+            json!([
+                {"call": "call-2", "tool": "load_mcp_tools",
+                 "arguments": {"tools": ["docs/tool-7"]}, "refused": null},
+                {"call": "call-3", "tool": "shell",
+                 "arguments": {"command": "true"}, "refused": null},
+            ]),
+            Vec::new(),
+        )),
+    );
+    let recorded = "{\"loaded\":[\"mcp__docs__tool-7\"]}";
+    answer(&mut state, &run, 2, "call-2", recorded, 200);
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &crate::state::SharedState::from_state(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert_eq!(
+        resume.from, 1,
+        "the answered load replays and the scan continues at the shell call"
+    );
+    assert_eq!(resume.calls[1].tool, "shell");
+    assert_eq!(
+        plan.history
+            .last()
+            .and_then(|message| message.content.as_deref()),
+        Some(recorded),
+        "the history ends with the recorded load answer"
+    );
+}
+
+#[test]
+fn a_recovery_restarts_at_a_load_mcp_tools_call_that_never_ran() {
+    // The reply was recorded, then the Space stopped before the load ran:
+    // the resumed step runs the load, so its answer is recorded once.
+    let (state, run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(
+            Id::new(),
+            "write_file",
+            json!({"path": "a", "content": "a"}),
+        )],
+        Some((
+            json!([
+                {"call": "call-2", "tool": "load_mcp_tools",
+                 "arguments": {"tools": ["docs/tool-7"]}, "refused": null},
+                {"call": "call-3", "tool": "shell",
+                 "arguments": {"command": "true"}, "refused": null},
+            ]),
+            Vec::new(),
+        )),
+    );
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &crate::state::SharedState::from_state(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert_eq!(resume.from, 0, "the load answers on the resumed step");
+    assert_eq!(resume.calls[0].tool, "load_mcp_tools");
+    assert!(!resume.recovered, "the step runs its calls again");
+}
+
+#[test]
 fn a_recovery_replays_a_step_whose_actions_all_finished() {
     let (first, second) = (Id::new(), Id::new());
     let (state, run) = recovering_state(
@@ -2740,8 +2823,16 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
         content: Some("I will look, then click and type".to_owned()),
         calls: vec![
             recorded_call("call-1", "screenshot", json!({})),
-            recorded_call("call-2", "left_click", json!({"x": 1, "y": 2})),
-            recorded_call("call-3", "type", json!({"text": "hi"})),
+            recorded_call(
+                "call-2",
+                "screen_act",
+                json!({"actions": [{"kind": "left_click", "x": 1, "y": 2}], "observe": false}),
+            ),
+            recorded_call(
+                "call-3",
+                "screen_act",
+                json!({"actions": [{"kind": "type", "text": "hi"}], "observe": false}),
+            ),
         ],
         usage: None,
         decision: None,
