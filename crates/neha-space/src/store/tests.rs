@@ -1916,3 +1916,57 @@ async fn reasoning_previews_with_a_nul_are_not_returned() {
     pool.close().await;
     store.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
+    let (_dir, _home, store) = open().await;
+    let creator = Id::new();
+    let owner = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let mut drafts = Vec::new();
+    // More events than one physical page, so a first-page read cannot prove
+    // the latest prompt edit.
+    for _ in 0..1100 {
+        drafts.push(EventDraft::new(
+            EventKind::UserUpdated,
+            Author::User(creator),
+            serde_json::json!({"user": creator, "role": "admin"}),
+        ));
+    }
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(Id::new()),
+            serde_json::json!({"work": first, "prompt": "owner edit"}),
+        )
+        .acting(owner),
+    );
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(Id::new()),
+            serde_json::json!({"work": first, "prompt": "creator reset"}),
+        )
+        .acting(creator),
+    );
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(Id::new()),
+            serde_json::json!({"work": second, "prompt": "owner edit"}),
+        )
+        .acting(owner),
+    );
+    store.append(request(drafts)).await.unwrap();
+
+    assert_eq!(
+        store.reader().standing_prompt_author(first).await.unwrap(),
+        Some(creator),
+        "the creator's later reset restores authority"
+    );
+    assert_eq!(
+        store.reader().standing_prompt_author(second).await.unwrap(),
+        Some(owner)
+    );
+}

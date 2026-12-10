@@ -227,6 +227,10 @@ impl ReadBackend for SqliteReader {
         Box::pin(read_routing(&self.pool, ids))
     }
 
+    fn standing_prompt_author(&self, work: Id) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
+        Box::pin(read_standing_prompt_author(&self.pool, work))
+    }
+
     fn projection_read(
         &self,
         request: ReadRequest,
@@ -362,6 +366,10 @@ impl ReadBackend for SqliteStore {
         ids: &'a RoutingIds,
     ) -> BoxFuture<'a, Result<Routing, StoreError>> {
         Box::pin(read_routing(&self.reader, ids))
+    }
+
+    fn standing_prompt_author(&self, work: Id) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
+        Box::pin(read_standing_prompt_author(&self.reader, work))
     }
 
     fn projection_read(
@@ -2517,6 +2525,22 @@ async fn load_range(
     }
 
     Ok(events)
+}
+
+async fn read_standing_prompt_author(
+    pool: &SqlitePool,
+    work: Id,
+) -> Result<Option<Id>, StoreError> {
+    let mut connection = pool.acquire().await?;
+    let acting: Option<String> = sqlx::query_scalar(
+        "SELECT acting FROM events WHERE kind = ? AND json_extract(data, '$.work') = ? \
+         AND json_extract(data, '$.prompt') IS NOT NULL ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(neha::record::EventKind::StandingWorkUpdated.as_str())
+    .bind(work.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(acting.and_then(|acting| acting.parse().ok()))
 }
 
 async fn read_events(

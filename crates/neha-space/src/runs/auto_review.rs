@@ -446,32 +446,19 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
 /// Returns whether the current prompt was last written by the creator.
 ///
 /// A Bot owner may edit another User's Standing Work, and the Run still acts
-/// for the original creator. The prompt is the authorizing request only when
-/// every recorded prompt edit came from that creator; an old or unreadable
-/// record fails closed.
+/// for the original creator. The record answers with the actor of the latest
+/// prompt edit in one bounded query; a record with no edit means the creator's
+/// creation prompt still stands. An unreadable record fails closed.
 async fn automation_prompt_belongs_to(log: &RunLog<'_>, work: Id, creator: Id) -> bool {
-    let Ok(page) = log.store.events_from(neha::seq::Seq::ZERO, 100_000).await else {
-        return false;
-    };
-    if page.events.len() == 100_000 {
-        return false;
+    match log.store.reader().standing_prompt_author(work).await {
+        Ok(None) => true,
+        Ok(Some(author)) => author == creator,
+        Err(_) => false,
     }
-    prompt_edits_belong_to(&page.events, work, creator)
 }
 
-/// Returns whether every recorded prompt edit of one work came from `creator`.
-fn prompt_edits_belong_to(events: &[neha::record::Event], work: Id, creator: Id) -> bool {
-    events.iter().all(|event| {
-        event.kind != neha::record::EventKind::StandingWorkUpdated
-            || event.data.get("work") != Some(&Value::String(work.to_string()))
-            || !event
-                .data
-                .get("prompt")
-                .is_some_and(|prompt| !prompt.is_null())
-            || event.acting == Some(creator)
-    })
-}
-
+/// Replaces the value of every sensitive argument key with one marker.
+/// Replaces the value of every sensitive argument key with one marker.
 /// Replaces the value of every sensitive argument key with one marker.
 ///
 /// The key list matches the diagnostic rules, so a credential never reaches a
@@ -658,7 +645,7 @@ mod tests {
 
     use super::{
         MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, action_taints, canvas_read_answer,
-        clip_action, mask_sensitive, parse_verdict, prompt_edits_belong_to,
+        clip_action, mask_sensitive, parse_verdict,
     };
 
     #[test]
@@ -742,41 +729,6 @@ mod tests {
         ));
         assert!(!canvas_read_answer(r#"{"scope":"group","messages":[]}"#));
         assert!(!canvas_read_answer("not json"));
-    }
-
-    #[test]
-    fn an_automation_prompt_edit_by_another_user_is_not_creator_authored() {
-        let work = neha::id::Id::new();
-        let creator = neha::id::Id::new();
-        let owner = neha::id::Id::new();
-        let event = |prompt: bool, acting: neha::id::Id| neha::record::Event {
-            seq: neha::seq::Seq::ZERO,
-            kind: neha::record::EventKind::StandingWorkUpdated,
-            version: 1,
-            at: neha::time::Timestamp::UNIX_EPOCH,
-            author: neha::record::Author::Bot(neha::id::Id::new()),
-            acting: Some(acting),
-            command: None,
-            data: json!({
-                "work": work,
-                "prompt": prompt.then_some("edited"),
-            }),
-        };
-        assert!(prompt_edits_belong_to(
-            &[event(true, creator)],
-            work,
-            creator
-        ));
-        assert!(!prompt_edits_belong_to(
-            &[event(true, owner)],
-            work,
-            creator
-        ));
-        assert!(prompt_edits_belong_to(
-            &[event(false, owner)],
-            work,
-            creator
-        ));
     }
 
     #[test]
