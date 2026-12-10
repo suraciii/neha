@@ -594,6 +594,30 @@ describe("connected Providers", () => {
     await waitFor(() => expect(onAddModels).toHaveBeenCalledWith("p3", ["fresh-model"]));
   });
 
+  it("shows the probe's own reason when Add Model discovery fails", async () => {
+    const custom: Provider = {
+      id: "p3",
+      protocol: "chat_completions",
+      base_url: "https://api.custom.test/v1",
+      vendor: null,
+    };
+    const onTest = vi.fn(async () => ({
+      ok: false,
+      status: "auth_failed" as const,
+      http_status: 401,
+      latency_ms: 4,
+    }));
+    const view = renderSection({ providers: [...providers, custom], models, onTest });
+    const card = [...view.container.querySelectorAll<HTMLElement>(".provider-card")][2];
+    if (!card) throw new Error("no custom Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Add model" }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Fetch available models" }));
+    await waitFor(() => expect(card.textContent).toContain("The API key was rejected (HTTP 401)"));
+  });
+
   it("enables every Model of a Provider in one write", async () => {
     const onSetModelsEnabled = vi.fn(async () => true);
     const paused = models.map((entry) =>

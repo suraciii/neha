@@ -617,19 +617,6 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function replaceProviderKey(provider: string, apiKey: string): Promise<boolean> {
-    patch({ managing: true, manageError: null });
-    try {
-      await commands.command("provider_update", { provider, api_key: apiKey });
-      await refreshProviders();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      patch({ manageError: providerWriteError(reason), managing: false });
-      return false;
-    }
-  }
-
   async function removeProvider(provider: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -1410,7 +1397,6 @@ export function createSettings(deps: SettingsDeps) {
     editProvider,
     testProvider,
     testProviderDraft,
-    replaceProviderKey,
     removeProvider,
     refreshProviderModels,
     makeDefaultModel,

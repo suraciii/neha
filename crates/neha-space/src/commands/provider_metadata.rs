@@ -2421,7 +2421,7 @@ pub(super) async fn provider_preview(
 /// Probes one saved Provider or one unsaved draft without writing anything.
 ///
 /// The probe reuses the discovery client, so it holds the same egress policy,
-/// no-redirect rule, and 15-second budget. An OpenAI 404 on a base without
+/// no-redirect rule, and 10-second budget per request. An OpenAI 404 on a base without
 /// `/v1` tries the `/v1` sibling once and reports the address to adopt.
 pub(super) async fn provider_test(
     context: &CommandContext<'_>,
