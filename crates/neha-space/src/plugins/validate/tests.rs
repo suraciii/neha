@@ -190,7 +190,11 @@ fn a_beta_matches_its_release_until_the_range_names_a_prerelease() {
         let loaded = validate(&files).expect("a package with engines reads");
         let version = semver::Version::parse(version).unwrap();
 
-        assert_eq!(loaded.supports(&version), supported, "{range} against {version}");
+        assert_eq!(
+            loaded.supports(&version),
+            supported,
+            "{range} against {version}"
+        );
     }
 }
 

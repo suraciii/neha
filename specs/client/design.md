@@ -88,13 +88,17 @@ Lease reports create no Record.
 
 ## Release identity and distribution
 
-The `[workspace.package].version` in `Cargo.toml` is the release version authority. A release tag MUST be `vYYYY.M.N`, and its version MUST equal that workspace version. `YYYY` MUST be between 2026 and 21474, `M` between 1 and 12, and `N` between 1 and 999, with no leading zeros.
+The `[workspace.package].version` in `Cargo.toml` is the release version authority. A Stable tag MUST be `vYYYY.M.N`, a Beta tag MUST be `vYYYY.M.N-beta.K`, and either version MUST equal that workspace version.
 
-Desktop packaging MUST inject the workspace version into `extraMetadata.version`. Nightly packaging MUST use `0.0.<N>-ci.g<sha7>`, where `N` is `GITHUB_RUN_NUMBER` from 1 to 65535 and `sha7` is the first seven characters of `GITHUB_SHA`; without CI it MUST use `0.0.0-ci.local`.
+`YYYY` MUST be between 2026 and 2214, `M` between 1 and 12, `N` between 0 and 999, and `K` between 1 and 98, with no leading zeros.
+
+Desktop packaging MUST inject the workspace version into `extraMetadata.version`. Nightly packaging MUST use `0.0.<N>-ci.g<sha7>`, where `N` is `GITHUB_RUN_NUMBER` from 1 to 65535 and `sha7` is the first seven characters of `GITHUB_SHA`; without CI it MUST use `0.0.0-ci.local`. A Beta build MUST package the workspace Beta version and use the Beta update channel.
 
 The nightly workflow MUST pass that version name as `NEHA_ANDROID_VERSION_NAME` and `N` as `NEHA_ANDROID_VERSION_CODE`.
 
-Android MUST receive the same workspace version as `versionName`. Its `versionCode` MUST be `YYYY * 100_000 + M * 1_000 + N` and remain a positive signed 32-bit integer. The formula stays strictly increasing because `M` is at most 12 and `N` at most 999.
+Android MUST receive the same workspace version as `versionName`. Its `versionCode` MUST be `(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + P`, where `P` is `K` for a Beta and `99` for a Stable release, and MUST remain a positive signed 32-bit integer.
+
+The formula stays strictly increasing through `N = 999` and `K = 98`, and every Beta code stays below its Stable code.
 
 The release workflow MUST validate the tag and workspace version before it creates a draft. It MUST keep the release draft until both platform jobs succeed and every required asset is present.
 
@@ -102,8 +106,14 @@ The release workflow MUST validate the tag and workspace version before it creat
 | --- | --- |
 | Windows | `Neha-Setup-<version>.exe`, `Neha-Setup-<version>.exe.blockmap`, `latest.yml` |
 | Android | `Neha-<version>-release.apk`, `android-latest.json` |
+| Linux | `neha-v<version>-linux-x86_64.tar.gz`, `neha-v<version>-linux-x86_64.tar.gz.sha256` |
+| Containers | `neha-worker`, `neha-space`, `neha-supervisor`, `neha-supervisor-k8s` in GHCR |
 
-Publishing MUST change the draft to published in one transition. Missing Android signing secrets MUST fail the release job, and a debug APK MUST NOT substitute for the signed release APK. The nightly workflow MUST upload only Actions Artifacts.
+Publishing MUST change the draft to published in one transition. A Beta MUST publish as a prerelease with `latest` false; a Stable MUST publish as not a prerelease, with `latest` set only when it is the newest Stable release.
+
+Missing Android signing secrets MUST fail the release job, and a debug APK MUST NOT substitute for the signed release APK. The nightly workflow MUST upload only Actions Artifacts.
+
+Container images MUST carry the immutable `<version>` tag. A Beta MUST also move `:beta`; a Stable MUST also move `:latest`, and MUST move `:beta` only while no newer Beta exists.
 
 ## Desktop host
 
@@ -115,7 +125,7 @@ content is loaded there. Those two pages are the only trusted pages.
 
 `electron-updater` owns the Desktop update feed, download, SHA-512 verification, and NSIS handoff. `latest.yml` is its distribution manifest, and the shell MUST NOT provide a custom feed URL, a second downloader, or a second manifest.
 
-A packaged non-nightly build is update-capable; an unpackaged or nightly build MUST disable automatic checks. `autoDownload` MUST be `true`, and `autoInstallOnAppQuit` MUST be `false`.
+A packaged non-nightly build is update-capable; an unpackaged or nightly build MUST disable automatic checks. `autoDownload` MUST be `true` on the Stable track and MAY be `false` on the Beta track, where an update is offered before it downloads, and `autoInstallOnAppQuit` MUST be `false`.
 
 Only `neha://ui` pages MAY receive updater IPC. A remote Space page, Deployment Root, or provider page MUST receive no updater capability, and the shell MUST NOT inject update code into remote content.
 
