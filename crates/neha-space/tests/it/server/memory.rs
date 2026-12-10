@@ -882,3 +882,28 @@ async fn a_pending_legacy_import_refuses_a_remember_write() {
     provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frozen_space_still_answers_list_memories() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        hold_tool(neha_loop::tools::LIST_MEMORIES, json!({})),
+        text("Here is what I remember."),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let queued = submit(&mut socket, chat, "what do you remember?", None).await;
+    let run = run_of(&queued);
+    running.test_fields().secrets.mark_legacy_import_pending();
+    gates[0].open();
+    let shown = wait_run(&mut socket, run).await;
+    assert_eq!(
+        shown["status"], "succeeded",
+        "listing memory is a read and survives the freeze"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

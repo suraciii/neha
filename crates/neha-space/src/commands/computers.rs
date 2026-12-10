@@ -935,24 +935,30 @@ pub(super) async fn computer_reset(
         let clear_computer = computer;
         wake.defuse();
         let cleared = tokio::task::spawn_blocking(move || {
-            let workspace = std::fs::canonicalize(&requested)?;
-            if workspace != requested
-                || workspace == root
-                || !workspace.starts_with(&root)
-                || !workspace.ends_with(&expected)
-            {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "the Workspace is not this Computer's folder under the Space home",
-                ));
-            }
-            clear_workspace(&workspace)?;
-            // A reset clears every entry, so the one directory a Shared Hosted
-            // Computer promises is recreated empty before any run lands here.
-            if shared {
-                std::fs::create_dir_all(workspace.join("shared"))?;
-            }
-            let result = Ok::<_, std::io::Error>(workspace);
+            // One owner runs the clear and ends the mark on every result: a
+            // validation refusal must not strand the Computer, and a cancel of
+            // the awaiting future must not release it while this task writes.
+            let result = (|| {
+                let workspace = std::fs::canonicalize(&requested)?;
+                if workspace != requested
+                    || workspace == root
+                    || !workspace.starts_with(&root)
+                    || !workspace.ends_with(&expected)
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "the Workspace is not this Computer's folder under the Space home",
+                    ));
+                }
+                clear_workspace(&workspace)?;
+                // A reset clears every entry, so the one directory a Shared
+                // Hosted Computer promises is recreated empty before any run
+                // lands here.
+                if shared {
+                    std::fs::create_dir_all(workspace.join("shared"))?;
+                }
+                Ok::<_, std::io::Error>(workspace)
+            })();
             if let Ok(mut runtime) = clear_runtime.lock() {
                 runtime.end_reset(clear_computer);
             }
@@ -970,9 +976,11 @@ pub(super) async fn computer_reset(
             )));
         }
     }
-    // The Workspace is ready again: release the mark before the command result
-    // is settled, so a cancellation during that write cannot strand the pumps.
-    wake.release();
+    // The Supervisor path still owns its mark here; the local clear already
+    // ended its mark inside the blocking task (once, on success or failure).
+    if context.worker.is_some() {
+        wake.release();
+    }
     let result = json!({
         "computer": computer,
         "bots": bots,
@@ -1544,20 +1552,22 @@ impl Drop for ResetMark {
 /// owns it.
 struct ResetWake<'a> {
     context: &'a CommandContext<'a>,
-    mark: ResetMark,
+    mark: Option<ResetMark>,
 }
 
 impl<'a> ResetWake<'a> {
     fn new(context: &'a CommandContext<'a>, computer: Id) -> Self {
         Self {
             context,
-            mark: ResetMark::new(context.runtime.clone(), computer),
+            mark: Some(ResetMark::new(context.runtime.clone(), computer)),
         }
     }
 
     /// Releases the mark for a definitively finished operation.
     fn release(&mut self) {
-        self.mark.release();
+        if let Some(mark) = &mut self.mark {
+            mark.release();
+        }
     }
 
     /// Keeps the mark for a result another owner will settle.
@@ -1568,6 +1578,9 @@ impl<'a> ResetWake<'a> {
 
 impl Drop for ResetWake<'_> {
     fn drop(&mut self) {
+        // Release (or keep) the mark before waking: a pump woken while the
+        // mark is still present would park and miss the clear.
+        drop(self.mark.take());
         if let Some(deps) = &self.context.run_wake {
             self.context.runs.wake_all_deps(deps);
         }

@@ -1296,6 +1296,26 @@ impl WorkerRuntime {
         if let Ok(mut resets) = self.resets.lock() {
             resets.insert(op_id, tracking.clone());
         }
+        // A cancelled caller must not leave a foreground operation the manager
+        // filters out: hand it to recovery when this future is dropped before
+        // the result is known.
+        struct HandoffOnCancel<'a> {
+            runtime: &'a WorkerRuntime,
+            op_id: Id,
+            settled: bool,
+        }
+        impl Drop for HandoffOnCancel<'_> {
+            fn drop(&mut self) {
+                if !self.settled {
+                    self.runtime.handoff_reset(self.op_id);
+                }
+            }
+        }
+        let mut handoff = HandoffOnCancel {
+            runtime: self,
+            op_id,
+            settled: false,
+        };
         let result = match self.client.post_reset(computer, self.epoch()).await {
             ResetPostOutcome::Accepted(target) => {
                 tracking.target = Some(target);
@@ -1308,6 +1328,7 @@ impl WorkerRuntime {
             )),
         };
         self.save_reset_tracking(&tracking);
+        handoff.settled = true;
         if matches!(&result, Err(error) if error.is_unknown()) {
             self.handoff_reset(op_id);
         } else {

@@ -1703,10 +1703,21 @@ impl Recorder for RunRecorder<'_> {
             }
             return self.history(step, call, request).await;
         }
-        // A memory write appends the Bot's own record entry, so it crosses the
-        // same write gate as any other Space mutation. It does not pass
-        // `action_started`, so this call owns the member check too.
-        if let Some(plane) = self.log.plane {
+        // A call the record already answered does not run again: a replay
+        // returns the exact text the Model read the first time, even while a
+        // freeze would refuse a fresh write.
+        if let Some(answer) = self.recorded_answer(step, call)? {
+            return Ok(ToolOutput::full(answer));
+        }
+        // A fresh memory write appends the Bot's own record entry, so it
+        // crosses the same write gate as any other Space mutation. `list` is a
+        // read and does not. This path does not pass `action_started`, so the
+        // gate owns the member check too.
+        if matches!(
+            request,
+            MemoryCall::Remember { .. } | MemoryCall::Forget { .. }
+        ) && let Some(plane) = self.log.plane
+        {
             let context = plane.context(Id::new());
             crate::commands::admit_write_gate(&context, self.log.acting, true, true)
                 .await
@@ -1717,11 +1728,6 @@ impl Recorder for RunRecorder<'_> {
         // that plan from one projection must not both write: the record would
         // hold an event the projection refuses.
         let _write = self.log.approvals.lock().await;
-        // A call the record already answered does not run again: a replay
-        // returns the exact text the Model read the first time.
-        if let Some(answer) = self.recorded_answer(step, call)? {
-            return Ok(ToolOutput::full(answer));
-        }
         let plan = {
             let state = self
                 .log

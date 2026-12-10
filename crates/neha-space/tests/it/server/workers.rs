@@ -516,6 +516,10 @@ async fn a_reset_refuses_a_hosted_workspace_symlink() {
         std::fs::read_to_string(target.join("keep.txt")).unwrap(),
         "do not delete"
     );
+    assert!(
+        !running.is_resetting_for_test(computer),
+        "a refused local reset releases the mark instead of stranding the Computer"
+    );
 
     std::fs::remove_file(&workspace).unwrap();
     std::fs::create_dir(&workspace).unwrap();
