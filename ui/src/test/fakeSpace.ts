@@ -135,6 +135,8 @@ function invitationFor(seq: number, label = ""): SpaceInvitation {
     created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
     expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
     status: "pending",
+    max_uses: 0,
+    use_count: 0,
   };
 }
 
@@ -162,16 +164,16 @@ function defaultSessions(): Session[] {
       id: "s2",
       kind: "browser",
       name: "Firefox",
-      created_at: SESSION_SIGNED_IN,
-      last_seen: SESSION_LAST_SEEN,
+      createdAt: SESSION_SIGNED_IN,
+      lastSeen: SESSION_LAST_SEEN,
       current: true,
     },
     {
       id: "s1",
       kind: "cli",
       name: "laptop",
-      created_at: SESSION_SIGNED_IN,
-      last_seen: SESSION_LAST_SEEN,
+      createdAt: SESSION_SIGNED_IN,
+      lastSeen: SESSION_LAST_SEEN,
       current: false,
     },
   ];
@@ -2415,7 +2417,7 @@ function emit(kind: EventKind, data: Record<string, unknown>, at = "2026-01-01T0
     author: { kind: "user", id: "u1" },
     acting: "u1",
     data,
-  });
+  } as unknown as RecordEvent);
 }
 
 // The client's own decoder rule shapes every frame, and the fake checks with it

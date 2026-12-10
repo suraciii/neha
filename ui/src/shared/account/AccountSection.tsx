@@ -465,12 +465,12 @@ export default function AccountSection(props: {
                           <span class="row__name">{sessionLabel(session)}</span>
                           <span class="row__meta">
                             {t("settings.account.session.signedIn", {
-                              time: sessionStamp(session.created_at),
+                              time: sessionStamp(session.createdAt),
                             })}
                           </span>
                           <span class="row__meta">
                             {t("settings.account.session.lastSeen", {
-                              time: sessionStamp(session.last_seen),
+                              time: sessionStamp(session.lastSeen),
                             })}
                           </span>
                         </span>

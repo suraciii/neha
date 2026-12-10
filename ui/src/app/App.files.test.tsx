@@ -1,7 +1,7 @@
 import { fireEvent, type render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { FileSummary, Message } from "@/shared/api";
+import type { FileSummary, Message, RecordEvent } from "@/shared/api";
 import { ApiError, api, MAX_FILE_BYTES } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
@@ -314,7 +314,7 @@ describe("App with Files", () => {
       at: "2026-01-01T00:00:01.000Z",
       author: { kind: "user", id: "u1" },
       data: { chat: "h2", text: "new live", file: null, run: null },
-    });
+    } as unknown as RecordEvent);
 
     await waitFor(() => expect(release).toBeDefined());
     release?.();
@@ -355,7 +355,7 @@ describe("App with Files", () => {
       at: "2026-01-01T00:00:01.000Z",
       author: { kind: "user", id: "u1" },
       data: { bot: "b1", chat: "h1", owner: "u1", computer: "p1" },
-    });
+    } as unknown as RecordEvent);
     await waitFor(() => expect(release).toBeDefined());
     // Another client's User Message keeps the row's preview line; a Bot reply
     // would state the unread instead.
@@ -366,7 +366,7 @@ describe("App with Files", () => {
       at: "2026-01-01T00:00:02.000Z",
       author: { kind: "user", id: "u1" },
       data: { chat: "h2", text: "new live", file: null, run: null },
-    });
+    } as unknown as RecordEvent);
     release?.();
 
     await waitFor(() => expect(view.container.textContent).toContain("new live"));
@@ -412,7 +412,7 @@ describe("App with Files", () => {
       at: "2026-01-01T00:00:01.000Z",
       author: { kind: "bot", id: "b1" },
       data: { chat: "h1", message: "m-live", text: "Live reply", file: null, run: null },
-    });
+    } as unknown as RecordEvent);
 
     await waitFor(() => expect(view.container.textContent).toContain("Live reply"));
   });

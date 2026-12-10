@@ -252,14 +252,6 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                 <dt>{t("auth.spaceInvite.space")}</dt>
                 <dd>{known().space_name}</dd>
               </div>
-              <Show when={known().label?.trim()}>
-                {(label) => (
-                  <div>
-                    <dt>{t("auth.spaceInvite.label")}</dt>
-                    <dd>{label()}</dd>
-                  </div>
-                )}
-              </Show>
               <div>
                 <dt>{t("auth.spaceInvite.inviter")}</dt>
                 <dd>{known().inviter}</dd>

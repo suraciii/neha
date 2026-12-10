@@ -10,7 +10,7 @@ function event(seq: string): RecordEvent {
     at: "2026-01-01T00:00:00.000Z",
     author: { kind: "user", id: "u1" },
     data: {},
-  };
+  } as unknown as RecordEvent;
 }
 
 function feedWith(overrides: { calibrate: () => Promise<void>; apply: () => void }) {

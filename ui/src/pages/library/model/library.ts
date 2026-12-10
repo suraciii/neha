@@ -6,6 +6,7 @@ import type { Accessor } from "solid-js";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import type {
   Bot,
+  CommandArgs,
   IndexEntryView,
   InstalledPackage,
   McpServer,
@@ -354,7 +355,11 @@ export function createLibrary(deps: LibraryDeps) {
     scope: "space" | "user";
     token: string;
   }): Promise<boolean> {
-    const args: Record<string, unknown> = { name: input.name, url: input.url, scope: input.scope };
+    const args: CommandArgs<"mcp_add"> = {
+      name: input.name,
+      url: input.url,
+      scope: input.scope,
+    };
     if (input.token !== "") args.credential = input.token;
     return libraryCommand(() => commands.command("mcp_add", args));
   }
@@ -415,7 +420,7 @@ export function createLibrary(deps: LibraryDeps) {
     scripts: { name: string; content: string }[];
   }): Promise<boolean> {
     const document = skillDocument(input.name, input.description, input.body);
-    const args =
+    const args: CommandArgs<"skill_add"> =
       input.bot === null
         ? { library: "space", document, scripts: input.scripts }
         : { library: "bot", bot: input.bot, document, scripts: input.scripts };

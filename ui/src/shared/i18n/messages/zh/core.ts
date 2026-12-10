@@ -65,7 +65,6 @@ const core: Record<CoreKey, string> = {
   "auth.spaceInvite.inviter": "邀请人",
   "auth.spaceInvite.join": "加入 Space",
   "auth.spaceInvite.joinWithName": "使用此名称加入 Space",
-  "auth.spaceInvite.label": "邀请",
   "auth.spaceInvite.lookupFailed": "无法读取邀请，请重试。",
   "auth.spaceInvite.lookupLoading": "正在读取邀请…",
   "auth.spaceInvite.nameTaken": "这个名称已在此 Space 中使用，请登录后换一个。",

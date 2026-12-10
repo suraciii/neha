@@ -29,6 +29,8 @@ const invitation: SpaceInvitation = {
   created_at: 1_700_000_000_000_000,
   expires_at: 1_700_086_400_000_000,
   status: "pending",
+  max_uses: 0,
+  use_count: 0,
 };
 const vaultEntry: VaultEntry = {
   entry: "e1",
@@ -124,7 +126,7 @@ const vaultUpdated: RecordEvent = {
   at: "2026-11-01T09:00:00.000Z",
   author: { kind: "user", id: "u1" },
   data: { entry: "e1", owner: "u1" },
-};
+} as unknown as RecordEvent;
 
 function vaultList(label: string, requests: VaultRequest[] = []): VaultList {
   return { entries: [{ ...vaultEntry, label }], requests };

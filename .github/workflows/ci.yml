@@ -532,7 +532,7 @@ jobs:
       AWS_SECRET_ACCESS_KEY: 'neha-secret'
       # Must stay exactly one schema version behind the checkout. eng/test-chaos.sh
       # refuses to run when this ref's SCHEMA_VERSION is not the N-1 baseline.
-      NEHA_TEST_OLD_REF: 'f221f40336e455781a00f00977fb8f4213727c77'
+      NEHA_TEST_OLD_REF: '7d4acf79734c40a7a538a033a8c21de95ba4d9a8'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

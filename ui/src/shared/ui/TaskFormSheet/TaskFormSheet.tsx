@@ -1,5 +1,5 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import type { Bot, Commands, Group, Message, TaskView } from "@/shared/api";
+import type { Bot, CommandArgs, Commands, Group, Message, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { assignableBots, taskResultId, taskTags, taskTitle } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
@@ -109,7 +109,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       }
       if (taskId === null) throw new Error("the Space did not name the Task");
       if (props.mode === "edit" && props.task) {
-        const patch: Record<string, unknown> = { task: taskId };
+        const patch: CommandArgs<"task_update"> = { task: taskId };
         if (props.task.tags.join("\u0000") !== chosenTags.join("\u0000")) {
           patch.tags = chosenTags;
         }

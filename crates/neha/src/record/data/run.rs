@@ -141,7 +141,7 @@ const fn default_true() -> bool {
 }
 
 /// The data of `neha.run.started`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RunStarted {
@@ -220,7 +220,7 @@ impl SkippedCall {
 }
 
 /// The data of `neha.run.step`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RunStep {
@@ -266,7 +266,7 @@ fn validate_skips(skipped: &[SkippedCall]) -> Result<(), EventDataError> {
 }
 
 /// The data of `neha.action.started`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ActionStarted {
@@ -349,7 +349,7 @@ pub struct ShellOutput {
 }
 
 /// The data of `neha.action.finished`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ActionFinished {
@@ -421,7 +421,7 @@ pub struct RunContext {
 /// The Space writes it with `neha.run.started`: the access the Bot's owner had
 /// granted when the run began is the access every action of that run carries,
 /// and a later change to the Bot applies to the next run.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RunAccess {
@@ -536,7 +536,7 @@ pub struct RunReply {
 /// The Message joins the Run the record names, which was the Bot's one
 /// working Run for the Conversation and Acting User. The Run reads it at its
 /// next step.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RunSteered {
@@ -674,7 +674,7 @@ pub enum ScreenControlAction {
 /// The record keeps who held a screen and why they stopped: the Space is the
 /// authority while the screen is watched, and this event is what a reader
 /// replays to know who was there. It records no key or click.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ScreenControl {
@@ -719,7 +719,7 @@ pub const MAX_TAKEOVER_TEXT_BYTES: usize = 1000;
 /// it asked the User to take control. The event names the run's current wait,
 /// and an answer records what the User said about it. No action is recorded by
 /// this event, so a resumed run continues from the record's last action.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RunWaiting {
@@ -816,7 +816,7 @@ pub const MAX_RESUME_INSTRUCTION_BYTES: usize = 2000;
 /// sentence its first request reads: the User is done with the screen and it
 /// looks again, or the User could not take over. A record without the event
 /// keeps the wait, so a restart knows which runs still wait for a User.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RunResumed {
