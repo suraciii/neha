@@ -141,8 +141,8 @@ The runtime enforces these limits, and an action that breaks one returns an erro
 
 ## Screen tools
 
-A Bot whose Model reads images can use `screenshot`, pointer and keyboard tools, and `wait` on a screen-capable Computer. `wait` accepts at most 25,000 milliseconds; the execution side enforces the same limit as the tool schema.
+A Bot whose Model reads images can use `screenshot` and `screen_act` on a screen-capable Computer. `screen_act` runs one to sixteen actions in order and takes a fresh screenshot at the end unless `observe` is false. A `wait` action accepts at most 25,000 milliseconds; the execution side enforces the same limit as the tool schema.
 
-`key` accepts one key or a chord. Common names include `Enter`, `Tab`, `Esc`, `Backspace`, `Delete`, `ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `F1` through `F12`, `plus`, `minus`, `equal`, `insert`, `capslock`, `print`, and `pause`. Use `+` for the plus key, `ctrl++` for Ctrl+plus, or `ctrl+shift++` for Ctrl+Shift+plus. An empty chord segment such as `+a` or `ctrl+` is refused, and the error lists the available key names.
+The `key` action accepts one key or a chord. Common names include `Enter`, `Tab`, `Esc`, `Backspace`, `Delete`, `ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `F1` through `F12`, `plus`, `minus`, `equal`, `insert`, `capslock`, `print`, and `pause`. Use `+` for the plus key, `ctrl++` for Ctrl+plus, or `ctrl+shift++` for Ctrl+Shift+plus. An empty chord segment such as `+a` or `ctrl+` is refused, and the error lists the available key names.
 
 Screenshot errors distinguish a Screen that cannot be reached from one that is reachable but not ready: `this Computer has no screen: ...` means the display is unavailable, while `no browser window appeared within 20s` or `the screen stayed blank for 20s` means the Screen needs more time or recovery.

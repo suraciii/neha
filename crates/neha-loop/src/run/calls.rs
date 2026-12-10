@@ -130,13 +130,17 @@ pub fn call_id(id: &str, step: u32, index: usize) -> String {
 /// The Computer's own `ScreenCommand` decides: a screenshot, the pointer's
 /// position, and a wait observe the screen; every other screen command moves
 /// the pointer, clicks, or types, and acts on the picture the Bot last saw.
-/// The same rule refuses an input action after a handoff and tells the
-/// runtime that this action must wait for a free screen.
+/// A `screen_act` batch decides by its commands: one input action in it makes
+/// the whole batch wait for a free screen. The same rule refuses an input
+/// action after a handoff and tells the runtime that this action must wait.
 pub(super) fn screen_input(parsed: &Result<tools::Call, String>) -> bool {
-    matches!(
-        parsed,
-        Ok(tools::Call::Computer(neha_computer::Action::Screen { command })) if command.is_input()
-    )
+    match parsed {
+        Ok(tools::Call::Computer(neha_computer::Action::Screen { command })) => command.is_input(),
+        Ok(tools::Call::Space(tools::SpaceCall::ScreenAct(batch))) => {
+            batch.commands.iter().any(|command| command.is_input())
+        }
+        _ => false,
+    }
 }
 
 /// What the record keeps of a call's arguments.

@@ -387,3 +387,176 @@ async fn a_text_only_model_never_reads_a_replayed_picture() {
 
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_act_batch_runs_in_order_and_returns_a_trailing_picture() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool(
+            "screen_act",
+            json!({"actions": [
+                {"kind": "left_click", "x": 10, "y": 20},
+                {"kind": "type", "text": "hello"},
+                {"kind": "key", "keys": "Return"},
+            ]}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let run = run_of(&submit(&mut socket, chat, "do it", None).await);
+    let click = answer_screen_text(&mut device, "clicked").await;
+    match click {
+        WireAction::Screen {
+            command:
+                neha_computer::screen_driver::ScreenCommand::Pointer {
+                    pointer:
+                        neha_computer::screen_driver::Pointer::Click {
+                            x: 10,
+                            y: 20,
+                            button: 1,
+                            count: 1,
+                        },
+                },
+        } => {}
+        other => panic!("the batch clicks first: {other:?}"),
+    }
+    let typed = answer_screen_text(&mut device, "typed").await;
+    assert!(
+        matches!(
+            typed,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Type { ref text },
+            } if text == "hello"
+        ),
+        "the batch types next: {typed:?}"
+    );
+    let key = answer_screen_text(&mut device, "pressed").await;
+    assert!(
+        matches!(
+            key,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Key { ref keys },
+            } if keys == "Return"
+        ),
+        "the batch presses the key third: {key:?}"
+    );
+    // The trailing look is the batch's own screenshot, after every action.
+    let shot = answer_screen_picture(&mut device).await;
+    assert!(
+        matches!(
+            shot,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+            }
+        ),
+        "the batch takes its trailing picture last: {shot:?}"
+    );
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    // One Action carries the whole batch, and its record holds the picture.
+    let started = started_actions(&running, run).await;
+    assert_eq!(
+        started.len(),
+        1,
+        "one started Action per batch: {started:?}"
+    );
+    assert_eq!(started[0].data["tool"], json!("screen_act"));
+    let finished = run_events(&running, run, EventKind::ActionFinished).await;
+    let finished = finished
+        .iter()
+        .find(|event| event.data["tool"] == json!("screen_act"))
+        .expect("the batch's result is recorded");
+    assert_eq!(finished.data["status"], "succeeded", "{finished:?}");
+    assert!(
+        finished.data["image"].is_string(),
+        "the trailing picture is recorded with the batch: {finished:?}"
+    );
+
+    // The reading Model receives that picture with the batch's result.
+    let requests = recorded.lock().unwrap().clone();
+    let after = requests.last().expect("the Model was called again");
+    assert!(
+        serde_json::to_string(after).unwrap().contains("image_url"),
+        "the trailing picture reaches a reading Model: {after}"
+    );
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_screen_act_stops_without_a_trailing_picture() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool(
+            "screen_act",
+            json!({"actions": [
+                {"kind": "left_click", "x": 10, "y": 20},
+                {"kind": "type", "text": "hello"},
+            ]}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let run = run_of(&submit(&mut socket, chat, "do it", None).await);
+    let click = answer_screen_text(&mut device, "clicked").await;
+    assert!(
+        matches!(click, WireAction::Screen { .. }),
+        "the batch clicks first: {click:?}"
+    );
+    let (id, action) = match next_host_frame(&mut device).await {
+        HostFrame::Action { id, action, .. } => (id, action),
+        other => panic!("expected the batch's typing, got {other:?}"),
+    };
+    assert!(
+        matches!(
+            action,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Type { .. },
+            }
+        ),
+        "the batch types second: {action:?}"
+    );
+    // The second action fails; the batch stops there and takes no picture.
+    reply_action(&mut device, id, ActionStatus::Failed, "the field is gone").await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    let finished = run_events(&running, run, EventKind::ActionFinished).await;
+    let finished = finished
+        .iter()
+        .find(|event| event.data["tool"] == json!("screen_act"))
+        .expect("the batch's result is recorded");
+    assert_eq!(finished.data["status"], "failed", "{finished:?}");
+    assert_eq!(
+        finished.data["image"],
+        json!(null),
+        "a stopped batch returns no trailing picture: {finished:?}"
+    );
+    assert!(
+        finished.data["output"].as_str().is_some_and(|text| text
+            .contains("Completed 1/2 actions; action 2 (type) failed: the field is gone")),
+        "the result names where the batch stopped: {finished:?}"
+    );
+
+    // The Model reads the progress and the reason, and gets no pixels.
+    let requests = recorded.lock().unwrap().clone();
+    let after = requests.last().expect("the Model was called again");
+    assert!(
+        serde_json::to_string(after)
+            .unwrap()
+            .contains("Completed 1/2 actions"),
+        "the failure reaches the Model: {after}"
+    );
+    assert!(
+        !serde_json::to_string(after).unwrap().contains("image_url"),
+        "a stopped batch sends no picture: {after}"
+    );
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}

@@ -791,13 +791,14 @@ pub trait Runtime: ComputerRuntime {
 ///
 /// A plain action does, and so does a skill's script: the Space delivers the
 /// script to the Computer as an action, so it must stand aside for a User who
-/// holds the screen exactly like one. A skill's body, a takeover request, an
-/// MCP call, a memory write, and a plan write are served by the Space and run
-/// nothing on the Computer.
+/// holds the screen exactly like one. A `screen_act` batch runs its commands
+/// there too. A skill's body, a takeover request, an MCP call, a memory write,
+/// and a plan write are served by the Space and run nothing on the Computer.
 fn runs_on_computer(call: &Result<tools::Call, String>) -> bool {
     matches!(
         call,
-        Ok(tools::Call::Computer(_) | tools::Call::Space(tools::SpaceCall::Script { .. }))
+        Ok(tools::Call::Computer(_)
+            | tools::Call::Space(tools::SpaceCall::Script { .. } | tools::SpaceCall::ScreenAct(_)))
     )
 }
 
@@ -1201,8 +1202,15 @@ where
                         result
                     }
                     (None, false, Ok(tools::Call::Space(space_call))) => {
+                        // A screen_act batch takes its trailing picture through
+                        // the same runtime slot a plain screenshot uses; the
+                        // Model reads it beside the batch's result.
+                        let is_screen_act = matches!(&space_call, tools::SpaceCall::ScreenAct(_));
                         let result = runtime.serve(action, space_call).await?;
                         aside = runtime.standing_aside();
+                        if is_screen_act {
+                            picture = runtime.take_picture();
+                        }
                         result
                     }
                     (None, false, Ok(tools::Call::Memory(_))) => {
