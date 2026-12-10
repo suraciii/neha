@@ -2421,11 +2421,18 @@ let commandShape: CommandShape | null = null;
 // same promise as the decoder rule: a static import would close a module cycle
 // between the fake and the mock that replaces it.
 let protocolError: typeof import("@/shared/api").ProtocolError | null = null;
-const commandShapeReady: Promise<CommandShape> = import("@/shared/api").then((ws) => {
-  commandShape = ws.commandPayload;
-  protocolError = ws.ProtocolError;
-  return ws.commandPayload;
-});
+const commandShapeReady: Promise<CommandShape> = import("@/shared/api")
+  .then((ws) => {
+    commandShape = ws.commandPayload;
+    protocolError = ws.ProtocolError;
+    return ws.commandPayload;
+  })
+  .catch(() => {
+    // A test can finish before this import lands; the worker then closes and the
+    // import rejects. Commands skip the shape check rather than failing late.
+    const noShapeCheck: CommandShape = () => {};
+    return noShapeCheck;
+  });
 
 // One refusal the client reads as the Space's, in the error class the client
 // knows. The class has loaded before any command runs.

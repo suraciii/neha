@@ -53,11 +53,14 @@ function start(): void {
 }
 
 // The main client renders the Chat, Settings, and Host surfaces, so it reads
-// those catalogs in the reader's language before the first paint.
-void useCatalogs("core", "app", "host").then(() => {
-  if (document.querySelector('link[data-neha-style][href^="/assets/"]')) {
-    void activateStyles().then(start, start);
-  } else {
-    start();
-  }
-}, start);
+// those catalogs in the reader's language before the first paint. The styles
+// activate either way: a language chunk that cannot load must not leave the
+// page unstyled or blank.
+function startWhenReady(): void {
+  const styles = document.querySelector('link[data-neha-style][href^="/assets/"]')
+    ? activateStyles()
+    : Promise.resolve();
+  void styles.then(start, start);
+}
+
+void useCatalogs("core", "app", "host").then(startWhenReady, startWhenReady);

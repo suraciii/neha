@@ -10,4 +10,8 @@ if (!root) throw new Error("The root element is missing.");
 
 // The launcher renders only the shared shell surfaces, so it never downloads
 // the main client's copy or the other language.
-void useCatalogs("core").then(() => render(() => <DesktopLauncher />, root));
+// A language chunk that cannot load still renders the shell with key fallbacks.
+void useCatalogs("core").then(
+  () => render(() => <DesktopLauncher />, root),
+  () => render(() => <DesktopLauncher />, root),
+);

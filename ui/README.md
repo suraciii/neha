@@ -39,12 +39,14 @@ and `src/lib/` directories are gone; only `src/novnc.d.ts` (an ambient shim for 
 frame buffer client) and the cross-cutting style tests stay at the root.
 
 `app/model/record.ts` is the app's record feed: the one subscription, the cursor
-it resumes from, calibration, the record-event entry point, the cross-page
-refresh signals and the workspace load. It calls the Chat page's fold through
-`recordHooks`, so the Chat never owns the connection. `pages/chat/model/runtime.ts`
-is the chat page's runtime: the Conversations, the runs the page follows, the
-record-event fold, the Cards that wait for an answer, the Vault reads and the
-cross-page command orchestration. The runtime forwards
+it resumes from, snapshot replay, calibration coalescing, the workspace load and
+the session reset. It calls the Chat page's fold through `recordHooks`, so the
+Chat never owns the connection. `pages/chat/model/runtime.ts` is the chat page's
+runtime: the Conversations, the runs the page follows, the record-event fold
+(the per-kind routing of `RecordEvent` and calibration's reads), the Cards that
+wait for an answer, the Vault reads, the raising of the cross-page refresh
+signals (whose stores `app/model/route.ts` owns) and the cross-page command
+orchestration. The runtime forwards
 rule and memory events to the Bot page model; that model refreshes the open
 Bot's rules and memories and discards stale responses.
 It also folds Bot access changes: a Bot another User shares opens the caller's

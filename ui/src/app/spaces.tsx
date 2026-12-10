@@ -10,4 +10,8 @@ if (!root) throw new Error("The root element is missing.");
 
 // The Spaces menu renders only the shared shell surfaces, so it never downloads
 // the main client's copy or the other language.
-void useCatalogs("core").then(() => render(() => <SpacesMenu />, root));
+// A language chunk that cannot load still renders the shell with key fallbacks.
+void useCatalogs("core").then(
+  () => render(() => <SpacesMenu />, root),
+  () => render(() => <SpacesMenu />, root),
+);

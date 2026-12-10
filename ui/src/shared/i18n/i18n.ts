@@ -76,9 +76,14 @@ let usedDomains: CatalogDomain[] = [];
 
 async function loadDomain(language: Locale, domain: CatalogDomain): Promise<void> {
   if (loaded[language].has(domain)) return;
-  const module = await loaders[domain][language]();
-  Object.assign(dictionaries[language], module.default);
-  loaded[language].add(domain);
+  try {
+    const module = await loaders[domain][language]();
+    Object.assign(dictionaries[language], module.default);
+    loaded[language].add(domain);
+  } catch {
+    // A chunk that cannot be fetched leaves the key it was asked for as the
+    // fallback instead of blocking the entry; a later switch retries it.
+  }
 }
 
 // Reads one language's copy for the surfaces an entry point renders, before it

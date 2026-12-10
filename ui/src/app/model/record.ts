@@ -1,8 +1,9 @@
-// The record feed: the one record subscription, the cursor it resumes from, the
-// calibration that reads the Space's word after a gap, and the workspace load.
-// The Chat page owns what a record event means; this module owns when the page
-// hears one and what it reads to catch up. The shell composes it with the chat
-// runtime's fold through `RecordFeedDeps`.
+// The record feed: the one record subscription, the cursor it resumes from,
+// snapshot replay, the calibration coalescing that asks the page to read the
+// Space's word after a gap, and the workspace load. The Chat page owns what a
+// record event means and what calibration reads; this module owns when the page
+// hears an event and how its reads are sequenced. The shell composes it with the
+// chat runtime's fold through `RecordFeedDeps`.
 
 import type { ChatState } from "@/pages/chat";
 import type {
@@ -19,13 +20,15 @@ import type {
 import { clearCursor, readCursor, saveCursor } from "@/shared/lib/session";
 import type { Screen as ChatRouteScreen } from "./route";
 
-/** The app-facing surface: the subscription, calibration, and the workspace. */
+/** The app-facing surface: the subscription, calibration sequencing, and the
+ * workspace lifecycle. */
 export interface RecordFeed {
   /** Subscribes to the record and resumes from the saved cursor. */
   startFollowing(): Promise<void>;
   /** Routes one record event into the calibration buffer and the page fold. */
   handleRecordEvent(event: RecordEvent): void;
-  /** Coalesces the calibrations a burst of snapshot frames asks for. */
+  /** Coalesces the calibrations a burst of snapshot frames asks for and
+   * replays what landed during the page's reads. */
   queueCalibrate(): void;
   /** Reads the six workspace lists, coalescing overlapping reads. */
   loadWorkspace(selectTarget?: boolean): Promise<void>;
@@ -112,6 +115,9 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   let following = false;
   let calibrating = false;
   let calibrateAgain = false;
+  // A calibration belongs to the session that asked for it: the events that
+  // landed while it read must not replay over a workspace that replaced it.
+  let calibrateGeneration = 0;
   // The events that land while a calibration read runs: the answer describes
   // the record as it was when the reads were sent, so what landed since is
   // replayed over it, in order, once the reads answer.
@@ -206,11 +212,13 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       return;
     }
     calibrating = true;
+    const generation = calibrateGeneration;
     const during: RecordEvent[] = [];
     calibrateEvents = during;
     void calibrate()
       .catch(() => {})
       .finally(() => {
+        if (generation !== calibrateGeneration) return;
         calibrating = false;
         if (calibrateEvents === during) calibrateEvents = null;
         // What landed while the reads ran is replayed over the answer, so an
@@ -394,6 +402,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     calibrating = false;
     calibrateAgain = false;
     calibrateEvents = null;
+    calibrateGeneration += 1;
     following = false;
   }
 
