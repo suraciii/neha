@@ -235,6 +235,15 @@ pub enum HostError {
     /// A value did not fit.
     #[error("{0}")]
     Invalid(String),
+    /// An email address is not usable as a sign-in identifier.
+    #[error("enter an email address, such as you@example.com")]
+    InvalidEmail,
+    /// A username is not usable as a sign-in identifier.
+    #[error("{0}")]
+    InvalidUsername(&'static str),
+    /// A display name is empty or too long.
+    #[error("a display name is 1 to 64 characters")]
+    InvalidDisplayName,
     /// The Session that authorized a credential change ended.
     #[error("this session was removed")]
     SessionEnded,
@@ -664,6 +673,23 @@ pub struct SessionRevocation {
     pub credentials: Vec<(Id, Id)>,
 }
 
+/// The credential changes one offline recovery command committed.
+///
+/// The Deployment is stopped while the command runs, so the transaction
+/// clears every Session and handoff that could still admit the old
+/// credential instead of notifying Spaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfflineRecovery {
+    /// The Account whose credential changed.
+    pub account_id: Id,
+    /// Whether an Authenticator row was removed.
+    pub removed_authenticator: bool,
+    /// The Host Sessions and derived Space credentials the transaction closed.
+    pub revoked: SessionRevocation,
+    /// How many pending handoffs the transaction cleared.
+    pub revoked_handoffs: usize,
+}
+
 /// The authoritative result of one Member leaving a Space.
 #[derive(Clone, Debug)]
 pub struct SpaceLeave {
@@ -762,6 +788,19 @@ pub trait HostBackend: Send + Sync {
         account_id: Id,
         password_hash: &'a str,
     ) -> BoxFuture<'a, Result<bool, HostError>>;
+    /// Replaces a password and clears every credential derived from the old
+    /// one in one transaction. `None` means no such Account.
+    fn recover_password_offline<'a>(
+        &'a self,
+        account: Id,
+        password_hash: &'a str,
+    ) -> BoxFuture<'a, Result<Option<OfflineRecovery>, HostError>>;
+    /// Removes an Authenticator and clears every Session and handoff in one
+    /// transaction. `None` means no such Account.
+    fn recover_authenticator_offline(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Option<OfflineRecovery>, HostError>>;
 
     fn account(&self, account: Id) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>>;
     fn operator_account(&self) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>>;
@@ -1665,6 +1704,71 @@ impl HostStore {
         )))
     }
 
+    /// Opens the deployment database under `root/host` without creating it or
+    /// running migrations, for an offline recovery command.
+    ///
+    /// The Host must be stopped: accepting an older physical schema never
+    /// upgrades it, and refusing a newer one keeps a recovery from writing a
+    /// database this build does not understand.
+    pub async fn open_offline(root: &Path) -> Result<Self, HostError> {
+        sqlite::SqliteHostStore::open_offline(root).await
+    }
+
+    /// Opens a PostgreSQL deployment by URL for an offline recovery command.
+    #[cfg(feature = "postgres")]
+    pub async fn open_postgres_url(url: &str) -> Result<Self, HostError> {
+        let pool = crate::postgres::build_pool(url, None)
+            .await
+            .map_err(|error| HostError::Invalid(error.to_string()))?;
+        let control = crate::postgres::control_pool_from(&pool)
+            .await
+            .map_err(|error| HostError::Invalid(error.to_string()))?;
+        let backend =
+            postgres::PostgresHostStore::open_postgres_with_control(pool, control).await?;
+        let schema_version = backend.schema_version().await?;
+        Ok(Self::from_backend_at(Arc::new(backend), schema_version))
+    }
+
+    /// Returns the Account one email or username names.
+    pub(crate) async fn account_by_identifier(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<HostAccount>, HostError> {
+        let identifier = identifier.trim();
+        if identifier.contains('@') {
+            Ok(self
+                .backend
+                .account_by_email(identifier)
+                .await?
+                .map(|(account, _)| account))
+        } else {
+            Ok(self
+                .backend
+                .account_by_username(identifier)
+                .await?
+                .map(|(account, _)| account))
+        }
+    }
+
+    /// Replaces an Account's password and clears its credentials offline.
+    pub(crate) async fn recover_password_offline(
+        &self,
+        account: Id,
+        password_hash: &str,
+    ) -> Result<Option<OfflineRecovery>, HostError> {
+        self.backend
+            .recover_password_offline(account, password_hash)
+            .await
+    }
+
+    /// Removes an Account's Authenticator and clears its credentials offline.
+    pub(crate) async fn recover_authenticator_offline(
+        &self,
+        account: Id,
+    ) -> Result<Option<OfflineRecovery>, HostError> {
+        self.backend.recover_authenticator_offline(account).await
+    }
+
     /// Wraps an already opened backend.
     pub(crate) fn from_backend(backend: Arc<dyn HostBackendInternal>) -> Self {
         Self::from_backend_at(backend, SCHEMA_VERSION)
@@ -1711,9 +1815,7 @@ impl HostStore {
     fn validate_display_name(display_name: &str) -> Result<(), HostError> {
         let display_name = display_name.trim();
         if display_name.is_empty() || display_name.chars().count() > 64 {
-            return Err(HostError::Invalid(
-                "a display name is 1 to 64 characters".to_owned(),
-            ));
+            return Err(HostError::InvalidDisplayName);
         }
         Ok(())
     }
@@ -1722,16 +1824,16 @@ impl HostStore {
 /// Normalizes a username and rejects values that cannot identify an Account.
 pub(crate) fn normalize_username(username: &str) -> Result<String, HostError> {
     if username != username.trim() {
-        return Err(HostError::Invalid(
-            "a username has no leading or trailing whitespace".to_owned(),
+        return Err(HostError::InvalidUsername(
+            "a username has no leading or trailing whitespace",
         ));
     }
     if username.is_empty()
         || username.chars().count() > 64
         || username.chars().any(char::is_control)
     {
-        return Err(HostError::Invalid(
-            "a username is 1 to 64 printable characters".to_owned(),
+        return Err(HostError::InvalidUsername(
+            "a username is 1 to 64 printable characters",
         ));
     }
     Ok(username.to_ascii_lowercase())

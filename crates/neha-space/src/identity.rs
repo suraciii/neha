@@ -335,6 +335,17 @@ pub(crate) fn normalize_code(code: &str) -> String {
         .to_ascii_uppercase()
 }
 
+/// Returns a code the way a User types it, with its hyphen after four
+/// characters. A value of another length is returned normalized and ungrouped.
+pub(crate) fn display_code(code: &str) -> String {
+    let normalized = normalize_code(code);
+    if normalized.len() == CODE_CHARS && normalized.is_ascii() {
+        format!("{}-{}", &normalized[..4], &normalized[4..])
+    } else {
+        normalized
+    }
+}
+
 pub(crate) fn random_code() -> String {
     let mut rng = rand::rng();
     (0..CODE_CHARS)

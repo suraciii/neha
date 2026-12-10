@@ -77,6 +77,12 @@
     gap: 28px;
   }
 
+  /* The terminal approval fills the height between the Host bar and the
+     window's bottom edge, so its centred column sits in the middle. */
+  .host__main--device {
+    flex: 1;
+  }
+
   /* A standalone entry form (setup, sign in, reset, invitation) is one 440px
      card, whatever the Host column's measure. */
 

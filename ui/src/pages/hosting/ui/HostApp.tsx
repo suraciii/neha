@@ -662,7 +662,7 @@ export default function HostApp() {
       <main
         class={`host__main${admin() ? " host__main--admin" : ""}${
           !account() ? " host__main--entry" : ""
-        }`}
+        }${device() ? " host__main--device" : ""}`}
       >
         <Show
           when={!loading() && !returning() && config()}

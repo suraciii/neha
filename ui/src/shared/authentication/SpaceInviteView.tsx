@@ -119,7 +119,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
         return;
       }
       if (recoverName(reason, provisionAccount() ?? props.config?.account)) return;
-      setError(entryError(reason, "space-invite"));
+      setError(entryError(reason, "space-invite", props.config?.require_email));
     } finally {
       setPending(false);
     }
@@ -136,7 +136,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
       if (!answer.verification_required) setCode("");
     } catch (reason) {
       if (recoverName(reason)) return;
-      setError(entryError(reason, "register"));
+      setError(entryError(reason, "register", props.config?.require_email));
     } finally {
       setPending(false);
     }
@@ -169,7 +169,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
         setPassword("");
         return;
       }
-      setError(entryError(reason, "register"));
+      setError(entryError(reason, "register", props.config?.require_email));
     } finally {
       setPending(false);
     }
@@ -204,7 +204,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
         setPassword("");
         return;
       }
-      setError(entryError(reason, "register"));
+      setError(entryError(reason, "register", props.config?.require_email));
     } finally {
       setPending(false);
     }

@@ -1565,14 +1565,14 @@ async fn local_accounts_use_ascii_case_folded_usernames_and_nullable_email() {
             store
                 .create_local_account(invalid, "Invalid", "hash", false, 1)
                 .await,
-            Err(HostError::Invalid(_))
+            Err(HostError::InvalidUsername(_))
         ));
     }
     assert!(matches!(
         store
             .create_local_account(&"x".repeat(65), "Invalid", "hash", false, 1)
             .await,
-        Err(HostError::Invalid(_))
+        Err(HostError::InvalidUsername(_))
     ));
 
     let emailed = store

@@ -49,6 +49,10 @@ An Account MAY request a password-reset Email code for its verified email. A cor
 
 A Deployment without email delivery requires no Email code for Account invitations or Space invitations and refuses password reset. Local Accounts use no email and receive no password-reset Email code.
 
+When no signed-in Operator can reset a locked-out Account, the Host machine recovers it offline. A stopped Deployment admits `neha deployment reset-password` and `neha deployment reset-authenticator` for one Account named by username or email.
+
+The command replaces the password or removes the Authenticator and, in the same transaction, ends every Host Session, Space credential, and pending handoff of that Account. Starting the Deployment again admits the recovered Account with its remaining credential.
+
 The Record is the authority for a role change and an ownership transfer, and the Control Plane follows it. The new Space Owner gains the Space even when their Space quota is zero, and the previous Space Owner becomes an Admin. A crash or restart reconciles the directory from the Record.
 
 An Operator MAY disable an Account that is not an Operator. A disabled Account ends every Host Session at once, refuses sign-in, and keeps its Memberships and data.
@@ -195,4 +199,3 @@ A Bot has no Account. The Space gives each of a Bot's Runs its own credential, w
 ## Gaps
 
 - An Account cannot change its email address.
-- An Account without an Operator cannot recover it, and an Operator's own Account has no recovery.

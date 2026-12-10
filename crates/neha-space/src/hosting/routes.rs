@@ -276,6 +276,46 @@ impl HostApiError {
         }
     }
 
+    fn password_too_short() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "password_too_short",
+            message: "a password is at least 8 characters".to_owned(),
+        }
+    }
+
+    fn invalid_current_password() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_current_password",
+            message: "the current password is not correct".to_owned(),
+        }
+    }
+
+    fn invalid_email() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_email",
+            message: "enter an email address, such as you@example.com".to_owned(),
+        }
+    }
+
+    fn invalid_username(message: &str) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_username",
+            message: message.to_owned(),
+        }
+    }
+
+    fn invalid_display_name() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_display_name",
+            message: "a display name is 1 to 64 characters".to_owned(),
+        }
+    }
+
     fn unauthorized(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
@@ -438,6 +478,15 @@ impl From<HostingError> for HostApiError {
             },
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
+            }
+            HostingError::PasswordTooShort => Self::password_too_short(),
+            HostingError::InvalidCurrentPassword => Self::invalid_current_password(),
+            HostingError::Host(super::HostError::InvalidEmail) => Self::invalid_email(),
+            HostingError::Host(super::HostError::InvalidUsername(message)) => {
+                Self::invalid_username(message)
+            }
+            HostingError::Host(super::HostError::InvalidDisplayName) => {
+                Self::invalid_display_name()
             }
             HostingError::Message(message) if message == super::EMAIL_UNCONFIGURED => {
                 Self::service_unavailable(message)
@@ -988,7 +1037,7 @@ async fn setup(
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting)?;
     if request.password.len() < crate::identity::MIN_PASSWORD_BYTES {
-        return Err(HostApiError::invalid("a password is at least 8 characters"));
+        return Err(HostApiError::password_too_short());
     }
     if hosting.single_origin() && hosting.store().has_accounts().await? {
         let identifier = if hosting.policy.security.require_email {
@@ -996,7 +1045,13 @@ async fn setup(
         } else {
             request.username.as_deref()
         }
-        .ok_or_else(|| HostApiError::invalid("enter your sign-in identifier"))?;
+        .ok_or_else(|| {
+            HostApiError::invalid(if hosting.policy.security.require_email {
+                "enter your email address"
+            } else {
+                "enter your username"
+            })
+        })?;
         let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
         let Some(result) = hosting
             .login(
@@ -1008,7 +1063,11 @@ async fn setup(
             .await?
         else {
             return Err(HostApiError::unauthorized(
-                "the identifier or password is not correct",
+                if hosting.policy.security.require_email {
+                    "the email or password is not correct"
+                } else {
+                    "the username or password is not correct"
+                },
             ));
         };
         let (account, token) = match result {
@@ -1052,13 +1111,23 @@ async fn login(
         .identifier
         .as_deref()
         .or(request.email.as_deref())
-        .ok_or_else(|| HostApiError::invalid("enter your sign-in identifier"))?;
+        .ok_or_else(|| {
+            HostApiError::invalid(if hosting.policy.security.require_email {
+                "enter your email address"
+            } else {
+                "enter your username"
+            })
+        })?;
     let Some(result) = hosting
         .login(source, identifier, &request.password, request.client.into())
         .await?
     else {
         return Err(HostApiError::unauthorized(
-            "the email or password is not correct",
+            if hosting.policy.security.require_email {
+                "the email or password is not correct"
+            } else {
+                "the username or password is not correct"
+            },
         ));
     };
     let (account, token) = match result {
@@ -1306,7 +1375,11 @@ async fn start_device_login(
         "code": started.code,
         "expires_in": crate::identity::PAIRING_TTL_SECS,
         "interval": crate::identity::PAIRING_POLL_SECS,
-        "verification_url": format!("{}/device?code={}", hosting.public_origin(), started.code),
+        "verification_url": format!(
+            "{}/device?code={}",
+            hosting.public_origin(),
+            crate::identity::display_code(&started.code)
+        ),
     })))
 }
 

@@ -456,6 +456,30 @@ describe("the Deployment root", () => {
     );
   });
 
+  it("renders the approval inside the Host frame without a second main or Brand", async () => {
+    history.replaceState({}, "", "/device?code=ABCD2345");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer(config);
+      if (path === "/api/host/devices/preview") {
+        return answer({ client: "pluto", expires_in: 900 });
+      }
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() =>
+      expect(view.container.querySelector(".terminal-approval__code")?.textContent).toBe(
+        "ABCD-2345",
+      ),
+    );
+    expect(view.container.querySelector(".terminal-approval__body")).toBeTruthy();
+    expect(view.container.querySelector("main.terminal-approval")).toBeNull();
+    expect(view.container.querySelector(".host__main > .terminal-approval")).toBeTruthy();
+    expect(view.container.querySelector(".terminal-approval .brand")).toBeNull();
+    expect(view.container.querySelectorAll("main")).toHaveLength(1);
+  });
+
   it("reads Authenticator state from Host me on the root Account page", async () => {
     history.replaceState({}, "", "/account");
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

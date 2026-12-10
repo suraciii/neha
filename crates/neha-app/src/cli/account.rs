@@ -1091,23 +1091,14 @@ fn read_secret_input(
 }
 
 fn read_identifier(config: &HostConfig) -> Result<String> {
-    let label = if config.require_email {
-        "Email"
+    let (label, variable, purpose, missing) = if config.require_email {
+        ("Email", "NEHA_EMAIL", "email address", "an email address")
     } else {
-        "Username"
+        ("Username", "NEHA_USERNAME", "username", "a username")
     };
-    let identifier = read_secret_input(
-        &format!("{label}: "),
-        if config.require_email {
-            "NEHA_EMAIL"
-        } else {
-            "NEHA_USERNAME"
-        },
-        None,
-        "sign-in identifier",
-    )?;
+    let identifier = read_secret_input(&format!("{label}: "), variable, None, purpose)?;
     if identifier.trim().is_empty() {
-        bail!("a sign-in identifier is required");
+        bail!("{missing} is required");
     }
     Ok(identifier.trim().to_owned())
 }

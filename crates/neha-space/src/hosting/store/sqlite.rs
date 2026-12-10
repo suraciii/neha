@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -20,8 +20,8 @@ use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 use super::{
     DATABASE_FILE, DELETED_SPACE_RETENTION, Handoff, HostAccount, HostBackend, HostBackendInternal,
     HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
-    HostSpaceInvitationSummary, HostSpaceMember, SCHEMA_VERSION, SessionRevocation,
-    SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
+    HostSpaceInvitationSummary, HostSpaceMember, HostStore, OfflineRecovery, SCHEMA_VERSION,
+    SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
     normalize_username, pairwise_subject, space_invitation_token,
 };
 
@@ -156,6 +156,53 @@ impl SqliteHostStore {
         })
     }
 
+    /// Opens the existing deployment database without creating or migrating it.
+    pub async fn open_offline(root: &Path) -> Result<HostStore, HostError> {
+        let path = root.join("host").join(DATABASE_FILE);
+        let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                HostError::Invalid(format!(
+                    "{} does not exist; start the deployment once before recovering an Account",
+                    path.display()
+                ))
+            } else {
+                HostError::Io(error)
+            }
+        })?;
+        if !metadata.is_file() {
+            return Err(HostError::Invalid(format!(
+                "{} is not a regular Host database",
+                path.display()
+            )));
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(false)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&pool)
+            .await?;
+        if version > SCHEMA_VERSION {
+            pool.close().await;
+            return Err(HostError::Invalid(
+                "the Host database is newer than this build".to_owned(),
+            ));
+        }
+        Ok(HostStore::from_backend_at(
+            Arc::new(Self {
+                pool,
+                subject_key: RwLock::new(None),
+            }),
+            version,
+        ))
+    }
+
     pub(crate) fn set_subject_key(&self, key: [u8; 32]) {
         *self
             .subject_key
@@ -191,9 +238,7 @@ impl SqliteHostStore {
         let email = normalize_email(email)?;
         let display_name = display_name.trim();
         if display_name.is_empty() || display_name.chars().count() > 64 {
-            return Err(HostError::Invalid(
-                "a display name is 1 to 64 characters".to_owned(),
-            ));
+            return Err(HostError::InvalidDisplayName);
         }
         let id = Id::new();
         let created_at = Timestamp::now().as_microseconds();
@@ -296,9 +341,7 @@ impl SqliteHostStore {
         let email = normalize_email(email)?;
         let display_name = display_name.trim();
         if display_name.is_empty() || display_name.chars().count() > 64 {
-            return Err(HostError::Invalid(
-                "a display name is 1 to 64 characters".to_owned(),
-            ));
+            return Err(HostError::InvalidDisplayName);
         }
         let id = Id::new();
         let created_at = Timestamp::now().as_microseconds();
@@ -1996,6 +2039,88 @@ impl SqliteHostStore {
             }
             Err(error) => {
                 let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Replaces a password and clears every Session, Space credential, and
+    /// handoff of the Account in one transaction.
+    pub async fn recover_password_offline(
+        &self,
+        account: Id,
+        password_hash: &str,
+    ) -> Result<Option<OfflineRecovery>, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let result = async {
+            let updated = sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
+                .bind(password_hash)
+                .bind(account.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            if updated.rows_affected() == 0 {
+                return Ok(None);
+            }
+            let (revoked, revoked_handoffs, _) =
+                clear_offline_credentials(&mut transaction, account, false).await?;
+            Ok(Some(OfflineRecovery {
+                account_id: account,
+                removed_authenticator: false,
+                revoked,
+                revoked_handoffs,
+            }))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                transaction.commit().await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Removes an Authenticator and clears every Session, Space credential,
+    /// and handoff of the Account in one transaction.
+    pub async fn recover_authenticator_offline(
+        &self,
+        account: Id,
+    ) -> Result<Option<OfflineRecovery>, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let result = async {
+            let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM accounts WHERE id = ?")
+                .bind(account.to_string())
+                .fetch_optional(&mut *transaction)
+                .await?;
+            if exists.is_none() {
+                return Ok(None);
+            }
+            let (revoked, revoked_handoffs, removed_authenticator) =
+                clear_offline_credentials(&mut transaction, account, true).await?;
+            Ok(Some(OfflineRecovery {
+                account_id: account,
+                removed_authenticator,
+                revoked,
+                revoked_handoffs,
+            }))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                transaction.commit().await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
                 Err(error)
             }
         }
@@ -4864,6 +4989,77 @@ fn parse_revocation_credentials(rows: Vec<(String, String)>) -> Result<Vec<(Id, 
         .collect()
 }
 
+/// Deletes every credential row one Account holds inside a recovery
+/// transaction. Tables an older physical schema never had are skipped, so the
+/// command never creates a table or migrates the database.
+async fn clear_offline_credentials(
+    connection: &mut SqliteConnection,
+    account: Id,
+    remove_authenticator: bool,
+) -> Result<(SessionRevocation, usize, bool), HostError> {
+    let removed: Vec<String> =
+        sqlx::query_scalar("DELETE FROM sessions WHERE account_id = ? RETURNING id")
+            .bind(account.to_string())
+            .fetch_all(&mut *connection)
+            .await?;
+    let sessions = removed
+        .into_iter()
+        .map(|id| {
+            id.parse()
+                .map_err(|_| HostError::Invalid("bad session id".to_owned()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "DELETE FROM space_sessions \
+         WHERE account_id = ? RETURNING space_id, host_session_id",
+    )
+    .bind(account.to_string())
+    .fetch_all(&mut *connection)
+    .await?;
+    let credentials = parse_revocation_credentials(rows)?;
+    let mut revoked_handoffs = 0;
+    if sqlite_table_exists(&mut *connection, "handoffs").await? {
+        revoked_handoffs = usize::try_from(
+            sqlx::query("DELETE FROM handoffs WHERE account_id = ?")
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?
+                .rows_affected(),
+        )
+        .unwrap_or(usize::MAX);
+    }
+    let mut removed_authenticator = false;
+    if remove_authenticator && sqlite_table_exists(&mut *connection, "authenticators").await? {
+        removed_authenticator = sqlx::query("DELETE FROM authenticators WHERE account_id = ?")
+            .bind(account.to_string())
+            .execute(&mut *connection)
+            .await?
+            .rows_affected()
+            != 0;
+    }
+    Ok((
+        SessionRevocation {
+            account_id: account,
+            sessions,
+            credentials,
+        },
+        revoked_handoffs,
+        removed_authenticator,
+    ))
+}
+
+async fn sqlite_table_exists(
+    connection: &mut SqliteConnection,
+    name: &str,
+) -> Result<bool, HostError> {
+    let found: Option<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+            .bind(name)
+            .fetch_optional(connection)
+            .await?;
+    Ok(found.is_some())
+}
+
 /// Reads a Membership inside the caller's transaction. The Owner fallback
 /// keeps Spaces made before the Membership table usable without inventing
 /// Member rows for them.
@@ -4911,9 +5107,7 @@ pub(crate) fn normalize_email(email: &str) -> Result<String, HostError> {
         || email.ends_with('@')
         || email.chars().any(char::is_whitespace)
     {
-        return Err(HostError::Invalid(
-            "enter an email address, such as you@example.com".to_owned(),
-        ));
+        return Err(HostError::InvalidEmail);
     }
     Ok(email)
 }
@@ -5122,6 +5316,19 @@ impl HostBackend for SqliteHostStore {
         password_hash: &'a str,
     ) -> BoxFuture<'a, Result<bool, HostError>> {
         Box::pin(self.set_password_hash(account_id, password_hash))
+    }
+    fn recover_password_offline<'a>(
+        &'a self,
+        account: Id,
+        password_hash: &'a str,
+    ) -> BoxFuture<'a, Result<Option<OfflineRecovery>, HostError>> {
+        Box::pin(self.recover_password_offline(account, password_hash))
+    }
+    fn recover_authenticator_offline(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Option<OfflineRecovery>, HostError>> {
+        Box::pin(self.recover_authenticator_offline(account))
     }
 
     fn account(&self, account: Id) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>> {

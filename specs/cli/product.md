@@ -729,6 +729,12 @@ It then clears Host and Space sessions, Account and Space invitations, handoffs,
 
 Every Local Computer MUST pair again. External File-store bytes and Worker containers are handled separately.
 
+`neha deployment reset-password --account <username-or-email> [--data <root>] [--password-stdin]` replaces a locked-out Account's password on a stopped deployment. It reads the new password without echo, or from standard input. The command never accepts a password argument.
+
+`neha deployment reset-authenticator --account <username-or-email> [--data <root>]` removes that Account's Authenticator on a stopped deployment.
+
+Both commands open an existing host database without creating or migrating it, refuse a newer schema, and clear the Account's Host Sessions, Space sessions, and handoffs in the same transaction. With `NEHA_DATABASE_URL`, they recover a PostgreSQL deployment instead; the running service MUST restart or close its WebSocket sessions before the change applies.
+
 ## Database migration
 
 `neha migrate-schema --expand|--contract` runs the PostgreSQL expand-and-contract rollout for a Cluster release. Exactly one phase is required. The command reads `NEHA_PG_INIT_DATABASE_URL` or `NEHA_DATABASE_URL` as the schema owner, reads `NEHA_PG_RUNTIME_ROLE` for the configured runtime role's grants, and holds the migration advisory lock.

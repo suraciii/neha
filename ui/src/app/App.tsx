@@ -1114,6 +1114,7 @@ export default function App() {
           <TerminalApprovalPage
             account={account()}
             code={untrack(() => pendingDeviceCode() ?? null)}
+            standalone
             onLeave={leaveDevice}
             onOpenSessions={openDeviceSessions}
           />

@@ -1,5 +1,6 @@
 import { ApiError, type DeploymentConfig, type HostAccount } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { credentialFieldMessage } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
 
 export type EntryMode = "login" | "setup" | "space-invite" | "register" | "reset";
@@ -35,9 +36,15 @@ export function safeReturnTo(value: string): string {
   }
 }
 
-export function entryError(reason: unknown, context: EntryMode): string {
+export function entryError(reason: unknown, context: EntryMode, requireEmail?: boolean): string {
   if (reason instanceof ApiError) {
-    if (context === "login" && reason.status === 401) return t("error.credentials");
+    if (context === "login" && reason.status === 401) {
+      return requireEmail === false
+        ? t("error.credentials.username")
+        : t("error.credentials.email");
+    }
+    const field = credentialFieldMessage(reason.code);
+    if (field !== null) return field;
     if (reason.code === "challenge_expired") return t("auth.totp.timeout");
     if (reason.code === "rate_limited") return t("error.rate");
     if (reason.code === "account_exists") return t("auth.spaceInvite.accountExists");
@@ -98,5 +105,14 @@ export function normalizeCode(value: string): string {
 }
 
 export function normalizeDeviceCode(value: string): string {
-  return value.replace(/\s+/g, "").toUpperCase().slice(0, 16);
+  return value.replace(/\s+/g, "").toUpperCase().slice(0, 9);
+}
+
+/** Shows a device code the way a terminal prints it: `XXXX-XXXX`. */
+export function formatDeviceCode(value: string): string {
+  const code = value
+    .replace(/[^0-9a-z]/gi, "")
+    .toUpperCase()
+    .slice(0, 8);
+  return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
 }
