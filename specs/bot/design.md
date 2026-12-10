@@ -51,6 +51,20 @@ Every Bot runs Neha's built-in loop. Board dispatch admits only Bots on that loo
 
 The Bot's Computer can change, and a move changes only where its actions run.
 
+## Built-in tools
+
+A capability enters the built-in tool table only when it changes Run state, reads or writes Space-authoritative Record state without requiring a live Computer, handles secrets that MUST NOT enter a Computer's shell environment, or provides a high-frequency Computer primitive. External SaaS integrations SHOULD use MCP servers; domain workflows and CLI-backed tools SHOULD use Skills with `shell`.
+
+Built-in tool names MUST use lowercase `snake_case` and MUST NOT start with single-underscore `mcp_`.
+
+Multi-tool resource families use `<resource>_<action>` when the prefix names the acted-on entity (`automation_*`, `task_*`, `subagent_*`, `canvas_*`, `group_*`, `app_*`). They use `<domain>_<verb>_<object>` when one domain holds several resource kinds (`space_*`).
+
+High-frequency primitives, turn-control verbs, and actions whose container prefix would misname the target use `<verb>_<target>` (`read_file`, `ask_user`, `request_takeover`, `handoff_to_bot`, `request_credential`, `list_credentials`, `delete_credential`, `load_mcp_tools`).
+
+High-frequency multi-step operations SHOULD consolidate into a bounded batch tool rather than mirroring thin single-step endpoints. Tool inputs SHOULD accept human-readable unique names alongside ids where the Model sees names, and every refusal MUST name the violated bound or valid candidates so the Model can fix the call on the next step.
+
+A Run's declared tool list MUST be append-only across steps: dynamically loaded tools MUST append without reordering or removing earlier declarations, preserving prompt-prefix cache stability. Tool outputs returned to the Model MUST carry concise, Model-readable facts without UI-only formatting.
+
 ## State
 
 The record holds a run: its requests, its steps, the actions the Bot took, and what the Bot saw. A demonstration holds what the User did and saw while in control, and never holds a credential.

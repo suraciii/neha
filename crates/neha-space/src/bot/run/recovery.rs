@@ -76,6 +76,10 @@ fn is_vault_call(call: &neha::record::RecordedCall) -> bool {
 fn is_question_call(call: &neha::record::RecordedCall) -> bool {
     call.server.is_none() && neha_loop::tools::is_question(&call.tool)
 }
+/// Returns whether a recorded call loads MCP schemas.
+fn is_load_mcp_tools_call(call: &neha::record::RecordedCall) -> bool {
+    call.server.is_none() && neha_loop::tools::is_load_mcp_tools(&call.tool)
+}
 /// Returns whether a recorded call manages the Conversation's Subagents.
 fn is_subagent_call(call: &neha::record::RecordedCall) -> bool {
     call.server.is_none() && neha_loop::tools::is_subagent(&call.tool)
@@ -756,6 +760,21 @@ fn call_result(
             image: false,
         }));
     }
+    if is_load_mcp_tools_call(call) {
+        // A refused load kept the failed Action the loop ran for it.
+        if let Some(text) = historical_refusal(call, actions, mcp) {
+            return Ok(Some(text));
+        }
+        let answer = state
+            .memory_answer(run, step, &call.call)
+            .map(str::to_owned)
+            .or_else(|| call.refused.clone());
+        return Ok(answer.map(|text| RecordedCallResult {
+            text,
+            picture: None,
+            image: false,
+        }));
+    }
     let Some(action) = actions.next() else {
         return Ok(None);
     };
@@ -1088,6 +1107,31 @@ pub(crate) fn prepare_resume(
                     break;
                 }
                 return Err(ApiError::internal("a Subagent call has no recorded result"));
+            } else if is_load_mcp_tools_call(call) {
+                // A refused load kept the failed Action the loop ran for it;
+                // consume that action so the step's calls still line up.
+                let historical = call.refused.is_some()
+                    && remaining_actions.as_slice().first().is_some_and(|action| {
+                        call_matches_action(action, call, mcp)
+                            && action.finished
+                            && action.status == RecordedActionStatus::Failed
+                    });
+                if historical {
+                    remaining_actions.next();
+                    after_wait = true;
+                    continue;
+                }
+                if state
+                    .memory_answer(run.id, recorded.step, &call.call)
+                    .is_some()
+                {
+                    after_wait = true;
+                    continue;
+                }
+                // The reply was recorded before the load answered: the
+                // dispatch answers this call from the catalog.
+                from = index;
+                break;
             } else if let Some(action) = remaining_actions.next() {
                 if !call_matches_action(action, call, mcp) {
                     return Err(ApiError::internal(
@@ -1541,6 +1585,27 @@ pub(crate) fn prepare_recovery(
         }
         if is_subagent_call(call) {
             if subagent_call_finished(state, &snapshot, run.id, next_step, call) {
+                from = index + 1;
+                continue;
+            }
+            from = index;
+            break;
+        }
+        if is_load_mcp_tools_call(call) {
+            // A refused load kept the failed Action the loop ran for it;
+            // consume that action so the step's calls still line up.
+            let historical = call.refused.is_some()
+                && action_iter.as_slice().first().is_some_and(|action| {
+                    call_matches_action(action, call, mcp)
+                        && action.finished
+                        && action.status == RecordedActionStatus::Failed
+                });
+            if historical {
+                action_iter.next();
+                from = index + 1;
+                continue;
+            }
+            if state.memory_answer(run.id, next_step, &call.call).is_some() {
                 from = index + 1;
                 continue;
             }

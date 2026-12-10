@@ -25,9 +25,10 @@ use neha::vault::{
 use neha_computer::{ActionStatus, Picture, ToolOutput};
 use neha_loop::Recorder;
 use neha_loop::model::{Message as LoopMessage, ReasoningCapture, Role as LoopRole};
-use neha_loop::tools::{MemoryCall, PlanCall, SubagentCall};
+use neha_loop::tools::{LoadMcpToolsCall, MemoryCall, PlanCall, SubagentCall};
 use neha_loop::{
-    BudgetExceeded, Decision, LoopError, QuestionAnswer, RecordedCall as LoopCall, VaultAnswer,
+    BudgetExceeded, Decision, LoadedMcpTools, LoopError, QuestionAnswer, RecordedCall as LoopCall,
+    VaultAnswer,
 };
 use serde_json::{Value, json};
 
@@ -1185,6 +1186,21 @@ pub(crate) fn exceeded_budget(
 }
 
 impl RunRecorder<'_> {
+    /// Rebuilds the instruction for one request, with the Run's MCP catalog.
+    ///
+    /// The catalog is fixed for the Run, so appending it keeps the prompt
+    /// prefix stable from step to step, a compaction included.
+    fn system_instruction(&self) -> String {
+        let mut instruction = self.log.parts.system(self.log.state());
+        let catalog = self.mcp.prompt_catalog();
+        if !catalog.is_empty() {
+            instruction.push_str("\n\n");
+            instruction.push_str(&catalog);
+        }
+
+        instruction
+    }
+
     /// Rebuilds the Servers this Run already reached, once, before the first
     /// read or write of the set. The set is intentionally not loaded during
     /// Run start: the Run may not be projected yet.
@@ -1219,7 +1235,7 @@ impl Recorder for RunRecorder<'_> {
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         // The prompt is rebuilt from the record for every request, so a plan
         // or memory write between two steps changes what the next one reads.
-        Ok(Some(self.log.parts.system(self.log.state())))
+        Ok(Some(self.system_instruction()))
     }
 
     async fn steers(&mut self) -> Result<Vec<neha_loop::Steer>, LoopError> {
@@ -2269,6 +2285,33 @@ impl Recorder for RunRecorder<'_> {
         Ok(QuestionAnswer::Wait)
     }
 
+    async fn load_mcp_tools(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        request: &LoadMcpToolsCall,
+    ) -> Result<LoadedMcpTools, LoopError> {
+        // A call the record already answered answers from that answer and
+        // never writes a second event. The Space rebuilds the schemas from the
+        // catalog, so a resumed Run reads the tools it had before the wait.
+        if let Some(answer) = self.recorded_answer(step, call)? {
+            let tools = self.recorded_loaded_tools(&answer);
+            return Ok(LoadedMcpTools {
+                text: answer,
+                tools,
+            });
+        }
+        let loaded = self.mcp.load(request);
+        let draft = self.memory_answered(step, call, &loaded.text)?;
+        self.log.append(vec![draft]).await?;
+        // Loading a schema asks no approval, starts no action, and leaves the
+        // Run's taint unchanged: the Model only learns tool definitions.
+        Ok(LoadedMcpTools {
+            text: loaded.text,
+            tools: loaded.specs,
+        })
+    }
+
     async fn compact(
         &mut self,
         _step: u32,
@@ -2367,7 +2410,7 @@ impl Recorder for RunRecorder<'_> {
             .await?;
         // The silent turn may have written notes: the next request reads the
         // prompt rebuilt from the record.
-        let system = self.log.parts.system(self.log.state());
+        let system = self.system_instruction();
         let mut projection = Vec::with_capacity(messages.len() - cut + 2);
         projection.push(summary_message(&summary, up_to_seq, up_to_at));
         projection.extend_from_slice(&messages[cut..]);
@@ -2883,6 +2926,22 @@ impl RunRecorder<'_> {
         Ok(state
             .memory_answer(self.log.run, step, &call.call)
             .map(str::to_owned))
+    }
+
+    /// Returns the schemas one recorded `load_mcp_tools` answer names.
+    ///
+    /// A tool the catalog no longer offers is skipped: the answer stays the
+    /// text the Model read, and the run does not fail over a stale entry.
+    fn recorded_loaded_tools(&self, answer: &str) -> Vec<neha_loop::ToolSpec> {
+        serde_json::from_str::<Value>(answer)
+            .ok()
+            .and_then(|value| value.get("loaded").cloned())
+            .and_then(|loaded| loaded.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|name| self.mcp.spec(name))
+            .collect()
     }
 
     /// Returns the answer the record keeps for one plan call, when it wrote
