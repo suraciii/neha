@@ -1381,12 +1381,16 @@
   .provider-add-model {
     display: grid;
     gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
     padding: var(--sp-2) 0;
   }
 
   .provider-add-model__discover {
     display: grid;
     gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
     justify-items: start;
   }
 
@@ -1394,8 +1398,24 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--sp-2) var(--sp-3);
+    min-width: 0;
+    max-width: 100%;
     max-height: 12rem;
     overflow-y: auto;
+  }
+
+  /* A discovered Model ID can be longer than the phone card. It wraps inside
+     its row instead of widening the form and being clipped by the pane. */
+  .provider-add-model__list .check {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .provider-add-model__list .mono {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   /* A probe answer is a status line, not a dialog: it stays beside the action
