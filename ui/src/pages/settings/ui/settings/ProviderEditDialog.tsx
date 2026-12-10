@@ -52,7 +52,6 @@ export default function ProviderEditDialog(props: {
         base_url: baseUrl().trim(),
         protocol: protocol(),
         api_key: key,
-        ...(metadataVendor() === "" ? {} : { metadata_vendor: metadataVendor() }),
       };
     }
     return {
@@ -126,10 +125,13 @@ export default function ProviderEditDialog(props: {
           <span class="field__hint">{t("settings.providers.rename.clearHint")}</span>
         </label>
 
-        <label class="field">
-          <span class="field__label">{t("settings.providers.edit.apiKey")}</span>
+        <div class="field">
+          <label class="field__label" for="provider_edit_api_key">
+            {t("settings.providers.edit.apiKey")}
+          </label>
           <div class="provider-key-field">
             <input
+              id="provider_edit_api_key"
               class="input"
               name="provider_edit_api_key"
               type={showKey() ? "text" : "password"}
@@ -149,7 +151,7 @@ export default function ProviderEditDialog(props: {
             </button>
           </div>
           <span class="field__hint">{t("settings.providers.edit.apiKey.keep")}</span>
-        </label>
+        </div>
 
         <Show when={custom()}>
           <div class="field-row">

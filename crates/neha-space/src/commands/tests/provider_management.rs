@@ -1355,7 +1355,6 @@ fn stored_test(provider: Id) -> ProviderTest {
         base_url: None,
         protocol: None,
         api_key: None,
-        metadata_vendor: None,
     }
 }
 
@@ -1392,13 +1391,14 @@ async fn an_address_and_key_edit_commit_together_and_keep_the_key_out_of_the_eve
     .await
     .expect("the address and key commit");
 
-    assert_eq!(outcome.events.len(), 1, "one event carries the edit");
-    assert!(
-        !outcome.events[0]
-            .data
-            .to_string()
-            .contains("sk-replacement")
+    assert_eq!(
+        outcome.events.len(),
+        2,
+        "the edit and its key commit together"
     );
+    for event in &outcome.events {
+        assert!(!event.data.to_string().contains("sk-replacement"));
+    }
     assert_eq!(
         space.secrets.provider_key(provider).await.unwrap(),
         "sk-replacement"
@@ -1406,6 +1406,48 @@ async fn an_address_and_key_edit_commit_together_and_keep_the_key_out_of_the_eve
     assert_eq!(
         provider_of(&space, provider).base_url,
         "http://127.0.0.1:10/v1"
+    );
+}
+
+#[tokio::test]
+async fn a_key_only_edit_records_a_key_replacement() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (provider, _models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:key-only",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+
+    let outcome = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:key-only".to_owned(),
+        ProviderEdit {
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            api_key: Some("sk-key-only".to_owned()),
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .expect("a key-only edit commits");
+
+    assert_eq!(outcome.events.len(), 1);
+    assert_eq!(outcome.events[0].kind, EventKind::ProviderKeyReplaced);
+    assert!(!outcome.events[0].data.to_string().contains("sk-key-only"));
+    assert_eq!(
+        space.secrets.provider_key(provider).await.unwrap(),
+        "sk-key-only"
     );
 }
 
@@ -1549,7 +1591,6 @@ async fn an_ad_hoc_provider_test_needs_an_address_and_protocol_and_writes_nothin
         base_url: base_url.map(str::to_owned),
         protocol,
         api_key: None,
-        metadata_vendor: None,
     };
 
     for arguments in [

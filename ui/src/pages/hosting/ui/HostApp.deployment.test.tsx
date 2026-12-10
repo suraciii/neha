@@ -2301,6 +2301,45 @@ describe("HostApp administration", () => {
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
   });
 
+  it("omits pricing when only a Deployment Model spec changed", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
+    await waitFor(() => expect(view.container.textContent).toContain("GPT-4o mini"));
+    const modelRow = rowByText(view.container, "GPT-4o mini");
+    flush(() =>
+      fireEvent.click(required(buttonByText(modelRow, "Edit"), "the Edit action is missing")),
+    );
+    const dialog = required(
+      document.querySelector<HTMLElement>(".dialog"),
+      "the Model configuration dialog is missing",
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_context_limit"]'), {
+        target: { value: "32000" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(required(buttonByText(dialog, "Save"), "the Save button is missing")),
+    );
+
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/models/hm-1",
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    const patchCall = fetchSpy.mock.calls.find(
+      ([url, init]) => String(url) === "/api/host/admin/models/hm-1" && init?.method === "PATCH",
+    );
+    const body = JSON.parse(String(patchCall?.[1]?.body)) as Record<string, unknown>;
+    expect(body.context_limit).toBe(32_000);
+    expect("pricing" in body).toBe(false);
+  });
+
   it("keeps a failed Deployment Model edit open with its draft", async () => {
     window.history.replaceState(null, "", "/admin");
     const fetchSpy = mockHostApi({ account: operator, quota: 1, modelUpdateStatus: 502 });

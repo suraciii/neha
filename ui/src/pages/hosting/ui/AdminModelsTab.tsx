@@ -91,6 +91,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
       setModelFilter("");
       if (models.length === 0) setDiscoveryError(t("host.admin.models.discoverEmpty"));
     } catch (reason) {
+      if (generation !== discoveryGeneration) return;
       resetDiscovery();
       setDiscoveryError(reason instanceof Error ? reason.message : t("host.error.generic"));
     }

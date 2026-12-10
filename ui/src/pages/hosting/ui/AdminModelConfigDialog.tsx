@@ -1,6 +1,7 @@
 //! The Operator's one-screen editor for a Deployment Model: its specs, its
-//! capabilities, and its price schedule. Saving writes every field at once, so
-//! an empty price pair clears the price and a stated pair replaces it.
+//! capabilities, and its price schedule. Saving writes every field at once; an
+//! unchanged price schedule is omitted so the hidden tier and reasoning rates
+//! survive, and an edited pair preserves them.
 
 import { createSignal, Show } from "solid-js";
 import type { ModelPricing } from "@/shared/api";
@@ -43,31 +44,51 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
   const contextValid = () => positiveInteger(contextLimit());
   const outputValid = () => positiveInteger(maxOutput());
 
-  // Empty headline rates are the unpriced Model, not a zero price, so they
-  // clear the whole schedule. A stated pair needs both headline rates; an empty
-  // cache rate stays unset, and a stated `$0` is a real free rate.
-  function buildPricing(): { ok: boolean; pricing: ModelPricing | null } {
+  // An untouched schedule is omitted from the PATCH: the Model may carry a
+  // tier or reasoning rate the dialog does not show, and those must survive a
+  // spec edit. Empty headline rates keep the current schedule; a stated pair
+  // needs both, and a stated `$0` is a real free rate.
+  function buildPricing(): {
+    ok: boolean;
+    pricing: ModelPricing | null;
+    dirty: boolean;
+  } {
+    const initial = props.model.pricing;
     const inputRaw = priceInput().trim();
     const outputRaw = priceOutput().trim();
     const cacheReadRaw = priceCacheRead().trim();
     const cacheWriteRaw = priceCacheWrite().trim();
-    if (inputRaw === "" && outputRaw === "") return { ok: true, pricing: null };
-    if (inputRaw === "" || outputRaw === "") return { ok: false, pricing: null };
+    if (inputRaw === "" && outputRaw === "") {
+      return { ok: true, pricing: initial, dirty: false };
+    }
+    if (inputRaw === "" || outputRaw === "") {
+      return { ok: false, pricing: initial, dirty: false };
+    }
     const input = parseUsdInputToMicroUsd(inputRaw);
     const output = parseUsdInputToMicroUsd(outputRaw);
-    if (input === null || output === null) return { ok: false, pricing: null };
-    const pricing: ModelPricing = { input, output };
+    if (input === null || output === null) {
+      return { ok: false, pricing: initial, dirty: false };
+    }
+    const pricing: ModelPricing = { ...(initial ?? {}), input, output };
     if (cacheReadRaw !== "") {
       const cacheRead = parseUsdInputToMicroUsd(cacheReadRaw);
-      if (cacheRead === null) return { ok: false, pricing: null };
+      if (cacheRead === null) return { ok: false, pricing: initial, dirty: false };
       pricing.cache_read = cacheRead;
+    } else {
+      delete pricing.cache_read;
     }
     if (cacheWriteRaw !== "") {
       const cacheWrite = parseUsdInputToMicroUsd(cacheWriteRaw);
-      if (cacheWrite === null) return { ok: false, pricing: null };
+      if (cacheWrite === null) return { ok: false, pricing: initial, dirty: false };
       pricing.cache_write = cacheWrite;
+    } else {
+      delete pricing.cache_write;
     }
-    return { ok: true, pricing };
+    return {
+      ok: true,
+      pricing,
+      dirty: JSON.stringify(pricing) !== JSON.stringify(initial),
+    };
   }
 
   const pricingValid = () => buildPricing().ok;
@@ -78,13 +99,14 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
     setError(null);
     const pricing = buildPricing();
     if (!pricing.ok) return;
-    const saved = await props.onSave(props.model.id, {
+    const patch: AdminUpdateModelInput = {
       context_limit: Number(contextLimit()),
       max_output: Number(maxOutput()),
       reads_images: readsImages(),
       tools: tools(),
-      pricing: pricing.pricing,
-    });
+    };
+    if (pricing.dirty && pricing.pricing !== null) patch.pricing = pricing.pricing;
+    const saved = await props.onSave(props.model.id, patch);
     if (saved) {
       props.onClose();
       return;

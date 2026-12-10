@@ -4728,7 +4728,6 @@ async fn provider_test_reports_reachability_and_the_refusal_kind() {
                 base_url: None,
                 protocol: None,
                 api_key: None,
-                metadata_vendor: None,
             }),
         )
         .await;
@@ -4778,7 +4777,6 @@ async fn provider_test_reports_reachability_and_the_refusal_kind() {
             base_url: None,
             protocol: None,
             api_key: None,
-            metadata_vendor: None,
         }),
     )
     .await;

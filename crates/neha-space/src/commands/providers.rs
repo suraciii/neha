@@ -429,8 +429,8 @@ fn checked_provider_base_url(base_url: &str) -> Result<&str, ApiError> {
     Ok(base_url)
 }
 
-/// Changes a Provider's own fields. The key has its own command, so an edit
-/// never spends or rewrites it.
+/// Changes a Provider's own fields. A replacement key may ride along, sealed
+/// by the same command so the address and credential move together.
 ///
 /// A custom Provider may also add and remove Models in the same edit. Every
 /// change lands as one command: a single `ProviderModelsUpdated`, or a
@@ -611,13 +611,25 @@ pub(super) async fn provider_edit(
         || arguments.base_url.is_some()
         || arguments.protocol.is_some()
         || arguments.metadata_vendor.is_some();
-    let mut drafts = Vec::with_capacity(2);
+    let mut drafts = Vec::with_capacity(3);
     if changes_own_fields {
         ensure_event_fits(&data)?;
         drafts.push(EventDraft::new(
             EventKind::ProviderUpdated,
             Author::User(account.id),
             data,
+        ));
+    }
+    if secret_write.is_some() {
+        let mut key_data = json!({"provider": arguments.provider});
+        if let Some(owner) = provider_view.owner {
+            key_data["owner"] = json!(owner);
+        }
+        ensure_event_fits(&key_data)?;
+        drafts.push(EventDraft::new(
+            EventKind::ProviderKeyReplaced,
+            Author::User(account.id),
+            key_data,
         ));
     }
     if edits_models {

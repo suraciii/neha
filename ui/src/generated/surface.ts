@@ -2053,11 +2053,7 @@ protocol?: ProviderProtocol | null,
 /**
  * The ad-hoc connection's API key, used for this one request only.
  */
-api_key?: string | null, 
-/**
- * A catalog vendor whose metadata the ad-hoc Models would inherit.
- */
-metadata_vendor?: string | null, };
+api_key?: string | null, };
 
 /**
  * The parameters of `provider_update`.

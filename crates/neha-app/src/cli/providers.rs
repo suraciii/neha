@@ -1220,7 +1220,6 @@ fn provider_test(provider: Id) -> CommandCall {
         base_url: None,
         protocol: None,
         api_key: None,
-        metadata_vendor: None,
     })
 }
 
@@ -1536,7 +1535,6 @@ mod tests {
         assert_eq!(test.base_url, None);
         assert_eq!(test.protocol, None);
         assert_eq!(test.api_key, None);
-        assert_eq!(test.metadata_vendor, None);
         assert_eq!(
             serde_json::to_value(&call).unwrap()["name"],
             "provider_test"

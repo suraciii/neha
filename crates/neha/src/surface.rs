@@ -1511,9 +1511,6 @@ pub struct ProviderTest {
     /// The ad-hoc connection's API key, used for this one request only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
-    /// A catalog vendor whose metadata the ad-hoc Models would inherit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata_vendor: Option<String>,
 }
 
 /// The parameters of `model_set`.
