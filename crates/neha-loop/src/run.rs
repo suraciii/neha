@@ -436,6 +436,15 @@ pub enum QuestionAnswer {
     Wait,
 }
 
+/// What one `load_mcp_tools` call added to the run.
+#[derive(Clone, Debug)]
+pub struct LoadedMcpTools {
+    /// The text the Model reads as the tool result.
+    pub text: String,
+    /// The schemas the loop appends to the run's tools.
+    pub tools: Vec<ToolSpec>,
+}
+
 /// The record seam the loop writes through.
 pub trait Recorder {
     /// Records one completed step.
@@ -637,6 +646,22 @@ pub trait Recorder {
         call: &RecordedCall,
     ) -> impl Future<Output = Result<QuestionAnswer, LoopError>> + Send;
 
+    /// Loads the schemas of MCP tools the Model named, or searches the catalog.
+    ///
+    /// A load is a record operation: it asks no approval, starts no action,
+    /// and never reaches the Computer. The answer is kept with the record so a
+    /// replay appends the same schemas instead of running the call again.
+    fn load_mcp_tools(
+        &mut self,
+        _step: u32,
+        _call: &RecordedCall,
+        _request: &tools::LoadMcpToolsCall,
+    ) -> impl Future<Output = Result<LoadedMcpTools, LoopError>> + Send {
+        std::future::ready(Err(LoopError::Resume(
+            "this run cannot load MCP tools".to_owned(),
+        )))
+    }
+
     /// Returns the instruction the next ordinary request reads, rebuilt from
     /// the record, or `None` when the request keeps the one it carries.
     ///
@@ -827,6 +852,9 @@ where
         allow_silent,
         allow_empty,
     } = request;
+    // A load appends schemas to the run's tools; the earlier declarations
+    // keep their order so the prompt prefix stays stable.
+    let mut tools = tools;
     let mut messages = Vec::with_capacity(history.len() + 8);
     messages.push(Message::system(system));
     messages.extend(history);
@@ -1020,6 +1048,28 @@ where
                             });
                         }
                     }
+                }
+                // Loading MCP schemas is a record operation like a memory
+                // write: it asks no approval and starts no action. The
+                // loaded schemas append to the run's tools, never reorder
+                // them, and the same call answers from the record on replay.
+                // A call whose arguments failed to parse falls through and is
+                // recorded as the failed action it is.
+                if call.recorded.server.is_none()
+                    && tools::is_load_mcp_tools(&call.recorded.tool)
+                    && let Ok(tools::Call::Space(tools::SpaceCall::LoadMcpTools(request))) =
+                        &call.parsed
+                {
+                    let loaded = recorder
+                        .load_mcp_tools(step, &call.recorded, request)
+                        .await?;
+                    messages.push(Message::tool_result(call.recorded.call, loaded.text));
+                    for tool in loaded.tools {
+                        if !tools.iter().any(|offered| offered.name == tool.name) {
+                            tools.push(tool);
+                        }
+                    }
+                    continue;
                 }
                 // The action the User approved runs under its recorded identifier
                 // and is not asked for again, even when a tool it needed is no
