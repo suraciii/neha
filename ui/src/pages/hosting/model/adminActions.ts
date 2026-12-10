@@ -3,7 +3,15 @@
 import { createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
 import { call, HostError } from "./hostApi";
-import type { Account, AdminAccount, AdminSpace, AdminTab, Space } from "./hostTypes";
+import type {
+  Account,
+  AdminAccount,
+  AdminAccountsResponse,
+  AdminSpace,
+  AdminSpacesResponse,
+  AdminTab,
+  Space,
+} from "./hostTypes";
 
 export interface AdminActionsDeps {
   busy: () => boolean;
@@ -23,12 +31,12 @@ export function createAdminActions(deps: AdminActionsDeps) {
   const [armedSpace, setArmedSpace] = createSignal<string | null>(null);
 
   async function loadAdminAccounts() {
-    const value = await call<{ accounts: AdminAccount[] }>("GET", "/api/host/admin/accounts");
+    const value = await call<AdminAccountsResponse>("GET", "/api/host/admin/accounts");
     setAdminAccounts(value.accounts);
   }
 
   async function loadAdminSpaces() {
-    const value = await call<{ spaces: AdminSpace[] }>("GET", "/api/host/admin/spaces");
+    const value = await call<AdminSpacesResponse>("GET", "/api/host/admin/spaces");
     setAdminSpaces(value.spaces);
   }
 

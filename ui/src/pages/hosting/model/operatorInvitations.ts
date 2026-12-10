@@ -3,7 +3,7 @@
 import { createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
 import { call } from "./hostApi";
-import type { CreatedInvitation, Invitation } from "./hostTypes";
+import type { CreatedInvitation, Invitation, InvitationsResponse } from "./hostTypes";
 
 export interface OperatorRefs {
   inviteUrl?: HTMLInputElement;
@@ -26,7 +26,7 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
 
   async function loadInvitations() {
-    const value = await call<{ invitations: Invitation[] }>("GET", "/api/host/invitations");
+    const value = await call<InvitationsResponse>("GET", "/api/host/invitations");
     setInvitations(value.invitations);
   }
 

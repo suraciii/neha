@@ -572,9 +572,11 @@ pub struct HostSpace {
     pub directory_synced_seq: Option<Seq>,
 }
 
-/// One active Member of a Space, with the Account facts its Owner may read.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
+/// One active Member of a Space, as the Control Plane stores the Membership.
+///
+/// A response that lists Members projects this row into its own DTO; the
+/// storage row itself is never a wire shape.
+#[derive(Clone, Debug)]
 pub struct HostSpaceMember {
     /// The Member's host Account.
     pub account_id: Id,
@@ -593,8 +595,6 @@ pub struct HostSpaceMember {
     /// Whether this Member's host Account has a confirmed Authenticator.
     pub has_authenticator: bool,
     /// Pairwise delegated subject stored on `space_members`, when populated.
-    #[serde(default, skip_serializing)]
-    #[ts(skip)]
     pub subject: Option<String>,
 }
 

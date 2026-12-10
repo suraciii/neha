@@ -636,20 +636,41 @@ export function computerComputeSupported(
 export type GroupApproval = Approval | (ApprovalAudienceView & { expired?: boolean });
 export type GroupSendResult = WireMessageSendResult;
 
-// The audience projection re-shapes a few kinds before a reader sees them: an
-// Approval reaches a Group member as `ApprovalAudienceView`, a deleted Board
+// The audience projection re-shapes a few kinds before a reader sees them. The
+// Approval projection differs per kind: an ask keeps the bounded audience view,
+// while a decision or an expiry carries only its own fields. A deleted Board
 // drops its owner and groups, and a shared Bot update keeps only its picture.
 // The generated union describes the recorded payload; this adapter describes
 // the projected payload a reader receives for those kinds.
+type ApprovalDecidedAudience = {
+  approval: string;
+  conversation: string;
+  subagent_title?: string | null;
+  thread?: string | null;
+  decided: boolean | null;
+  can_answer: boolean;
+};
+type ApprovalExpiredAudience = {
+  approval: string;
+  conversation: string;
+  subagent_title?: string | null;
+  thread?: string | null;
+  expired: true;
+  can_answer: boolean;
+};
 type ProjectedRecordEvent<E extends { kind: string; data: unknown }> = E extends {
-  kind: "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired";
+  kind: "neha.approval.requested";
 }
   ? Omit<E, "data"> & { data: E["data"] | ApprovalAudienceView }
-  : E extends { kind: "neha.board.deleted" }
-    ? Omit<E, "data"> & { data: Omit<E["data"], "owner" | "groups"> }
-    : E extends { kind: "neha.bot.updated" }
-      ? Omit<E, "data"> & { data: E["data"] | { bot: string; picture?: string | null } }
-      : E;
+  : E extends { kind: "neha.approval.decided" }
+    ? Omit<E, "data"> & { data: E["data"] | ApprovalDecidedAudience }
+    : E extends { kind: "neha.approval.expired" }
+      ? Omit<E, "data"> & { data: E["data"] | ApprovalExpiredAudience }
+      : E extends { kind: "neha.board.deleted" }
+        ? Omit<E, "data"> & { data: Omit<E["data"], "owner" | "groups"> }
+        : E extends { kind: "neha.bot.updated" }
+          ? Omit<E, "data"> & { data: E["data"] | { bot: string; picture?: BotPicture | null } }
+          : E;
 
 // One recorded event, generated from the Rust `Event` envelope and the tagged
 // `EventData` union: narrowing `event.kind` narrows `event.data` to that

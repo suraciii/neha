@@ -1861,7 +1861,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // The Run names the Bot that worked, wherever its Chat is: the reply of
       // a background Chat is not in this page's Messages.
       const bot = runBots.get(data.run) ?? null;
-      if (muted(owner, bot)) return;
+      // The recorded finished event names no Chat, so only the Space and Bot
+      // mutes apply, exactly as before the event union was typed.
+      if (muted(null, bot)) return;
       rememberNotice(`run:${data.run}`);
       const name = bot === null ? t("group.member") : botName(bot);
       const failed = data.status === "failed";
@@ -2064,7 +2066,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const patch: Partial<Bot> = {};
       if (name !== null) patch.name = name;
       if (event.kind === "neha.bot.updated" && event.data.picture !== undefined) {
-        patch.picture = event.data.picture as BotPicture;
+        patch.picture = event.data.picture;
       }
       if (bot !== null && Object.keys(patch).length > 0) {
         updateChat({

@@ -67,7 +67,6 @@ const core = {
   "auth.spaceInvite.inviter": "Invited by",
   "auth.spaceInvite.join": "Join Space",
   "auth.spaceInvite.joinWithName": "Join Space with this name",
-  "auth.spaceInvite.label": "Invitation",
   "auth.spaceInvite.lookupFailed": "The invitation could not be read. Try again.",
   "auth.spaceInvite.lookupLoading": "Reading invitation…",
   "auth.spaceInvite.nameTaken":

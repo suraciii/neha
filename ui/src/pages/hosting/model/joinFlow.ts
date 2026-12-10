@@ -3,7 +3,7 @@
 import { type Accessor, createEffect, createSignal, type Setter } from "solid-js";
 import { t } from "@/shared/i18n";
 import { call, HostError } from "./hostApi";
-import type { Account, Config } from "./hostTypes";
+import type { AcceptInvitationResponse, Account, Config } from "./hostTypes";
 
 export interface JoinRefs {
   code?: HTMLInputElement;
@@ -116,11 +116,9 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     const value = deps.joinToken();
     if (!value) return;
     void deps.withBusy(async () => {
-      const answer = await call<{ account: Account | null; consumed: boolean }>(
-        "POST",
-        "/api/host/invitations/accept",
-        { token: value },
-      );
+      const answer = await call<AcceptInvitationResponse>("POST", "/api/host/invitations/accept", {
+        token: value,
+      });
       if (!answer.account) throw new HostError(t("host.error.generic"));
       finishInvite(answer.account);
       deps.setNotice(answer.consumed ? t("host.join.accepted") : t("host.join.not_consumed"));

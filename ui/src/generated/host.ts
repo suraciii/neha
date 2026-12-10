@@ -578,41 +578,14 @@ use_count: number,
 status: SpaceInvitationStatus, };
 
 /**
- * One active Member of a Space, with the Account facts its Owner may read.
+ * One Space Member as the Space Owner's member listing reports it.
  */
-export type HostSpaceMember = { 
+export type HostSpaceMemberView = { account_id: string, email: string | null, username: string | null, display_name: string, role: string, joined_at: number, has_authenticator: boolean, };
+
 /**
- * The Member's host Account.
+ * The Space Owner's member listing.
  */
-account_id: string, 
-/**
- * The email the Member signs in with, when the deployment requires one.
- */
-email: string | null, 
-/**
- * The Local username the Member signs in with.
- */
-username: string | null, 
-/**
- * The name the Member shows in this deployment.
- */
-display_name: string, 
-/**
- * The Member's role in this Space.
- */
-role: string, 
-/**
- * When this Membership began.
- */
-joined_at: number, 
-/**
- * Whether this Member's host Account is a deployment Operator.
- */
-is_operator: boolean, 
-/**
- * Whether this Member's host Account has a confirmed Authenticator.
- */
-has_authenticator: boolean, };
+export type HostSpaceMembersResponse = { members: Array<HostSpaceMemberView>, };
 
 /**
  * The Operator's Account invitation listing.

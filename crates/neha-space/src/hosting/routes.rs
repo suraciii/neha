@@ -984,6 +984,26 @@ pub struct AdminAccountView {
     pub has_authenticator: bool,
 }
 
+/// One Space Member as the Space Owner's member listing reports it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct HostSpaceMemberView {
+    pub account_id: Id,
+    pub email: Option<String>,
+    pub username: Option<String>,
+    pub display_name: String,
+    pub role: String,
+    pub joined_at: i64,
+    pub has_authenticator: bool,
+}
+
+/// The Space Owner's member listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct HostSpaceMembersResponse {
+    pub members: Vec<HostSpaceMemberView>,
+}
+
 /// The Operator's account listing.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
@@ -2543,26 +2563,24 @@ async fn list_space_members(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<HostSpaceMembersResponse>, HostApiError> {
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     let members = hosting.space_members(&authed.account, id).await?;
-    let members: Vec<Value> = members
+    let members = members
         .into_iter()
-        .map(|member| {
-            json!({
-                "account_id": member.account_id,
-                "email": member.email,
-                "username": member.username,
-                "display_name": member.display_name,
-                "role": member.role,
-                "joined_at": member.joined_at,
-                "has_authenticator": member.has_authenticator,
-            })
+        .map(|member| HostSpaceMemberView {
+            account_id: member.account_id,
+            email: member.email,
+            username: member.username,
+            display_name: member.display_name,
+            role: member.role,
+            joined_at: member.joined_at,
+            has_authenticator: member.has_authenticator,
         })
         .collect();
-    Ok(Json(json!({"members": members})))
+    Ok(Json(HostSpaceMembersResponse { members }))
 }
 
 async fn remove_space_member(

@@ -1,6 +1,7 @@
 import type {
   AdmissionSettings,
   DepartureImpact,
+  DeviceApprovalResponse,
   HostAccount,
   HostMe,
   RegistrationMode,
@@ -364,7 +365,7 @@ export const api = {
       body: JSON.stringify({ code }),
     }),
   deviceApprove: (code: string) =>
-    apiRequest<{ account: HostAccount; already_bound: boolean }>("/api/host/devices/approve", {
+    apiRequest<DeviceApprovalResponse>("/api/host/devices/approve", {
       method: "POST",
       body: JSON.stringify({ code }),
     }),

@@ -192,16 +192,11 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   return card;
 }
 
-// The bounded Approval event a Group member other than the Acting User reads.
-// It deliberately carries no action, arguments, summary, directory, or scope.
+// The bounded Approval ask a Group member other than the Acting User reads. A
+// decision or an expiry projects a smaller subset of its own, which the runtime
+// reads directly rather than through this card.
 export function approvalAudience(event: RecordEvent): ApprovalAudienceView | null {
-  if (
-    event.kind !== "neha.approval.requested" &&
-    event.kind !== "neha.approval.decided" &&
-    event.kind !== "neha.approval.expired"
-  ) {
-    return null;
-  }
+  if (event.kind !== "neha.approval.requested") return null;
   const data = event.data;
   // Only the projection names the Conversation; the full payload has none.
   if (!("conversation" in data)) return null;

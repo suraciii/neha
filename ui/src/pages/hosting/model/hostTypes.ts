@@ -38,6 +38,21 @@ export type AdminSpace = AdminSpaceView;
 export type AdminTab = "invitations" | "accounts" | "spaces" | "models" | "credits";
 
 export type {
+  AcceptInvitationResponse,
+  AdminAccountsResponse,
+  AdminCatalogResponse,
+  AdminModelsResponse,
+  AdminModelUpdatedResponse,
+  AdminPreviewModelsResponse,
+  AdminProviderCreatedResponse,
+  AdminProvidersResponse,
+  AdminSpacesResponse,
+  BillingConfigResponse,
+  InvitationsResponse,
+  SpacesResponse,
+  UrlResponse,
+} from "@/generated/host";
+export type {
   AdminCatalogVendor,
   AdminCreditsOverview,
   AdminModelView,

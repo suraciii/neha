@@ -73,9 +73,9 @@ pub use routes::{
     AdminModelUpdatedResponse, AdminModelsResponse, AdminPreviewModelsResponse,
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
     AuthenticatorSetup, BillingConfigResponse, CreatedInvitation, CreatedSpaceInvitation,
-    CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe, InvitationsResponse,
-    SessionView, SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse,
-    UrlResponse,
+    CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe, HostSpaceMemberView,
+    HostSpaceMembersResponse, InvitationsResponse, SessionView, SpaceInvitationComplete,
+    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,

@@ -5,15 +5,22 @@ import { t } from "@/shared/i18n";
 import { call } from "./hostApi";
 import type {
   AdminAddProviderInput,
+  AdminCatalogResponse,
   AdminCatalogVendor,
   AdminCreditsOverview,
+  AdminModelsResponse,
+  AdminModelUpdatedResponse,
   AdminModelView,
   AdminPreviewModel,
+  AdminPreviewModelsResponse,
   AdminPreviewProviderInput,
+  AdminProviderCreatedResponse,
+  AdminProvidersResponse,
   AdminProviderView,
   AdminSpaceCreditDetail,
   AdminSpaceCreditRow,
   AdminUpdateModelInput,
+  BillingConfigResponse,
   HostDeploymentConfig,
 } from "./hostTypes";
 
@@ -46,15 +53,9 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setLoadingModels(true);
     try {
       const [providersAnswer, modelsAnswer, catalogAnswer] = await Promise.all([
-        call<{ config: HostDeploymentConfig; providers: AdminProviderView[] }>(
-          "GET",
-          "/api/host/admin/providers",
-        ),
-        call<{ config: HostDeploymentConfig; models: AdminModelView[] }>(
-          "GET",
-          "/api/host/admin/models",
-        ),
-        call<{ vendors: AdminCatalogVendor[] }>("GET", "/api/host/admin/catalog").catch(() => ({
+        call<AdminProvidersResponse>("GET", "/api/host/admin/providers"),
+        call<AdminModelsResponse>("GET", "/api/host/admin/models"),
+        call<AdminCatalogResponse>("GET", "/api/host/admin/catalog").catch(() => ({
           vendors: [] as AdminCatalogVendor[],
         })),
       ]);
@@ -111,11 +112,9 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     }
     const paused = !(deploymentConfig()?.managed_models_paused ?? false);
     await deps.withBusy(async () => {
-      const answer = await call<{ config: HostDeploymentConfig }>(
-        "PATCH",
-        "/api/host/admin/billing/config",
-        { managed_models_paused: paused },
-      );
+      const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
+        managed_models_paused: paused,
+      });
       setArmedGlobalPause(false);
       setDeploymentConfig(answer.config);
       setCreditsOverview((current) => (current ? { ...current, config: answer.config } : current));
@@ -127,11 +126,9 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let saved = false;
     await deps.withBusy(async () => {
-      const answer = await call<{ config: HostDeploymentConfig }>(
-        "PATCH",
-        "/api/host/admin/billing/config",
-        { default_initial_credit_micro_usd: microUsd },
-      );
+      const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
+        default_initial_credit_micro_usd: microUsd,
+      });
       setDeploymentConfig(answer.config);
       setCreditsOverview((current) => (current ? { ...current, config: answer.config } : current));
       deps.setNotice(t("host.admin.credits.saveInitial"));
@@ -183,11 +180,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let added = false;
     await deps.withBusy(async () => {
-      await call<{ provider: AdminProviderView; models: AdminModelView[] }>(
-        "POST",
-        "/api/host/admin/providers",
-        input,
-      );
+      await call<AdminProviderCreatedResponse>("POST", "/api/host/admin/providers", input);
       await loadAdminModels();
       deps.setNotice(t("host.admin.models.providerConnect"));
       added = true;
@@ -200,7 +193,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   ): Promise<AdminPreviewModel[]> {
     setPreviewingProvider(true);
     try {
-      const answer = await call<{ models: AdminPreviewModel[] }>(
+      const answer = await call<AdminPreviewModelsResponse>(
         "POST",
         "/api/host/admin/providers/preview",
         input,
@@ -229,7 +222,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let updated = false;
     await deps.withBusy(async () => {
-      await call<{ model: AdminModelView }>(
+      await call<AdminModelUpdatedResponse>(
         "PATCH",
         `/api/host/admin/models/${encodeURIComponent(modelId)}`,
         patch,
