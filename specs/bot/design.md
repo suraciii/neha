@@ -35,6 +35,8 @@ calls present a run token. [CLI](../cli/product.md) states the commands and
 
 The built-in loop sends a Bot's actions to the Computer: commands, file reads and writes, and screen actions. The Model, the Bot's memory, and its conversation live in the Space.
 
+A Hosted Computer with a Screen exposes two built-in screen tools: `screenshot` and `screen_act`. `screen_act` runs an ordered batch of 1 to 16 screen actions as one Action. It checks cancellation and screen control before each step, and stops on the first failure or handoff.
+
 A tool of an MCP server is an action the Space runs: it calls the server and records the answer. [Plugin](../plugin/design.md#tools) states how the Model sees such a tool.
 
 A Bot moves Files with its CLI, not with a tool: its shell can run `neha file get` and `neha chat send --file` with the run token in its environment. The system prompt carries this built-in skill and tells the Bot never to print the run token.
@@ -142,6 +144,8 @@ A run that yields to a User's control records `neha.run.waiting` with reason `co
 The end of a wait is recorded as `neha.run.resumed` with reason `control`, `takeover_accepted`, or `takeover_declined`, and the sentence its first request reads. A run whose wait has a resume after it is not waiting: a later approval or a later wait replays as the run's own Event.
 
 A resumed run reads one sentence in its first request: the User has finished using the screen and it takes a fresh screenshot, or the User declined to take control and it continues another way. The sentence is read once, and a later request keeps only the rebuilt prompt.
+
+A `screen_act` batch with `observe` true, the default, captures a trailing screenshot after its last action. A `screen_act` call that returns that screenshot updates the Run's observed screen generation. When `observe_before_input` is set, the Space MUST refuse `screen_act` before its first step until a built-in `screenshot` succeeds.
 
 A run that resumes after a User held its screen does not run the Computer calls its reply made before the control change, a skill's script included. The step completes with those calls recorded as not run, and the Model reads that result. The run's first input action then waits for a fresh screenshot.
 
@@ -289,7 +293,7 @@ A card whose folder no grant can store — a `..` climb, a relative form, or a N
 
 An Ask or Allow rule names one tool. On a Computer it names `shell`, `read_file`, `write_file`, or `list_files`, with a command prefix for a shell and a path prefix for a file tool. A command prefix matches a command when its text, after leading whitespace, starts with the prefix.
 
-An Approval rule for a screen tool names that tool and carries no prefix. On a Hosted Computer only an Ask rule for that tool makes a screen action wait; an Allow rule for the tool, or a lasting screen consent a record written before this policy kept, lets it run.
+An Approval rule for a screen tool names `screenshot` or `screen_act` and carries no prefix. On a Hosted Computer only an Ask rule for that tool makes a screen action wait; an Allow rule for the tool, or a lasting screen consent a record written before this policy kept, lets it run.
 
 An MCP server's tool that shares a screen tool's name is the server's action, and no Approval rule for the built-in screen tool covers it.
 

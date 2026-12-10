@@ -1243,45 +1243,7 @@ fn summary(state: &State, action: &ActionView) -> String {
             }
         }
         tools::SCREENSHOT => "Screenshot".to_owned(),
-        tools::LEFT_CLICK => format!("Click {}", point(arguments)),
-        tools::RIGHT_CLICK => format!("Right click {}", point(arguments)),
-        tools::DOUBLE_CLICK => format!("Double click {}", point(arguments)),
-        tools::TRIPLE_CLICK => format!("Triple click {}", point(arguments)),
-        tools::MOUSE_MOVE => format!("Move pointer to {}", point(arguments)),
-        tools::LEFT_CLICK_DRAG => format!(
-            "Drag ({}, {}) → ({}, {})",
-            scalar(arguments.get("from_x")),
-            scalar(arguments.get("from_y")),
-            scalar(arguments.get("to_x")),
-            scalar(arguments.get("to_y")),
-        ),
-        tools::SCROLL => {
-            let delta = scalar(arguments.get("delta"));
-            if delta.is_empty() {
-                format!("Scroll {}", point(arguments))
-            } else {
-                format!("Scroll {} · {delta}", point(arguments))
-            }
-        }
-        tools::TYPE => {
-            let text = argument(arguments, "text");
-            format!(
-                "Type: {}",
-                clipped(text.lines().next().unwrap_or_default(), 60)
-            )
-        }
-        tools::KEY => format!("Press {}", argument(arguments, "keys")),
-        tools::WAIT => {
-            let wait = scalar(arguments.get("ms"));
-            if wait.is_empty() {
-                "Wait".to_owned()
-            } else {
-                format!("Wait {wait} ms")
-            }
-        }
-        tools::CURSOR_POSITION => "Cursor position".to_owned(),
-        tools::LEFT_MOUSE_DOWN => "Press left button".to_owned(),
-        tools::LEFT_MOUSE_UP => "Release left button".to_owned(),
+        tools::SCREEN_ACT => screen_act_summary(arguments),
         tools::RUN_SKILL_SCRIPT => {
             let skill = action
                 .skill
@@ -1330,12 +1292,70 @@ fn scalar(value: Option<&Value>) -> String {
     }
 }
 
-fn point(arguments: &Value) -> String {
-    format!(
-        "({}, {})",
-        scalar(arguments.get("x")),
-        scalar(arguments.get("y"))
-    )
+/// Summarizes one `screen_act` batch by its first actions.
+///
+/// The model writes the batch; the reader needs the shape of what it did, not
+/// every coordinate. Three actions name the sequence and the rest stay a
+/// count.
+fn screen_act_summary(arguments: &Value) -> String {
+    let Some(actions) = arguments.get("actions").and_then(Value::as_array) else {
+        return "Screen".to_owned();
+    };
+    if actions.is_empty() {
+        return "Screen".to_owned();
+    }
+    let mut parts: Vec<String> = actions.iter().take(3).map(screen_action_summary).collect();
+    if actions.len() > parts.len() {
+        parts.push("…".to_owned());
+    }
+    parts.join(" → ")
+}
+
+/// Summarizes one action of a `screen_act` batch.
+fn screen_action_summary(action: &Value) -> String {
+    let kind = action
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let point = || format!("({}, {})", scalar(action.get("x")), scalar(action.get("y")));
+    match kind {
+        "left_click" => format!("click {}", point()),
+        "double_click" => format!("double click {}", point()),
+        "triple_click" => format!("triple click {}", point()),
+        "right_click" => format!("right click {}", point()),
+        "mouse_move" => format!("move pointer to {}", point()),
+        "left_click_drag" => format!(
+            "drag ({}, {}) → ({}, {})",
+            scalar(action.get("start_x")),
+            scalar(action.get("start_y")),
+            scalar(action.get("end_x")),
+            scalar(action.get("end_y")),
+        ),
+        "left_mouse_down" => "press left button".to_owned(),
+        "left_mouse_up" => "release left button".to_owned(),
+        "type" => {
+            let text = argument(action, "text");
+            format!(
+                "type \"{}\"",
+                clipped(text.lines().next().unwrap_or_default(), 60)
+            )
+        }
+        "key" => format!("key {}", argument(action, "keys")),
+        "scroll" => {
+            let direction = argument(action, "direction");
+            let amount = action
+                .get("amount")
+                .map_or_else(|| "1".to_owned(), |amount| scalar(Some(amount)));
+            if direction.is_empty() {
+                "scroll".to_owned()
+            } else {
+                format!("scroll {direction} {amount}")
+            }
+        }
+        "cursor_position" => "cursor position".to_owned(),
+        "wait" => format!("wait {} ms", scalar(action.get("ms"))),
+        other => other.to_owned(),
+    }
 }
 
 fn one_line(text: &str) -> String {
@@ -1415,18 +1435,40 @@ mod tests {
     }
 
     #[test]
-    fn a_scroll_summary_names_its_coordinates_and_delta() {
+    fn a_screen_act_summary_names_its_first_actions() {
         let state = State::default();
         assert_eq!(
             summary(
                 &state,
-                &action("scroll", json!({"x": 12, "y": 34, "delta": -3}))
+                &action(
+                    "screen_act",
+                    json!({"actions": [
+                        {"kind": "left_click", "x": 12, "y": 34},
+                        {"kind": "type", "text": "hello\nworld"},
+                        {"kind": "key", "keys": "Return"},
+                        {"kind": "wait", "ms": 500},
+                    ]})
+                )
             ),
-            "Scroll (12, 34) · -3"
+            "click (12, 34) → type \"hello\" → key Return → …"
         );
         assert_eq!(
-            summary(&state, &action("scroll", json!({"x": 1, "y": 2}))),
-            "Scroll (1, 2)"
+            summary(
+                &state,
+                &action(
+                    "screen_act",
+                    json!({"actions": [
+                        {"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 3},
+                        {"kind": "cursor_position"},
+                    ]})
+                )
+            ),
+            "scroll down 3 → cursor position"
         );
+        assert_eq!(
+            summary(&state, &action("screen_act", json!({"actions": []}))),
+            "Screen"
+        );
+        assert_eq!(summary(&state, &action("screen_act", json!({}))), "Screen");
     }
 }

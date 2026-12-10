@@ -10,9 +10,11 @@ use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
 use neha::record::EventKind;
+use neha_computer::screen_driver::{Pointer, ScreenCommand};
 use neha_computer::{Action, ActionResult, ComputerRuntime, ToolOutput};
 use neha_loop::model::ReasoningCapture;
-use neha_loop::{LoopError, SpaceCall, Yield};
+use neha_loop::run::Runtime;
+use neha_loop::{LoopError, ScreenBatch, SpaceCall, Yield};
 use serde_json::json;
 
 use crate::blobs::Blobs;
@@ -704,6 +706,114 @@ impl RedactingRuntime<'_> {
     }
 }
 
+impl RedactingRuntime<'_> {
+    /// Runs one `screen_act` batch against the Bot's screen.
+    ///
+    /// Commands run in the order the Model wrote them. The batch checks the
+    /// Space and the run before each command, and a handoff stops it before
+    /// the next one. The first failure stops the batch: the whole call is one
+    /// Action, and its result names how far it got. A batch that still wants
+    /// a trailing picture takes it only after every command succeeded, so a
+    /// stopped batch never returns pixels.
+    async fn screen_act(&self, batch: ScreenBatch) -> ActionResult {
+        let required = match self.state.read() {
+            Ok(state) => state.observation_required(self.run),
+            Err(_) => true,
+        };
+        if required {
+            return ActionResult::failed("take a screenshot before acting on the screen");
+        }
+        let total = batch.commands.len();
+        let mut details: Vec<String> = Vec::new();
+        for (index, command) in batch.commands.iter().enumerate() {
+            if let Some(refusal) = self.batch_step_refusal(Some(command.is_input())).await {
+                return refusal;
+            }
+            let result = self
+                .execute(Action::Screen {
+                    command: command.clone(),
+                })
+                .await;
+            if result.status != neha_computer::ActionStatus::Succeeded {
+                return screen_act_failure(
+                    result,
+                    format!(
+                        "Completed {index}/{total} actions; action {} ({}) failed",
+                        index + 1,
+                        screen_command_kind(command)
+                    ),
+                );
+            }
+            let text = result.output.text.trim();
+            if !text.is_empty() && text != "done" {
+                details.push(format!("{}: {text}", screen_command_kind(command)));
+            }
+        }
+        if batch.observe {
+            // A User who takes the screen after the last command keeps the
+            // batch from returning pixels: the picture is a fresh look, and a
+            // look the run did not get leaves the batch with no image.
+            if let Some(refusal) = self.batch_step_refusal(None).await {
+                return refusal;
+            }
+            let result = self
+                .execute(Action::Screen {
+                    command: ScreenCommand::Screenshot,
+                })
+                .await;
+            if result.status != neha_computer::ActionStatus::Succeeded {
+                return screen_act_failure(
+                    result,
+                    format!("Completed {total}/{total} actions; the final screenshot failed"),
+                );
+            }
+            let text = result.output.text.trim();
+            if !text.is_empty() {
+                details.push(format!("screenshot: {text}"));
+            }
+        }
+
+        let mut output = match total {
+            1 => "1 action completed".to_owned(),
+            count => format!("{count} actions completed"),
+        };
+        for detail in details {
+            output.push('\n');
+            output.push_str(&detail);
+        }
+
+        ActionResult::succeeded(ToolOutput::full(output))
+    }
+
+    /// Refuses the next step of a batch when the Space, the run, or the screen
+    /// no longer allows it, recording the reason a resumed run stands aside
+    /// for. `screen_input` names whether the step sends input.
+    async fn batch_step_refusal(&self, screen_input: Option<bool>) -> Option<ActionResult> {
+        if self.is_closed() {
+            return Some(ActionResult::failed("the Space is closed"));
+        }
+        let active = self.state.read().is_ok_and(|state| {
+            state
+                .runs
+                .get(&self.run)
+                .is_some_and(|run| run.status.is_active())
+        });
+        if !active {
+            return Some(ActionResult::failed("the run was stopped"));
+        }
+        if let Some(reason) = self.yield_point(screen_input).await {
+            if let Ok(mut aside) = self.standing_aside.lock() {
+                *aside = Some(reason);
+            }
+            return Some(ActionResult::failed(
+                "the screen changed hands before the action ran",
+            ));
+        }
+
+        None
+    }
+}
+
 impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
     #[allow(clippy::manual_async_fn)]
     fn execute(
@@ -823,6 +933,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 SpaceCall::Mcp { name, arguments } => {
                     Ok(self.mcp_call(action, &name, &arguments).await)
                 }
+                SpaceCall::ScreenAct(batch) => Ok(self.screen_act(batch).await),
                 // The loop answers a load from the recorder before it asks
                 // the runtime to serve anything: the catalog is Space state,
                 // not a Computer action.
@@ -1101,5 +1212,61 @@ impl RunActionRuntime for RedactingRuntime<'_> {
 
     fn scrubbed<'a>(&'a self, values: &'a [String]) -> impl ActionScrubber + Send + 'a {
         RedactingRuntime::scrubbed(self, values)
+    }
+}
+
+/// Returns one stopped `screen_act` step, keeping the status the Computer
+/// reported.
+///
+/// A step whose result never returned stays `Unknown` or `TimedOut`: the Run
+/// must stop on that status rather than read the batch as a plain failure it
+/// may continue from. The message names how far the batch got.
+fn screen_act_failure(result: ActionResult, context: String) -> ActionResult {
+    let reason = result
+        .error
+        .clone()
+        .unwrap_or_else(|| result.output.text.clone());
+    let message = format!("{context}: {reason}");
+    ActionResult {
+        status: result.status,
+        output: ToolOutput::full(message.clone()),
+        error: Some(message),
+    }
+}
+
+/// The readable name of one screen command, as a stopped `screen_act` batch
+/// reports the action that failed.
+fn screen_command_kind(command: &ScreenCommand) -> &'static str {
+    match command {
+        ScreenCommand::Pointer { pointer } => match pointer {
+            Pointer::Click {
+                button: 1,
+                count: 1,
+                ..
+            } => "left_click",
+            Pointer::Click {
+                button: 1,
+                count: 2,
+                ..
+            } => "double_click",
+            Pointer::Click {
+                button: 1,
+                count: 3,
+                ..
+            } => "triple_click",
+            Pointer::Click { button: 3, .. } => "right_click",
+            Pointer::Click { .. } => "click",
+            Pointer::Move { .. } => "mouse_move",
+            Pointer::Drag { .. } => "left_click_drag",
+            Pointer::Press { .. } => "left_mouse_down",
+            Pointer::Release { .. } => "left_mouse_up",
+            Pointer::Scroll { .. } => "scroll",
+        },
+        ScreenCommand::Type { .. } => "type",
+        ScreenCommand::Key { .. } => "key",
+        ScreenCommand::CursorPosition => "cursor_position",
+        ScreenCommand::Wait { .. } => "wait",
+        ScreenCommand::Screenshot => "screenshot",
+        _ => "screen",
     }
 }

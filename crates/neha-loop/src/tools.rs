@@ -22,7 +22,7 @@ use neha::vault::VaultKind;
 use neha_computer::Action;
 use neha_computer::local::{DEFAULT_TIMEOUT, MAX_COMMAND_BYTES, MAX_WRITE_BYTES};
 use neha_computer::screen_backend::MAX_WAIT;
-use neha_computer::screen_driver::{Pointer, ScreenCommand};
+use neha_computer::screen_driver::{Pointer, ScreenCommand, ScrollDirection};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -48,6 +48,15 @@ const MAX_WAIT_MS: u64 = MAX_WAIT.as_millis() as u64;
 
 /// The most characters one `type` tool call types.
 const MAX_TYPE_CHARS: usize = 2000;
+
+/// The most actions one `screen_act` call runs.
+const MAX_SCREEN_ACTIONS: usize = 16;
+
+/// The most wheel steps one `screen_act` scroll action makes.
+///
+/// Matches the driver's own cap, so the bound the Model reads is the bound
+/// the Computer applies.
+const MAX_SCROLL_AMOUNT: u32 = 10;
 
 /// The largest title a Subagent may have.
 pub const MAX_SUBAGENT_TITLE_BYTES: usize = 120;
@@ -124,32 +133,8 @@ pub const LIST_CREDENTIALS: &str = "list_credentials";
 pub const DELETE_CREDENTIAL: &str = "delete_credential";
 /// The tool that reads the Bot's screen as a picture.
 pub const SCREENSHOT: &str = "screenshot";
-/// The tool that clicks the left button.
-pub const LEFT_CLICK: &str = "left_click";
-/// The tool that clicks the right button.
-pub const RIGHT_CLICK: &str = "right_click";
-/// The tool that double-clicks the left button.
-pub const DOUBLE_CLICK: &str = "double_click";
-/// The tool that triple-clicks the left button.
-pub const TRIPLE_CLICK: &str = "triple_click";
-/// The tool that moves the pointer.
-pub const MOUSE_MOVE: &str = "mouse_move";
-/// The tool that drags the left button from one coordinate to another.
-pub const LEFT_CLICK_DRAG: &str = "left_click_drag";
-/// The tool that scrolls at a coordinate.
-pub const SCROLL: &str = "scroll";
-/// The tool that reports where the pointer is.
-pub const CURSOR_POSITION: &str = "cursor_position";
-/// The tool that waits before the next action.
-pub const WAIT: &str = "wait";
-/// The tool that types text.
-pub const TYPE: &str = "type";
-/// The tool that presses a key chord.
-pub const KEY: &str = "key";
-/// The tool that presses the left button and keeps it down.
-pub const LEFT_MOUSE_DOWN: &str = "left_mouse_down";
-/// The tool that releases the left button.
-pub const LEFT_MOUSE_UP: &str = "left_mouse_up";
+/// The tool that runs an ordered batch of screen actions.
+pub const SCREEN_ACT: &str = "screen_act";
 /// The tool that asks the User to take control of the Bot's screen.
 pub const REQUEST_TAKEOVER: &str = "request_takeover";
 /// The tool that asks the acting User a Question.
@@ -177,29 +162,14 @@ pub fn app_specs() -> Vec<ToolSpec> {
 }
 
 /// The screen tools, in the order they are offered.
-pub const SCREEN_NAMES: [&str; 14] = [
-    SCREENSHOT,
-    LEFT_CLICK,
-    DOUBLE_CLICK,
-    TRIPLE_CLICK,
-    RIGHT_CLICK,
-    MOUSE_MOVE,
-    LEFT_CLICK_DRAG,
-    LEFT_MOUSE_DOWN,
-    LEFT_MOUSE_UP,
-    TYPE,
-    KEY,
-    SCROLL,
-    CURSOR_POSITION,
-    WAIT,
-];
+pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 
 /// Every built-in tool, by its wire name.
 ///
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 65] = [
+pub const NAMES: [&str; 53] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -245,19 +215,7 @@ pub const NAMES: [&str; 65] = [
     SPACE_REVOKE_GROUP_GRANT,
     SPACE_SUBSCRIBE_GROUP_BOT,
     SCREENSHOT,
-    LEFT_CLICK,
-    DOUBLE_CLICK,
-    TRIPLE_CLICK,
-    RIGHT_CLICK,
-    MOUSE_MOVE,
-    LEFT_CLICK_DRAG,
-    LEFT_MOUSE_DOWN,
-    LEFT_MOUSE_UP,
-    TYPE,
-    KEY,
-    SCROLL,
-    CURSOR_POSITION,
-    WAIT,
+    SCREEN_ACT,
     APP_NAMES[0],
     APP_NAMES[1],
     APP_NAMES[2],
@@ -366,10 +324,21 @@ pub fn is_computer(name: &str) -> bool {
     matches!(name, SHELL | READ_FILE | WRITE_FILE | LIST_FILES) || is_screen(name)
 }
 
-/// A successful screenshot needs recorded pixels. A Local app snapshot carries its observation as text.
+/// Whether a successful call is the look a handoff resume owes.
+///
+/// Only the built-in `screenshot` and the Local app snapshot end the
+/// obligation. A `screen_act` trailing picture is a fresh look for the record
+/// and the next decision, not the deliberate observation the resumed run owes.
+#[must_use]
+pub fn clears_observation(name: &str) -> bool {
+    name == SCREENSHOT || name == "app_snapshot"
+}
+
+/// A screenshot the `screenshot` tool took, or a `screen_act` returned, needs
+/// recorded pixels. A Local app snapshot carries its observation as text.
 #[must_use]
 pub fn observes_screen(name: &str, has_picture: bool) -> bool {
-    (name == SCREENSHOT && has_picture) || name == "app_snapshot"
+    (matches!(name, SCREENSHOT | SCREEN_ACT) && has_picture) || name == "app_snapshot"
 }
 
 /// Returns whether a tool works a Computer's screen.
@@ -1137,22 +1106,14 @@ pub fn subagent_specs() -> Vec<ToolSpec> {
 /// Returns the screen tools, which a run offers when its Bot may work its
 /// screen.
 ///
-/// A click, a move, or a drag names a coordinate in the picture the last
-/// `screenshot` returned, because that is the picture the Model saw. The
-/// Computer maps it back to the display's pixels.
+/// A screenshot is the picture the Model reads. `screen_act` runs an ordered
+/// batch of pointer, keyboard, and wait actions in one Action, and takes a
+/// fresh picture at its end unless the call asks it not to. A click, a move,
+/// or a drag names a coordinate in the picture the last screenshot returned,
+/// because that is the picture the Model saw. The Computer maps it back to the
+/// display's pixels.
 #[must_use]
 pub fn screen_specs() -> Vec<ToolSpec> {
-    let point = || {
-        json!({
-            "type": "object",
-            "properties": {
-                "x": {"type": "integer", "minimum": 0, "description": "The picture's x coordinate."},
-                "y": {"type": "integer", "minimum": 0, "description": "The picture's y coordinate."}
-            },
-            "required": ["x", "y"],
-            "additionalProperties": false
-        })
-    };
     vec![
         ToolSpec {
             name: SCREENSHOT.to_owned(),
@@ -1166,155 +1127,69 @@ pub fn screen_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: LEFT_CLICK.to_owned(),
-            description: "Click the left mouse button at a coordinate in the last screenshot's \
-                          picture."
-                .to_owned(),
-            parameters: point(),
-        },
-        ToolSpec {
-            name: DOUBLE_CLICK.to_owned(),
-            description: "Double-click the left mouse button at a coordinate in the last \
-                          screenshot's picture."
-                .to_owned(),
-            parameters: point(),
-        },
-        ToolSpec {
-            name: TRIPLE_CLICK.to_owned(),
-            description: "Triple-click the left mouse button at a coordinate in the last \
-                          screenshot's picture."
-                .to_owned(),
-            parameters: point(),
-        },
-        ToolSpec {
-            name: RIGHT_CLICK.to_owned(),
-            description: "Click the right mouse button at a coordinate in the last screenshot's \
-                          picture."
-                .to_owned(),
-            parameters: point(),
-        },
-        ToolSpec {
-            name: MOUSE_MOVE.to_owned(),
-            description: "Move the pointer to a coordinate in the last screenshot's picture."
-                .to_owned(),
-            parameters: point(),
-        },
-        ToolSpec {
-            name: LEFT_CLICK_DRAG.to_owned(),
-            description: "Press the left button at one coordinate in the last screenshot's \
-                          picture, drag to another, and release."
+            name: SCREEN_ACT.to_owned(),
+            description: "Run one or more screen actions in order. Coordinates refer to the last \
+                          screenshot's picture. Returns a fresh screenshot after the last action \
+                          unless observe is false."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "from_x": {"type": "integer", "minimum": 0, "description": "The picture's starting x coordinate."},
-                    "from_y": {"type": "integer", "minimum": 0, "description": "The picture's starting y coordinate."},
-                    "to_x": {"type": "integer", "minimum": 0, "description": "The picture's ending x coordinate."},
-                    "to_y": {"type": "integer", "minimum": 0, "description": "The picture's ending y coordinate."}
-                },
-                "required": ["from_x", "from_y", "to_x", "to_y"],
-                "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: LEFT_MOUSE_DOWN.to_owned(),
-            description: "Press the left mouse button at a coordinate in the last screenshot's \
-                          picture and keep it down until the button is released."
-                .to_owned(),
-            parameters: point(),
-        },
-        ToolSpec {
-            name: LEFT_MOUSE_UP.to_owned(),
-            description: "Release the left mouse button held down by a previous press.".to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: TYPE.to_owned(),
-            description: "Type text on the screen, as a keyboard would. The desktop's focused \
-                          window receives it."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "text": {
-                        "type": "string",
-                        "description": "The text to type.",
-                        "maxLength": MAX_TYPE_CHARS
+                    "actions": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_SCREEN_ACTIONS,
+                        "description": "Ordered screen actions to run in sequence. Batch predictable steps (e.g. click, type, key); stop before anything you must inspect.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                        "left_click", "double_click", "triple_click", "right_click",
+                                        "mouse_move", "left_click_drag", "left_mouse_down",
+                                        "left_mouse_up", "type", "key", "scroll",
+                                        "cursor_position", "wait"
+                                    ]
+                                },
+                                "x": {"type": "integer", "minimum": 0},
+                                "y": {"type": "integer", "minimum": 0},
+                                "start_x": {"type": "integer", "minimum": 0},
+                                "start_y": {"type": "integer", "minimum": 0},
+                                "end_x": {"type": "integer", "minimum": 0},
+                                "end_y": {"type": "integer", "minimum": 0},
+                                "text": {"type": "string", "maxLength": MAX_TYPE_CHARS},
+                                "keys": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": MAX_KEY_CHARS
+                                },
+                                "direction": {
+                                    "type": "string",
+                                    "enum": ["up", "down"],
+                                    "description": "The wheel direction. A Hosted screen scrolls vertically."
+                                },
+                                "amount": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": MAX_SCROLL_AMOUNT
+                                },
+                                "ms": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": MAX_WAIT_MS
+                                }
+                            },
+                            "required": ["kind"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "observe": {
+                        "type": "boolean",
+                        "description": "Capture and return a fresh screenshot after the last action (default true)."
                     }
                 },
-                "required": ["text"],
-                "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: KEY.to_owned(),
-            description: "Press one key or a chord, such as `Enter`, `Tab`, `ctrl+l`, \
-                          `ArrowDown`, `F5`, or `ctrl++` for plus. Names include arrows, \
-                          f1-f12, plus/minus/equal, insert, capslock, print, pause, and \
-                          single characters; the last name is tapped while the others are held."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "keys": {
-                        "type": "string",
-                        "description": "The chord: names joined by `+`.",
-                        "maxLength": MAX_KEY_CHARS
-                    }
-                },
-                "required": ["keys"],
-                "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: SCROLL.to_owned(),
-            description: "Scroll at a coordinate in the last screenshot's picture. A positive \
-                          delta scrolls down, a negative one up."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "x": {"type": "integer", "minimum": 0, "description": "The picture's x coordinate."},
-                    "y": {"type": "integer", "minimum": 0, "description": "The picture's y coordinate."},
-                    "delta": {"type": "integer", "description": "The wheel steps: positive down, negative up."}
-                },
-                "required": ["x", "y", "delta"],
-                "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: CURSOR_POSITION.to_owned(),
-            description: "Report the pointer's position in screen coordinates. This changes \
-                          nothing."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: WAIT.to_owned(),
-            description: format!(
-                "Wait before the next action. `ms` is at most {} ({} seconds).",
-                MAX_WAIT_MS,
-                MAX_WAIT.as_secs()
-            ),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "ms": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": MAX_WAIT_MS,
-                        "description": "How long to wait, in milliseconds."
-                    }
-                },
-                "required": ["ms"],
+                "required": ["actions"],
                 "additionalProperties": false
             }),
         },
@@ -1716,6 +1591,8 @@ pub enum SpaceCall {
         script: String,
         arguments: Vec<String>,
     },
+    /// Runs an ordered batch of screen actions on the Computer.
+    ScreenAct(ScreenBatch),
     /// Asks the User to take control of the Bot's screen, for a sign-in or a
     /// decision only they can make.
     Takeover {
@@ -1734,6 +1611,19 @@ pub enum SpaceCall {
     StandingWork(StandingWorkCall),
     /// Manages the acting User's Bots and Groups.
     SpaceManagement(SpaceManagementCall),
+}
+
+/// The screen actions one `screen_act` call runs, in order.
+///
+/// The Space runs them one at a time against the Bot's screen and records the
+/// whole batch as one Action. A batch that asks for a trailing picture leaves
+/// one screenshot to run after the last action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScreenBatch {
+    /// The actions, in the order the Model wrote them.
+    pub commands: Vec<ScreenCommand>,
+    /// Whether the Space takes a fresh picture after the last action.
+    pub observe: bool,
 }
 
 /// One Board tool operation.
@@ -2149,6 +2039,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         }
         CANVAS_EDIT => Ok(Call::Memory(canvas_edit(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),
+        SCREEN_ACT => Ok(Call::Space(SpaceCall::ScreenAct(screen_batch(arguments)?))),
         REQUEST_CREDENTIAL | LIST_CREDENTIALS | DELETE_CREDENTIAL => {
             vault(name, arguments).map(Call::Vault)
         }
@@ -2316,133 +2207,187 @@ pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
                 command: ScreenCommand::Screenshot,
             })
         }
-        LEFT_CLICK => {
-            let (x, y) = point(arguments)?;
-            Ok(screen_pointer(Pointer::Click {
-                x,
-                y,
-                button: 1,
-                count: 1,
-            }))
-        }
-        DOUBLE_CLICK => {
-            let (x, y) = point(arguments)?;
-            Ok(screen_pointer(Pointer::Click {
-                x,
-                y,
-                button: 1,
-                count: 2,
-            }))
-        }
-        TRIPLE_CLICK => {
-            let (x, y) = point(arguments)?;
-            Ok(screen_pointer(Pointer::Click {
-                x,
-                y,
-                button: 1,
-                count: 3,
-            }))
-        }
-        RIGHT_CLICK => {
-            let (x, y) = point(arguments)?;
-            Ok(screen_pointer(Pointer::Click {
-                x,
-                y,
-                button: 3,
-                count: 1,
-            }))
-        }
-        MOUSE_MOVE => {
-            let (x, y) = point(arguments)?;
-            Ok(screen_pointer(Pointer::Move { x, y }))
-        }
-        LEFT_CLICK_DRAG => {
-            let arguments: DragArguments =
-                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            Ok(screen_pointer(Pointer::Drag {
-                from: (arguments.from_x, arguments.from_y),
-                to: (arguments.to_x, arguments.to_y),
-            }))
-        }
-        LEFT_MOUSE_DOWN => {
-            let (x, y) = point(arguments)?;
-            Ok(screen_pointer(Pointer::Press { x, y, button: 1 }))
-        }
-        LEFT_MOUSE_UP => {
-            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
-            Ok(screen_pointer(Pointer::Release { button: 1 }))
-        }
-        TYPE => {
-            let arguments: TypeArguments =
-                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            if arguments.text.chars().count() > MAX_TYPE_CHARS {
-                return Err(format!(
-                    "the text is longer than {MAX_TYPE_CHARS} characters"
-                ));
-            }
-            Ok(Action::Screen {
-                command: ScreenCommand::Type {
-                    text: arguments.text,
-                },
-            })
-        }
-        KEY => {
-            let arguments: KeyArguments =
-                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            if arguments.keys.trim().is_empty() {
-                return Err("the key tool needs a key".to_owned());
-            }
-            if arguments.keys.len() > MAX_KEY_CHARS {
-                return Err(format!("the chord is longer than {MAX_KEY_CHARS} bytes"));
-            }
-            Ok(Action::Screen {
-                command: ScreenCommand::Key {
-                    keys: arguments.keys,
-                },
-            })
-        }
-        SCROLL => {
-            let arguments: ScrollArguments =
-                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            Ok(screen_pointer(Pointer::Scroll {
-                x: arguments.x,
-                y: arguments.y,
-                delta: arguments.delta,
-            }))
-        }
-        CURSOR_POSITION => {
-            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
-            Ok(Action::Screen {
-                command: ScreenCommand::CursorPosition,
-            })
-        }
-        WAIT => {
-            let arguments: WaitArguments =
-                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            if arguments.ms > MAX_WAIT_MS {
-                return Err(format!("the wait is longer than {MAX_WAIT_MS} ms"));
-            }
-            Ok(Action::Screen {
-                command: ScreenCommand::Wait { ms: arguments.ms },
-            })
-        }
+        SCREEN_ACT => Err("screen_act is a Space call, not a Computer action".to_owned()),
         _ => Err(format!("there is no tool named {name}")),
     }
 }
 
-/// Reads the picture coordinate a pointer tool names.
-fn point(arguments: &str) -> Result<(u32, u32), String> {
-    let arguments: PointArguments =
+/// Parses one `screen_act` call into the actions it runs in order.
+///
+/// Every action names its kind, and the fields that kind needs are checked
+/// here: a refusal names the `actions[i]` entry the Model must fix.
+fn screen_batch(arguments: &str) -> Result<ScreenBatch, String> {
+    let arguments: ScreenActArguments =
         serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    let total = arguments.actions.len();
+    if total == 0 {
+        return Err("a screen_act call needs at least one action".to_owned());
+    }
+    if total > MAX_SCREEN_ACTIONS {
+        return Err(format!(
+            "a screen_act call runs at most {MAX_SCREEN_ACTIONS} actions, not {total}"
+        ));
+    }
+    let mut commands = Vec::with_capacity(total);
+    for (index, action) in arguments.actions.iter().enumerate() {
+        let action: ScreenActionArguments = serde_json::from_value(action.clone())
+            .map_err(|error| format!("actions[{index}]: {error}"))?;
+        commands.push(screen_command(index, action)?);
+    }
 
-    Ok((arguments.x, arguments.y))
+    Ok(ScreenBatch {
+        commands,
+        observe: arguments.observe.unwrap_or(true),
+    })
 }
 
-/// Wraps one pointer command as the screen action it runs.
-fn screen_pointer(pointer: Pointer) -> Action {
-    Action::Screen {
-        command: ScreenCommand::Pointer { pointer },
-    }
+/// Turns one action of a `screen_act` batch into the command it runs.
+fn screen_command(index: usize, action: ScreenActionArguments) -> Result<ScreenCommand, String> {
+    let ScreenActionArguments {
+        kind,
+        x,
+        y,
+        start_x,
+        start_y,
+        end_x,
+        end_y,
+        text,
+        keys,
+        direction,
+        amount,
+        ms,
+    } = action;
+    let name = kind.name();
+    let command = match kind {
+        ScreenKind::LeftClick
+        | ScreenKind::DoubleClick
+        | ScreenKind::TripleClick
+        | ScreenKind::RightClick
+        | ScreenKind::MouseMove
+        | ScreenKind::LeftMouseDown => {
+            let (Some(x), Some(y)) = (x, y) else {
+                return Err(format!("actions[{index}]: kind {name:?} needs x and y"));
+            };
+            ScreenCommand::Pointer {
+                pointer: match kind {
+                    ScreenKind::LeftClick => Pointer::Click {
+                        x,
+                        y,
+                        button: 1,
+                        count: 1,
+                    },
+                    ScreenKind::DoubleClick => Pointer::Click {
+                        x,
+                        y,
+                        button: 1,
+                        count: 2,
+                    },
+                    ScreenKind::TripleClick => Pointer::Click {
+                        x,
+                        y,
+                        button: 1,
+                        count: 3,
+                    },
+                    ScreenKind::RightClick => Pointer::Click {
+                        x,
+                        y,
+                        button: 3,
+                        count: 1,
+                    },
+                    ScreenKind::MouseMove => Pointer::Move { x, y },
+                    _ => Pointer::Press { x, y, button: 1 },
+                },
+            }
+        }
+        ScreenKind::LeftClickDrag => {
+            let (Some(start_x), Some(start_y), Some(end_x), Some(end_y)) =
+                (start_x, start_y, end_x, end_y)
+            else {
+                return Err(format!(
+                    "actions[{index}]: kind {name:?} needs start_x, start_y, end_x, and end_y"
+                ));
+            };
+            ScreenCommand::Pointer {
+                pointer: Pointer::Drag {
+                    from: (start_x, start_y),
+                    to: (end_x, end_y),
+                },
+            }
+        }
+        ScreenKind::LeftMouseUp => ScreenCommand::Pointer {
+            pointer: Pointer::Release { button: 1 },
+        },
+        ScreenKind::Type => {
+            let Some(text) = text else {
+                return Err(format!("actions[{index}]: kind {name:?} needs text"));
+            };
+            if text.chars().count() > MAX_TYPE_CHARS {
+                return Err(format!(
+                    "actions[{index}]: the text is longer than {MAX_TYPE_CHARS} characters"
+                ));
+            }
+            ScreenCommand::Type { text }
+        }
+        ScreenKind::Key => {
+            let Some(keys) = keys else {
+                return Err(format!("actions[{index}]: kind {name:?} needs keys"));
+            };
+            if keys.trim().is_empty() {
+                return Err(format!("actions[{index}]: the key chord is empty"));
+            }
+            if keys.len() > MAX_KEY_CHARS {
+                return Err(format!(
+                    "actions[{index}]: the chord is longer than {MAX_KEY_CHARS} bytes"
+                ));
+            }
+            ScreenCommand::Key { keys }
+        }
+        ScreenKind::Scroll => {
+            let (Some(x), Some(y)) = (x, y) else {
+                return Err(format!("actions[{index}]: kind {name:?} needs x and y"));
+            };
+            let Some(direction) = direction else {
+                return Err(format!("actions[{index}]: kind {name:?} needs direction"));
+            };
+            let amount = amount.unwrap_or(1);
+            if !(1..=MAX_SCROLL_AMOUNT).contains(&amount) {
+                return Err(format!(
+                    "actions[{index}]: the amount is between 1 and {MAX_SCROLL_AMOUNT}"
+                ));
+            }
+            let delta = match direction {
+                ScrollDirection::Down => amount as i32,
+                ScrollDirection::Up => -(amount as i32),
+                ScrollDirection::Left | ScrollDirection::Right => {
+                    return Err(format!(
+                        "actions[{index}]: a screen scroll is up or down, not {}",
+                        match direction {
+                            ScrollDirection::Left => "left",
+                            ScrollDirection::Right => "right",
+                            _ => unreachable!(),
+                        }
+                    ));
+                }
+            };
+            ScreenCommand::Pointer {
+                pointer: Pointer::Scroll { x, y, delta },
+            }
+        }
+        ScreenKind::CursorPosition => ScreenCommand::CursorPosition,
+        ScreenKind::Wait => {
+            let Some(ms) = ms else {
+                return Err(format!("actions[{index}]: kind {name:?} needs ms"));
+            };
+            if ms == 0 || ms > MAX_WAIT_MS {
+                return Err(format!(
+                    "actions[{index}]: the wait is between 1 and {MAX_WAIT_MS} ms"
+                ));
+            }
+            ScreenCommand::Wait { ms }
+        }
+    };
+
+    Ok(command)
 }
 
 /// Turns one raw `remember` call into what it asks for.
@@ -2922,44 +2867,66 @@ struct DeleteCredentialArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PointArguments {
-    x: u32,
-    y: u32,
+struct ScreenActArguments {
+    actions: Vec<serde_json::Value>,
+    observe: Option<bool>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DragArguments {
-    from_x: u32,
-    from_y: u32,
-    to_x: u32,
-    to_y: u32,
+struct ScreenActionArguments {
+    kind: ScreenKind,
+    x: Option<u32>,
+    y: Option<u32>,
+    start_x: Option<u32>,
+    start_y: Option<u32>,
+    end_x: Option<u32>,
+    end_y: Option<u32>,
+    text: Option<String>,
+    keys: Option<String>,
+    direction: Option<ScrollDirection>,
+    amount: Option<u32>,
+    ms: Option<u64>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ScrollArguments {
-    x: u32,
-    y: u32,
-    delta: i32,
+/// One kind of action a `screen_act` batch runs.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ScreenKind {
+    LeftClick,
+    DoubleClick,
+    TripleClick,
+    RightClick,
+    MouseMove,
+    LeftClickDrag,
+    LeftMouseDown,
+    LeftMouseUp,
+    Type,
+    Key,
+    Scroll,
+    CursorPosition,
+    Wait,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WaitArguments {
-    ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TypeArguments {
-    text: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KeyArguments {
-    keys: String,
+impl ScreenKind {
+    /// The kind's wire name, as the schema and a refusal spell it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::LeftClick => "left_click",
+            Self::DoubleClick => "double_click",
+            Self::TripleClick => "triple_click",
+            Self::RightClick => "right_click",
+            Self::MouseMove => "mouse_move",
+            Self::LeftClickDrag => "left_click_drag",
+            Self::LeftMouseDown => "left_mouse_down",
+            Self::LeftMouseUp => "left_mouse_up",
+            Self::Type => "type",
+            Self::Key => "key",
+            Self::Scroll => "scroll",
+            Self::CursorPosition => "cursor_position",
+            Self::Wait => "wait",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2977,15 +2944,15 @@ mod tests {
         AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ, CREDENTIAL_NAMES, Call,
         CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL,
         GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor,
-        KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_CREDENTIALS, LOAD_MCP_TOOLS, LoadMcpToolsCall,
-        MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
-        MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
-        READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
-        ReadHistoryCall, SCREEN_NAMES, SEARCH_HISTORY, SKILL, SearchHistoryCall, SpaceCall,
-        StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TYPE, VaultCall, action,
+        LIST_CREDENTIALS, LOAD_MCP_TOOLS, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
+        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS,
+        MemoryCall, NAMES, PlanCall, PlanEntry, PlanState, READ_HISTORY, RECORD_NAMES,
+        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT,
+        SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall,
+        StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, VaultCall, action,
         is_automation, is_builtin, is_computer, is_credential, is_load_mcp_tools, is_memory,
         is_plan, is_question, is_screen, is_space_management, is_takeover, list_output,
-        load_mcp_tools_spec, parse, plan_output, request_output, screen_specs,
+        load_mcp_tools_spec, observes_screen, parse, plan_output, request_output, screen_specs,
         space_management_specs, specs, takeover_spec, vault,
     };
 
@@ -3065,19 +3032,16 @@ mod tests {
             is_computer("screenshot"),
             "a screen tool is a Computer tool"
         );
-        assert!(
-            is_computer("left_click"),
-            "a screen tool is a Computer tool"
-        );
-        assert!(is_screen("left_click"));
+        assert!(is_computer(SCREEN_ACT), "a screen tool is a Computer tool");
+        assert!(is_screen(SCREEN_ACT));
         assert!(!is_screen("shell"), "a file tool is not a screen tool");
         assert!(!is_screen("plan"), "a record tool is not a screen tool");
         assert!(!is_computer("remember"), "a rule never names a memory tool");
         assert!(!is_memory("skill"), "a skill is not a memory tool");
         assert!(!is_memory("plan"), "a plan is not a memory tool");
         assert!(!is_computer("plan"), "a rule never names the plan tool");
-        assert_eq!(SCREEN_NAMES.len(), 14);
-        for name in [TYPE, KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP] {
+        assert_eq!(SCREEN_NAMES.len(), 2);
+        for name in SCREEN_NAMES {
             assert!(is_screen(name), "{name} works the screen");
             assert!(is_computer(name), "{name} is a Computer action");
         }
@@ -3287,7 +3251,7 @@ mod tests {
     #[test]
     fn every_tool_has_a_strict_schema() {
         assert_eq!(specs().len(), 31);
-        assert_eq!(screen_specs().len(), 14);
+        assert_eq!(screen_specs().len(), 2);
         for spec in specs()
             .iter()
             .chain(screen_specs().iter())
@@ -3304,18 +3268,16 @@ mod tests {
 
     #[test]
     fn the_wait_schema_uses_the_execution_limit_below_the_shell_timeout() {
-        let wait = screen_specs()
+        let batch = screen_specs()
             .into_iter()
-            .find(|spec| spec.name == super::WAIT)
-            .expect("the wait schema");
+            .find(|spec| spec.name == SCREEN_ACT)
+            .expect("the screen_act schema");
+        let wait = &batch.parameters["properties"]["actions"]["items"]["properties"];
         assert!(
             neha_computer::screen_backend::MAX_WAIT < neha_computer::local::DEFAULT_TIMEOUT,
             "a wait must finish before the Space's remote timeout grace starts"
         );
-        assert_eq!(
-            wait.parameters["properties"]["ms"]["maximum"],
-            serde_json::json!(MAX_WAIT_MS)
-        );
+        assert_eq!(wait["ms"]["maximum"], serde_json::json!(MAX_WAIT_MS));
         assert_eq!(
             MAX_WAIT_MS,
             neha_computer::screen_backend::MAX_WAIT.as_millis() as u64
@@ -3329,186 +3291,273 @@ mod tests {
     }
 
     #[test]
-    fn screen_tools_become_screen_actions() {
-        let click = |x, y, button, count| Action::Screen {
-            command: ScreenCommand::Pointer {
-                pointer: Pointer::Click {
-                    x,
-                    y,
-                    button,
-                    count,
-                },
+    fn the_screenshot_tool_stays_a_computer_action() {
+        assert_eq!(
+            action("screenshot", "{}").unwrap(),
+            Action::Screen {
+                command: ScreenCommand::Screenshot,
+            }
+        );
+        assert!(matches!(
+            parse("screenshot", "{}").unwrap(),
+            Call::Computer(_)
+        ));
+        assert!(action("screenshot", r#"{"x":1}"#).is_err());
+        assert!(
+            action(SCREEN_ACT, r#"{"actions":[]}"#).is_err(),
+            "screen_act is a Space call the runtime serves"
+        );
+    }
+
+    /// Parses a `screen_act` call that must be accepted, and keeps its batch.
+    fn screen_batch(arguments: serde_json::Value) -> ScreenBatch {
+        let Call::Space(SpaceCall::ScreenAct(batch)) =
+            parse(SCREEN_ACT, &arguments.to_string()).expect("a screen_act call")
+        else {
+            panic!("a screen_act call is a Space call");
+        };
+        batch
+    }
+
+    #[test]
+    fn a_screen_act_call_batches_screen_commands_in_order() {
+        let batch = screen_batch(serde_json::json!({"actions": [
+            {"kind": "left_click", "x": 10, "y": 20},
+            {"kind": "double_click", "x": 1, "y": 2},
+            {"kind": "triple_click", "x": 3, "y": 4},
+            {"kind": "right_click", "x": 5, "y": 6},
+            {"kind": "mouse_move", "x": 7, "y": 8},
+            {"kind": "left_click_drag", "start_x": 1, "start_y": 2, "end_x": 3, "end_y": 4},
+            {"kind": "left_mouse_down", "x": 9, "y": 10},
+            {"kind": "left_mouse_up"},
+            {"kind": "type", "text": "你好, world"},
+            {"kind": "key", "keys": "ctrl+l"},
+            {"kind": "scroll", "x": 5, "y": 6, "direction": "down", "amount": 3},
+            {"kind": "cursor_position"},
+            {"kind": "wait", "ms": 1500},
+        ]}));
+        assert!(batch.observe, "observe defaults to true");
+        let click = |x, y, button, count| ScreenCommand::Pointer {
+            pointer: Pointer::Click {
+                x,
+                y,
+                button,
+                count,
             },
         };
-        let cases = [
-            (
-                "screenshot",
-                "{}".to_owned(),
-                Action::Screen {
-                    command: ScreenCommand::Screenshot,
-                },
-            ),
-            (
-                "left_click",
-                r#"{"x":10,"y":20}"#.to_owned(),
+        assert_eq!(
+            batch.commands,
+            [
                 click(10, 20, 1, 1),
-            ),
-            (
-                "double_click",
-                r#"{"x":10,"y":20}"#.to_owned(),
-                click(10, 20, 1, 2),
-            ),
-            (
-                "triple_click",
-                r#"{"x":10,"y":20}"#.to_owned(),
-                click(10, 20, 1, 3),
-            ),
-            (
-                "right_click",
-                r#"{"x":10,"y":20}"#.to_owned(),
-                click(10, 20, 3, 1),
-            ),
-            (
-                "mouse_move",
-                r#"{"x":10,"y":20}"#.to_owned(),
-                Action::Screen {
-                    command: ScreenCommand::Pointer {
-                        pointer: Pointer::Move { x: 10, y: 20 },
+                click(1, 2, 1, 2),
+                click(3, 4, 1, 3),
+                click(5, 6, 3, 1),
+                ScreenCommand::Pointer {
+                    pointer: Pointer::Move { x: 7, y: 8 },
+                },
+                ScreenCommand::Pointer {
+                    pointer: Pointer::Drag {
+                        from: (1, 2),
+                        to: (3, 4),
                     },
                 },
-            ),
-            (
-                "left_click_drag",
-                r#"{"from_x":1,"from_y":2,"to_x":3,"to_y":4}"#.to_owned(),
-                Action::Screen {
-                    command: ScreenCommand::Pointer {
-                        pointer: Pointer::Drag {
-                            from: (1, 2),
-                            to: (3, 4),
-                        },
+                ScreenCommand::Pointer {
+                    pointer: Pointer::Press {
+                        x: 9,
+                        y: 10,
+                        button: 1,
                     },
                 },
-            ),
-            (
-                "scroll",
-                r#"{"x":5,"y":6,"delta":-3}"#.to_owned(),
-                Action::Screen {
-                    command: ScreenCommand::Pointer {
-                        pointer: Pointer::Scroll {
-                            x: 5,
-                            y: 6,
-                            delta: -3,
-                        },
+                ScreenCommand::Pointer {
+                    pointer: Pointer::Release { button: 1 },
+                },
+                ScreenCommand::Type {
+                    text: "你好, world".to_owned(),
+                },
+                ScreenCommand::Key {
+                    keys: "ctrl+l".to_owned(),
+                },
+                ScreenCommand::Pointer {
+                    pointer: Pointer::Scroll {
+                        x: 5,
+                        y: 6,
+                        delta: 3,
                     },
                 },
-            ),
-            (
-                "cursor_position",
-                "{}".to_owned(),
-                Action::Screen {
-                    command: ScreenCommand::CursorPosition,
-                },
-            ),
-            (
-                "wait",
-                r#"{"ms":1500}"#.to_owned(),
-                Action::Screen {
-                    command: ScreenCommand::Wait { ms: 1500 },
-                },
-            ),
-            (
-                "left_mouse_down",
-                r#"{"x":7,"y":8}"#.to_owned(),
-                Action::Screen {
-                    command: ScreenCommand::Pointer {
-                        pointer: Pointer::Press {
-                            x: 7,
-                            y: 8,
-                            button: 1,
-                        },
+                ScreenCommand::CursorPosition,
+                ScreenCommand::Wait { ms: 1500 },
+            ]
+        );
+
+        // `observe: false` keeps the batch from taking a trailing picture.
+        assert!(
+            !screen_batch(serde_json::json!({
+                "actions": [{"kind": "cursor_position"}],
+                "observe": false,
+            }))
+            .observe
+        );
+
+        // A Hosted screen scrolls vertically: the direction is the wheel's
+        // sign, and the amount defaults to one step.
+        let batch = screen_batch(serde_json::json!({"actions": [
+            {"kind": "scroll", "x": 1, "y": 2, "direction": "up"},
+            {"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 4},
+        ]}));
+        assert_eq!(
+            batch.commands,
+            [
+                ScreenCommand::Pointer {
+                    pointer: Pointer::Scroll {
+                        x: 1,
+                        y: 2,
+                        delta: -1,
                     },
                 },
-            ),
-            (
-                "left_mouse_up",
-                "{}".to_owned(),
-                Action::Screen {
-                    command: ScreenCommand::Pointer {
-                        pointer: Pointer::Release { button: 1 },
+                ScreenCommand::Pointer {
+                    pointer: Pointer::Scroll {
+                        x: 1,
+                        y: 2,
+                        delta: 4,
                     },
                 },
-            ),
-            (
-                "type",
-                r#"{"text":"你好, world"}"#.to_owned(),
-                Action::Screen {
-                    command: ScreenCommand::Type {
-                        text: "你好, world".to_owned(),
-                    },
-                },
-            ),
-            (
-                "key",
-                r#"{"keys":"ctrl+l"}"#.to_owned(),
-                Action::Screen {
-                    command: ScreenCommand::Key {
-                        keys: "ctrl+l".to_owned(),
-                    },
-                },
-            ),
-        ];
-        for (name, arguments, expected) in cases {
-            assert_eq!(action(name, &arguments).unwrap(), expected, "{name}");
-            // A screen tool is a Computer action, whatever its arguments say:
-            // the Space never serves it as a call of its own.
+            ]
+        );
+    }
+
+    #[test]
+    fn a_screen_act_call_refuses_bad_actions() {
+        let error = |arguments: serde_json::Value| {
+            parse(SCREEN_ACT, &arguments.to_string()).expect_err("a refused screen_act")
+        };
+        // A batch is not empty and does not exceed its bound.
+        assert!(error(serde_json::json!({"actions": []})).contains("at least one"));
+        let seventeen = (0..17)
+            .map(|_| serde_json::json!({"kind": "cursor_position"}))
+            .collect::<Vec<_>>();
+        assert!(error(serde_json::json!({"actions": seventeen})).contains("at most 16"));
+
+        // Each kind names the entry and field it needs.
+        let missing = |action: serde_json::Value| {
+            error(serde_json::json!({"actions": [
+                {"kind": "cursor_position"},
+                action,
+            ]}))
+        };
+        assert_eq!(
+            missing(serde_json::json!({"kind": "left_click", "y": 2})),
+            r#"actions[1]: kind "left_click" needs x and y"#
+        );
+        assert!(
+            missing(serde_json::json!({"kind": "left_click_drag", "start_x": 1, "start_y": 2, "end_x": 3}))
+                .contains(r#"actions[1]: kind "left_click_drag" needs start_x, start_y, end_x, and end_y"#)
+        );
+        assert!(
+            missing(serde_json::json!({"kind": "type"}))
+                .contains(r#"actions[1]: kind "type" needs text"#)
+        );
+        assert!(
+            missing(serde_json::json!({"kind": "key"}))
+                .contains(r#"actions[1]: kind "key" needs keys"#)
+        );
+        assert!(
+            missing(serde_json::json!({"kind": "scroll", "x": 1, "y": 2}))
+                .contains(r#"actions[1]: kind "scroll" needs direction"#)
+        );
+        assert!(
+            missing(serde_json::json!({"kind": "wait"}))
+                .contains(r#"actions[1]: kind "wait" needs ms"#)
+        );
+
+        // Bounds are refused with the entry that broke them.
+        for action in [
+            serde_json::json!({"kind": "type", "text": "x".repeat(2001)}),
+            serde_json::json!({"kind": "key", "keys": "  "}),
+            serde_json::json!({"kind": "key", "keys": "a".repeat(65)}),
+            serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 0}),
+            serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 11}),
+            serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "left", "amount": 1}),
+            serde_json::json!({"kind": "wait", "ms": 0}),
+            serde_json::json!({"kind": "wait", "ms": MAX_WAIT_MS + 1}),
+            serde_json::json!({"kind": "left_click", "x": -1, "y": 2}),
+            serde_json::json!({"kind": "left_click", "x": 1.5, "y": 2}),
+            serde_json::json!({"kind": "left_click", "x": 1, "y": 2, "surprise": true}),
+            serde_json::json!({"kind": "jump", "x": 1, "y": 2}),
+            serde_json::json!({"x": 1, "y": 2}),
+        ] {
             assert!(
-                matches!(parse(name, &arguments).unwrap(), Call::Computer(_)),
-                "{name} is a Computer action"
+                error(serde_json::json!({"actions": [action]})).starts_with("actions[0]:"),
+                "{action}"
+            );
+        }
+
+        // The bound itself is accepted.
+        let batch = screen_batch(serde_json::json!({"actions": [
+            {"kind": "wait", "ms": MAX_WAIT_MS},
+            {"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 10},
+            {"kind": "type", "text": "x".repeat(2000)},
+        ]}));
+        assert_eq!(batch.commands.len(), 3);
+
+        // The whole call keeps one strict schema: unknown top-level fields,
+        // a missing batch, and a non-boolean observe are refused.
+        for arguments in [
+            serde_json::json!({}),
+            serde_json::json!({"actions": [{"kind": "wait", "ms": 1}], "observe": "no"}),
+            serde_json::json!({"actions": [{"kind": "wait", "ms": 1}], "extra": true}),
+        ] {
+            assert!(
+                parse(SCREEN_ACT, &arguments.to_string()).is_err(),
+                "{arguments}"
             );
         }
     }
 
     #[test]
-    fn a_screen_call_refuses_bad_arguments() {
-        for arguments in [
-            "{}",
-            r#"{"x":-1,"y":2}"#,
-            r#"{"x":1.5,"y":2}"#,
-            r#"{"x":1}"#,
-            r#"{"x":1,"y":2,"surprise":true}"#,
-        ] {
-            assert!(action("left_click", arguments).is_err(), "{arguments}");
-        }
-        assert!(action("screenshot", r#"{"x":1}"#).is_err());
-        assert!(action("cursor_position", r#"{"wait":true}"#).is_err());
-        assert!(action("mouse_move", r#"{"x":1}"#).is_err());
-        assert!(action("left_click_drag", r#"{"from_x":1,"from_y":2,"to_x":3}"#).is_err());
-        assert!(action("scroll", r#"{"x":1,"y":2}"#).is_err());
-        assert!(action("scroll", r#"{"x":1,"y":2,"delta":"down"}"#).is_err());
-
-        // Typing is bounded, and a chord needs a name.
-        assert!(action("type", "{}").is_err());
-        assert!(action("type", r#"{"text":"ok","surprise":true}"#).is_err());
-        assert!(action("type", &format!(r#"{{"text":"{}"}}"#, "x".repeat(2001))).is_err());
-        assert!(action("key", r#"{"keys":"  "}"#).is_err());
-        assert!(action("key", "{}").is_err());
-
-        // A wait is bounded; the bound itself is accepted.
-        assert!(action("wait", "{}").is_err());
-        assert!(action("wait", r#"{"ms":-1}"#).is_err());
-        assert!(action("wait", &format!(r#"{{"ms":{}}}"#, MAX_WAIT_MS + 1)).is_err());
+    fn a_screen_act_schema_declares_the_batch_contract() {
+        let spec = screen_specs()
+            .into_iter()
+            .find(|spec| spec.name == SCREEN_ACT)
+            .expect("the screen_act schema");
+        let actions = &spec.parameters["properties"]["actions"];
+        assert_eq!(actions["type"], "array");
+        assert_eq!(actions["minItems"], 1);
+        assert_eq!(actions["maxItems"], 16);
+        assert_eq!(actions["items"]["additionalProperties"], false);
         assert_eq!(
-            action("wait", &format!(r#"{{"ms":{MAX_WAIT_MS}}}"#)).unwrap(),
-            Action::Screen {
-                command: ScreenCommand::Wait { ms: MAX_WAIT_MS },
-            }
+            actions["items"]["properties"]["kind"]["enum"],
+            serde_json::json!([
+                "left_click",
+                "double_click",
+                "triple_click",
+                "right_click",
+                "mouse_move",
+                "left_click_drag",
+                "left_mouse_down",
+                "left_mouse_up",
+                "type",
+                "key",
+                "scroll",
+                "cursor_position",
+                "wait",
+            ])
         );
+        assert_eq!(spec.parameters["properties"]["observe"]["type"], "boolean");
+        assert_eq!(spec.parameters["required"], serde_json::json!(["actions"]));
+        assert_eq!(spec.parameters["additionalProperties"], false);
+    }
 
-        // A screen tool never parses as a Space call.
-        assert!(matches!(
-            parse("screenshot", "{}").unwrap(),
-            Call::Computer(_)
-        ));
+    #[test]
+    fn a_screen_act_that_returns_a_picture_is_an_observation() {
+        assert!(observes_screen(SCREENSHOT, true));
+        assert!(!observes_screen(SCREENSHOT, false));
+        assert!(observes_screen(SCREEN_ACT, true));
+        assert!(
+            !observes_screen(SCREEN_ACT, false),
+            "a batch that returned no picture observed nothing"
+        );
+        assert!(observes_screen("app_snapshot", false));
+        assert!(!observes_screen("type", false));
     }
 
     #[test]
@@ -3694,8 +3743,8 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            65,
-            "a rename keeps every built-in slot; the loader adds one"
+            53,
+            "a rename keeps every built-in slot; the loader and screen_act differ from the plan's count"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {

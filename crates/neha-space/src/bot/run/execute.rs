@@ -838,9 +838,9 @@ pub(crate) async fn verify_recovered_action<R: neha_computer::ComputerRuntime>(
     action: &crate::state::ActionView,
 ) -> Result<(String, Option<String>), String> {
     let arguments = action.arguments.to_string();
-    let parsed = neha_loop::tools::action(&action.tool, &arguments)
+    let parsed = neha_loop::tools::parse(&action.tool, &arguments)
         .map_err(|error| format!("its recorded arguments cannot be read: {error}"))?;
-    let Action::WriteFile { path, content } = parsed else {
+    let neha_loop::tools::Call::Computer(Action::WriteFile { path, content }) = parsed else {
         return Err(format!("a {} action has no verifiable effect", action.tool));
     };
     match runtime.read_bytes(&path).await {
