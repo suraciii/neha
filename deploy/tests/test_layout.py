@@ -178,6 +178,11 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertIn("ln -s /usr/local/bin/neha-worker /usr/local/bin/neha", worker_stage)
         self.assertIn("USER 10001:10001", worker_stage)
         self.assertIn('ENTRYPOINT ["neha-worker"]', worker_stage)
+        self.assertIn(
+            "nftables",
+            worker_stage,
+            "the auto egress guard runs nft inside the Worker image",
+        )
         self.assertNotIn("ui-build", worker_stage)
         self.assertGreater(
             worker_stage.index("COPY --from=rust-build-worker"),
@@ -261,9 +266,13 @@ class DeploymentLayoutTests(unittest.TestCase):
             "- ./data/workspaces:/workspaces:rw",
             "- ./data/spaces:/spaces:rw",
             "- internal",
-            "- workers",
         ):
             self.assertIn(expected, supervisor)
+        self.assertNotIn(
+            "- workers",
+            supervisor,
+            "the Supervisor manages Workers through the Docker socket and never connects to one",
+        )
 
         macos = (ROOT / "compose.macos.yml").read_text(encoding="utf-8")
         macos_supervisor = service_block(macos, "supervisor")

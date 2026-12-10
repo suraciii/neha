@@ -8,7 +8,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::bridge::{BridgeState, LocalSpace};
-use crate::config::{Config, ConfigError, RuntimeMode};
+use crate::config::{Config, ConfigError, EgressMode, RuntimeMode};
 use crate::docker::{ConnectedDocker, Docker, DockerError, DockerRequest, encode_component};
 use crate::http::{AppState, router as supervisor_router};
 use crate::platform::{self, Platform, gateway_from_network};
@@ -181,6 +181,7 @@ async fn start_local(
         pull_missing: config.pull_missing,
         storage: config.storage,
         network: plan.network,
+        egress: None,
         extra_hosts: plan.extra_hosts,
         bridge_port: bridge_addr.port(),
         space_url: None,
@@ -267,13 +268,23 @@ async fn start_standalone(
         .local_addr()
         .map_err(|error| StartupError(format!("cannot read the control API address: {error}")))?;
 
+    let egress = config.standalone.egress;
     let network = config.standalone.selected_network().to_owned();
+    if egress == EgressMode::Open {
+        tracing::warn!(
+            target: "neha::supervisor",
+            event = "supervisor.worker.egress.open",
+            network = %network,
+            "NEHA_WORKER_EGRESS=open runs Workers without the private-network and metadata guard; use auto unless a Worker must reach the LAN"
+        );
+    }
     let settings = Settings {
         mode: RuntimeMode::Standalone,
         image: config.image,
         pull_missing: config.pull_missing,
         storage: config.storage,
         network,
+        egress: Some(egress),
         extra_hosts: Vec::new(),
         bridge_port: 0,
         space_url: Some(config.standalone.space_url),
@@ -310,6 +321,7 @@ async fn start_standalone(
         target: "neha::supervisor",
         event = "supervisor.start",
         mode = RuntimeMode::Standalone.as_str(),
+        egress = egress.as_str(),
         supervisor = %supervisor_addr,
         "the Standalone Supervisor is listening"
     );

@@ -125,9 +125,12 @@ services:
       # Multi-Space workspaces live under each Space's home. The Supervisor
       # validates the Space id before it mounts one Computer Workspace.
       - ./data/spaces:/spaces:rw
+    # The Supervisor manages Workers through the Docker socket; it never
+    # connects to one, so it stays on the internal network. A Worker's own
+    # `auto` egress guard is what refuses the private networks and the docker
+    # host, including the Supervisor's address on the internal network.
     networks:
       - internal
-      - workers
 
 networks:
   edge:

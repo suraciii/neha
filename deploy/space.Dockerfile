@@ -88,6 +88,7 @@ RUN apt-get update \
         git \
         jq \
         locales \
+        nftables \
         poppler-utils \
         procps \
         python3 \

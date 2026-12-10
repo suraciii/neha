@@ -415,15 +415,15 @@ Three practical notes:
 
 ## Worker egress
 
-`NEHA_WORKER_EGRESS` chooses the worker's Docker network:
+`NEHA_WORKER_EGRESS` chooses how a worker reaches the network:
 
 | Value | What a worker can reach |
 | --- | --- |
-| `auto` | The Space and the internet through the host's normal bridge route. This is the default. |
+| `auto` | The Space, Docker's DNS, and the public internet. Link-local and cloud metadata addresses, the host gateway, and the RFC 1918, CGNAT, and ULA ranges are refused. This is the default. |
 | `restricted` | Only the Space and other containers on the internal network. No internet. |
-| `open` | The same route as `auto`; use it when the operator wants the choice to be explicit. |
+| `open` | The unfiltered Docker bridge route: the Space, the internet, the host, its LAN, and cloud metadata. Use it only when a worker must reach the LAN; the Supervisor logs a warning at start. |
 
-`auto` does not filter LAN, the Docker host, or cloud metadata destinations. A deployment that must refuse those destinations needs a stronger network design than this release provides; do not treat `auto` as that firewall. `restricted` gives the Bot no internet but still lets it reach the Space.
+In `auto`, the Supervisor starts the worker as root with only the capabilities its guard needs (`NET_ADMIN`, `SETUID`, `SETGID`, and `SETPCAP`), and the worker's first step is an nftables `OUTPUT` policy inside its own network namespace: loopback, established flows, Docker's embedded DNS at `127.0.0.11:53`, and the Space's resolved address stay reachable, while `169.254.0.0/16`, `fd00:ec2::254/128`, `fe80::/10`, the container's default gateway, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, and `fc00::/7` are dropped. The set mirrors the Cluster NetworkPolicies. The worker then drops to UID 10001 with an empty capability set before the daemon starts. The guard fails closed: if it cannot resolve the Space, install the rules, or drop privileges, the container exits, the Supervisor removes it and reports the failed start, and no unguarded worker serves. The `auto` set covers ordinary Bots; it is not a substitute for a VM or gVisor boundary between mutually hostile users.
 
 Changing the mode does not move an existing worker. Remove the `neha-worker-*` container for that Computer and let the lifecycle manager create it again, or recreate the stack.
 
@@ -573,12 +573,12 @@ Back up the data directory before an upgrade. The schema migration runs when the
 | The deployment exits at start | `data` must be writable by UID 10001; check its ownership (or the `init` service output for the named volumes). A `space.start.failed` line names the failing phase and the private report under `data/logs`; [Diagnostics](diagnostics.md) covers the report. |
 | The Supervisor exits at start | In named-volume mode it needs Docker API 1.45 or newer (Engine 26.0); the log names the version it read. In bind mode it exits when `NEHA_HOST_DATA_DIR` is unset or relative. |
 | A Hosted Computer stays offline | `docker compose logs supervisor` shows the Docker API error. A missing worker image, an unavailable Docker socket, an old Docker API, or a Workspace path that leaves `/workspaces` or `/spaces` appears there. A wrong `NEHA_HOST_DATA_DIR` lets Docker create the missing host directory, so look for worker permission errors and check that the value is the absolute `deploy/data` path. |
-| A worker starts and immediately exits | `docker compose logs <worker container>`; check the Space URL and the public `Host` value the Supervisor injected. |
+| A worker starts and immediately exits | `docker compose logs <worker container>`. The log names a failed `auto` egress guard (`nft`, Space DNS, or privilege drop) or the Space URL and public `Host` value the Supervisor injected. |
 | macOS SQLite lock or `attempt to write a readonly database` errors | The bind-mounted `deploy/data` was used instead of the named volumes. Start with both `-f compose.yml -f compose.macos.yml` and confirm the merged `config` shows a volume for `/data`. |
 | An MCP server URL is refused or TLS fails | The URL must be `https://` and the Space must trust the CA in `SSL_CERT_FILE`; check the bundle contains the public roots and Caddy's root, and that Caddy's internal network alias resolves. |
 | `neha computer pair` answers 403 on a local name | Use `--pairing-code` (from the PR-A CLI release): the containerized Space cannot accept the Local ticket flow through Caddy. |
 | A Bot cannot install a system package | The worker root filesystem is read-only. The Workspace is writable; the operating system is not. |
-| A Bot needs internet but `restricted` is set | Use `auto`, and accept that `auto` has the bridge's LAN and metadata reach. |
+| A Bot needs internet but `restricted` is set | Use `auto` (the default), which reaches the internet but refuses the LAN and metadata addresses. Use `open` only if the Bot must reach the LAN. |
 
 The Space, Supervisor, and worker logs are the primary evidence. All three are ordinary Docker logs.
 

@@ -21,15 +21,33 @@ use neha::id::Id;
 use neha_computer::daemon;
 use neha_computer::daemon::bot::BotSession;
 use neha_computer::daemon::diag::{self, Mode};
+use neha_computer::daemon::egress;
 
 /// The stack the entry point runs on, matching the CLI's own headroom.
 const COMMAND_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() -> ExitCode {
+    let command = match parse_command() {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("neha-worker: {error:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The egress guard runs on this thread, before the daemon's large-stack
+    // thread starts: Linux capabilities are per-thread, so a guard that ran
+    // on another thread would leave this one holding them. The daemon thread
+    // inherits this thread's already-dropped sets.
+    if matches!(command, Command::Worker)
+        && let Err(error) = egress::enforce_from_env()
+    {
+        eprintln!("neha-worker: {error:#}");
+        return ExitCode::FAILURE;
+    }
     match std::thread::Builder::new()
         .name("main".to_owned())
         .stack_size(COMMAND_STACK_BYTES)
-        .spawn(run)
+        .spawn(move || run(command))
     {
         Ok(handle) => match handle.join() {
             Ok(Ok(())) => ExitCode::SUCCESS,
@@ -68,14 +86,10 @@ enum Command {
     },
 }
 
-fn run() -> Result<()> {
+fn run(command: Command) -> Result<()> {
     // The WebSocket channel and the Bot's HTTP client share one rustls
     // provider; install it once before either can open a TLS connection.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let mut environment = std::env::args();
-    let program = environment.next().unwrap_or_default();
-    let args: Vec<String> = environment.collect();
-    let command = parse(program_name(&program), &args)?;
     match command {
         Command::Worker => {
             diag::init(Mode::Computer)?;
@@ -108,6 +122,14 @@ fn run() -> Result<()> {
             })
         }
     }
+}
+
+/// Parses this invocation without running it.
+fn parse_command() -> Result<Command> {
+    let mut environment = std::env::args();
+    let program = environment.next().unwrap_or_default();
+    let args: Vec<String> = environment.collect();
+    parse(program_name(&program), &args)
 }
 
 /// Runs one command future on the runtime the daemon and the Bot client need.

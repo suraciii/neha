@@ -90,6 +90,8 @@ A worker container runs with:
 - no public port and no host mounts outside the Computer's Workspace root;
 - the Computer token, which admits only its channel.
 
+In Standalone `auto` egress mode the start has one exception: the Worker image's entry point installs the network policy described under [Network](#network), then drops to UID/GID 10001 and empties its capability sets before the daemon runs. The container is created as `0:0` with `cap-drop=ALL` and the guard's four capabilities (`NET_ADMIN` to write the rules, `SETUID` and `SETGID` to become the Worker user, and `SETPCAP` to clear the capability sets), so the guard is the only privileged step; the process serving Bots is the same unprivileged one as in every other mode.
+
 A worker also carries the desktop each Bot sees: a headless X server, a window
 manager, one browser, and CJK fonts. The X server serves pixels only — it
 accepts no keyboard, pointer, or clipboard input — so a client watching a screen
@@ -110,7 +112,7 @@ The Supervisor can create containers with host authority, so the host's Docker d
 
 - Caddy publishes ports 80 and 443 and joins the edge and internal networks.
 - The Space joins the internal and worker networks and publishes no port.
-- The Supervisor joins the internal and worker networks and publishes no port.
+- The Supervisor joins the internal network only and publishes no port. It manages Workers through the Docker socket and never connects to one.
 - A worker joins one network: the internal network when egress is `restricted`, or the worker bridge when egress is `auto` or `open`.
 - Caddy reaches the Space at `space:7337`; a worker reaches it at the same address over its private network and sends the public `Host` header.
 - The Space keeps no HTTP proxy setting for its own outbound calls; model providers and push services are reached directly.
@@ -119,11 +121,15 @@ Worker egress is one of three modes:
 
 | Mode | Network | What the worker can reach |
 | --- | --- | --- |
-| `auto` (default) | worker bridge | The Space and the internet through the host's normal bridge egress. The bridge does not filter LAN, host, or metadata destinations. |
+| `auto` (default) | worker bridge | The Space, Docker's DNS, and the internet. The Worker's own nftables `OUTPUT` policy drops link-local and metadata destinations, the container's default gateway, and the RFC 1918, CGNAT, and ULA ranges. |
 | `restricted` | internal network | Only the Space and other containers on the internal network; no internet. |
-| `open` | worker bridge | The same route as `auto`; named separately for an operator who wants the choice to be explicit. |
+| `open` | worker bridge | The unfiltered bridge route, including the host, its LAN, and cloud metadata; named separately and warned at startup for an operator who needs it. |
 
-The `auto` mode is a development and first-release default, not a per-destination firewall. A hardened deployment that must refuse LAN and cloud metadata destinations is a future egress-filter capability; do not claim it from this mode.
+The `auto` policy is the Docker equivalent of [the Cluster NetworkPolicies](../deploy/k8s/base/network-policies.yaml): loopback, established flows, Docker's embedded DNS at `127.0.0.11:53`, and the Space's resolved address are accepted, then `169.254.0.0/16`, `fd00:ec2::254/128`, `fe80::/10`, the bridge's default gateway, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, and `fc00::/7` are dropped. The Space's address is allowed before the private-range drops because a Compose Space sits on a private bridge. The guard fails closed: an unresolvable Space, an `nft` failure, or an incomplete privilege drop exits the container, and the Supervisor removes it and reports the failed start.
+
+The `neha-workers` bridge keeps inter-container communication at its default because the Space is attached to the same bridge as the Workers. Docker's `enable_icc=false` would drop the Worker-to-Space channel along with Worker-to-Worker traffic; the `auto` guard is what refuses the other Workers and the Supervisor while keeping the Space reachable.
+
+The bridge-level guard cannot distinguish the host from a public address if the host's bridge uses a public range, and it does not replace a VM or gVisor boundary between mutually hostile users. It refuses the destinations an ordinary Bot must not reach.
 
 ## Lifecycle
 
@@ -154,7 +160,7 @@ The deployment is one Docker host with fixed Compose services and dynamic worker
 ```text
 caddy        published 80/443; TLS certificates in a volume; edge + internal + workers
 space        no published port; internal + workers; data bind mount
-supervisor   no published port; internal + workers; Docker socket; data bind mount
+supervisor   no published port; internal only; Docker socket; data bind mount
 workers      created by the Supervisor, not fixed Compose services
 ```
 
@@ -175,7 +181,7 @@ The Supervisor (`neha-supervisor-docker --mode standalone` in the container; the
 - Remote Local Computers.
 - Provider-backed Hosted Computers.
 - Treating a Docker worker container on a shared host kernel as a trusted boundary between mutually hostile Users.
-- A per-destination worker egress firewall on Docker bridge networks.
+- A configurable per-destination worker egress policy on Docker bridge networks beyond the fixed `auto` set.
 
 ## References
 

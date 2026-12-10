@@ -4,7 +4,10 @@
 //! boundary: non-root UID/GID `10001:10001`, no published port, a read-only
 //! root, a private `noexec,nosuid,nodev` `/tmp`, no Linux capabilities, and
 //! exactly one Workspace mount (per-Computer volume, host bind mount, or
-//! shared-volume `Subpath`).
+//! shared-volume `Subpath`). In Standalone `auto` egress mode the one
+//! exception is the startup guard: the container starts as `0:0` with only
+//! the capabilities the guard needs so the Worker can install its network
+//! policy before dropping back to `10001:10001`.
 
 use std::collections::BTreeMap;
 
@@ -28,6 +31,25 @@ pub const LOCAL_OWNER_VALUE: &str = "1";
 
 /// The explicit non-root `uid:gid` passed in every Worker create request.
 pub const WORKER_USER: &str = "10001:10001";
+
+/// The temporary user that installs the `auto` egress policy.
+///
+/// The Worker daemon drops back to [`WORKER_USER`] before it serves anything;
+/// the field only lets the guard apply nftables rules in the container's own
+/// network namespace.
+pub const WORKER_GUARD_USER: &str = "0:0";
+
+/// The capabilities the egress guard needs while it installs the rules and
+/// drops to the Worker user.
+///
+/// `NET_ADMIN` writes the nftables rules; `SETUID` and `SETGID` switch to
+/// UID/GID 10001; `SETPCAP` clears the bounding and ambient sets so nothing
+/// inside the container can take a capability back. The Worker image's entry
+/// point sheds all four before the daemon starts.
+pub const WORKER_GUARD_CAPABILITIES: [&str; 4] = ["NET_ADMIN", "SETUID", "SETGID", "SETPCAP"];
+
+/// The environment variable that asks the Worker to install its egress policy.
+pub const WORKER_EGRESS_GUARD_ENV: &str = "NEHA_WORKER_EGRESS_GUARD";
 
 /// The hardened tmpfs mount options for a Worker's `/tmp`.
 pub const WORKER_TMPFS_OPTIONS: &str = "rw,noexec,nosuid,nodev,size=256m";
@@ -135,6 +157,13 @@ pub struct WorkerTarget {
     /// The deployment's configured `NEHA_PUBLIC_HOST`, used for domain
     /// confinement when validating hosted `public_host` overrides.
     pub public_base: Option<String>,
+    /// Whether this Worker installs the Standalone `auto` egress guard.
+    ///
+    /// The Worker starts as root with [`WORKER_GUARD_CAPABILITIES`], applies
+    /// the nftables policy in its own network namespace, and drops to
+    /// [`WORKER_USER`] before the daemon serves. `restricted` and `open` keep
+    /// the hardened non-root container as before.
+    pub egress_guard: bool,
     /// The resources every Worker receives.
     pub resources: Resources,
 }
@@ -257,16 +286,23 @@ pub fn plan_worker(
         }
     };
     let labels = owner_labels(target.mode, request.computer, request.space_id);
-    let environment = vec![
+    let mut environment = vec![
         format!("NEHA_WORKER_SPACE_URL={}", target.space_url),
         format!("NEHA_WORKER_HOST={worker_host}"),
         format!("NEHA_WORKER_COMPUTER={}", request.computer),
         format!("NEHA_WORKER_TOKEN={}", request.token),
         "NEHA_WORKER_WORKSPACE=/workspace".to_owned(),
     ];
+    if target.egress_guard {
+        environment.push(format!("{WORKER_EGRESS_GUARD_ENV}=1"));
+    }
     let config = CreateContainer {
         image,
-        user: WORKER_USER.to_owned(),
+        user: if target.egress_guard {
+            WORKER_GUARD_USER.to_owned()
+        } else {
+            WORKER_USER.to_owned()
+        },
         env: environment,
         working_dir: "/workspace".to_owned(),
         labels,
@@ -276,6 +312,14 @@ pub fn plan_worker(
             readonly_rootfs: true,
             tmpfs: BTreeMap::from([("/tmp".to_owned(), WORKER_TMPFS_OPTIONS.to_owned())]),
             cap_drop: vec!["ALL".to_owned()],
+            cap_add: if target.egress_guard {
+                WORKER_GUARD_CAPABILITIES
+                    .iter()
+                    .map(|capability| (*capability).to_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            },
             security_opt: vec!["no-new-privileges".to_owned()],
             network_mode: target.network.clone(),
             extra_hosts: target.extra_hosts.clone(),
@@ -330,6 +374,12 @@ pub struct HostConfig {
     pub tmpfs: BTreeMap<String, String>,
     /// No Linux capability is retained.
     pub cap_drop: Vec<String>,
+    /// The capabilities an `auto` Worker's startup guard needs.
+    ///
+    /// Empty for every other Worker, and omitted from the create body then so
+    /// the hardened request stays byte-identical.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cap_add: Vec<String>,
     /// A setuid binary gains no privilege.
     pub security_opt: Vec<String>,
     /// The network the Worker joins.
@@ -489,6 +539,7 @@ mod tests {
             space_url: "http://host.docker.internal:8790".to_owned(),
             worker_host: "localhost:7337".to_owned(),
             public_base: None,
+            egress_guard: false,
             resources: Resources::default(),
         }
     }
@@ -507,6 +558,7 @@ mod tests {
             space_url: "http://space:7337".to_owned(),
             worker_host: public_host.unwrap_or("").to_owned(),
             public_base: public_host.map(str::to_owned),
+            egress_guard: false,
             resources: Resources::default(),
         }
     }
@@ -666,6 +718,56 @@ mod tests {
         );
         // Flat workspace fails when NEHA_WORKSPACES_VOLUME is unconfigured.
         assert!(plan_worker(&request(&format!("workspaces/{COMPUTER}")), &target).is_err());
+    }
+
+    /// An `auto` Worker starts as root with only the guard's capabilities so
+    /// its daemon can install the netns egress policy; the daemon itself
+    /// drops back to the image's user before it serves. Every other mode
+    /// keeps the hardened non-root container.
+    #[test]
+    fn an_auto_egress_worker_carries_the_startup_guard_configuration() {
+        let mut target = standalone_bind_target(Some("neha.example.com"));
+        target.egress_guard = true;
+        let plan = plan_worker(&request(&format!("workspaces/{COMPUTER}")), &target).unwrap();
+        let config = value(&plan);
+        assert_eq!(config["User"], WORKER_GUARD_USER);
+        assert_eq!(
+            config["HostConfig"]["CapAdd"],
+            json!(WORKER_GUARD_CAPABILITIES)
+        );
+        assert_eq!(config["HostConfig"]["CapDrop"], json!(["ALL"]));
+        assert_eq!(
+            config["HostConfig"]["SecurityOpt"],
+            json!(["no-new-privileges"])
+        );
+        assert_eq!(config["HostConfig"]["ReadonlyRootfs"], true);
+        let environment = config["Env"].as_array().unwrap();
+        assert!(
+            environment.contains(&json!(format!("{WORKER_EGRESS_GUARD_ENV}=1"))),
+            "the Worker is not asked for its guard: {environment:?}"
+        );
+        assert!(
+            environment.contains(&json!("NEHA_WORKER_SPACE_URL=http://space:7337")),
+            "the guard needs the Space URL: {environment:?}"
+        );
+
+        // The default Standalone plan is unchanged: non-root, no capability.
+        let hardened = value(
+            &plan_worker(
+                &request(&format!("workspaces/{COMPUTER}")),
+                &standalone_bind_target(Some("neha.example.com")),
+            )
+            .unwrap(),
+        );
+        assert_eq!(hardened["User"], WORKER_USER);
+        assert!(hardened["HostConfig"].get("CapAdd").is_none());
+        assert!(
+            !hardened["Env"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!("{WORKER_EGRESS_GUARD_ENV}=1"))),
+            "a Worker without the guard must not ask for it"
+        );
     }
 
     #[test]
