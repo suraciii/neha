@@ -69,7 +69,7 @@ const { CHANNELS } = require("./ipc-channels");
 
 /**
  * The shell's runtime state and the functions its domain modules share.
- * @type {Record<string, any>}
+ * @type {import("./shell-context").ShellContext}
  */
 const ctx = {};
 ctx.REPO_ROOT = path.resolve(__dirname, "../../..");
@@ -1155,20 +1155,79 @@ async function quiesce() {
 // of their exports and the functions this file still owns.
 Object.assign(ctx, windows, localSpace, computer, ipc);
 
-// A function declared in this file is a global binding the lifecycle tests
-// replace by name. The shell reaches it through a property so every caller,
-// in this file or a domain module, sees the replacement.
-for (const name of [
-  "addRemoteSpace", "archiveLegacyAutoAdmin", "archiveLegacyData", "archiveLegacySpaceHome", "binaryPath", "broadcastUpdaterState", "checkForUpdateFromMenu", "cleanup", "cliComputerConfigFile", "computerConfigFile", "computerHome", "desktopUpdateAvailableMenu", "desktopUpdateMenuItems", "dropCatalogSpace", "fail", "hasLocalServices", "hostedComputerWorkspace", "installMenu", "installTray", "installUiProtocol", "installUpdateFromMenu", "invalidateCleanup", "labelFor", "legacyAccountFile", "localComputerWorkspace", "log", "logLoadError", "markLocalServiceStarted", "maybeCapture", "navigationError", "openReleaseNotesFromMenu", "openSavedSpace", "quiesce", "readLimited", "readModel", "rememberRoot", "removeSpace", "renameSpace", "retryDriverInstallation", "selectionFile", "showAfterDrop", "showMessageDialog", "spaceHome", "standardConfigDirectory", "startCatalogSync", "syncCatalog", "syncCatalogNow", "ticketFileFor", "uiDir", "updaterLocalState", "userDataDir", "writeModel",
-]) {
-  Object.defineProperty(ctx, name, {
-    enumerable: true,
-    configurable: true,
-    get: () => globalThis[name],
-    set: (value) => {
-      globalThis[name] = value;
-    },
-  });
+// The functions this file owns. A real CommonJS require keeps a top-level
+// function in this module's scope, so the shell binds the references directly.
+const shellFunctions = {
+  addRemoteSpace,
+  archiveLegacyAutoAdmin,
+  archiveLegacyData,
+  archiveLegacySpaceHome,
+  binaryPath,
+  broadcastUpdaterState,
+  checkForUpdateFromMenu,
+  cleanup,
+  cliComputerConfigFile,
+  computerConfigFile,
+  computerHome,
+  desktopUpdateAvailableMenu,
+  desktopUpdateMenuItems,
+  dropCatalogSpace,
+  fail,
+  hasLocalServices,
+  hostedComputerWorkspace,
+  installMenu,
+  installTray,
+  installUiProtocol,
+  installUpdateFromMenu,
+  invalidateCleanup,
+  labelFor,
+  legacyAccountFile,
+  localComputerWorkspace,
+  log,
+  logLoadError,
+  markLocalServiceStarted,
+  maybeCapture,
+  navigationError,
+  openReleaseNotesFromMenu,
+  openSavedSpace,
+  quiesce,
+  readLimited,
+  readModel,
+  rememberRoot,
+  removeSpace,
+  renameSpace,
+  retryDriverInstallation,
+  selectionFile,
+  showAfterDrop,
+  showMessageDialog,
+  spaceHome,
+  standardConfigDirectory,
+  startCatalogSync,
+  syncCatalog,
+  syncCatalogNow,
+  ticketFileFor,
+  uiDir,
+  updaterLocalState,
+  userDataDir,
+  writeModel,
+};
+Object.assign(ctx, shellFunctions);
+
+// The lifecycle tests evaluate this file as a script in a VM and replace these
+// functions by name; there the declarations are global bindings. Only the test
+// harness asks for that bridge, and only then does the shell read them through
+// it, so production never depends on a global.
+if (globalThis.__nehaTestBridge) {
+  for (const name of Object.keys(shellFunctions)) {
+    Object.defineProperty(ctx, name, {
+      enumerable: true,
+      configurable: true,
+      get: () => globalThis[name] ?? shellFunctions[name],
+      set: (value) => {
+        shellFunctions[name] = value;
+      },
+    });
+  }
 }
 
 // The Local Space's local Supervisor. It runs only while the saved choice

@@ -10,7 +10,7 @@ const { CHANNELS } = require("./ipc-channels");
  * The shared shell every domain module reads and writes: configuration, live
  * state, and the functions the modules call by name. The composition root
  * assembles it from this file and the module exports.
- * @typedef {Record<string, any>} ShellContext
+ * @typedef {import("./shell-context").ShellContext} ShellContext
  */
 
 /**
