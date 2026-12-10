@@ -265,7 +265,7 @@ describe("notification mutes", () => {
     );
   });
 
-  it("shows device push inline and keeps unsupported browsers visible", async () => {
+  it("shows the device push state inline and offers no refused enable control", async () => {
     const view = await openChat();
     await openSettingsSurface(view);
     expect(view.container.querySelector(".settings-notifications__device")).toBeNull();
@@ -274,7 +274,9 @@ describe("notification mutes", () => {
     await waitFor(() => expect(element(view, ".settings-notifications__device")).toBeTruthy());
     const device = element(view, ".settings-notifications__device");
     expect(device.textContent).toContain("This device");
-    expect(device.textContent).toContain("This browser cannot receive notifications.");
+    // The test browser serves an http origin, so the panel names the public
+    // HTTPS address notifications need instead of offering an enable control.
+    expect(device.textContent).toContain("Notifications need the Space's public HTTPS address.");
     expect(device.querySelector('[role="dialog"]')).toBeNull();
     expect(element(view, '[name="space_notifications"]')).toBeTruthy();
 

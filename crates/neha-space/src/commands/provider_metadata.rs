@@ -22,7 +22,10 @@ use serde_json::{Value, json};
 
 use crate::identity::Account;
 use crate::model::catalog::Catalog;
-use crate::model::{DiscoveredModel, DiscoveryError, discover_models, suggested_v1_base};
+use crate::model::{
+    DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
+    suggested_v1_base,
+};
 use crate::server::ApiError;
 use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
 use crate::store::{AppendRequest, QuotaPolicyWrite};
@@ -119,6 +122,8 @@ pub(super) async fn provider_add(
     let name = arguments
         .name
         .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
         .map(checked_provider_name)
         .transpose()?;
     let alternate = alternate_provider_add_fingerprint(&arguments)?;
@@ -212,6 +217,8 @@ pub(super) async fn provider_connect(
     let name = arguments
         .name
         .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
         .map(checked_provider_name)
         .transpose()?;
     if arguments.personal && arguments.thinking.is_some() {
@@ -278,7 +285,7 @@ fn check_connect_authority(
             .allow_personal_providers();
         if !allowed {
             return Err(ApiError::forbidden(
-                "Personal Providers are disabled in this Space",
+                crate::model::personal::DISABLED_MESSAGE,
             ));
         }
         Ok(Some(account.id))
@@ -1863,7 +1870,29 @@ async fn edit_model(
         return existing_outcome(context.store, command_id, record).await;
     }
     let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
+    // Only pausing a Space Model can move the effective default. A Personal
+    // Model or any other edit must not depend on the hosting directory.
+    let pausing = matches!(&edit, Edit::Set(patch) if patch.enabled == Some(false));
+    let deployment = if pausing {
+        let personal = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state
+                .models
+                .get(&model)
+                .and_then(|selected| state.providers.get(&selected.provider))
+                .is_some_and(|provider| provider.owner.is_some())
+        };
+        if personal {
+            None
+        } else {
+            try_load_deployment_catalog(context.delegated_models()).await?
+        }
+    } else {
+        None
+    };
     let (selected, provider_view, effective_default) = {
         let state = context
             .state
@@ -2392,7 +2421,7 @@ pub(super) async fn provider_preview(
 /// Probes one saved Provider or one unsaved draft without writing anything.
 ///
 /// The probe reuses the discovery client, so it holds the same egress policy,
-/// no-redirect rule, and 15-second budget. An OpenAI 404 on a base without
+/// no-redirect rule, and 10-second budget per request. An OpenAI 404 on a base without
 /// `/v1` tries the `/v1` sibling once and reports the address to adopt.
 pub(super) async fn provider_test(
     context: &CommandContext<'_>,
@@ -2458,11 +2487,12 @@ pub(super) async fn provider_test(
     checked_provider_base_url(&base_url)?;
 
     let started = Instant::now();
-    let first = discover_models(
+    let first = discover_models_with_timeout(
         &base_url,
         &api_key,
         protocol,
         context.config.policy.security,
+        std::time::Duration::from_secs(10),
     )
     .await;
     let mut outcome = probe_outcome(first, model.as_deref());
@@ -2481,11 +2511,12 @@ pub(super) async fn provider_test(
         // readable listing: that is a connected endpoint, not a dead one.
         match suggested_v1_base(&base_url) {
             Some(suggested) => {
-                let retry = discover_models(
+                let retry = discover_models_with_timeout(
                     &suggested,
                     &api_key,
                     protocol,
                     context.config.policy.security,
+                    std::time::Duration::from_secs(10),
                 )
                 .await;
                 match retry {
@@ -2495,6 +2526,7 @@ pub(super) async fn provider_test(
                             status: "missing_v1".to_owned(),
                             http_status: Some(404),
                             model_count: Some(models.len()),
+                            models: probe_model_names(&models),
                             model_found: model_found(&models, model.as_deref()),
                             suggested_base_url: Some(suggested),
                             message: Some(
@@ -2509,6 +2541,7 @@ pub(super) async fn provider_test(
                             status: "missing_v1".to_owned(),
                             http_status: Some(code),
                             model_count: None,
+                            models: Vec::new(),
                             model_found: None,
                             suggested_base_url: Some(suggested),
                             message: Some(
@@ -2535,6 +2568,9 @@ pub(super) async fn provider_test(
     if let Some(count) = outcome.model_count {
         result["model_count"] = json!(count);
     }
+    if !outcome.models.is_empty() {
+        result["models"] = json!(outcome.models);
+    }
     if let Some(found) = outcome.model_found {
         result["model_found"] = json!(found);
     }
@@ -2558,9 +2594,25 @@ struct ProbeOutcome {
     status: String,
     http_status: Option<u16>,
     model_count: Option<usize>,
+    models: Vec<String>,
     model_found: Option<bool>,
     suggested_base_url: Option<String>,
     message: Option<String>,
+}
+
+/// Names a probe may hand back for the Add Model picker. The cap keeps the
+/// command frame bounded when an endpoint lists thousands of Models.
+fn probe_model_names(models: &[DiscoveredModel]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut bytes = 0usize;
+    for model in models {
+        bytes = bytes.saturating_add(model.name.len());
+        if names.len() >= 500 || bytes > 64 * 1024 {
+            break;
+        }
+        names.push(model.name.clone());
+    }
+    names
 }
 
 /// A reachable endpoint without a readable Model listing.
@@ -2573,6 +2625,7 @@ fn unsupported_probe(http_status: Option<u16>) -> ProbeOutcome {
         status: "unsupported_listing".to_owned(),
         http_status,
         model_count: None,
+        models: Vec::new(),
         model_found: None,
         suggested_base_url: None,
         message: Some(
@@ -2592,6 +2645,7 @@ fn probe_outcome(
         status: status.to_owned(),
         http_status,
         model_count: None,
+        models: Vec::new(),
         model_found: None,
         suggested_base_url: None,
         message: message.map(str::to_owned),
@@ -2602,6 +2656,7 @@ fn probe_outcome(
             status: "ok".to_owned(),
             http_status: None,
             model_count: Some(models.len()),
+            models: probe_model_names(&models),
             model_found: model_found(&models, model),
             suggested_base_url: None,
             message: None,

@@ -1892,7 +1892,7 @@ describe("App Groups", () => {
     const view = await openGroup([], { ...groupFixture(), status: "waiting" });
     const card = element(view, ".approval--group");
     expect(card.textContent).toContain("Scout");
-    expect(card.textContent).toContain("shell");
+    expect(card.textContent).toContain("Shell command");
     expect(card.textContent).toContain("Waiting for Grace");
     expect(card.textContent).toContain("shares your data");
     expect(card.querySelector(".approval__actions")).toBeNull();

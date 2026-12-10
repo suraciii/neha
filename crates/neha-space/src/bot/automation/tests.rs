@@ -35,6 +35,7 @@ fn work(trigger: StandingTrigger, next_due: Option<Timestamp>) -> StandingWorkVi
         fingerprint: None,
         trigger_generation: 0,
         last_failed_run: None,
+        can_manage: None,
     }
 }
 

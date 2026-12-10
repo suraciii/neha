@@ -124,7 +124,7 @@ impl Fixture {
             &mut socket,
             Id::new(),
             CommandCall::StandingWorkList {
-                bot: self.local.bot,
+                bot: Some(self.local.bot),
             },
         )
         .await;
@@ -225,8 +225,50 @@ async fn create_work(fixture: &mut Fixture) -> (Id, Id, Value) {
     (run, id, work)
 }
 
+async fn list_work(socket: &mut Socket, bot: Id) -> Value {
+    command(
+        socket,
+        Id::new(),
+        CommandCall::StandingWorkList { bot: Some(bot) },
+    )
+    .await
+}
+
 fn schedule_every(seconds: u64) -> Value {
     json!({"kind": "schedule", "every_seconds": seconds})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_without_a_bot_returns_every_usable_bots_automation() {
+    let mut fixture = fixture(vec![
+        tool(
+            "standing_work_create",
+            json!({
+                "name": "every morning",
+                "when": schedule_every(300),
+                "prompt": "check in"
+            }),
+        ),
+        text("created"),
+    ])
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    let mut socket = open_socket_with(
+        &fixture.running,
+        &fixture.local.token,
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::StandingWorkList { bot: None },
+    )
+    .await;
+    socket.close(None).await.unwrap();
+    let rows = listed.as_array().expect("a list of Standing Work");
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["work"], json!(work));
 }
 
 pub(super) async fn answer_shell(
@@ -2210,7 +2252,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
             socket,
             Id::new(),
             CommandCall::StandingWorkList {
-                bot: fixture.local.bot,
+                bot: Some(fixture.local.bot),
             },
         )
         .await;
@@ -2335,7 +2377,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
         &mut socket,
         Id::new(),
         CommandCall::StandingWorkList {
-            bot: fixture.local.bot,
+            bot: Some(fixture.local.bot),
         },
     )
     .await;
@@ -2361,7 +2403,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
         &mut socket,
         Id::new(),
         CommandCall::StandingWorkList {
-            bot: fixture.local.bot,
+            bot: Some(fixture.local.bot),
         },
     )
     .await;
@@ -2374,6 +2416,132 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
     );
     socket.close(None).await.unwrap();
     fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_creator_and_the_bot_owner_manage_a_group_automation() {
+    let mut fixture = fixture(vec![
+        tool(
+            "standing_work_create",
+            json!({
+                "name": "group work",
+                "when": schedule_every(300),
+                "prompt": "do it"
+            }),
+        ),
+        text("created"),
+    ])
+    .await;
+    let joined = join(&fixture.running, "", "Grace", "correct horse battery").await;
+    let creator: Id = serde_json::from_value(joined["account"]["id"].clone()).unwrap();
+    let reader = join(&fixture.running, "", "Lin", "correct horse battery").await;
+    let read_only: Id = serde_json::from_value(reader["account"]["id"].clone()).unwrap();
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot: fixture.local.bot,
+            access: neha::record::BotAccess::Named {
+                users: vec![creator, read_only],
+            },
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut fixture.local.socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Team".to_owned(),
+                users: vec![creator, read_only],
+                bots: vec![fixture.local.bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    let mut creator_socket = open_socket_with(
+        &fixture.running,
+        joined["token"].as_str().unwrap(),
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+    let run = command(
+        &mut creator_socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "create group standing work".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![fixture.local.bot],
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let run: Id = serde_json::from_value(run["runs"][0]["run"].clone()).unwrap();
+    fixture
+        .wait_for_full("the Group creation run", |state| {
+            state
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    let work = fixture
+        .state()
+        .standing_work
+        .values()
+        .find(|work| work.conversation == group)
+        .unwrap()
+        .work;
+    let created = list_work(&mut creator_socket, fixture.local.bot).await;
+    let created = created
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["work"] == json!(work))
+        .unwrap();
+    assert_eq!(created["can_manage"], json!(true));
+
+    let mut owner_socket = open_socket_with(
+        &fixture.running,
+        &fixture.local.token,
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+    let owned = list_work(&mut owner_socket, fixture.local.bot).await;
+    let owned = owned
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["work"] == json!(work))
+        .unwrap();
+    assert_eq!(owned["can_manage"], json!(true), "the Bot owner manages it");
+
+    let mut reader_socket = open_socket_with(
+        &fixture.running,
+        reader["token"].as_str().unwrap(),
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+    let read = list_work(&mut reader_socket, fixture.local.bot).await;
+    let read = read
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["work"] == json!(work))
+        .unwrap();
+    assert!(
+        read.get("can_manage").is_none(),
+        "a Group reader sees the Automation without its controls: {read}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

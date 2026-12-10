@@ -348,21 +348,15 @@ impl RedactingRuntime<'_> {
         vault_values: &[String],
     ) -> SecretSet {
         let mut builder = SecretSet::builder();
-        if let Some(credential) = credential {
-            builder.add_secret(credential);
-        }
-        if let Some(server) = server {
-            if let Some(url) = &server.url {
-                builder.add_secret(url);
-            }
-            for value in server.headers.values() {
-                builder.add_secret(value);
-            }
-        }
-        if let Some(token) = self.secret.as_deref() {
-            builder.add_secret(token);
-        }
-        builder.extend_secrets(vault_values);
+        crate::vault::add_connection(
+            &mut builder,
+            credential,
+            server.and_then(|server| server.url.as_deref()),
+            server
+                .into_iter()
+                .flat_map(|server| server.headers.values().map(String::as_str)),
+        );
+        crate::vault::add_run(&mut builder, self.secret.as_deref(), vault_values);
         builder.build()
     }
 
@@ -379,26 +373,19 @@ impl RedactingRuntime<'_> {
         let mut vault_builder = SecretSet::builder();
         let mut all_builder = SecretSet::builder();
 
-        if let Some(credential) = credential {
-            cred_builder.add_secret(credential);
-            all_builder.add_secret(credential);
+        for builder in [&mut cred_builder, &mut all_builder] {
+            crate::vault::add_connection(
+                builder,
+                credential,
+                server.and_then(|server| server.url.as_deref()),
+                server
+                    .into_iter()
+                    .flat_map(|server| server.headers.values().map(String::as_str)),
+            );
         }
-        if let Some(server) = server {
-            if let Some(url) = &server.url {
-                cred_builder.add_secret(url);
-                all_builder.add_secret(url);
-            }
-            for value in server.headers.values() {
-                cred_builder.add_secret(value);
-                all_builder.add_secret(value);
-            }
+        for builder in [&mut vault_builder, &mut all_builder] {
+            crate::vault::add_run(builder, self.secret.as_deref(), vault_values);
         }
-        if let Some(token) = self.secret.as_deref() {
-            vault_builder.add_secret(token);
-            all_builder.add_secret(token);
-        }
-        vault_builder.extend_secrets(vault_values);
-        all_builder.extend_secrets(vault_values);
 
         (
             cred_builder.build(),

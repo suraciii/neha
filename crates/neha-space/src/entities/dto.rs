@@ -987,6 +987,7 @@ copy_dto!(StandingWorkDto, StandingWorkView {
     trigger_generation: u64 = "Default::default",
     last_failed_run: Option<Id> = "Default::default",
     fingerprint: Option<String> = "Default::default",
+    can_manage: Option<bool> = "Default::default",
 });
 
 /// The stable database name of an entity kind.

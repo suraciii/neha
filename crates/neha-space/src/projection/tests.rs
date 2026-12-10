@@ -113,6 +113,7 @@ fn state_message(id: Id, chat: Id) -> MessageView {
         compacted_summary: None,
         run_summary: None,
 
+        automation: None,
         app_context: Vec::new(),
     }
 }
@@ -4060,6 +4061,7 @@ fn message_row(id: Id, chat: Id, text: &str) -> MessageRow {
         all_bots: 0,
         compacted: 0,
         compacted_summary: None,
+        automation_json: None,
     }
 }
 

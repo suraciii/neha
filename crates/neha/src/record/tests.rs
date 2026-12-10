@@ -525,6 +525,7 @@ fn a_handoff_stops_at_the_hard_ceiling() {
         reply_to: None,
         card: None,
         app_context: Vec::new(),
+        automation: None,
         handoff: Some(Handoff {
             root: Id::new(),
             hop: MAX_HANDOFF_HOPS,
@@ -556,6 +557,7 @@ fn a_handoff_may_return_to_a_bot_on_its_path() {
         reply_to: None,
         card: None,
         app_context: Vec::new(),
+        automation: None,
         handoff: Some(Handoff {
             root: Id::new(),
             hop: 2,
@@ -1681,6 +1683,36 @@ fn a_message_carries_app_context_under_the_newer_version() {
             {"message": card_message, "text": "before\0after"},
         ])),
         "an entry with NUL"
+    );
+}
+
+#[test]
+fn a_message_carries_its_automation_under_the_newer_version() {
+    let automation = Id::new();
+    let data = serde_json::json!({
+        "message": Id::new(),
+        "chat": Id::new(),
+        "text": "Time to stretch",
+        "automation": {"id": automation, "name": "Stretch break"},
+    });
+    // Version 4 carries the attribution; older versions refuse the field.
+    for version in [1, 2, 3] {
+        assert!(
+            matches!(
+                EventKind::MessageAdded.check_version(version, &data),
+                Err(EventDataError::Data(_))
+            ),
+            "version {version} carries no Automation attribution"
+        );
+    }
+    assert!(EventKind::MessageAdded.check_version(4, &data).is_ok());
+    let EventData::MessageAdded(added) = EventKind::MessageAdded.decode(&data).unwrap() else {
+        panic!("expected a Message");
+    };
+    assert_eq!(added.automation.as_ref().map(|a| a.id), Some(automation));
+    assert_eq!(
+        added.automation.as_ref().map(|a| a.name.as_str()),
+        Some("Stretch break")
     );
 }
 

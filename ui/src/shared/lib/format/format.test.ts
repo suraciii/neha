@@ -1,3 +1,7 @@
+import type { Root, RootContent } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dateTimeLabel, dayLabel, firstName, plainPreview, timeOfDay, tokenCount } from "./format";
 
@@ -94,4 +98,59 @@ describe("plainPreview", () => {
     expect(plainPreview("准备 ```inline``` 继续")).toBe("准备 inline 继续");
     expect(plainPreview("```js\nconst ready = true;\n```\nDone")).toBe("const ready = true; Done");
   });
+
+  it("strips emphasis that wraps across lines and single-marker emphasis", () => {
+    expect(plainPreview("**done\nand dusted** for *now*")).toBe("done and dusted for now");
+    expect(plainPreview("an _aside_ and snake_case")).toBe("an aside and snake_case");
+  });
+
+  it("drops markers an answer cut off before closing", () => {
+    expect(plainPreview("half **bold")).toBe("half bold");
+    expect(plainPreview("half `code")).toBe("half code");
+    expect(plainPreview("half ~~struck")).toBe("half struck");
+  });
+
+  it("leaves ordinary text that only looks like emphasis", () => {
+    expect(plainPreview("2 * 3 * 4")).toBe("2 * 3 * 4");
+    expect(plainPreview("2**10")).toBe("2**10");
+    expect(plainPreview("*.md")).toBe("*.md");
+    expect(plainPreview("foo__bar")).toBe("foo__bar");
+    expect(plainPreview("**bold**")).toBe("bold");
+  });
+
+  it("matches the Markdown parser's text on intraword emphasis", () => {
+    // The parser decides what is emphasis; the preview shows that same text
+    // without leaking the markers, keeping the two rules aligned.
+    const samples = [
+      "foo**bold**bar",
+      "*emph*text",
+      "~~strike~~text",
+      "**bold**text",
+      "***both***",
+      "an _aside_ and snake_case",
+      "2 * 3 * 4",
+      "2**10",
+      "*.md",
+      "foo__bar",
+      "**done\nand dusted** for *now*",
+    ];
+    for (const sample of samples) {
+      expect(plainPreview(sample)).toBe(markdownText(sample));
+    }
+  });
 });
+
+function markdownText(source: string): string {
+  const tree = fromMarkdown(source, {
+    extensions: [gfm()],
+    mdastExtensions: [gfmFromMarkdown()],
+  });
+  const walk = (node: Root | RootContent): string => {
+    if (node.type === "text" || node.type === "inlineCode" || node.type === "code") {
+      return node.value;
+    }
+    const children = "children" in node ? node.children : [];
+    return children.map(walk).join("");
+  };
+  return walk(tree).replace(/\s+/g, " ").trim();
+}

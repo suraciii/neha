@@ -269,6 +269,7 @@ type ProviderCommandName =
   | "provider_add"
   | "provider_connect"
   | "provider_edit"
+  | "provider_test"
   | "provider_update"
   | "provider_remove"
   | "provider_refresh"
@@ -504,6 +505,16 @@ export function providerCommand<T>(
       emit("neha.provider.added", { provider: provider.id });
       ensureInitialBot();
       return { provider, models, default_model: defaultName } as T;
+    }
+    case "provider_test": {
+      const names = state.discoveredModels.map((model) => model.name);
+      return {
+        ok: true,
+        status: "ok",
+        latency_ms: 12,
+        model_count: names.length,
+        models: names,
+      } as T;
     }
     case "provider_edit": {
       const asked = args as {

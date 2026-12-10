@@ -127,10 +127,8 @@ use crate::bot::automation::commands::{
     history as standing_history, list as standing_list, remove as standing_remove,
     run_now as standing_run, update as standing_update,
 };
-pub(crate) use crate::bot::commands::approvals::claim_takeover_drafts;
 use crate::bot::commands::approvals::{
-    RuleInput, approval_cards_in, approval_decide, control_release, rule_add, rule_remove,
-    takeover_decide,
+    RuleInput, approval_cards_in, approval_decide, rule_add, rule_remove,
 };
 pub(crate) use crate::bot::commands::bots::ensure_primary_bot;
 use crate::bot::commands::bots::{
@@ -218,6 +216,8 @@ use crate::bot::run::{
 };
 #[cfg(test)]
 use crate::bot::run::{pinned_access, resumed_access};
+pub(crate) use crate::computer::takeover::claim_takeover_drafts;
+pub(crate) use crate::computer::takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use crate::plugins::PackageView;
 use accounts::{
@@ -385,10 +385,10 @@ pub struct CommandContext<'a> {
     pub(crate) locks: &'a Locks,
     /// Whether the caller already holds the management lock.
     pub(crate) management_held: bool,
-    /// Whether this Space runs Hosted Computers in worker containers. It
-    /// changes how a Hosted Computer is created and how its online state is
-    /// reported, not the record.
-    pub workers: bool,
+    /// Where this Space runs Hosted Computers. It changes how a Hosted
+    /// Computer is created and how its online state is reported, not the
+    /// record.
+    pub(crate) hosted: crate::computer::HostedBackend,
     /// The worker runtime, when this Space runs managed Desktops.
     pub worker: Option<&'a crate::workers::WorkerRuntime>,
     /// Bills worker-backed Hosted Computer sessions, when this Space runs Workers.
@@ -1354,40 +1354,6 @@ async fn execute_inner(
     }
 }
 
-/// Returns whether the account still administers the Space now.
-///
-/// A command that waited on a network read, or on the library lock, was admitted
-/// by the role the account held when it arrived. The answer is the Admins' data,
-/// so it asks again before the answer leaves: a role that another Admin changed
-/// while the read was in flight does not keep the answer.
-fn still_administers(context: &CommandContext<'_>, account: &Account) -> Result<bool, ApiError> {
-    let state = context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
-
-    Ok(state
-        .users
-        .get(&account.id)
-        // A Space records every account it admits, so a missing one is a
-        // fixture account the record does not seed; it is decided by the role
-        // the caller presented.
-        .map_or(account.is_admin, |user| user.role.administers()))
-}
-
-/// Refuses an answer to an account that no longer administers the Space.
-fn require_still_administers(
-    context: &CommandContext<'_>,
-    account: &Account,
-    message: &str,
-) -> Result<(), ApiError> {
-    if !still_administers(context, account)? {
-        return Err(ApiError::forbidden(message));
-    }
-
-    Ok(())
-}
-
 /// Returns one grant in the form the Space stores and shows.
 ///
 /// A grant names one absolute folder; the same rule reads a grant added, a
@@ -2014,7 +1980,7 @@ async fn computer_capabilities(
     Ok(Outcome {
         committed: None,
         result: json!({
-            "desktops": context.worker.is_some(),
+            "desktops": context.hosted.is_worker(),
             "limit": limit,
             "used": used,
             "space_limit": space_limit,
@@ -2397,6 +2363,7 @@ mod prompt_tests {
             compacted_summary: None,
             run_summary: None,
 
+            automation: None,
             app_context: Vec::new(),
         };
         let group = Id::new();
@@ -2496,6 +2463,7 @@ mod prompt_tests {
             compacted_summary: None,
             run_summary: None,
 
+            automation: None,
             app_context: Vec::new(),
         };
         let group = Id::new();
@@ -2582,6 +2550,7 @@ mod prompt_tests {
             compacted_summary: None,
             run_summary: None,
 
+            automation: None,
             app_context: Vec::new(),
         };
         let root_message = message(root, "root one", root, 1);

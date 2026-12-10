@@ -11,7 +11,7 @@ import type {
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
-import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import { dayLabel, plainPreview, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon, { type IconName } from "@/shared/ui/Icon";
@@ -419,11 +419,13 @@ export default function SearchDialog(props: SearchDialogProps) {
                                   }}
                                 </Show>
                                 <span class="search__row-title">
-                                  {result.title ?? result.snippet ?? ""}
+                                  {plainPreview(result.title ?? result.snippet ?? "")}
                                 </span>
                               </span>
                               <Show when={result.title != null && result.snippet != null}>
-                                <span class="search__row-snippet">{result.snippet}</span>
+                                <span class="search__row-snippet">
+                                  {plainPreview(result.snippet ?? "")}
+                                </span>
                               </Show>
                               <span class="search__row-meta">{meta(group.kind, result)}</span>
                             </button>

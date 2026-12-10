@@ -270,6 +270,7 @@ where
         compacted: Some(false),
         compacted_summary: None,
         run_summary: None,
+        automation: data.automation,
     };
     // Every MessageAdded applies its Thread update, even when a retried write
     // reuses an ID: the direct replay and a split batch must agree.

@@ -65,6 +65,12 @@ pub struct StandingWorkView {
     /// The last Watcher fingerprint. It is implementation detail, not wire data.
     #[serde(skip)]
     pub fingerprint: Option<String>,
+    /// Whether the caller may change this Automation: its creator or the Bot's
+    /// owner. It is filled per read, so the stored entity never carries it.
+    /// Absent means the reader may not manage it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_manage: Option<bool>,
 }
 
 /// One Standing Work occurrence in history.
@@ -135,6 +141,7 @@ where
             fingerprint: None,
             trigger_generation: 0,
             last_failed_run: None,
+            can_manage: None,
         },
     );
     Ok(())
@@ -427,6 +434,20 @@ where
 }
 
 impl State {
+    /// Returns the Automation attribution a Run's result Message carries.
+    ///
+    /// The name is read now and written into the Message's event, so a later
+    /// rename or deletion of the Automation changes no Message already
+    /// recorded. A Run that did not come from an Automation has none.
+    #[must_use]
+    pub fn automation_of(&self, run: &super::RunView) -> Option<neha::record::AutomationRef> {
+        let work = self.standing_work.get(&run.standing_work?)?;
+        Some(neha::record::AutomationRef {
+            id: work.work,
+            name: work.name.clone(),
+        })
+    }
+
     /// Returns the Standing Work that owns a run.
     #[must_use]
     pub fn standing_work_for_run(&self, run: Id) -> Option<&StandingWorkView> {

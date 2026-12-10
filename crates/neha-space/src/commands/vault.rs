@@ -711,6 +711,11 @@ pub(super) async fn vault_decline(
     let text = "I asked you for a credential and you declined, so I stopped.";
     let reply = Id::new();
     let usage = known_usage(context.state, run.id);
+    let automation = context
+        .state
+        .read()
+        .ok()
+        .and_then(|state| state.automation_of(&run));
     let mut drafts = vec![
         EventDraft::new(
             EventKind::VaultDeclined,
@@ -742,6 +747,7 @@ pub(super) async fn vault_decline(
             text.to_owned(),
             run.id,
         )
+        .automation(automation)
         .into_draft(),
     );
     drafts.push(crate::bot::run::finish_run(

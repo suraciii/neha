@@ -122,6 +122,7 @@ fn state() -> (State, Id, Id, Id, Id) {
             compacted_summary: None,
             run_summary: None,
 
+            automation: None,
             app_context: Vec::new(),
         });
     }
@@ -877,6 +878,7 @@ async fn a_standing_work_result_is_addressed_only_to_its_creator() {
             fingerprint: None,
             trigger_generation: 0,
             last_failed_run: None,
+            can_manage: None,
         },
     );
     let (_directory, push) = push().await;
@@ -1430,6 +1432,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
         compacted_summary: None,
         run_summary: None,
 
+        automation: None,
         app_context: Vec::new(),
     });
     let (_directory, push) = push().await;

@@ -69,6 +69,13 @@ async fn table_exists(connection: &mut SqliteConnection, table: &str) -> bool {
     found.is_some()
 }
 
+async fn message_columns(connection: &mut SqliteConnection) -> Vec<String> {
+    sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap()
+}
+
 async fn drop_v37_tables(connection: &mut SqliteConnection) {
     sqlx::query("DROP TABLE IF EXISTS proj_messages_fts")
         .execute(&mut *connection)
@@ -2433,4 +2440,30 @@ async fn a_newer_schema_is_refused_before_the_reader_policy() {
             supported,
         } if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
     ));
+}
+#[tokio::test]
+async fn an_existing_projection_gains_the_automation_column() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query("ALTER TABLE proj_messages DROP COLUMN automation_json")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(
+        !message_columns(&mut connection)
+            .await
+            .iter()
+            .any(|column| column == "automation_json"),
+        "the fixture must start without the additive column"
+    );
+
+    migrate(&mut connection).await.unwrap();
+
+    assert!(
+        message_columns(&mut connection)
+            .await
+            .iter()
+            .any(|column| column == "automation_json"),
+        "opening an older projection adds the Automation attribution column"
+    );
 }

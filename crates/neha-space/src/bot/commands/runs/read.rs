@@ -35,6 +35,9 @@ const INLINE_PAGE_BYTES: usize = 128 * 1024;
 const PAGE_TARGET_BYTES: usize = 900 * 1024;
 const TRACE_ERROR_BYTES: usize = 512;
 const SUMMARY_CHARS: usize = 180;
+/// The calls one reply's folded line carries. A longer Run still counts every
+/// call in `action_count`; this bounds the list a Message read returns.
+const MAX_SUMMARY_ACTIONS: usize = 24;
 
 /// A Run resolved from one SQL snapshot. Terminal bodies always come from the
 /// projection; only active execution state is overlaid from Hot memory.
@@ -311,7 +314,29 @@ pub(crate) async fn fill_run_summaries(
         .filter(|run| ensure_resolved_readable(state, account, run).is_ok())
         .map(|run| (run.run().id, run))
         .collect::<HashMap<_, _>>();
-    for message in messages {
+    // One Run shows its entry once: on its reply, or on its last Bot Message
+    // when the page does not carry that reply. An intermediate File or Card
+    // Message never repeats the entry.
+    let mut entries = HashMap::new();
+    for (index, message) in messages.iter().enumerate() {
+        if matches!(message.author, neha::record::Author::Bot(_))
+            && let Some(run) = message.run
+        {
+            entries.insert(run, index);
+        }
+    }
+    for (run, index) in entries.iter_mut() {
+        let Some(reply) = by_id.get(run).and_then(|run| run.run().reply) else {
+            continue;
+        };
+        if let Some(found) = messages
+            .iter()
+            .position(|message| message.id == reply && message.run == Some(*run))
+        {
+            *index = found;
+        }
+    }
+    for (index, message) in messages.iter_mut().enumerate() {
         message.run_summary = None;
         if !matches!(message.author, neha::record::Author::Bot(_)) {
             continue;
@@ -319,19 +344,101 @@ pub(crate) async fn fill_run_summaries(
         let Some(run) = message.run.and_then(|run| by_id.get(&run)) else {
             continue;
         };
+        if entries.get(&run.run().id) != Some(&index) {
+            continue;
+        }
         let action_count = run.action_count();
         let has_reasoning = run.has_reasoning()
             || metadata
                 .get(&run.run().id)
                 .is_some_and(|metadata| metadata.has_reasoning);
+        let (actions, action_counts) = summary_actions(run);
         message.run_summary = Some(RunSummary {
             run: run.run().id,
             action_count,
             has_reasoning,
             has_details: action_count > 0 || has_reasoning,
+            actions,
+            action_counts,
         });
     }
     Ok(())
+}
+
+/// A completed Bot reply's calls: a bounded sample and their full counts.
+///
+/// A Run still working, a stopped Run, and a Run that made no visible call
+/// carry none: the folded line is about work that ended, and a stopped Run
+/// leaves no reply to stand under. The counts cover every call, so a long Run
+/// still says how many times it used a tool even though the sample is short.
+fn summary_actions(
+    run: &ResolvedRun,
+) -> (
+    Vec<neha::surface::RunSummaryAction>,
+    Vec<neha::surface::RunSummaryActionCount>,
+) {
+    if !matches!(
+        run.run().status,
+        neha::record::RunStatus::Succeeded | neha::record::RunStatus::Failed
+    ) {
+        return (Vec::new(), Vec::new());
+    }
+    let calls: Vec<neha::surface::RunSummaryAction> = match run {
+        ResolvedRun::Hot(run) => run
+            .actions
+            .iter()
+            .filter(|action| visible(action))
+            .map(|action| neha::surface::RunSummaryAction {
+                tool: action.tool.clone(),
+                server: action.server,
+                path: action_path(action),
+            })
+            .collect(),
+        ResolvedRun::Projected(snapshot) => snapshot
+            .action_tools
+            .iter()
+            .filter(|action| visible_tool(&action.tool, action.server))
+            .map(|action| neha::surface::RunSummaryAction {
+                tool: action.tool.clone(),
+                server: action.server,
+                path: action.path.clone(),
+            })
+            .collect(),
+    };
+    let mut counts: Vec<neha::surface::RunSummaryActionCount> = Vec::new();
+    for call in &calls {
+        if let Some(group) = counts.iter_mut().find(|group| {
+            group.tool == call.tool && group.server == call.server && group.path == call.path
+        }) {
+            group.count += 1;
+            continue;
+        }
+        counts.push(neha::surface::RunSummaryActionCount {
+            tool: call.tool.clone(),
+            server: call.server,
+            path: call.path.clone(),
+            count: 1,
+        });
+    }
+    (
+        calls.into_iter().take(MAX_SUMMARY_ACTIONS).collect(),
+        counts,
+    )
+}
+
+/// The path a file tool named, as the folded line shows its last name.
+fn action_path(action: &ActionView) -> Option<String> {
+    if !matches!(
+        action.tool.as_str(),
+        tools::READ_FILE | tools::WRITE_FILE | tools::LIST_FILES
+    ) {
+        return None;
+    }
+    action
+        .arguments
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map(ToOwned::to_owned)
 }
 
 fn summary_run_ids(messages: &[MessageView]) -> Vec<Id> {
@@ -797,6 +904,14 @@ fn build_steps(
             end: 0,
         });
     }
+    // A closing Step that only wrote the reply's text holds no call and no
+    // reasoning, so its row would read as an empty "Step 2". The page and its
+    // cursors speak only about Steps that have something to show.
+    plans.retain(|plan| {
+        !plan.filtered.is_empty()
+            || plan.usage.is_some_and(|usage| usage.reasoning > 0)
+            || summaries.contains_key(&plan.step)
+    });
 
     let mut remaining = cap;
     let mut next_action_cursor = None;
@@ -928,6 +1043,7 @@ fn trace_action(
     TraceAction {
         action: action.id,
         tool: action.tool.clone(),
+        server: action.server,
         status: action.status,
         summary: summary(state, action),
         arguments: inline.text(&arguments),

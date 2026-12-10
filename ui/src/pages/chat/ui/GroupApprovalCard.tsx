@@ -1,9 +1,11 @@
 import { For, Show } from "solid-js";
 import type { ApprovalAudienceView, Caution } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { escapeControls } from "@/shared/lib/format";
+import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import { escapeControls, knownCautions } from "../model/approvals";
+import { knownCautions } from "../model/approvals";
 import "./ApprovalCard.css";
 
 const CAUTIONS: Record<Caution, MessageKey> = {
@@ -28,7 +30,10 @@ interface GroupApprovalCardProps {
 // The Group audience projection: the Bot, tool, cautions, and waiting User. It
 // intentionally has no action details, answer controls, or lasting scope.
 export default function GroupApprovalCard(props: GroupApprovalCardProps) {
-  const tool = () => escapeControls(props.approval.tool);
+  const external = () => props.approval.server !== undefined && props.approval.server !== null;
+  const tool = () => toolDisplayName(props.approval.tool, external());
+  const summary = () =>
+    actionSummary(props.approval.tool, props.approval.summary ?? "", external());
   const cautions = () => knownCautions(props.approval.cautions);
   const outcome = () => {
     if (props.approval.decided === true) return t("approval.outcome.allowed");
@@ -65,10 +70,10 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
         </div>
       </header>
       <div class="approval__action">
-        <p class="approval__tool mono">{tool()}</p>
+        <p class="approval__tool">{tool()}</p>
       </div>
       <Show when={props.approval.summary}>
-        {(summary) => <pre class="approval__summary">{escapeControls(summary())}</pre>}
+        {(_summary) => <pre class="approval__summary">{summary()}</pre>}
       </Show>
       <Show when={cautions().length > 0}>
         <ul class="approval__cautions">

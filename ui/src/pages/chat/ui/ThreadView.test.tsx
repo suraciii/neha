@@ -264,9 +264,9 @@ describe("ThreadView Subagent panel", () => {
         },
       ],
     });
-    await waitFor(() => expect(view.container.textContent).toContain("shell: ls"));
+    await waitFor(() => expect(view.container.textContent).toContain("Shell command: ls"));
     expect(view.container.textContent).toContain("From Subagent Research");
-    expect(view.container.textContent).not.toContain("shell: pwd");
+    expect(view.container.textContent).not.toContain("Shell command: pwd");
   });
 
   it("keeps a live answered Subagent Approval Card anchored when background clears before reload", async () => {
@@ -288,10 +288,10 @@ describe("ThreadView Subagent panel", () => {
         },
       ],
     });
-    await waitFor(() => expect(view.container.textContent).toContain("shell: live-check"));
+    await waitFor(() => expect(view.container.textContent).toContain("Shell command: live-check"));
     flush(() => view.setThreadBackground([]));
-    expect(view.container.textContent).toContain("shell: live-check");
+    expect(view.container.textContent).toContain("Shell command: live-check");
     flush(() => view.setThread("t2"));
-    expect(view.container.textContent).not.toContain("shell: live-check");
+    expect(view.container.textContent).not.toContain("Shell command: live-check");
   });
 });

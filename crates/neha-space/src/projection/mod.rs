@@ -496,6 +496,7 @@ pub(crate) struct MessageRow {
     pub(crate) all_bots: i64,
     pub(crate) compacted: i64,
     pub(crate) compacted_summary: Option<String>,
+    pub(crate) automation_json: Option<String>,
 }
 projection_row!(
     MessageRow,
@@ -520,7 +521,8 @@ projection_row!(
         mentions_json,
         all_bots,
         compacted,
-        compacted_summary
+        compacted_summary,
+        automation_json
     ]
 );
 

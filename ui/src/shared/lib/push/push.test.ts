@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { PushEnvironment } from "./push";
-import { isIos, pushCapability, urlBase64ToUint8Array } from "./push";
+import { isAndroidWebView, isIos, pushCapability, urlBase64ToUint8Array } from "./push";
 
 function environment(overrides: Partial<PushEnvironment> = {}): PushEnvironment {
   return {
@@ -9,6 +9,9 @@ function environment(overrides: Partial<PushEnvironment> = {}): PushEnvironment 
     platform: "Linux armv8l",
     maxTouchPoints: 5,
     standalone: false,
+    https: true,
+    desktopShell: false,
+    androidWebView: false,
     registration: true,
     notification: true,
     pushManager: true,
@@ -48,12 +51,29 @@ describe("push capability", () => {
     ).toBe(false);
   });
 
-  it("is unsupported without a worker or push APIs", () => {
-    expect(pushCapability(environment({ registration: false }))).toBe("unsupported");
-    expect(pushCapability(environment({ notification: false }))).toBe("unsupported");
-    expect(pushCapability(environment({ pushManager: false }))).toBe("unsupported");
+  it("names the browser that cannot receive notifications", () => {
+    expect(pushCapability(environment({ registration: false }))).toBe("browser-unsupported");
+    expect(pushCapability(environment({ notification: false }))).toBe("browser-unsupported");
+    expect(pushCapability(environment({ pushManager: false }))).toBe("browser-unsupported");
     expect(pushCapability(environment({ ...iphone, standalone: true, notification: false }))).toBe(
-      "unsupported",
+      "browser-unsupported",
+    );
+  });
+
+  it("names the desktop shell rather than offering a refused Web Push switch", () => {
+    expect(pushCapability(environment({ desktopShell: true }))).toBe("desktop-shell");
+  });
+
+  it("asks for a public HTTPS origin even on a loopback hostname", () => {
+    expect(pushCapability(environment({ https: false }))).toBe("insecure-origin");
+  });
+
+  it("names the Android WebView instead of asking it for Web Push", () => {
+    const userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36";
+    expect(isAndroidWebView(userAgent)).toBe(true);
+    expect(isAndroidWebView("Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/140")).toBe(false);
+    expect(pushCapability(environment({ userAgent, androidWebView: true }))).toBe(
+      "android-webview",
     );
   });
 

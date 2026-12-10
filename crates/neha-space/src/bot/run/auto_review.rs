@@ -181,7 +181,7 @@ fn resolve_review_model(
         })?;
     let model = selected.clone();
     let provider = state.providers.get(&model.provider)?.clone();
-    if provider.owner.is_some() || model.scope == neha::usage::ProviderScope::Personal {
+    if crate::model::personal::is_personal(&model, &provider) {
         return None;
     }
     // A paused Provider or Model cannot review: the approval gate falls back to

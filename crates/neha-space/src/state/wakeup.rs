@@ -11,8 +11,6 @@
 //!   Work appeared, kept only until the Work is added or the Run's Bot/Chat is
 //!   cascaded away.
 
-#![allow(dead_code)]
-
 use std::collections::{BTreeSet, HashMap};
 
 use neha::id::Id;

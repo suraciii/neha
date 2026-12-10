@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import type { Author, Bot, Group, ThreadSummary, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { plainPreview } from "@/shared/lib/format";
 
 interface GroupThreadsProps {
   group: Group;
@@ -65,17 +66,21 @@ export default function GroupThreads(props: GroupThreadsProps) {
                   <button
                     class="group-threads__row"
                     type="button"
-                    aria-label={t("group.threads.openRow", { preview: summary.thread.preview })}
+                    aria-label={t("group.threads.openRow", {
+                      preview: plainPreview(summary.thread.preview),
+                    })}
                     onClick={() => props.onOpen(summary.thread.id)}
                   >
-                    <span class="group-threads__preview">{summary.thread.preview}</span>
+                    <span class="group-threads__preview">
+                      {plainPreview(summary.thread.preview)}
+                    </span>
                     <Show when={summary.thread.latest}>
                       {(latest) => (
                         <span class="group-threads__latest">
                           <span class="group-threads__latest-author">
                             {authorName(latest().author)}
                           </span>
-                          <span>{latest().preview}</span>
+                          <span>{plainPreview(latest().preview)}</span>
                         </span>
                       )}
                     </Show>

@@ -983,7 +983,9 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     let works = command(
         &mut standing_ws,
         Id::new(),
-        CommandCall::StandingWorkList { bot: local.bot },
+        CommandCall::StandingWorkList {
+            bot: Some(local.bot),
+        },
     )
     .await;
     let sched_work: Id = serde_json::from_value(

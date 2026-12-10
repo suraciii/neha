@@ -92,9 +92,42 @@ export function plainPreview(text: string): string {
       /^(?:[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+\.[ \t]+))+/gm,
       "",
     )
-    .replace(/(\*\*\*|___|\*\*|__|~~)(.*?)\1/g, "$2")
-    .replace(/`{1,3}([^`\n]+)`{1,3}/g, "$1")
+    // Emphasis may wrap across lines in the source; the preview folds the
+    // lines into one, so its markers are stripped across them too. `*`, `**`,
+    // and `~~` may open inside a word, as CommonMark allows; only a marker
+    // followed by whitespace fails to open, and only one preceded by
+    // whitespace fails to close. `_` and `__` stay intraword-excluded, so
+    // `snake_case` and `foo__bar` keep their text. A lone marker (`*.md`,
+    // `2**10`) has no pair and stays too.
+    .replace(/\*\*\*(?=\S)([\s\S]*?\S)\*\*\*/g, "$1")
+    .replace(/(?<![\p{L}\p{N}_])(___)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}_])/gu, "$2")
+    .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, "$1")
+    .replace(/(?<![\p{L}\p{N}_])(__)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}_])/gu, "$2")
+    .replace(/\*(?=\S)([^*]*?\S)\*/g, "$1")
+    .replace(/(?<![\p{L}\p{N}_])_(?=\S)([^_]*?\S)_(?![\p{L}\p{N}_])/gu, "$1")
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, "$1")
+    .replace(/`{1,3}([^`]+?)`{1,3}/g, "$1")
+    // A Message cut off mid-format still reads as text: drop a double or code
+    // marker that opens at a word boundary and never closes. A single `*` is
+    // left alone, because `*.md` is a file name rather than unfinished
+    // emphasis.
+    .replace(/(?<=^|[\s([{])(\*\*|__|~~)(?=\S)/gu, "")
+    .replace(/(?<=^|[\s([{])`{1,3}(?=\S)/gu, "")
     .replace(/\s+/g, " ")
     .trim();
   return cleaned || text.trim();
+}
+
+// Everything but tab and newline: a carriage return or an escape sequence in
+// an action is something the User should see, not a line break. The one
+// implementation serves approval cards, activity rows, and their summaries.
+const CONTROLS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: finding them is this expression's purpose.
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+
+// Shows control and bidi characters as escapes, so external text cannot
+// mislead the eye about what the Bot is about to do. Tabs and newlines stay,
+// since the surfaces showing it keep them.
+export function escapeControls(text: string): string {
+  return text.replace(CONTROLS, (char) => `\\u{${char.codePointAt(0)?.toString(16)}}`);
 }

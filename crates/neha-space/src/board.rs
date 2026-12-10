@@ -1,0 +1,92 @@
+//! Board access rules.
+//!
+//! The Board record and its events are not the only place a Board's readers
+//! are decided: the live projection, a full-State catch-up, and the command
+//! path all ask the same question. This module owns that question once.
+
+use neha::id::Id;
+
+use crate::state::{BoardView, State};
+
+/// Returns whether `account` may read `board`.
+///
+/// A Board is readable by its owner, an Admin, or a reader of a Group it is
+/// attached to: the Group's Board view names it and its Tasks.
+pub(crate) fn readable(state: &State, board: &BoardView, account: Id, administers: bool) -> bool {
+    board.owner == account
+        || administers
+        || state.groups.values().any(|group| {
+            group.board_id == Some(board.board) && state.reads_group(group.id, account).is_some()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::record::GroupRole;
+    use neha::time::Timestamp;
+
+    use crate::state::{GroupView, State};
+
+    fn board(state: &mut State, owner: Id, reader: Option<Id>) -> Id {
+        let id = Id::new();
+        state.boards.insert(
+            id,
+            BoardView {
+                board: id,
+                owner,
+                name: "Board".to_owned(),
+                claimants: Vec::new(),
+                tags: Vec::new(),
+                created: Timestamp::UNIX_EPOCH,
+            },
+        );
+        if let Some(reader) = reader {
+            let group = Id::new();
+            state.groups.insert(
+                group,
+                GroupView {
+                    id: group,
+                    owner,
+                    name: "Team".to_owned(),
+                    created: Timestamp::UNIX_EPOCH,
+                    members: vec![crate::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::User { id: reader },
+                        added_by: None,
+                        role: GroupRole::Read,
+                        subscription: None,
+                    }],
+                    everyone: None,
+                    status: crate::state::ChatStatus::Idle,
+                    active_runs: Vec::new(),
+                    deleted_bots: Vec::new(),
+                    board_id: Some(id),
+                    background: None,
+                    canvas: None,
+                    canvas_present: None,
+                },
+            );
+        }
+        id
+    }
+
+    #[test]
+    fn a_board_is_read_by_its_owner_an_admin_or_a_group_reader() {
+        let mut state = State::default();
+        let owner = Id::new();
+        let admin = Id::new();
+        let reader = Id::new();
+        let stranger = Id::new();
+        let attached = board(&mut state, owner, Some(reader));
+        let attached_view = state.boards.get(&attached).expect("the Board");
+
+        assert!(readable(&state, attached_view, owner, false));
+        assert!(readable(&state, attached_view, admin, true));
+        assert!(readable(&state, attached_view, reader, false));
+        assert!(!readable(&state, attached_view, stranger, false));
+
+        let ungrouped = board(&mut state, owner, None);
+        let ungrouped_view = state.boards.get(&ungrouped).expect("the Board");
+        assert!(!readable(&state, ungrouped_view, reader, false));
+    }
+}

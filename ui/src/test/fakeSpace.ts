@@ -3478,6 +3478,7 @@ export class FakeCommands {
       case "provider_add":
       case "provider_connect":
       case "provider_edit":
+      case "provider_test":
       case "provider_update":
       case "provider_remove":
       case "provider_refresh":
@@ -4773,7 +4774,6 @@ export class FakeCommands {
           | "model_set"
           | "model_set_enabled"
           | "provider_preview"
-          | "provider_test"
           | "control_release"
           | "vault_set"
           | "subagent_show"

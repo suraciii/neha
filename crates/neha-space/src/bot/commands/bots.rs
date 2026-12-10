@@ -49,19 +49,6 @@ async fn bot_usage_for_caller(
     Ok(map.remove(&bot).unwrap_or_default())
 }
 
-fn bot_uses_personal_model(state: &State, bot: &BotView) -> bool {
-    let Some(model_id) = bot.model else {
-        return false;
-    };
-    let Some(model) = state.models.get(&model_id) else {
-        return false;
-    };
-    state
-        .providers
-        .get(&model.provider)
-        .is_some_and(|provider| provider.owner.is_some())
-}
-
 fn resolve_selectable_model(
     state: &State,
     deployment: Option<&DeploymentModelCatalog>,
@@ -75,16 +62,18 @@ fn resolve_selectable_model(
             .providers
             .get(&model.provider)
             .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
-        if let Some(owner) = provider.owner {
-            if owner != account {
+        use crate::model::personal::Refusal;
+        match crate::model::personal::select(state, model, account, bot_is_private) {
+            Ok(()) => {}
+            Err(Refusal::NotOwner) => {
                 return Err(ApiError::invalid_argument(missing_message));
             }
-            if !state.allow_personal_providers() {
+            Err(Refusal::Disabled) => {
                 return Err(ApiError::forbidden(
-                    "Personal Providers are disabled in this Space",
+                    crate::model::personal::DISABLED_MESSAGE,
                 ));
             }
-            if !bot_is_private {
+            Err(Refusal::NotPrivate) => {
                 return Err(ApiError::invalid_argument(
                     "a Personal Model can only be used on a private Bot; remove it from Groups and set access to private first",
                 ));
@@ -658,7 +647,7 @@ fn local_workspace_rollback(
     computer_created: bool,
     workspace: &str,
 ) -> Option<std::path::PathBuf> {
-    (computer_created && context.worker.is_none()).then(|| std::path::PathBuf::from(workspace))
+    (computer_created && !context.hosted.is_worker()).then(|| std::path::PathBuf::from(workspace))
 }
 
 /// Sets the Bot the caller opens first.
@@ -1216,7 +1205,7 @@ pub(crate) async fn bot_sharing(
             .ok_or_else(|| ApiError::not_found("no such Bot"))?
             .clone();
         let access = checked_bot_access(&state, bot.owner, arguments.access)?;
-        if access != BotAccess::OwnerOnly && bot_uses_personal_model(&state, &bot) {
+        if access != BotAccess::OwnerOnly && crate::model::personal::uses(&state, &bot) {
             return Err(ApiError::invalid_argument(
                 "this Bot uses a Personal Model and cannot be shared; switch it to a Space or Deployment Model first",
             ));

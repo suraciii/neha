@@ -6928,6 +6928,263 @@ mod read_details {
     }
 
     #[tokio::test]
+    async fn only_the_reply_carries_the_run_summary() {
+        let details = Details::open().await;
+        let reply = Id::new();
+        let intermediate = Id::new();
+        let mut run = details.run.clone();
+        run.reply = Some(reply);
+        let action_id = Id::new();
+        details.record_run(&run, true).await;
+        details
+            .space
+            .record(
+                Id::new(),
+                "run-result",
+                vec![
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(details.bot),
+                        json!({
+                            "run": run.id,
+                            "step": 1,
+                            "action": action_id,
+                            "tool": "write_file",
+                            "arguments": {"path": "report.md", "content": "x"},
+                        }),
+                    )
+                    .acting(details.owner.id),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(details.bot),
+                        json!({
+                            "run": run.id,
+                            "step": 1,
+                            "action": action_id,
+                            "tool": "write_file",
+                            "status": "succeeded",
+                            "output": "ok",
+                        }),
+                    )
+                    .acting(details.owner.id),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(details.bot),
+                        json!({
+                            "run": run.id,
+                            "status": "succeeded",
+                            "reply": reply,
+                            "usage": neha::usage::Usage::default(),
+                            "error": null,
+                        }),
+                    )
+                    .acting(details.owner.id),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(details.bot),
+                        json!({"message": intermediate, "chat": details.chat, "text": "working",
+                           "run": run.id}),
+                    )
+                    .acting(details.owner.id),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(details.bot),
+                        json!({"message": reply, "chat": details.chat, "text": "done",
+                           "run": run.id}),
+                    )
+                    .acting(details.owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: details.chat,
+                    from: None,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            read[0].get("run_summary").is_none(),
+            "an intermediate Message repeats no Run entry: {read}"
+        );
+        let summary = &read[1]["run_summary"];
+        assert_eq!(summary["action_count"], json!(1));
+        assert_eq!(summary["actions"][0]["tool"], json!("write_file"));
+        assert_eq!(summary["actions"][0]["path"], json!("report.md"));
+    }
+
+    #[tokio::test]
+    async fn a_long_run_counts_every_call_and_samples_the_list() {
+        let details = Details::open().await;
+        let reply = Id::new();
+        let mut run = details.run.clone();
+        run.reply = Some(reply);
+        details.record_run(&run, true).await;
+        let mut drafts = Vec::new();
+        for _ in 0..30 {
+            let action_id = Id::new();
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(details.bot),
+                    json!({
+                        "run": run.id,
+                        "step": 1,
+                        "action": action_id,
+                        "tool": "shell",
+                        "arguments": {"command": "true"},
+                    }),
+                )
+                .acting(details.owner.id),
+            );
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(details.bot),
+                    json!({
+                        "run": run.id,
+                        "step": 1,
+                        "action": action_id,
+                        "tool": "shell",
+                        "status": "succeeded",
+                        "output": "ok",
+                    }),
+                )
+                .acting(details.owner.id),
+            );
+        }
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "status": "succeeded",
+                    "reply": reply,
+                    "usage": neha::usage::Usage::default(),
+                    "error": null,
+                }),
+            )
+            .acting(details.owner.id),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(details.bot),
+                json!({"message": reply, "chat": details.chat, "text": "done", "run": run.id}),
+            )
+            .acting(details.owner.id),
+        );
+        details
+            .space
+            .record(Id::new(), "long-run-result", drafts, json!({}))
+            .await;
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: details.chat,
+                    from: None,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap();
+        let summary = &read[0]["run_summary"];
+        assert_eq!(summary["action_count"], json!(30));
+        assert_eq!(
+            summary["actions"].as_array().unwrap().len(),
+            24,
+            "the sample is bounded: {read}"
+        );
+        assert_eq!(summary["action_counts"][0]["tool"], json!("shell"));
+        assert_eq!(summary["action_counts"][0]["count"], json!(30));
+    }
+
+    #[tokio::test]
+    async fn a_trace_omits_a_closing_step_with_nothing_to_read() {
+        let details = Details::open().await;
+        let mut run = details.run.clone();
+        run.actions
+            .push(action(1, "shell", json!({"command": "true"}), "ok"));
+        run.steps.push(StepView {
+            index: 1,
+            usage: None,
+            tool_calls: 1,
+            skipped: Vec::new(),
+        });
+        // A closing Step that only wrote the reply's text records no call.
+        run.steps.push(StepView {
+            index: 2,
+            usage: None,
+            tool_calls: 0,
+            skipped: Vec::new(),
+        });
+        details.replace_run(&run);
+        let trace = details
+            .call(&details.owner, CommandCall::RunTrace(details.trace(run.id)))
+            .await
+            .unwrap();
+        let steps = trace["steps"].as_array().unwrap();
+        assert_eq!(
+            steps.len(),
+            1,
+            "the empty closing Step draws no row: {trace}"
+        );
+        assert_eq!(steps[0]["step"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn a_message_keeps_the_attribution_after_the_automation_is_gone() {
+        let details = Details::open().await;
+        // No Standing Work projection holds this id, as after a deletion: the
+        // Message's own event copy is the only source of its attribution.
+        let automation = Id::new();
+        let message = Id::new();
+        details
+            .space
+            .record(
+                Id::new(),
+                "automation-reply",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(details.bot),
+                        json!({
+                            "message": message,
+                            "chat": details.chat,
+                            "text": "Time to stretch",
+                            "run": details.run.id,
+                            "automation": {"id": automation, "name": "Stretch break"},
+                        }),
+                    )
+                    .acting(details.owner.id)
+                    .at_version(4),
+                ],
+                json!({}),
+            )
+            .await;
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: details.chat,
+                    from: None,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(read[0]["automation"]["id"], json!(automation));
+        assert_eq!(read[0]["automation"]["name"], json!("Stretch break"));
+    }
+
+    #[tokio::test]
     async fn run_list_pages_started_and_queued_runs_by_one_cursor() {
         let details = Details::open().await;
         details

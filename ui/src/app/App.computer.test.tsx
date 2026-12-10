@@ -398,8 +398,8 @@ describe("the Chat's Computer panel", () => {
       tool: "shell",
       arguments: { command: "printf hi" },
     });
-    await waitFor(() => expect(nowText(view)).toContain("shell"));
-    await waitFor(() => expect(element(view, ".computer__tool").textContent).toBe("shell"));
+    await waitFor(() => expect(nowText(view)).toContain("Shell command"));
+    await waitFor(() => expect(element(view, ".computer__tool").textContent).toBe("Shell command"));
 
     // An action that ended is no longer the current work.
     record("neha.action.finished", {

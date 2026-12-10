@@ -303,7 +303,7 @@ async fn serve_viewer(
     pause_attach(bot).await;
     // A page can name the wait before the picture: a watch on a sleeping
     // worker is waking that worker, not yet starting its desktop.
-    let worker_backed = !is_local && server.links.hosted_workers();
+    let worker_backed = !is_local && server.hosted_backend().is_worker();
     if worker_backed
         && !server.links.online(computer)
         && write_viewer(&mut sink, Message::Text(screen_phase("waking").into()))

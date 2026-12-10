@@ -486,6 +486,7 @@ impl State {
                 subagent_title: view.subagent_title.clone(),
                 action: view.action,
                 tool: view.tool.clone(),
+                server: view.server,
                 arguments: Some(view.arguments.clone()),
                 summary: view.summary.clone(),
                 reason: view.reason,

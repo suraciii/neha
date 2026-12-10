@@ -105,7 +105,6 @@ function defaults(overrides: Partial<ModelSectionProps> = {}): ModelSectionProps
     onAddModels: async () => true,
     onRemoveModel: async () => true,
     onSetModelsEnabled: async () => true,
-    onReplaceKey: async () => true,
     onRemove: async () => true,
     onDefault: async () => true,
     onSet: async () => true,
@@ -392,7 +391,7 @@ describe("connected Providers", () => {
     expect(anthropic.textContent).toContain("0/1 Models enabled");
     fireEvent.click(within(anthropic).getByRole("button", { name: /Models/ }));
     flush();
-    fireEvent.click(view.getByRole("button", { name: "Enabled" }));
+    fireEvent.click(within(anthropic).getByRole("button", { name: /Enabled/ }));
     flush();
     expect(within(anthropic).getByText("No enabled Models.")).toBeTruthy();
   });
@@ -461,8 +460,13 @@ describe("connected Providers", () => {
 
   it("keeps the key inside the one edit form and saves only changed fields", async () => {
     const onProviderEdit = vi.fn(async () => true);
-    const onReplaceKey = vi.fn(async () => true);
-    const view = renderSection({ onProviderEdit, onReplaceKey });
+    const onTestProvider = vi.fn(async () => ({
+      ok: true,
+      status: "ok" as const,
+      latency_ms: 8,
+      models: ["fresh"],
+    }));
+    const view = renderSection({ onProviderEdit, onTestProvider });
     const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
     const card = cards[1];
     if (!card) throw new Error("no Provider card");
@@ -481,6 +485,14 @@ describe("connected Providers", () => {
     const key = card.querySelector<HTMLInputElement>('input[name="replace_api_key"]');
     if (!key) throw new Error("no replacement key field");
     flush(() => fireEvent.input(key, { target: { value: "sk-new" } }));
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: "Test connection" })));
+    await waitFor(() =>
+      expect(onTestProvider).toHaveBeenCalledWith({
+        baseUrl: "https://api.anthropic.com",
+        protocol: "anthropic_messages",
+        apiKey: "sk-new",
+      }),
+    );
     flush(() => fireEvent.click(within(card).getByRole("button", { name: "Save" })));
     await waitFor(() =>
       expect(onProviderEdit).toHaveBeenCalledWith("p2", {
@@ -488,7 +500,7 @@ describe("connected Providers", () => {
         api_key: "sk-new",
       }),
     );
-    expect(onReplaceKey).not.toHaveBeenCalled();
+    expect(onTestProvider).toHaveBeenCalledOnce();
   });
 
   it("tests a Provider from its actions and reports the probe", async () => {
@@ -546,6 +558,66 @@ describe("connected Providers", () => {
     await waitFor(() => expect(onRemoveModel).toHaveBeenCalledWith("p3", "custom-model"));
   });
 
+  it("fetches the custom Provider's Models and appends only the selected new ones", async () => {
+    const custom: Provider = {
+      id: "p3",
+      protocol: "chat_completions",
+      base_url: "https://api.custom.test/v1",
+      vendor: null,
+    };
+    const onAddModels = vi.fn(async () => true);
+    const onTest = vi.fn(async () => ({
+      ok: true,
+      status: "ok" as const,
+      latency_ms: 4,
+      models: ["custom-model", "fresh-model"],
+    }));
+    const view = renderSection({
+      providers: [...providers, custom],
+      models: [...models, model("m5", "custom-model", "p3")],
+      onAddModels,
+      onTest,
+    });
+    const card = [...view.container.querySelectorAll<HTMLElement>(".provider-card")][2];
+    if (!card) throw new Error("no custom Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Add model" }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Fetch available models" }));
+    await waitFor(() => expect(within(card).getByLabelText("fresh-model")).toBeTruthy());
+    expect(within(card).queryByLabelText("custom-model")).toBeNull();
+    flush(() => fireEvent.click(within(card).getByLabelText("fresh-model")));
+    const form = card.querySelector<HTMLFormElement>("form.provider-add-model");
+    if (!form) throw new Error("no add Model form");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(onAddModels).toHaveBeenCalledWith("p3", ["fresh-model"]));
+  });
+
+  it("shows the probe's own reason when Add Model discovery fails", async () => {
+    const custom: Provider = {
+      id: "p3",
+      protocol: "chat_completions",
+      base_url: "https://api.custom.test/v1",
+      vendor: null,
+    };
+    const onTest = vi.fn(async () => ({
+      ok: false,
+      status: "auth_failed" as const,
+      http_status: 401,
+      latency_ms: 4,
+    }));
+    const view = renderSection({ providers: [...providers, custom], models, onTest });
+    const card = [...view.container.querySelectorAll<HTMLElement>(".provider-card")][2];
+    if (!card) throw new Error("no custom Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Add model" }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Fetch available models" }));
+    await waitFor(() => expect(card.textContent).toContain("The API key was rejected (HTTP 401)"));
+  });
+
   it("enables every Model of a Provider in one write", async () => {
     const onSetModelsEnabled = vi.fn(async () => true);
     const paused = models.map((entry) =>
@@ -557,9 +629,7 @@ describe("connected Providers", () => {
     fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
     flush();
     fireEvent.click(within(card).getByRole("button", { name: "Enable all" }));
-    await waitFor(() =>
-      expect(onSetModelsEnabled).toHaveBeenCalledWith("p1", ["m1", "m2", "m3"], true),
-    );
+    await waitFor(() => expect(onSetModelsEnabled).toHaveBeenCalledWith("p1", ["m3"], true));
   });
 
   it("states a paused Provider without dropping its Models", () => {
@@ -632,8 +702,25 @@ describe("connected Providers", () => {
     fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
     flush();
     expect(within(card).getByText("o3")).toBeTruthy();
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Enabled" })));
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: /Enabled/ })));
     expect(within(card).queryByText("o3")).toBeNull();
+  });
+
+  it("enables every disabled Model even while the card shows only enabled ones", async () => {
+    const onSetModelsEnabled = vi.fn(async () => true);
+    const paused = models.map((entry) =>
+      entry.id === "m3" ? { ...entry, overrides: { enabled: false } } : entry,
+    );
+    const view = renderSection({ models: paused, onSetModelsEnabled });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: /Enabled/ }));
+    flush();
+    expect(within(card).queryByText("o3")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Enable all" }));
+    await waitFor(() => expect(onSetModelsEnabled).toHaveBeenCalledWith("p1", ["m3"], true));
   });
 
   it("keeps the Provider open when a write replaces its record", () => {

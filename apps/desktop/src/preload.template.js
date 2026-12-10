@@ -96,6 +96,23 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       ipcRenderer.on(CHANNELS.localComputerState, listener);
       return () => ipcRenderer.removeListener(CHANNELS.localComputerState, listener);
     },
+    // A native notification for work that finished or waits while the window
+    // is not focused. The payload names what happened, never its content; the
+    // main process decides whether the operating system may show it.
+    notify: (payload) => {
+      if (payload === null || typeof payload !== "object") return;
+      ipcRenderer.invoke(CHANNELS.spaceNotify, {
+        title: String(payload.title ?? ""),
+        body: String(payload.body ?? ""),
+        chat: String(payload.chat ?? ""),
+        message: payload.message == null ? null : String(payload.message),
+      });
+    },
+    onNotificationOpen: (callback) => {
+      const listener = (_event, target) => callback(target);
+      ipcRenderer.on(CHANNELS.notificationOpen, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.notificationOpen, listener);
+    },
     hostedRoot: () => ipcRenderer.invoke(CHANNELS.hostedRoot),
     openYourSpaces: () => ipcRenderer.invoke(CHANNELS.openYourSpaces),
     onSpaceAttention: (callback) => {

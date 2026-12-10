@@ -587,7 +587,8 @@ impl EventKind {
             // Version 3 adds the app context a Message carries for its Run. A
             // reader that predates either refuses the event as a newer version
             // instead of reporting its payload corrupt.
-            Self::MessageAdded => 3,
+            // Version 4 adds the Automation a Message came from.
+            Self::MessageAdded => 4,
             _ => KIND_VERSION,
         }
     }
@@ -621,6 +622,11 @@ impl EventKind {
         }
         if self == Self::MessageAdded {
             let message = data.as_object();
+            if version < 4 && message.is_some_and(|event| event.contains_key("automation")) {
+                return Err(EventDataError::Data(
+                    "a Message with an Automation attribution requires version 4".to_owned(),
+                ));
+            }
             if version < 3 && message.is_some_and(|event| event.contains_key("app_context")) {
                 return Err(EventDataError::Data(
                     "a Message with an app context requires version 3".to_owned(),
@@ -2056,6 +2062,21 @@ pub struct Handoff {
 /// The record's hard ceiling on one handoff chain.
 pub const MAX_HANDOFF_HOPS: u8 = 32;
 
+/// The Automation that produced a Message.
+///
+/// The name is the Automation's name when the Message was written: a later
+/// rename or deletion changes no Message already in the record, so history
+/// keeps its attribution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct AutomationRef {
+    /// The Automation identifier.
+    pub id: Id,
+    /// The Automation's name at the time.
+    pub name: String,
+}
+
 /// The data of `neha.message.added`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -2095,6 +2116,10 @@ pub struct MessageAdded {
     /// The handoff chain, when this Bot Message requests another Bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<Handoff>,
+    /// The Automation that produced this Message, when one did. It is written
+    /// once, so the attribution outlives the Automation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<AutomationRef>,
 }
 
 impl MessageAdded {

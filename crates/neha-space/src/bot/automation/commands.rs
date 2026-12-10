@@ -31,20 +31,24 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
     }
 }
 
-/// Lists the caller's manageable Standing Work for one Bot.
+/// Lists the caller's manageable Standing Work for one Bot, or for every Bot
+/// the caller may use.
 pub(crate) fn list(
     context: &CommandContext<'_>,
     account: Id,
-    bot: Id,
+    bot: Option<Id>,
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
-        if state.can_use_bot(bot, account).is_none() {
+        if let Some(bot) = bot
+            && state.can_use_bot(bot, account).is_none()
+        {
             return Err(ApiError::not_found("no such Bot"));
         }
         let mut work: Vec<_> = state
             .standing_work
             .values()
-            .filter(|work| work.bot == bot)
+            .filter(|work| bot.is_none_or(|bot| work.bot == bot))
+            .filter(|work| state.can_use_bot(work.bot, account).is_some())
             .filter(|work| {
                 work.creator == account
                     || state
@@ -55,6 +59,17 @@ pub(crate) fn list(
                     || state.reads_group(work.conversation, account).is_some()
             })
             .cloned()
+            .map(|mut work| {
+                // Manageability belongs to the reader, not the stored row: a
+                // Group reader may read the row and change nothing.
+                let manages = work.creator == account
+                    || state
+                        .bots
+                        .get(&work.bot)
+                        .is_some_and(|bot| bot.owner == account);
+                work.can_manage = manages.then_some(true);
+                work
+            })
             .collect();
         work.sort_by_key(|work| work.seq);
         serde_json::to_value(work).map_err(json_error)

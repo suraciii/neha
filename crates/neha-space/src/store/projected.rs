@@ -692,6 +692,77 @@ mod tests {
         (directory, record, projected)
     }
 
+    #[tokio::test]
+    async fn an_automation_attribution_survives_a_cold_open() {
+        let (directory, _record, projected) = sqlite_store().await;
+        let (chat, message, bot, user, computer, automation) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "automation-message".to_owned(),
+                vec![
+                    joined(user, "Ada"),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(user),
+                        json!({"computer": computer, "owner": user, "kind": "hosted",
+                           "workspace": "/tmp/stretch"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(user),
+                        json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer,
+                           "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(user),
+                        json!({"chat": chat, "owner": user, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "message": message,
+                            "chat": chat,
+                            "text": "Time to stretch",
+                            "automation": {"id": automation, "name": "Stretch break"},
+                        }),
+                    )
+                    .acting(user)
+                    .at_version(4),
+                ],
+            ))
+            .await
+            .unwrap();
+        drop(projected);
+
+        let home = Home::open(directory.path()).unwrap();
+        let record = Arc::new(Store::open(&home).await.unwrap());
+        let reopened = ProjectedStore::open(record).await.unwrap();
+        let messages = reopened
+            .reader()
+            .messages_after(chat, None, Seq::ZERO, None)
+            .await
+            .unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            messages[0]
+                .automation
+                .as_ref()
+                .map(|attribution| (attribution.id, attribution.name.as_str())),
+            Some((automation, "Stretch break")),
+            "the projection row keeps the attribution after a reopen"
+        );
+    }
+
     fn joined(user: Id, name: &str) -> EventDraft {
         EventDraft::new(
             EventKind::UserJoined,

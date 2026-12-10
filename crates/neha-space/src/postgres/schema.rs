@@ -145,7 +145,7 @@ const SPACE_SCHEMA: &[&str] = &[
 const V37_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_entities (space_id UUID NOT NULL, kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, kind, entity_id))",
     "CREATE INDEX IF NOT EXISTS space_entities_kind_seq ON space_entities(space_id, kind, updated_seq)",
-    "CREATE TABLE IF NOT EXISTS proj_messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, PRIMARY KEY(space_id, message_id))",
+    "CREATE TABLE IF NOT EXISTS proj_messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, PRIMARY KEY(space_id, message_id))",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq ON proj_messages(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq ON proj_messages(space_id, chat_id, thread_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_messages_run_seq ON proj_messages(space_id, run_id, seq)",
@@ -873,6 +873,14 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
     let message_cursors_present = table_exists(connection, "proj_message_cursors").await?;
     for statement in V38_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
+    }
+    // The Automation attribution is an additive projection column: a baseline
+    // created before it gains it in place, and an N-1 reader names its own
+    // explicit column list, so neither needs a baseline version change.
+    if table_exists(connection, "proj_messages").await? {
+        sqlx::query("ALTER TABLE proj_messages ADD COLUMN IF NOT EXISTS automation_json TEXT")
+            .execute(&mut *connection)
+            .await?;
     }
     if !file_scopes_present || !message_cursors_present {
         // A projection marker signed before one of these tables existed cannot
@@ -2567,6 +2575,48 @@ mod tests {
             unmatched_host_sqlite.is_empty(),
             "SQLite-only Host indexes are not on a whitelist: {unmatched_host_sqlite:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn postgres_baseline_gains_the_automation_column() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        sqlx::query("ALTER TABLE proj_messages DROP COLUMN IF EXISTS automation_json")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_messages' \
+               AND column_name = 'automation_json'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "the fixture starts without the additive column");
+
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_messages' \
+               AND column_name = 'automation_json'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            count, 1,
+            "an existing baseline gains the column, idempotently"
+        );
+        pool.close().await;
     }
 
     #[tokio::test]

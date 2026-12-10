@@ -96,7 +96,6 @@ export default function ModelWorkbench(props: {
           onAddModels={props.model.onAddModels}
           onRemoveModel={props.model.onRemoveModel}
           onSetModelsEnabled={props.model.onSetModelsEnabled}
-          onReplaceKey={props.model.onReplaceKey}
           onRemove={props.model.onRemove}
           onDefault={props.model.onDefault}
           onSet={props.model.onSet}
@@ -126,7 +125,6 @@ export default function ModelWorkbench(props: {
           onAddModels={props.model.onAddModels}
           onRemoveModel={props.model.onRemoveModel}
           onSetModelsEnabled={props.model.onSetModelsEnabled}
-          onReplaceKey={props.model.onReplaceKey}
           onEdit={props.model.onProviderEdit ?? (async () => false)}
           onRemove={props.model.onRemove}
           onSet={props.model.onSet}

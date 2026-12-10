@@ -134,15 +134,24 @@ describe("ApprovalCard", () => {
   it("shows the action's tool, the Space's summary, and where it runs", () => {
     const screen = card({ ...firstUse, cwd: "reports/2026" });
 
-    expect(element(screen.container, ".approval__tool").textContent).toBe("shell");
+    // A built-in tool reads in the reader's language; the Space's one-line
+    // summary keeps its shape with that name in front.
+    expect(element(screen.container, ".approval__tool").textContent).toBe("Shell command");
     expect(element(screen.container, ".approval__summary").textContent).toBe(
-      "shell: printf hi > a.txt",
+      "Shell command: printf hi > a.txt",
     );
     expect(element(screen.container, ".approval__cwd").textContent).toBe("Runs in reports/2026");
 
     // An action with no recorded directory says nothing about one.
     const bare = card(firstUse);
     expect(bare.container.querySelector(".approval__cwd")).toBeNull();
+  });
+
+  it("shows bidi and zero-width characters in a summary as escapes", () => {
+    const screen = card({ ...firstUse, summary: 'shell: printf "\u202eabc\u200b"' });
+    expect(element(screen.container, ".approval__summary").textContent).toBe(
+      'Shell command: printf "\\u{202e}abc\\u{200b}"',
+    );
   });
 
   it("folds a long summary until the reader opens it", () => {
@@ -287,7 +296,7 @@ describe("ApprovalCard", () => {
     const screen = card(create);
     expect(screen.container.textContent).toContain("This manages your Bots and Groups.");
     expect(element(screen.container, ".approval__scope").textContent).toBe(
-      "Always allow covers: all space_create_bot actions",
+      "Always allow covers: all Create Bot actions",
     );
     expect(buttons(screen.container).map((button) => button.textContent)).toEqual([
       "Allow once",
