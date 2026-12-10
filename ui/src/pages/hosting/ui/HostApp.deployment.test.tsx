@@ -152,6 +152,7 @@ function mockHostApi(options: {
   spaceRestoreGate?: Promise<void>;
   previewStatus?: number;
   previewMessage?: string;
+  modelUpdateStatus?: number;
   spaceInvitationUrl?: string;
   spaceInviteLookupStatus?: number;
   spaceInviteLookup?: {
@@ -705,9 +706,16 @@ function mockHostApi(options: {
       return answer({ config: billingConfig, models: billingModels });
     }
     if (path.startsWith("/api/host/admin/models/") && method === "PATCH") {
+      if (options.modelUpdateStatus) {
+        return failure(options.modelUpdateStatus, "the Model could not be saved");
+      }
       const id = decodeURIComponent(path.slice("/api/host/admin/models/".length));
       const body = JSON.parse(String(init?.body)) as {
-        pricing?: { input: number; output: number };
+        context_limit?: number;
+        max_output?: number;
+        reads_images?: boolean;
+        tools?: boolean;
+        pricing?: { input: number; output: number } | null;
         published?: boolean;
         is_default?: boolean;
       };
@@ -715,6 +723,10 @@ function mockHostApi(options: {
         entry.id === id
           ? {
               ...entry,
+              ...(body.context_limit !== undefined ? { context_limit: body.context_limit } : {}),
+              ...(body.max_output !== undefined ? { max_output: body.max_output } : {}),
+              ...(body.reads_images !== undefined ? { reads_images: body.reads_images } : {}),
+              ...(body.tools !== undefined ? { tools: body.tools } : {}),
               ...(body.pricing !== undefined ? { pricing: body.pricing } : {}),
               ...(body.published !== undefined ? { published: body.published } : {}),
               ...(body.is_default !== undefined ? { is_default: body.is_default } : {}),
@@ -2172,19 +2184,26 @@ describe("HostApp administration", () => {
     );
     expect(publishBefore.disabled).toBe(true);
 
-    // Inline pricing edit unlocks publishing.
+    // The Edit dialog's price unlocks publishing.
     flush(() =>
       fireEvent.click(required(buttonByText(modelRow, "Edit"), "the pricing button is missing")),
     );
-    const inputs = modelRow.querySelectorAll<HTMLInputElement>('input[inputmode="decimal"]');
-    flush(() =>
-      fireEvent.input(required(inputs[0], "input rate missing"), { target: { value: "0.15" } }),
+    const dialog = required(
+      document.querySelector<HTMLElement>(".dialog"),
+      "the Model configuration dialog is missing",
     );
     flush(() =>
-      fireEvent.input(required(inputs[1], "output rate missing"), { target: { value: "0.60" } }),
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_input"]'), {
+        target: { value: "0.15" },
+      }),
     );
     flush(() =>
-      fireEvent.click(required(buttonByText(modelRow, "Save"), "the Save button is missing")),
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_output"]'), {
+        target: { value: "0.60" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(required(buttonByText(dialog, "Save"), "the Save button is missing")),
     );
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -2192,6 +2211,7 @@ describe("HostApp administration", () => {
         expect.objectContaining({ method: "PATCH" }),
       ),
     );
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     await waitFor(() =>
       expect(buttonByText(rowByText(view.container, "GPT-4o mini"), "Publish")?.disabled).toBe(
         false,
@@ -2212,6 +2232,120 @@ describe("HostApp administration", () => {
     await waitFor(() =>
       expect(view.container.textContent).toContain("Hosted Models are paused globally"),
     );
+  });
+
+  it("edits a Deployment Model's specs, capabilities, and price in one dialog", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
+    await waitFor(() => expect(view.container.textContent).toContain("GPT-4o mini"));
+    const modelRow = rowByText(view.container, "GPT-4o mini");
+    flush(() =>
+      fireEvent.click(required(buttonByText(modelRow, "Edit"), "the Edit action is missing")),
+    );
+    const dialog = required(
+      document.querySelector<HTMLElement>(".dialog"),
+      "the Model configuration dialog is missing",
+    );
+
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_context_limit"]'), {
+        target: { value: "64000" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_max_output"]'), {
+        target: { value: "8192" },
+      }),
+    );
+    flush(() => fireEvent.click(inputBySelector(dialog, 'input[name="admin_model_reads_images"]')));
+    flush(() => fireEvent.click(inputBySelector(dialog, 'input[name="admin_model_tools"]')));
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_input"]'), {
+        target: { value: "0.15" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_output"]'), {
+        target: { value: "0.60" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_cache_read"]'), {
+        target: { value: "0.05" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(required(buttonByText(dialog, "Save"), "the Save button is missing")),
+    );
+
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/models/hm-1",
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    const patchCall = fetchSpy.mock.calls.find(
+      ([url, init]) => String(url) === "/api/host/admin/models/hm-1" && init?.method === "PATCH",
+    );
+    expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({
+      context_limit: 64_000,
+      max_output: 8_192,
+      reads_images: false,
+      tools: false,
+      pricing: { input: 150_000, output: 600_000, cache_read: 50_000 },
+    });
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+  });
+
+  it("keeps a failed Deployment Model edit open with its draft", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1, modelUpdateStatus: 502 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
+    await waitFor(() => expect(view.container.textContent).toContain("GPT-4o mini"));
+    const modelRow = rowByText(view.container, "GPT-4o mini");
+    flush(() =>
+      fireEvent.click(required(buttonByText(modelRow, "Edit"), "the Edit action is missing")),
+    );
+    const dialog = required(
+      document.querySelector<HTMLElement>(".dialog"),
+      "the Model configuration dialog is missing",
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_context_limit"]'), {
+        target: { value: "64000" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_input"]'), {
+        target: { value: "0.15" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_output"]'), {
+        target: { value: "0.60" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(required(buttonByText(dialog, "Save"), "the Save button is missing")),
+    );
+
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/models/hm-1",
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    await waitFor(() => expect(dialog.textContent).toContain("The Model could not be saved."));
+    expect(inputBySelector(dialog, 'input[name="admin_model_context_limit"]').value).toBe("64000");
+    expect(inputBySelector(dialog, 'input[name="admin_model_pricing_input"]').value).toBe("0.15");
+    await waitFor(() => expect(buttonByText(dialog, "Save")?.disabled).toBe(false));
   });
 
   it("fetches a custom endpoint's Models and connects only the selected ones", async () => {

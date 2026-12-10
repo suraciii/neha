@@ -9,7 +9,7 @@ use neha::time::Timestamp;
 use neha::usage::{ModelPricing, ProviderScope};
 use serde::{Deserialize, Serialize};
 
-use crate::model::discover_models;
+use crate::model::{discover_models, discover_models_with_timeout};
 use crate::net::destination_is_allowed;
 use crate::server::{DeploymentModelCatalog, DeploymentModelRuntime};
 use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
@@ -695,11 +695,32 @@ impl Hosting {
         };
         self.validate_deployment_provider_url(&base_url)?;
         let api_key = request.api_key.unwrap_or_default();
-        let discovered = discover_models(&base_url, api_key.trim(), protocol, self.policy.security)
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let discovered = discover_models_with_timeout(
+            &base_url,
+            api_key.trim(),
+            protocol,
+            self.policy.security,
+            std::time::Duration::from_secs(10),
+        )
+        .await
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !api_key.trim().is_empty()
+            && discovered.iter().any(|model| {
+                model.name.contains(api_key.trim())
+                    || model
+                        .display_name
+                        .as_deref()
+                        .is_some_and(|name| name.contains(api_key.trim()))
+            })
+        {
+            return Err(HostingError::Message(
+                "the endpoint echoed the credential in its Model list; check it before trusting the address"
+                    .to_owned(),
+            ));
+        }
         Ok(discovered
             .into_iter()
+            .take(500)
             .map(|model| AdminPreviewModelView {
                 name: model.name,
                 display_name: model.display_name,

@@ -38,6 +38,12 @@ export default function ProviderEditDialog(props: {
 
   const connectable = () => props.vendors.filter((vendor) => vendor.selectable);
 
+  const addressChanged = () =>
+    custom() &&
+    (baseUrl().trim() !== props.provider.base_url ||
+      protocol() !== (props.provider.protocol as ProviderProtocol));
+  const needsKeyForTest = () => addressChanged() && apiKey().trim() === "";
+
   function testInput() {
     const key = apiKey().trim();
     if (key === "") return { provider: props.provider.id };
@@ -202,7 +208,7 @@ export default function ProviderEditDialog(props: {
         </Show>
 
         <ProviderConnectionTest
-          disabled={custom() && baseUrl().trim() === ""}
+          disabled={(custom() && baseUrl().trim() === "") || needsKeyForTest()}
           resetKey={[
             apiKey(),
             baseUrl(),
@@ -212,7 +218,11 @@ export default function ProviderEditDialog(props: {
           ].join("|")}
           onTest={() => props.onTest(testInput())}
         />
-        <p class="caption">{t("settings.providers.edit.testHint")}</p>
+        <p class="caption">
+          {needsKeyForTest()
+            ? t("settings.providers.edit.testNeedsKey")
+            : t("settings.providers.edit.testHint")}
+        </p>
 
         <Show when={error()}>
           <p class="field__error" role="alert">

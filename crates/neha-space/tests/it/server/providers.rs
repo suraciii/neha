@@ -4743,6 +4743,7 @@ async fn provider_test_reports_reachability_and_the_refusal_kind() {
     let (reachable_provider, tested) = add_and_test(&mut socket, reachable_addr).await;
     assert_eq!(tested["ok"], json!(true), "{tested}");
     assert_eq!(tested["model_count"], json!(2), "{tested}");
+    assert_eq!(tested["models"], json!(["one", "two"]), "{tested}");
     assert!(tested["latency_ms"].as_u64().is_some(), "{tested}");
     assert!(tested.get("error_kind").is_none(), "{tested}");
 

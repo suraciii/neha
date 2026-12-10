@@ -1788,6 +1788,7 @@ const app: Record<AppKey, string> = {
   "settings.providers.edit.baseUrl": "基础 URL",
   "settings.providers.edit.baseUrlRequired": "请填写端点的基础 URL。",
   "settings.providers.edit.testHint": "可以检查已保存的密钥，或先检查上方的新密钥再保存。",
+  "settings.providers.edit.testNeedsKey": "检查新地址前请填写新的 API 密钥。",
   "settings.providers.edit.saved": "模型提供商已更新。",
   "settings.providers.edit.failed": "无法保存模型提供商。",
   "settings.models.model.add": "添加模型",

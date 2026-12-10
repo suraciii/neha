@@ -1,12 +1,13 @@
 //! Operator Deployment hosted Providers & Models management tab.
 
 import { createSignal, For, Show } from "solid-js";
-import type { ModelPricing, ProviderProtocol } from "@/shared/api";
+import type { ProviderProtocol } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { formatModelRate, microUsdToInput, parseUsdInputToMicroUsd } from "@/shared/lib/usage";
+import { formatModelRate } from "@/shared/lib/usage";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { AdminBillingController } from "../model/adminBillingActions";
-import type { AdminModelView, AdminPreviewModel } from "../model/hostTypes";
+import type { AdminModelView, AdminPreviewModel, AdminUpdateModelInput } from "../model/hostTypes";
+import AdminModelConfigDialog from "./AdminModelConfigDialog";
 
 interface AdminModelsTabProps {
   billing: AdminBillingController;
@@ -27,12 +28,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
   const [discoveryError, setDiscoveryError] = createSignal<string | null>(null);
   const [formError, setFormError] = createSignal<string | null>(null);
 
-  const [editingModelId, setEditingModelId] = createSignal<string | null>(null);
-  const [priceInput, setPriceInput] = createSignal("");
-  const [priceOutput, setPriceOutput] = createSignal("");
-  const [priceCacheRead, setPriceCacheRead] = createSignal("");
-  const [priceCacheWrite, setPriceCacheWrite] = createSignal("");
-  const [priceError, setPriceError] = createSignal<string | null>(null);
+  const [configuringModel, setConfiguringModel] = createSignal<AdminModelView | null>(null);
 
   const paused = () => props.billing.deploymentConfig()?.managed_models_paused === true;
 
@@ -42,7 +38,10 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
     return props.billing.catalogVendors()[0]?.id ?? "";
   }
 
+  let discoveryGeneration = 0;
+
   function resetDiscovery() {
+    discoveryGeneration += 1;
     setDiscoveredModels([]);
     setSelectedModels([]);
     setModelFilter("");
@@ -79,12 +78,14 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
       setDiscoveryError(t("host.admin.models.discoverUrlRequired"));
       return;
     }
+    const generation = discoveryGeneration;
     try {
       const models = await props.billing.previewProviderModels({
         base_url: url,
         protocol: protocol(),
         ...(apiKey().trim() === "" ? {} : { api_key: apiKey().trim() }),
       });
+      if (generation !== discoveryGeneration) return;
       setDiscoveredModels(models);
       setSelectedModels([]);
       setModelFilter("");
@@ -160,52 +161,8 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
     if (ok) clearCustomForm();
   }
 
-  function startPricingEdit(model: AdminModelView) {
-    setEditingModelId(model.id);
-    setPriceError(null);
-    setPriceInput(model.pricing ? microUsdToInput(model.pricing.input) : "");
-    setPriceOutput(model.pricing ? microUsdToInput(model.pricing.output) : "");
-    setPriceCacheRead(
-      model.pricing?.cache_read !== undefined ? microUsdToInput(model.pricing.cache_read) : "",
-    );
-    setPriceCacheWrite(
-      model.pricing?.cache_write !== undefined ? microUsdToInput(model.pricing.cache_write) : "",
-    );
-  }
-
-  function setFreePrice() {
-    setPriceInput("0");
-    setPriceOutput("0");
-    setPriceCacheRead("");
-    setPriceCacheWrite("");
-    setPriceError(null);
-  }
-
-  async function savePricing(modelId: string) {
-    setPriceError(null);
-    const input = parseUsdInputToMicroUsd(priceInput());
-    const output = parseUsdInputToMicroUsd(priceOutput());
-    const cacheReadRaw = priceCacheRead().trim();
-    const cacheWriteRaw = priceCacheWrite().trim();
-    const cacheRead = cacheReadRaw === "" ? undefined : parseUsdInputToMicroUsd(cacheReadRaw);
-    const cacheWrite = cacheWriteRaw === "" ? undefined : parseUsdInputToMicroUsd(cacheWriteRaw);
-    if (
-      input === null ||
-      output === null ||
-      (cacheReadRaw !== "" && cacheRead === null) ||
-      (cacheWriteRaw !== "" && cacheWrite === null)
-    ) {
-      setPriceError(t("settings.models.pricing.invalid"));
-      return;
-    }
-    const pricing: ModelPricing = {
-      input,
-      output,
-      ...(cacheRead !== undefined && cacheRead !== null ? { cache_read: cacheRead } : {}),
-      ...(cacheWrite !== undefined && cacheWrite !== null ? { cache_write: cacheWrite } : {}),
-    };
-    const ok = await props.billing.updateModel(modelId, { pricing });
-    if (ok) setEditingModelId(null);
+  function saveModelConfig(modelId: string, patch: AdminUpdateModelInput): Promise<boolean> {
+    return props.billing.updateModel(modelId, patch);
   }
 
   return (
@@ -339,7 +296,10 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                         autocomplete="off"
                         value={apiKey()}
                         disabled={props.busy}
-                        onInput={(event) => setApiKey(event.currentTarget.value)}
+                        onInput={(event) => {
+                          setApiKey(event.currentTarget.value);
+                          resetDiscovery();
+                        }}
                       />
                     </label>
                   </div>
@@ -500,7 +460,10 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                     autocomplete="off"
                     value={apiKey()}
                     disabled={props.busy}
-                    onInput={(event) => setApiKey(event.currentTarget.value)}
+                    onInput={(event) => {
+                      setApiKey(event.currentTarget.value);
+                      resetDiscovery();
+                    }}
                   />
                 </label>
                 <label class="field">
@@ -610,7 +573,6 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                 <For each={props.billing.adminModels()}>
                   {(model) => {
                     const rate = () => formatModelRate(model.pricing);
-                    const editing = () => editingModelId() === model.id;
                     return (
                       <tr>
                         <td data-label={t("host.admin.tabs.models")}>
@@ -621,108 +583,19 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                           </div>
                         </td>
                         <td data-label={t("settings.models.pricing.title")}>
-                          <Show
-                            when={editing()}
-                            fallback={
-                              <div class="host__billing-price-view">
-                                <span class="mono">
-                                  {rate() ?? t("settings.models.pricing.unpriced")}
-                                </span>
-                                <button
-                                  class="btn btn--quiet"
-                                  type="button"
-                                  disabled={props.busy}
-                                  onClick={() => startPricingEdit(model)}
-                                >
-                                  {t("settings.models.edit")}
-                                </button>
-                              </div>
-                            }
-                          >
-                            <div class="host__billing-price-form">
-                              <div class="host__billing-price-inputs">
-                                <label class="field">
-                                  <span class="field__label">
-                                    {t("settings.models.pricing.input")}
-                                  </span>
-                                  <input
-                                    class="input mono"
-                                    type="text"
-                                    inputmode="decimal"
-                                    value={priceInput()}
-                                    onInput={(event) => setPriceInput(event.currentTarget.value)}
-                                  />
-                                </label>
-                                <label class="field">
-                                  <span class="field__label">
-                                    {t("settings.models.pricing.output")}
-                                  </span>
-                                  <input
-                                    class="input mono"
-                                    type="text"
-                                    inputmode="decimal"
-                                    value={priceOutput()}
-                                    onInput={(event) => setPriceOutput(event.currentTarget.value)}
-                                  />
-                                </label>
-                                <label class="field">
-                                  <span class="field__label">
-                                    {t("settings.models.pricing.cacheRead")}
-                                  </span>
-                                  <input
-                                    class="input mono"
-                                    type="text"
-                                    inputmode="decimal"
-                                    value={priceCacheRead()}
-                                    onInput={(event) =>
-                                      setPriceCacheRead(event.currentTarget.value)
-                                    }
-                                  />
-                                </label>
-                                <label class="field">
-                                  <span class="field__label">
-                                    {t("settings.models.pricing.cacheWrite")}
-                                  </span>
-                                  <input
-                                    class="input mono"
-                                    type="text"
-                                    inputmode="decimal"
-                                    value={priceCacheWrite()}
-                                    onInput={(event) =>
-                                      setPriceCacheWrite(event.currentTarget.value)
-                                    }
-                                  />
-                                </label>
-                              </div>
-                              <Show when={priceError()}>
-                                {(message) => (
-                                  <p class="field__error" role="alert">
-                                    {message()}
-                                  </p>
-                                )}
-                              </Show>
-                              <div class="host__billing-actions">
-                                <button class="btn btn--quiet" type="button" onClick={setFreePrice}>
-                                  {t("settings.models.pricing.free")}
-                                </button>
-                                <button
-                                  class="btn btn--quiet"
-                                  type="button"
-                                  onClick={() => setEditingModelId(null)}
-                                >
-                                  {t("common.cancel")}
-                                </button>
-                                <button
-                                  class="btn btn--primary"
-                                  type="button"
-                                  disabled={props.busy}
-                                  onClick={() => void savePricing(model.id)}
-                                >
-                                  {t("common.save")}
-                                </button>
-                              </div>
-                            </div>
-                          </Show>
+                          <div class="host__billing-price-view">
+                            <span class="mono">
+                              {rate() ?? t("settings.models.pricing.unpriced")}
+                            </span>
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              disabled={props.busy}
+                              onClick={() => setConfiguringModel(model)}
+                            >
+                              {t("settings.models.edit")}
+                            </button>
+                          </div>
                         </td>
                         <td data-label={t("host.admin.credits.col.status")}>
                           <div class="host__billing-badges">
@@ -786,6 +659,17 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
           </div>
         </Show>
       </section>
+
+      <Show when={configuringModel()} keyed>
+        {(model) => (
+          <AdminModelConfigDialog
+            model={model}
+            busy={props.busy}
+            onSave={saveModelConfig}
+            onClose={() => setConfiguringModel(null)}
+          />
+        )}
+      </Show>
     </div>
   );
 }

@@ -138,7 +138,11 @@ export interface AdminPreviewModel {
 }
 
 export interface AdminUpdateModelInput {
-  pricing?: ModelPricing;
+  context_limit?: number;
+  max_output?: number;
+  reads_images?: boolean;
+  tools?: boolean;
+  pricing?: ModelPricing | null;
   published?: boolean;
   is_default?: boolean;
 }

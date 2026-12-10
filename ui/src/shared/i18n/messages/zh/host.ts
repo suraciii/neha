@@ -2,6 +2,7 @@
 import type { HostKey } from "../en/host";
 
 const host: Record<HostKey, string> = {
+  "common.close": "关闭",
   "common.save": "保存",
   "host.admin.accounts.action": "操作",
   "host.admin.accounts.authenticator_on": "已开启验证器",
@@ -86,6 +87,7 @@ const host: Record<HostKey, string> = {
   "host.admin.models.hint":
     "统一配置模型提供商与每 1M Token 定价，并将模型上线给有额度的 Space 使用。",
   "host.admin.models.modelsEmpty": "还没有可用托管模型。",
+  "host.admin.models.numberInvalid": "请输入大于 0 的整数。",
   "host.admin.models.pause": "全局暂停",
   "host.admin.models.pause_armed": "确认暂停",
   "host.admin.models.pause_hint":
@@ -113,6 +115,7 @@ const host: Record<HostKey, string> = {
   "host.admin.models.setDefault": "设为默认",
   "host.admin.models.title": "托管模型",
   "host.admin.models.unpublish": "下线",
+  "host.admin.models.updateFailed": "无法保存模型。",
   "host.admin.retry": "重试",
   "host.admin.role.account": "账号",
   "host.admin.role.operator": "Operator",

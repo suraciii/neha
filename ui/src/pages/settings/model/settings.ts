@@ -561,9 +561,8 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   // Saves the one dialog that owns a Provider's own fields. The fields travel
-  // as one `provider_edit`; a replacement key follows as `provider_update`, so
-  // a key is never sent in a call that changes nothing else. A failure leaves
-  // the dialog open with the Space's sentence.
+  // one `provider_edit`, so a custom address and its replacement key commit
+  // together. A failure leaves the dialog open with the Space's sentence.
   async function saveProviderEdit(
     provider: string,
     changes: ProviderEditChanges,
@@ -575,13 +574,9 @@ export function createSettings(deps: SettingsDeps) {
       if (changes.base_url !== undefined) fields.base_url = changes.base_url;
       if (changes.protocol !== undefined) fields.protocol = changes.protocol;
       if (changes.metadata_vendor !== undefined) fields.metadata_vendor = changes.metadata_vendor;
-      if (Object.keys(fields).length > 0) {
-        await commands.command("provider_edit", { provider, ...fields });
-      }
       const apiKey = changes.api_key ?? "";
-      if (apiKey.trim() !== "") {
-        await commands.command("provider_update", { provider, api_key: apiKey });
-      }
+      if (apiKey.trim() !== "") fields.api_key = apiKey;
+      await commands.command("provider_edit", { provider, ...fields });
       await refreshProviders();
       patch({ managing: false });
       return { ok: true, message: null };

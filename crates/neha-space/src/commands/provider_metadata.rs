@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 
 use crate::identity::Account;
 use crate::model::catalog::Catalog;
-use crate::model::{DiscoveredModel, DiscoveryError, discover_models};
+use crate::model::{
+    DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
+};
 use crate::server::ApiError;
 use crate::state::{ModelView, ProviderView, State, legacy_thinking_levels};
 use crate::store::{AppendRequest, QuotaPolicyWrite};
@@ -1348,6 +1350,11 @@ pub(super) async fn edit_provider_models(
             "a Provider needs at least one Model",
         ));
     }
+    if !models.iter().any(|model| model.tools) {
+        return Err(ApiError::invalid_argument(
+            "a Provider needs at least one Model that can call tools",
+        ));
+    }
 
     let default_before = edit.old_models.iter().find(|model| model.is_default);
     let default_model = match default_before {
@@ -2383,6 +2390,9 @@ pub(super) async fn provider_test(
 ) -> Result<Outcome, ApiError> {
     let (base_url, protocol, api_key) = match arguments.provider {
         Some(provider) => {
+            // Read the address and the sealed key under the same commit lock a
+            // replacement uses, then release it before the network wait.
+            let _commit = context.locks.provider_commit().await;
             let (base_url, protocol) = {
                 let state = context
                     .state
@@ -2403,6 +2413,14 @@ pub(super) async fn provider_test(
             (base_url, protocol, api_key)
         }
         None => {
+            let allow_personal = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?
+                .allow_personal_providers();
+            if !account.is_admin && !allow_personal {
+                return Err(ApiError::forbidden("only the Admin tests a Provider"));
+            }
             let base_url = arguments
                 .base_url
                 .filter(|base_url| !base_url.trim().is_empty())
@@ -2419,23 +2437,48 @@ pub(super) async fn provider_test(
     };
 
     let started = std::time::Instant::now();
-    let discovered = discover_models(
+    let discovered = discover_models_with_timeout(
         &base_url,
         &api_key,
         protocol,
         context.config.policy.security,
+        std::time::Duration::from_secs(10),
     )
     .await;
     let latency_ms = started.elapsed().as_millis() as u64;
     let result = match discovered {
-        Ok(models) => json!({
-            "ok": true,
-            "latency_ms": latency_ms,
-            "model_count": models.len(),
-            // The names let Settings append Models without exposing the key
-            // or asking the reader to type identifiers.
-            "models": models.iter().map(|model| model.name.clone()).collect::<Vec<_>>(),
-        }),
+        Ok(models) => {
+            let echoed_key = !api_key.trim().is_empty()
+                && models.iter().any(|model| {
+                    model.name.contains(api_key.trim())
+                        || model
+                            .display_name
+                            .as_deref()
+                            .is_some_and(|name| name.contains(api_key.trim()))
+                });
+            if echoed_key {
+                json!({
+                    "ok": false,
+                    "latency_ms": latency_ms,
+                    "error_kind": "protocol",
+                    "message": "the endpoint echoed the credential in its Model list; check it before trusting the address",
+                })
+            } else {
+                // Bound the answer to the command frame. A listing with more
+                // names than this is unusual; the count still reports the
+                // endpoint's full answer.
+                let names: Vec<&String> =
+                    models.iter().take(500).map(|model| &model.name).collect();
+                json!({
+                    "ok": true,
+                    "latency_ms": latency_ms,
+                    "model_count": models.len(),
+                    // The names let Settings append Models without exposing the
+                    // key or asking the reader to type identifiers.
+                    "models": names,
+                })
+            }
+        }
         Err(error) => json!({
             "ok": false,
             "latency_ms": latency_ms,

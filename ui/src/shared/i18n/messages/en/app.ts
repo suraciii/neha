@@ -1855,6 +1855,7 @@ const app = {
   "settings.providers.edit.baseUrl": "Base URL",
   "settings.providers.edit.baseUrlRequired": "Enter the endpoint base URL.",
   "settings.providers.edit.testHint": "Test the saved key, or the new key above before saving.",
+  "settings.providers.edit.testNeedsKey": "Enter the new key before testing this address.",
   "settings.providers.edit.saved": "Provider updated.",
   "settings.providers.edit.failed": "The Provider could not be saved.",
   "settings.models.model.add": "Add Model",

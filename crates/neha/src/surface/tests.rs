@@ -359,6 +359,7 @@ fn a_provider_creation_name_round_trips_and_stays_absent_when_unset() {
 #[test]
 fn a_provider_edit_carries_the_models_it_adds_and_removes() {
     let edit = CommandCall::ProviderEdit(ProviderEdit {
+        api_key: None,
         provider: Id::new(),
         name: None,
         enabled: None,

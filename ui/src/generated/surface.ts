@@ -1978,6 +1978,10 @@ protocol?: ProviderProtocol | null,
  */
 metadata_vendor?: string | null, 
 /**
+ * A replacement API key; empty is refused and absent keeps the key.
+ */
+api_key?: string | null, 
+/**
  * Models to add; a name the Provider already offers is refused.
  */
 add_models?: Array<ModelDeclaration>, 

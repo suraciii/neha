@@ -2012,7 +2012,10 @@ pub(crate) async fn existing_compatible(
 pub(crate) fn alternate_provider_add_fingerprint(
     arguments: &ProviderAdd,
 ) -> Result<Option<String>, ApiError> {
-    if !arguments.models.is_empty() || !arguments.selected_models.is_empty() {
+    if arguments.name.is_some()
+        || !arguments.models.is_empty()
+        || !arguments.selected_models.is_empty()
+    {
         return Ok(None);
     }
     // Serialize the historical struct shape, not a JSON Value: the struct

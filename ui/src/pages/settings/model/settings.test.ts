@@ -287,12 +287,12 @@ describe("Space Settings requests", () => {
     expect(state.manageError).toBeNull();
   });
 
-  it("saves a Provider's fields before its replacement key", async () => {
+  it("saves a Provider's fields and replacement key in one edit", async () => {
     const { settings, command } = harness();
     const asked: string[] = [];
     command.mockImplementation(async (name: string) => {
       asked.push(name);
-      if (name === "provider_edit" || name === "provider_update") return undefined;
+      if (name === "provider_edit") return undefined;
       if (name === "provider_list" || name === "model_list") return [];
       throw new Error(`unexpected command ${name}`);
     });
@@ -301,13 +301,11 @@ describe("Space Settings requests", () => {
       await settings.saveProviderEdit("p1", { name: "Production", api_key: "sk-new" }),
     ).toEqual({ ok: true, message: null });
 
-    expect(asked.slice(0, 2)).toEqual(["provider_edit", "provider_update"]);
+    expect(asked).toContain("provider_edit");
+    expect(asked).not.toContain("provider_update");
     expect(command).toHaveBeenCalledWith("provider_edit", {
       provider: "p1",
       name: "Production",
-    });
-    expect(command).toHaveBeenCalledWith("provider_update", {
-      provider: "p1",
       api_key: "sk-new",
     });
   });

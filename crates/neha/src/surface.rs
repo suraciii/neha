@@ -1452,6 +1452,9 @@ pub struct ProviderEdit {
     /// A catalog vendor whose metadata its Models inherit; empty clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_vendor: Option<String>,
+    /// A replacement API key; empty is refused and absent keeps the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
     /// Models to add; a name the Provider already offers is refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_models: Vec<ModelDeclaration>,

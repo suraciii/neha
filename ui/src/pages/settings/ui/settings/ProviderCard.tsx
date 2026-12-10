@@ -113,6 +113,9 @@ export default function ProviderCard(props: {
     props.enabledCount ?? props.models.filter((model) => modelEnabled(model)).length;
   const models = () => props.models;
   const custom = () => props.provider.vendor === null && props.provider.scope !== "deployment";
+  // Space Members read the list but neither manage an Admin's Provider nor
+  // write a Personal Provider the Space has disabled.
+  const canMaintain = () => props.admin && props.maintain !== false;
   const shown = () => {
     const needle = query().trim().toLowerCase();
     return models().filter(
@@ -269,13 +272,17 @@ export default function ProviderCard(props: {
                                 void props.onEdit(props.provider.id, { enabled: !enabled() }),
                             },
                           ]),
-                      {
-                        label: t("settings.providers.remove"),
-                        icon: "trash" as const,
-                        danger: true,
-                        disabled: props.busy,
-                        onSelect: () => props.onArmRemove(props.provider.id),
-                      },
+                      ...(canMaintain()
+                        ? [
+                            {
+                              label: t("settings.providers.remove"),
+                              icon: "trash" as const,
+                              danger: true,
+                              disabled: props.busy,
+                              onSelect: () => props.onArmRemove(props.provider.id),
+                            },
+                          ]
+                        : []),
                     ]}
                   />
                 </Show>
@@ -319,7 +326,7 @@ export default function ProviderCard(props: {
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
-            <Show when={custom() && props.maintain !== false}>
+            <Show when={custom() && canMaintain()}>
               <button
                 class="btn btn--quiet provider-card__add"
                 type="button"
@@ -336,7 +343,7 @@ export default function ProviderCard(props: {
             </Show>
           </div>
 
-          <Show when={addingModels() && custom() && props.maintain !== false}>
+          <Show when={addingModels() && custom() && canMaintain()}>
             <ProviderModelAdder
               provider={props.provider}
               existing={models().map((model) => model.name)}
@@ -358,26 +365,28 @@ export default function ProviderCard(props: {
                   {t("settings.models.filter.enabled")}
                 </FilterChip>
               </fieldset>
-              <div class="provider-card__bulk">
-                <button
-                  class="row-action"
-                  type="button"
-                  disabled={props.busy || bulkBusy() || enabledCount() === total()}
-                  onClick={() => void setAllEnabled(true)}
-                >
-                  {t("settings.models.bulk.enableAll")}
-                </button>
-                <Show when={props.holdsDefault}>
+              <Show when={canMaintain()}>
+                <div class="provider-card__bulk">
                   <button
                     class="row-action"
                     type="button"
-                    disabled={props.busy || bulkBusy() || enabledCount() <= 1}
-                    onClick={() => void setAllEnabled(false)}
+                    disabled={props.busy || bulkBusy() || enabledCount() === total()}
+                    onClick={() => void setAllEnabled(true)}
                   >
-                    {t("settings.models.bulk.onlyDefault")}
+                    {t("settings.models.bulk.enableAll")}
                   </button>
-                </Show>
-              </div>
+                  <Show when={props.holdsDefault}>
+                    <button
+                      class="row-action"
+                      type="button"
+                      disabled={props.busy || bulkBusy() || enabledCount() <= 1}
+                      onClick={() => void setAllEnabled(false)}
+                    >
+                      {t("settings.models.bulk.onlyDefault")}
+                    </button>
+                  </Show>
+                </div>
+              </Show>
             </div>
           </Show>
 

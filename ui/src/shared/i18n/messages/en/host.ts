@@ -1,6 +1,7 @@
 // English copy for the Host pages (the Deployment root) served by the `host` entry.
 // Loaded only by the entry points that render these surfaces.
 const host = {
+  "common.close": "Close",
   "common.save": "Save",
   "host.admin.accounts.action": "Action",
   "host.admin.accounts.authenticator_on": "Authenticator on",
@@ -92,6 +93,7 @@ const host = {
   "host.admin.models.hint":
     "Connect upstream Providers once, set authoritative per-million-token prices, and publish Models to funded Spaces.",
   "host.admin.models.modelsEmpty": "No Deployment Models available yet.",
+  "host.admin.models.numberInvalid": "Enter a whole number greater than 0.",
   "host.admin.models.pause": "Pause globally",
   "host.admin.models.pause_armed": "Confirm pause",
   "host.admin.models.pause_hint":
@@ -119,6 +121,7 @@ const host = {
   "host.admin.models.setDefault": "Set default",
   "host.admin.models.title": "Deployment Hosted Models",
   "host.admin.models.unpublish": "Unpublish",
+  "host.admin.models.updateFailed": "The Model could not be saved.",
   "host.admin.retry": "Try again",
   "host.admin.role.account": "Account",
   "host.admin.role.operator": "Operator",

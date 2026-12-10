@@ -51,6 +51,15 @@ fn an_empty_model_add_accepts_the_shape_that_omitted_models() {
             .is_none()
     );
 
+    let mut named = empty_add();
+    named.name = Some("Atlas".to_owned());
+    assert!(
+        alternate_provider_add_fingerprint(&named)
+            .unwrap()
+            .is_none(),
+        "a named request has no historical digest"
+    );
+
     let mut subset = empty_add();
     subset.selected_models.push("atlas".to_owned());
     assert!(

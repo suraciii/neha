@@ -521,6 +521,63 @@ describe("connected Providers", () => {
     );
   });
 
+  it("hides write actions from a Space Member", () => {
+    const customProvider: Provider = {
+      id: "p3",
+      protocol: "chat_completions",
+      base_url: "https://custom.example/v1",
+      vendor: null,
+    };
+    const view = renderSection({ providers: [...providers, customProvider], admin: false });
+    const card = [...view.container.querySelectorAll<HTMLElement>(".provider-card")][2];
+    if (!card) throw new Error("no custom Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: "Models" }));
+    flush();
+    expect(within(card).queryByRole("button", { name: "Add Model" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Enable all" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Provider actions" })).toBeNull();
+  });
+
+  it("requires the new key before testing a changed custom address", async () => {
+    const onTest = vi.fn(async () => ({ ok: true, latency_ms: 9 }));
+    const customProvider: Provider = {
+      id: "p3",
+      protocol: "anthropic_messages",
+      base_url: "https://custom.example/v1",
+      vendor: null,
+    };
+    const view = renderSection({ providers: [...providers, customProvider], onTest });
+    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
+    const card = cards[2];
+    if (!card) throw new Error("no custom Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    flush();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Edit Provider" }));
+    flush();
+    const dialog = document.querySelector<HTMLElement>(".dialog");
+    if (!dialog) throw new Error("no Provider edit dialog");
+    const url = dialog.querySelector<HTMLInputElement>('input[name="provider_edit_base_url"]');
+    if (!url) throw new Error("no base URL field");
+    flush(() => fireEvent.input(url, { target: { value: "https://new.example/v1" } }));
+    const test = within(dialog).getByRole("button", { name: "Test connection" });
+    expect(test.hasAttribute("disabled")).toBe(true);
+    expect(dialog.textContent).toContain("Enter the new key before testing this address.");
+    expect(onTest).not.toHaveBeenCalled();
+
+    const key = dialog.querySelector<HTMLInputElement>('input[name="provider_edit_api_key"]');
+    if (!key) throw new Error("no replacement key field");
+    flush(() => fireEvent.input(key, { target: { value: "sk-new" } }));
+    expect(test.hasAttribute("disabled")).toBe(false);
+    flush(() => fireEvent.click(test));
+    await waitFor(() =>
+      expect(onTest).toHaveBeenLastCalledWith({
+        base_url: "https://new.example/v1",
+        protocol: "anthropic_messages",
+        api_key: "sk-new",
+      }),
+    );
+  });
+
   it("adds manually typed Model IDs and skips the names already there", async () => {
     const custom: Provider = {
       id: "p3",

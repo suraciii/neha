@@ -1198,6 +1198,7 @@ fn provider_add_overrides(
 /// The `provider_edit` parameters that state only whether a Provider is enabled.
 fn provider_state_edit(provider: Id, enabled: bool) -> ProviderEdit {
     ProviderEdit {
+        api_key: None,
         add_models: Vec::new(),
         remove_models: Vec::new(),
         provider,
@@ -1266,6 +1267,7 @@ fn provider_edit(
         bail!("provider edit needs at least one field to change");
     }
     Ok(ProviderEdit {
+        api_key: None,
         provider,
         name,
         enabled: None,

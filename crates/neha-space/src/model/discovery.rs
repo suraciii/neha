@@ -66,6 +66,25 @@ pub(crate) async fn discover_models(
     protocol: ProviderProtocol,
     security: crate::config::SecurityPolicy,
 ) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
+    discover_models_with_timeout(
+        base_url,
+        api_key,
+        protocol,
+        security,
+        Duration::from_secs(15),
+    )
+    .await
+}
+
+/// Discovers Models with a caller-owned deadline. A connection test uses a
+/// shorter wait than a refresh so the Settings action stays responsive.
+pub(crate) async fn discover_models_with_timeout(
+    base_url: &str,
+    api_key: &str,
+    protocol: ProviderProtocol,
+    security: crate::config::SecurityPolicy,
+    timeout: Duration,
+) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
     let url = listing_url(base_url, protocol)?;
     if !security.allow_private_endpoints {
         ensure_destination_allowed(&url)?;
@@ -74,7 +93,7 @@ pub(crate) async fn discover_models(
     // A redirect would replay the credential to a destination the Admin did
     // not name. Discovery asks one exact endpoint in every deployment.
     let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none());
     if !security.allow_private_endpoints {
         // A proxy would resolve the destination outside the policy.

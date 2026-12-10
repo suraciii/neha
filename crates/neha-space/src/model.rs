@@ -29,7 +29,9 @@ mod openai_chat;
 mod openai_responses;
 mod responses;
 
-pub(crate) use discovery::{DiscoveredModel, DiscoveryError, discover_models};
+pub(crate) use discovery::{
+    DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
+};
 pub use loop_model::SpaceModel;
 
 #[cfg(test)]

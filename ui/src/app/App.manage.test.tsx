@@ -1839,7 +1839,9 @@ describe("App management", () => {
     expect(key.value).toBe("");
     flush(() => fireEvent.input(key, { target: { value: "sk-new" } }));
     flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save" })));
-    await waitFor(() => expect(space.replaces).toEqual([{ provider: "v1", api_key: "sk-new" }]));
+    await waitFor(() =>
+      expect(space.providerEdits).toEqual([{ provider: "v1", api_key: "sk-new" }]),
+    );
     // The field that held the key closes, and the secret is not part of the
     // page it came from.
     await waitFor(() => expect(document.querySelector(".dialog--md")).toBeNull());

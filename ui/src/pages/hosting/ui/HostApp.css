@@ -819,17 +819,6 @@
     gap: var(--sp-2);
   }
 
-  .host__billing-price-form {
-    display: grid;
-    gap: var(--sp-2);
-  }
-
-  .host__billing-price-inputs {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-2);
-  }
-
   .host__billing-row-actions {
     display: flex;
     flex-wrap: wrap;
@@ -1181,7 +1170,6 @@
     }
 
     .host__billing-grid,
-    .host__billing-price-inputs,
     .host__kpis {
       grid-template-columns: minmax(0, 1fr);
     }

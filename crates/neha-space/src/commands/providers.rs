@@ -458,6 +458,7 @@ pub(super) async fn provider_edit(
         && arguments.base_url.is_none()
         && arguments.protocol.is_none()
         && arguments.metadata_vendor.is_none()
+        && arguments.api_key.is_none()
         && !edits_models
     {
         return Err(ApiError::invalid_argument(
@@ -565,6 +566,20 @@ pub(super) async fn provider_edit(
             ));
         }
     }
+    let secret_write = match &arguments.api_key {
+        Some(api_key) => {
+            if api_key.trim().is_empty() {
+                return Err(ApiError::invalid_argument("a Provider key cannot be empty"));
+            }
+            Some(
+                context
+                    .secrets
+                    .seal_provider_key_write(arguments.provider, api_key)
+                    .map_err(|_| ApiError::internal("cannot store the Provider key"))?,
+            )
+        }
+        None => None,
+    };
     let owner = provider_view.owner;
     let mut data = json!({"provider": arguments.provider});
     if let Some(name) = &arguments.name {
@@ -643,8 +658,18 @@ pub(super) async fn provider_edit(
         ));
     }
     let _commit = context.locks.provider_commit().await;
-    let request = AppendRequest::new(command_id, fingerprint, drafts).with_result(result.clone());
-    let appended = append_request(context.store, request).await?;
+    // A URL and its replacement key commit together under the Provider commit
+    // lock. A queued Run never sees the new address with the old key, or the
+    // old address with the new key, while the browser makes one call.
+    let appended = append_with_secrets(
+        context.store,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        secret_write.into_iter().collect(),
+    )
+    .await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
