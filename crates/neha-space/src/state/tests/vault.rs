@@ -699,7 +699,7 @@ fn a_vault_call_without_a_card_still_records_its_answer() {
     let (mut state, owner, bot, chat) = vault_state();
     let run = Id::new();
     queue_run(&mut state, owner, bot, chat, run, 4);
-    // `list_vault` and `forget_credential` answer without asking a card,
+    // `list_credentials` and `delete_credential` answer without asking a card,
     // and so does a refused request.
     state
         .apply(&acted_event(

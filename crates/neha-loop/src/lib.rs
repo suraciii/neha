@@ -9,6 +9,7 @@
 
 pub mod model;
 pub mod run;
+pub mod silent;
 pub mod tools;
 
 pub use model::{

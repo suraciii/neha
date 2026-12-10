@@ -823,12 +823,12 @@ async fn a_question_then_plan_resume_records_the_plan_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_question_then_forget_credential_resume_removes_the_entry() {
+async fn a_question_then_delete_credential_resume_removes_the_entry() {
     let mut fixture = fixture_with_clock(
         vec![
             tools(&[
                 ("ask_user", json!({"text": "Forget the key?"})),
-                ("forget_credential", json!({"name": "site-api-key"})),
+                ("delete_credential", json!({"name": "site-api-key"})),
             ]),
             text("The credential is forgotten."),
         ],

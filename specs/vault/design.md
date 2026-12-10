@@ -32,7 +32,7 @@ A call with an unavailable kind, an invalid name, label, or purpose, a full Vaul
 
 A `secret` entry reaches a Bot's actions when the Acting User owns the entry and the entry's `bots` field admits the Bot. That field is `all` or `chosen` with the Bots that MAY use it.
 
-A change of the Bots reaches the next action through the record, and `list_vault` answers a changed hint. A replaced value is the one the next action carries; the old value is no longer delivered.
+A change of the Bots reaches the next action through the record, and `list_credentials` answers a changed hint. A replaced value is the one the next action carries; the old value is no longer delivered.
 
 The Space puts the value in each action's environment under the derived variable. This covers shell, file, and skill-script actions on a Local Computer and a Hosted Computer.
 
@@ -42,7 +42,7 @@ A Vault value the Space cannot read, such as a missing or corrupt stored value, 
 
 When an unreadable entry was already delivered to the action's Computer, the Space replaces that action's output with a neutral note and keeps its status. The action still runs, the run continues, and no Vault diagnosis reaches the Model. A value the action never received cannot appear in its output, so its result is scrubbed as any other.
 
-An action records `neha.vault.used` for the entries it carried, and an unreadable entry records no use. `list_vault` answers the same metadata whether or not a value can be read, and returns no value or failure reason.
+An action records `neha.vault.used` for the entries it carried, and an unreadable entry records no use. `list_credentials` answers the same metadata whether or not a value can be read, and returns no value or failure reason.
 
 An MCP call stays strict: when a Vault entry it selects cannot be read, the call fails value-free before the server is called. A recovered action stays strict the same way, so its recorded result never holds an unscrubbable secret.
 

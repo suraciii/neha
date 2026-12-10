@@ -2420,7 +2420,10 @@ async fn a_refused_memory_call_records_its_answer() {
 
 #[tokio::test]
 async fn a_vault_call_never_asks_and_returns_its_answer_to_the_model() {
-    let model = FakeModel::with(vec![call_reply("list_vault", json!({})), reply("done")]);
+    let model = FakeModel::with(vec![
+        call_reply("list_credentials", json!({})),
+        reply("done"),
+    ]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
 
@@ -2447,7 +2450,7 @@ async fn a_vault_call_never_asks_and_returns_its_answer_to_the_model() {
     assert!(runtime.actions.lock().unwrap().is_empty());
     assert_eq!(
         recorder.vaults,
-        [(1, "list_vault".to_owned(), "call-1".to_owned())]
+        [(1, "list_credentials".to_owned(), "call-1".to_owned())]
     );
     // The Model reads the result under the call's own identifier.
     let requests = model.requests.lock().unwrap();
@@ -2553,7 +2556,7 @@ async fn a_resumed_step_replays_a_vault_answer_before_the_approved_action() {
     // replays it instead of asking the Space again.
     let approved_action = Id::new();
     let calls = vec![
-        recorded("call-1", "list_vault", json!({})),
+        recorded("call-1", "list_credentials", json!({})),
         recorded(
             "call-2",
             "shell",

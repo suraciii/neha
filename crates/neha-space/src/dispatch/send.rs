@@ -995,8 +995,13 @@ async fn plan_send(
             .copied()
             .ok_or_else(|| ApiError::internal("the queue position is missing"))?;
         queued.insert(*bot, (run, position));
+        // Only an unaddressed top-level Message admits a silent answer. A
+        // User who names a Bot, all Bots, or a Reply expects that Bot to
+        // answer, so the Run keeps the ordinary reply path.
         let allow_silent = is_group
             && arguments.reply_to.is_none()
+            && route.mentions.is_empty()
+            && !route.all_bots
             && context
                 .state
                 .read()

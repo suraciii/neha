@@ -11,7 +11,7 @@ fn create_standing_work(
     prompt: &str,
 ) -> String {
     script.call(
-        "standing_work_create",
+        "automation_create",
         serde_json::json!({"name": name, "when": when, "prompt": prompt}),
     );
     script.say("created");

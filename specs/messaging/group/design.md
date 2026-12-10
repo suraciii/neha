@@ -87,7 +87,13 @@ A Handoff is a Bot-authored Message with a `handoff` projection: root Message, h
 
 The Bot Message endpoint takes the Group lock, then the source and target Bot gates in id order, rechecks Group Grants, and appends the Message and target Run together.
 
-The built-in `thread_reply` tool records the same Handoff and queues the target Run; the endpoint remains compatible.
+The built-in `handoff_to_bot` tool records the same Handoff and queues the target Run; the `/api/bot/messages` endpoint remains compatible. Its `to` field resolves either a Bot id or a unique exact Group Bot name (stripping an optional leading `@`); an unknown or ambiguous name MUST be refused with the Group's available Bot names and ids.
+
+Once a Run records a Handoff in the current Thread and consumes no newer User steer after it, completion MUST suppress any trailing final reply text and finish silently, preventing duplicate bubbles.
+
+On a Group Run admitted with `allow_silent: true`, an empty final reply, an exact `NO_REPLY` sentinel (once or repeated), or placeholder-only punctuation (`.` or `…`) MUST end silently. This silence applies only when the Run performed no external side-effect Action.
+
+Stray edge `NO_REPLY` tokens around real prose MUST be stripped without dropping the reply. An addressed Run (`allow_silent: false`) MUST NOT suppress its reply via `NO_REPLY`.
 
 An unaddressed new Thread targets Bots subscribed to `new_threads`, unless it names a User. Within a Thread, the route uses an explicit Bot address, then a Reply to a Bot, then a single participating Bot when no User is addressed, then no target.
 
@@ -97,7 +103,7 @@ The Space writes one `neha.message.added` and the target Run place or steer bind
 
 A silent success records `neha.run.finished` with no reply Message.
 
-A successful Handoff send permits the source Run to end with an empty final reply. The permission is derived from the recorded Handoff Message, so recovery keeps the same silent outcome without a separate flag.
+A successful Handoff send permits the source Run to end silently. The permission is derived from the recorded Handoff Message, so recovery keeps the same silent outcome without a separate flag.
 
 The result is settled when the Space confirms it and is bound to the sending Account. Only that Account MAY replay it, including after it leaves the Group.
 

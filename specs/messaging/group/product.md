@@ -81,9 +81,11 @@ Within a Thread, routing follows this order:
 | Otherwise, no User is addressed and exactly one Bot has participated in the Thread | That Bot |
 | Otherwise | No Bot |
 
-A Handoff is a Message in the Group that addresses the next Bot, and the addressed Bot acts on it.
+In a Group, a Bot's normal final reply posts as an ordinary Message in the current Thread. Writing `@User` in that reply notifies that User; naming another Bot in normal reply text is narrative only and MUST NOT start a Bot Run.
 
-A Bot sends an ordinary Message to another Bot member through its run token. The Space writes the Bot Message addressed to that Bot and queues its Run for the same Acting User. The source Run is not stopped; the send result guides the source Bot to end its stage silently.
+A Bot uses `handoff_to_bot` for a sequential single-owner Handoff to another Bot in the same Group, naming the target by Bot id or exact Group Bot name. For parallel work or multi-stage pipelines with dependencies, a Bot SHOULD create Board Tasks instead of chaining Group Handoffs.
+
+After a successful `handoff_to_bot`, the source Run ends without posting a duplicate trailing Message unless a newer User steer arrives. On an unaddressed Group Message where silence is allowed, a Bot with nothing to contribute ends silently and posts no Message.
 
 The Handoffs under one root request form a chain.
 

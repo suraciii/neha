@@ -303,6 +303,9 @@ enum GroupReply {
     Hold(String),
     Tool(Value),
     Call(String, Value),
+    /// One reply that carries visible text and one tool call, as some
+    /// Providers send them together.
+    CallWithText(String, Value, String),
 }
 
 struct GroupProvider {
@@ -391,6 +394,15 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
                         "type": "function",
                         "function": {"name": name, "arguments": arguments.to_string()},
                     }]}),
+                    GroupReply::CallWithText(name, arguments, text) => json!({
+                        "content": text,
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": format!("call-{index}"),
+                            "type": "function",
+                            "function": {"name": name, "arguments": arguments.to_string()},
+                        }],
+                    }),
                 };
                 let chunk = json!({"choices": [{"delta": delta}]});
                 let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");

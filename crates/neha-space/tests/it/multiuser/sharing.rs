@@ -693,7 +693,7 @@ async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
         &["Scout"],
         vec![
             GroupReply::Call(
-                "standing_work_create".to_owned(),
+                "automation_create".to_owned(),
                 json!({
                     "name": "Private Chat Work",
                     "when": {"kind": "schedule", "every_seconds": 300},
@@ -1630,7 +1630,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
         &["Scout"],
         vec![
             GroupReply::Call(
-                "standing_work_create".to_owned(),
+                "automation_create".to_owned(),
                 json!({
                     "name": "Secret Group Work",
                     "when": {"kind": "schedule", "every_seconds": 300},
@@ -1639,7 +1639,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
             ),
             GroupReply::Text("Group work created".to_owned()),
             GroupReply::Call(
-                "standing_work_create".to_owned(),
+                "automation_create".to_owned(),
                 json!({
                     "name": "Secret Chat Work",
                     "when": {"kind": "schedule", "every_seconds": 300},

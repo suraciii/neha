@@ -924,7 +924,7 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
         &invite,
         vec![
             ScriptedReply::Tool {
-                name: "standing_work_create".to_owned(),
+                name: "automation_create".to_owned(),
                 arguments: json!({
                     "name": "scheduled report",
                     "when": {"kind": "schedule", "every_seconds": 300},
@@ -933,7 +933,7 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
             },
             ScriptedReply::Text("scheduled created".to_owned()),
             ScriptedReply::Tool {
-                name: "standing_work_create".to_owned(),
+                name: "automation_create".to_owned(),
                 arguments: json!({
                     "name": "file watcher",
                     "when": {"kind": "watch", "command": "cat status.txt", "every_seconds": 300},
