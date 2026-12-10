@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Chat, Commands, Computer } from "@/shared/api";
+import type { Bot, Chat, ChatStatus, Commands, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import ComputerPanel from "./ComputerPanel";
@@ -61,8 +61,12 @@ function view(
     commands?: Commands;
     background?: NonNullable<Chat["background"]>;
     screenOpen?: boolean;
+    status?: ChatStatus;
+    accountId?: string;
+    onClose?: () => void;
   } = {},
 ) {
+  const onClose = options.onClose;
   const onWatch = vi.fn();
   const commands =
     options.commands ??
@@ -73,14 +77,15 @@ function view(
     <ComputerPanel
       bot={shownBot}
       computer={{ ...computer, ...overrides }}
-      accountId="u1"
+      accountId={options.accountId ?? "u1"}
       commands={commands}
       conversationId="h1"
       background={options.background}
       localComputerId={localComputerId}
-      status="idle"
+      status={options.status ?? "idle"}
       activity={null}
       screenOpen={options.screenOpen}
+      onClose={onClose}
       onWatch={onWatch}
     />
   ));
@@ -511,5 +516,156 @@ describe("ComputerPanel Subagents", () => {
         "sleeps within 60 seconds",
       ),
     );
+  });
+});
+
+// A worker-backed Hosted Computer bills its running time. The owner can stop
+// it while the Chat is idle, and only on a Computer this Space actually bills.
+describe("ComputerPanel Hosted Compute controls", () => {
+  function hostedCommands(options: {
+    alwaysOn?: boolean;
+    computeSupported?: boolean;
+    stop?: boolean;
+  }) {
+    const command = vi.fn(async (name: string) => {
+      if (name === "computer_capabilities") {
+        return {
+          desktops: true,
+          limit: 3,
+          used: 1,
+          space_limit: 5,
+          space_used: 1,
+          always_on: options.alwaysOn ?? false,
+          compute_supported: options.computeSupported ?? true,
+          compute_rate_micro_usd_per_hour: 60_000,
+          compute_paused: false,
+        };
+      }
+      if (name === "computer_stop") return { computer: { id: "p1" } };
+      return { subagents: [] };
+    });
+    return { command } as unknown as Commands;
+  }
+
+  it("offers the owner Stop only while the Chat is idle and closes the panel after it", async () => {
+    const commands = hostedCommands({ stop: true });
+    const working = view(
+      { kind: "hosted", screen: true, online: true, awake_since: "2026-12-10T10:00:00Z" },
+      null,
+      bot,
+      { commands, status: "working" },
+    );
+    // The Space refuses a Stop while a Run or watcher holds the Computer.
+    await waitFor(() =>
+      expect(working.container.textContent).toContain("Hosted Compute: $0.06/hr"),
+    );
+    expect(working.container.querySelector(".computer__stop")).toBeNull();
+
+    const onClose = vi.fn();
+    const panel = view(
+      { kind: "hosted", screen: true, online: true, awake_since: "2026-12-10T10:00:00Z" },
+      null,
+      bot,
+      { commands, onClose },
+    );
+    const stop = await waitFor(() => {
+      const found = panel.container.querySelector<HTMLButtonElement>(".computer__stop");
+      expect(found).toBeTruthy();
+      return found as HTMLButtonElement;
+    });
+    // The control takes the design system's compact button step.
+    expect(stop.classList.contains("btn--sm")).toBe(true);
+    fireEvent.click(stop);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("never reads a Local Computer as awake from the Space's Compute capability", () => {
+    // A Local Computer is never billed, so it keeps the channel's online word
+    // and the panel never reads the Space's Compute capability for it. A Space
+    // that runs worker-backed Hosted Computers must not turn it into a Desktop.
+    const commands = hostedCommands({});
+    const panel = view({ kind: "local", screen: false, online: true }, null, bot, { commands });
+    expect(
+      panel.container.querySelector(".computer__details .computer__facts")?.textContent,
+    ).toContain("Online");
+    expect(panel.container.textContent).not.toContain("Awake");
+    expect(commands.command).not.toHaveBeenCalledWith("computer_capabilities");
+  });
+
+  it("offers no Stop to another User or on a Computer this Space does not bill", async () => {
+    const otherUser = view({ kind: "hosted", online: true }, null, bot, {
+      commands: hostedCommands({}),
+      accountId: "u2",
+    });
+    expect(otherUser.container.querySelector(".computer__stop")).toBeNull();
+
+    const alwaysOn = view({ kind: "hosted", online: true }, null, bot, {
+      commands: hostedCommands({ alwaysOn: true }),
+    });
+    expect(alwaysOn.container.querySelector(".computer__stop")).toBeNull();
+
+    // A Space without worker-backed Hosted Computers has no charge to stop,
+    // even when the capability answer omits `always_on`.
+    const noCompute = view({ kind: "hosted", online: true }, null, bot, {
+      commands: hostedCommands({ computeSupported: false }),
+    });
+    expect(noCompute.container.querySelector(".computer__stop")).toBeNull();
+
+    // A Local Computer never bills, whatever the Space capability says.
+    const local = view({ kind: "local", online: true }, null, bot, {
+      commands: hostedCommands({}),
+    });
+    expect(local.container.querySelector(".computer__stop")).toBeNull();
+  });
+
+  it("names the built-in Space Computer in the reader's language", () => {
+    const panel = view({ kind: "hosted", screen: true, space: true, name: "Space Computer" });
+    expect(panel.container.querySelector(".computer__screen-title")?.textContent).toBe(
+      "Default Computer",
+    );
+    expect(panel.container.querySelector(".computer__facts")?.textContent).toContain(
+      "Default Computer",
+    );
+    expect(panel.container.textContent).not.toContain("Space Computer");
+  });
+
+  it("shows the server's draining reason instead of assuming usage ran out", () => {
+    const panel = view(
+      {
+        kind: "hosted",
+        screen: true,
+        draining_reason: "Hosted Computers are paused by the Operator",
+      },
+      null,
+      bot,
+    );
+    const drain = panel.container.querySelector(".computer__drain");
+    expect(drain?.textContent).toContain("Hosted Computers are paused by the Operator");
+    expect(drain?.textContent).toContain("files stay saved");
+  });
+
+  it("keeps Awake time current with a single interval", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-10T10:14:00Z"));
+      const panel = view(
+        {
+          kind: "hosted",
+          screen: true,
+          awake_since: "2026-12-10T10:00:00Z",
+        },
+        null,
+        bot,
+        { commands: hostedCommands({}) },
+      );
+      await Promise.resolve();
+      flush();
+      expect(panel.container.textContent).toContain("Awake · 14m");
+      vi.advanceTimersByTime(60_000);
+      flush();
+      expect(panel.container.textContent).toContain("Awake · 15m");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

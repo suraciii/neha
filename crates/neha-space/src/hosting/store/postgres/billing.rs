@@ -3,6 +3,7 @@
 
 use neha::id::Id;
 use neha::time::Timestamp;
+use sqlx::Row as _;
 
 use crate::postgres::{pg_query, pg_query_scalar};
 
@@ -26,15 +27,16 @@ impl PostgresHostStore {
         let row = pg_query(
             "SELECT managed_models_paused, default_initial_credit_micro_usd, \
                     default_model_id, registration_mode, default_space_quota, updated_at, \
-                    hosted_compute_rate_micro_usd_per_hour, hosted_compute_paused \
+                    hosted_compute_rate_micro_usd_per_hour, hosted_compute_rate_configured, \
+                    hosted_compute_paused \
              FROM host_deployment_config WHERE config_key = 'default'",
         )
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else {
-            return Ok(HostDeploymentConfig::default());
+            return Ok(HostDeploymentConfig::default().with_environment_rate_default());
         };
-        deployment_config_from_row(&row)
+        Ok(deployment_config_from_row(&row)?.with_environment_rate_default())
     }
 
     pub async fn set_deployment_config(
@@ -45,8 +47,9 @@ impl PostgresHostStore {
             "INSERT INTO host_deployment_config \
              (config_key, managed_models_paused, default_initial_credit_micro_usd, \
               default_model_id, registration_mode, default_space_quota, updated_at, \
-              hosted_compute_rate_micro_usd_per_hour, hosted_compute_paused) \
-             VALUES ('default', $1, $2, $3, $4, $5, $6, $7, $8) \
+              hosted_compute_rate_micro_usd_per_hour, hosted_compute_rate_configured, \
+              hosted_compute_paused) \
+             VALUES ('default', $1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT(config_key) DO UPDATE SET \
                 managed_models_paused = EXCLUDED.managed_models_paused, \
                 default_initial_credit_micro_usd = EXCLUDED.default_initial_credit_micro_usd, \
@@ -56,6 +59,7 @@ impl PostgresHostStore {
                 updated_at = EXCLUDED.updated_at, \
                 hosted_compute_rate_micro_usd_per_hour = \
                     EXCLUDED.hosted_compute_rate_micro_usd_per_hour, \
+                hosted_compute_rate_configured = EXCLUDED.hosted_compute_rate_configured, \
                 hosted_compute_paused = EXCLUDED.hosted_compute_paused",
         )
         .bind(i64::from(config.managed_models_paused))
@@ -65,6 +69,7 @@ impl PostgresHostStore {
         .bind(config.default_space_quota.map(i64::from))
         .bind(config.updated_at)
         .bind(i64::try_from(config.hosted_compute_rate_micro_usd_per_hour).unwrap_or(i64::MAX))
+        .bind(i64::from(config.hosted_compute_rate_configured))
         .bind(i64::from(config.hosted_compute_paused))
         .execute(&self.pool)
         .await?;
@@ -715,7 +720,10 @@ impl PostgresHostStore {
         .execute(&mut *transaction)
         .await?;
         let space_str = debit.space_id.to_string();
-        if inserted.rows_affected() > 0 {
+        // A Free (`$0/hr`) slice never needs a credit row: inserting an empty
+        // one would turn the Space's absent balance into a false "exhausted
+        // $0/$0" summary. A paid slice still debits only when it inserted.
+        if inserted.rows_affected() > 0 && debit.cost_micro_usd > 0 {
             let cost = i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX);
             pg_query(
                 "INSERT INTO host_space_credits \
@@ -736,20 +744,6 @@ impl PostgresHostStore {
             .bind(debit.created_at)
             .execute(&mut *transaction)
             .await?;
-        } else {
-            // Keep the readback below total even for a replay that arrives
-            // after the balance row was removed outside this API.
-            pg_query(
-                "INSERT INTO host_space_credits \
-                 (space_id, granted_micro_usd, spent_micro_usd, \
-                  compute_spent_micro_usd, suspended, updated_at) \
-                 VALUES ($1, 0, 0, 0, 0, $2) \
-                 ON CONFLICT(space_id) DO NOTHING",
-            )
-            .bind(&space_str)
-            .bind(debit.created_at)
-            .execute(&mut *transaction)
-            .await?;
         }
         let row = pg_query(
             "SELECT space_id, granted_micro_usd, spent_micro_usd, \
@@ -757,9 +751,15 @@ impl PostgresHostStore {
              FROM host_space_credits WHERE space_id = $1",
         )
         .bind(&space_str)
-        .fetch_one(&mut *transaction)
+        .fetch_optional(&mut *transaction)
         .await?;
-        let record = credit_from_row(&row)?;
+        let record = match row {
+            Some(row) => credit_from_row(&row)?,
+            None => HostSpaceCreditRecord {
+                space_id: debit.space_id,
+                ..HostSpaceCreditRecord::default()
+            },
+        };
         transaction.commit().await?;
         Ok(record)
     }
@@ -795,6 +795,34 @@ impl PostgresHostStore {
         rows.iter()
             .map(compute_usage_from_row)
             .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Sums billed Hosted Compute seconds per Space without loading the ledger rows.
+    pub async fn list_host_compute_seconds(
+        &self,
+        space_id: Option<Id>,
+    ) -> Result<Vec<(Id, u64)>, HostError> {
+        let mut sql = String::from(
+            "SELECT space_id, COALESCE(SUM(duration_seconds), 0)::BIGINT AS seconds \
+             FROM host_deployment_compute_usage WHERE TRUE",
+        );
+        if space_id.is_some() {
+            sql.push_str(" AND space_id = $1");
+        }
+        sql.push_str(" GROUP BY space_id");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false);
+        if let Some(space_id) = space_id {
+            query = query.bind(space_id.to_string());
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        rows.iter()
+            .map(|row| {
+                let space_id = parse_id_col(row.try_get("space_id")?)?;
+                let seconds: i64 = row.try_get("seconds")?;
+                Ok((space_id, u64::try_from(seconds.max(0)).unwrap_or(0)))
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
             .map_err(Into::into)
     }
 }

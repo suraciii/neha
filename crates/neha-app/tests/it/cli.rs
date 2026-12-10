@@ -2899,6 +2899,18 @@ async fn a_bot_created_with_computer_hosted_works_in_the_space() {
             .any(|line| line.starts_with(&format!("{hosted}  Computer  hosted  exclusive  "))),
         "`computer list` shows the Hosted Computer:\n{listing}"
     );
+    let row = listing
+        .lines()
+        .find(|line| line.starts_with(&format!("{hosted}  Computer  hosted  exclusive  ")))
+        .expect("the Hosted Computer row");
+    assert!(
+        row.contains("  online  "),
+        "a process-local Hosted Computer is online, not awake or asleep:\n{row}"
+    );
+    assert!(
+        !row.contains("[default]"),
+        "a process-local Space names no Default Computer:\n{row}"
+    );
 
     // A Hosted shell runs in its own minimal rootfs and can call the CLI a
     // Bot skill needs. The workspace is the only place that survives.

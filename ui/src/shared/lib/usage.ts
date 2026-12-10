@@ -104,11 +104,14 @@ export function formatHourlyRate(microUsdPerHour: number, language: Locale = loc
 }
 
 /**
- * Formats billed Hosted Compute time compactly: `12h 35m`, `2h`, `35m`, or
- * `<1m`. Both locales use the same compact clock units, as Run durations do.
+ * Formats billed Hosted Compute time compactly: `12h 35m`, `2h`, `35m`, `0m`,
+ * or `<1m`. Both locales use the same compact clock units, as Run durations do.
  */
 export function formatComputeDuration(seconds: number): string {
   const safe = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  // No billed time is a real answer, not a bound below a minute: an empty
+  // Usage summary reads `0m` while a rounding slice reads `<1m`.
+  if (safe === 0) return "0m";
   if (safe < 60) return "<1m";
   const minutes = Math.floor(safe / 60);
   const hours = Math.floor(minutes / 60);

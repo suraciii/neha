@@ -916,6 +916,150 @@ async fn dry_run_writes_nothing_and_a_running_space_is_refused() {
     target.cleanup().await;
 }
 
+/// A stopped pre-#731 v12 SQLite Host DB has no Hosted Compute ledger and no
+/// billing columns on its older tables. `neha migrate-db` must read it and let
+/// the fresh target fill the added `NOT NULL DEFAULT 0` columns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pre_hosted_compute_v12_host_source_migrates_with_billing_defaults() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("deployment");
+    let fixture_space = seed_space(&directory.path().join("fixture"), Id::new()).await;
+    let host = HostStore::open(&root).await.unwrap();
+    let owner = host
+        .create_account(
+            "pre-compute@example.com",
+            "Pre Compute",
+            &fixture_space.password_hash,
+            true,
+            1,
+        )
+        .await
+        .unwrap();
+    let space_id = Id::new();
+    host.insert_space(space_id, "pre-compute", "Pre Compute", owner.id)
+        .await
+        .unwrap();
+    host.activate_space(space_id).await.unwrap();
+    host.ensure_space_member(space_id, owner.id, "owner")
+        .await
+        .unwrap();
+    host.grant_space_credit(space_id, 5_000_000, Some("seed"), owner.id)
+        .await
+        .unwrap();
+    seed_space(&root.join("spaces").join(space_id.to_string()), space_id).await;
+    drop(host);
+
+    // Rewind the stopped SQLite Host DB to its pre-#731 v12 shape: the table
+    // that logs Hosted Compute slices did not exist, and the older billing
+    // tables had no compute columns.
+    {
+        let mut source = open_sqlite(&root.join("host").join("host.db")).await;
+        sqlx::query("DROP TABLE IF EXISTS host_deployment_compute_usage")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        let config_columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('host_deployment_config')")
+                .fetch_all(&mut source)
+                .await
+                .unwrap();
+        for column in [
+            "hosted_compute_rate_micro_usd_per_hour",
+            "hosted_compute_paused",
+            "hosted_compute_rate_configured",
+        ] {
+            if config_columns.iter().any(|present| present == column) {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ALTER TABLE host_deployment_config DROP COLUMN {column}"
+                )))
+                .execute(&mut source)
+                .await
+                .unwrap();
+            }
+        }
+        let credit_columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('host_space_credits')")
+                .fetch_all(&mut source)
+                .await
+                .unwrap();
+        if credit_columns
+            .iter()
+            .any(|present| present == "compute_spent_micro_usd")
+        {
+            sqlx::query("ALTER TABLE host_space_credits DROP COLUMN compute_spent_micro_usd")
+                .execute(&mut source)
+                .await
+                .unwrap();
+        }
+        // One row written before the new columns existed proves the target
+        // fills them with defaults rather than losing the row.
+        sqlx::query(
+            "INSERT OR REPLACE INTO host_deployment_config \
+             (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+              default_model_id, registration_mode, default_space_quota, updated_at) \
+             VALUES ('default', 1, 2000000, NULL, 'invite_only', 2, 1)",
+        )
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+    }
+
+    let migrated = migrate(&target, &root, false, false, &[]);
+    assert_success(&migrated);
+    assert!(
+        stdout(&migrated).contains("Host tables:"),
+        "{}",
+        stdout(&migrated)
+    );
+
+    let (paused, initial_credit, registration_mode, rate, compute_paused, configured): (
+        i64,
+        i64,
+        Option<String>,
+        i64,
+        i64,
+        i64,
+    ) = sqlx::query_as(
+        "SELECT managed_models_paused, default_initial_credit_micro_usd, registration_mode, \
+                hosted_compute_rate_micro_usd_per_hour, hosted_compute_paused, \
+                hosted_compute_rate_configured \
+         FROM host_deployment_config WHERE config_key = 'default'",
+    )
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(paused, 1, "the pre-compute configuration row is copied");
+    assert_eq!(initial_credit, 2_000_000);
+    assert_eq!(registration_mode.as_deref(), Some("invite_only"));
+    assert_eq!(rate, 0, "the added rate defaults to Free");
+    assert_eq!(compute_paused, 0);
+    assert_eq!(configured, 0, "an absent rate is not an explicit choice");
+
+    let (granted, spent, compute_spent): (i64, i64, i64) = sqlx::query_as(
+        "SELECT granted_micro_usd, spent_micro_usd, compute_spent_micro_usd \
+         FROM host_space_credits WHERE space_id = $1",
+    )
+    .bind(space_id.to_string())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!((granted, spent, compute_spent), (5_000_000, 0, 0));
+
+    let compute_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM host_deployment_compute_usage")
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(compute_rows, 0, "the target starts an empty compute ledger");
+
+    target.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_version_thirty_nine_source_skips_retired_identity_tables_and_copies_v38_data() {
     let Some(target) = PgTarget::new().await else {

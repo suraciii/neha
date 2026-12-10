@@ -1,7 +1,8 @@
 //! Operator Space Credits & Deployment Usage tab.
 
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { t } from "@/shared/i18n";
+import type { UsagePeriod } from "@/shared/api";
+import { type MessageKey, t } from "@/shared/i18n";
 import {
   formatComputeDuration,
   formatHourlyRate,
@@ -9,7 +10,10 @@ import {
   formatSignedMicroUsd,
   microUsdToInput,
   parseUsdInputToMicroUsd,
+  USAGE_KINDS,
+  type UsageKind,
 } from "@/shared/lib/usage";
+import FilterChip from "@/shared/ui/FilterChip";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
@@ -18,6 +22,16 @@ interface AdminCreditsTabProps {
   billing: AdminBillingController;
   busy: boolean;
   domain: string | undefined;
+}
+
+const USAGE_PERIODS: UsagePeriod[] = ["today", "days7", "month", "days30", "all"];
+
+function usagePeriodLabel(period: UsagePeriod): MessageKey {
+  return `host.admin.usage.period.${period}` as MessageKey;
+}
+
+function usageKindLabel(kind: UsageKind): MessageKey {
+  return `host.admin.usage.kind.${kind}` as MessageKey;
 }
 
 function creditGrantKindLabel(kind: string): string {
@@ -105,6 +119,11 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
     (overview()?.total_compute_seconds ?? 0) > 0;
   const currentRateLabel = () =>
     computeRate() > 0 ? formatHourlyRate(computeRate()) : t("host.admin.compute.free");
+  const usage = () => props.billing.adminUsage();
+  const usageShowsModels = () => props.billing.usageKind() !== "compute";
+  const usageShowsComputers = () => props.billing.usageKind() !== "model";
+  const usageSpaceNames = () =>
+    Object.fromEntries((usage()?.by_space ?? []).map((row) => [row.space_id, row.space_name]));
 
   return (
     <div
@@ -269,6 +288,278 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                   </form>
                 </Show>
               </div>
+
+              <section class="host__section" aria-labelledby="host-admin-usage-title">
+                <h2 id="host-admin-usage-title">{t("host.admin.usage.title")}</h2>
+                <p class="host__muted">{t("host.admin.usage.hint")}</p>
+
+                <fieldset class="host__filters" aria-label={t("host.admin.usage.periodLabel")}>
+                  <For each={USAGE_PERIODS}>
+                    {(period) => (
+                      <FilterChip
+                        active={props.billing.usagePeriod() === period}
+                        disabled={props.billing.loadingUsage()}
+                        onClick={() => void props.billing.loadAdminUsage(period)}
+                      >
+                        {t(usagePeriodLabel(period))}
+                      </FilterChip>
+                    )}
+                  </For>
+                </fieldset>
+                <fieldset class="host__filters" aria-label={t("host.admin.usage.kindFilter")}>
+                  <For each={USAGE_KINDS}>
+                    {(kind) => (
+                      <FilterChip
+                        active={props.billing.usageKind() === kind}
+                        disabled={props.billing.loadingUsage()}
+                        onClick={() => void props.billing.loadAdminUsage(undefined, kind)}
+                      >
+                        {t(usageKindLabel(kind))}
+                      </FilterChip>
+                    )}
+                  </For>
+                </fieldset>
+
+                <Show when={props.billing.loadingUsage() && usage() === null}>
+                  <p class="host__muted" role="status">
+                    {t("common.loading")}
+                  </p>
+                </Show>
+
+                <Show when={usage()}>
+                  {(data) => (
+                    <>
+                      <div class="host__kpis">
+                        <Show when={usageShowsModels()}>
+                          <div class="host__kpi">
+                            <span class="host__kpi-label">{t("host.admin.usage.models")}</span>
+                            <strong class="host__kpi-value mono">
+                              {formatMicroUsd(data().model_cost_micro_usd ?? 0)}
+                            </strong>
+                          </div>
+                        </Show>
+                        <Show when={usageShowsComputers()}>
+                          <div class="host__kpi">
+                            <span class="host__kpi-label">{t("host.admin.usage.computers")}</span>
+                            <strong class="host__kpi-value mono">
+                              {formatMicroUsd(data().compute_cost_micro_usd ?? 0)}
+                            </strong>
+                            <span class="host__kpi-sub">
+                              {t("host.admin.usage.computersSub", {
+                                runtime: formatComputeDuration(data().compute_seconds ?? 0),
+                                sessions: data().compute_sessions ?? 0,
+                              })}
+                            </span>
+                          </div>
+                        </Show>
+                        <div class="host__kpi">
+                          <span class="host__kpi-label">{t("host.admin.usage.total")}</span>
+                          <strong class="host__kpi-value mono">
+                            {formatMicroUsd(data().total_cost_micro_usd)}
+                          </strong>
+                        </div>
+                      </div>
+
+                      <Show when={data().daily.length > 0}>
+                        <div class="host__table-wrap">
+                          <table class="host__table">
+                            <caption class="host__muted">
+                              {t("host.admin.usage.daily.title")}
+                            </caption>
+                            <thead>
+                              <tr>
+                                <th scope="col">{t("host.admin.usage.col.day")}</th>
+                                <Show when={usageShowsModels()}>
+                                  <th scope="col">{t("host.admin.usage.col.models")}</th>
+                                </Show>
+                                <Show when={usageShowsComputers()}>
+                                  <th scope="col">{t("host.admin.usage.col.computers")}</th>
+                                  <th scope="col">{t("host.admin.usage.col.runtime")}</th>
+                                </Show>
+                                <th scope="col">{t("host.admin.usage.col.calls")}</th>
+                                <th scope="col">{t("host.admin.usage.col.cost")}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <For each={data().daily}>
+                                {(point) => (
+                                  <tr>
+                                    <td class="mono" data-label={t("host.admin.usage.col.day")}>
+                                      {point.day}
+                                    </td>
+                                    <Show when={usageShowsModels()}>
+                                      <td
+                                        class="mono"
+                                        data-label={t("host.admin.usage.col.models")}
+                                      >
+                                        {formatMicroUsd(
+                                          Math.max(
+                                            0,
+                                            point.cost_micro_usd -
+                                              (point.compute_cost_micro_usd ?? 0),
+                                          ),
+                                        )}
+                                      </td>
+                                    </Show>
+                                    <Show when={usageShowsComputers()}>
+                                      <td
+                                        class="mono"
+                                        data-label={t("host.admin.usage.col.computers")}
+                                      >
+                                        {formatMicroUsd(point.compute_cost_micro_usd ?? 0)}
+                                      </td>
+                                      <td
+                                        class="mono"
+                                        data-label={t("host.admin.usage.col.runtime")}
+                                      >
+                                        {formatComputeDuration(point.compute_seconds ?? 0)}
+                                      </td>
+                                    </Show>
+                                    <td class="mono" data-label={t("host.admin.usage.col.calls")}>
+                                      {point.calls.toLocaleString()}
+                                    </td>
+                                    <td class="mono" data-label={t("host.admin.usage.col.cost")}>
+                                      {formatMicroUsd(point.cost_micro_usd)}
+                                    </td>
+                                  </tr>
+                                )}
+                              </For>
+                            </tbody>
+                          </table>
+                        </div>
+                      </Show>
+
+                      <Show
+                        when={data().by_space.length > 0}
+                        fallback={<p class="host__muted">{t("host.admin.usage.empty")}</p>}
+                      >
+                        <div class="host__table-wrap">
+                          <table class="host__table">
+                            <caption class="host__muted">
+                              {t("host.admin.usage.bySpace.title")}
+                            </caption>
+                            <thead>
+                              <tr>
+                                <th scope="col">{t("host.admin.usage.col.space")}</th>
+                                <Show when={usageShowsModels()}>
+                                  <th scope="col">{t("host.admin.usage.col.models")}</th>
+                                </Show>
+                                <Show when={usageShowsComputers()}>
+                                  <th scope="col">{t("host.admin.usage.col.computers")}</th>
+                                  <th scope="col">{t("host.admin.usage.col.runtime")}</th>
+                                </Show>
+                                <th scope="col">{t("host.admin.usage.col.cost")}</th>
+                                <th scope="col">{t("host.admin.usage.col.remaining")}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <For each={data().by_space}>
+                                {(row) => (
+                                  <tr>
+                                    <td data-label={t("host.admin.usage.col.space")}>
+                                      <div class="host__billing-model">
+                                        <strong>{row.space_name}</strong>
+                                        <span class="host__address">
+                                          {row.space_address}
+                                          {props.domain ? `.${props.domain}` : ""}
+                                        </span>
+                                      </div>
+                                    </td>
+                                    <Show when={usageShowsModels()}>
+                                      <td
+                                        class="mono"
+                                        data-label={t("host.admin.usage.col.models")}
+                                      >
+                                        {formatMicroUsd(
+                                          Math.max(
+                                            0,
+                                            row.cost_micro_usd - (row.compute_cost_micro_usd ?? 0),
+                                          ),
+                                        )}
+                                      </td>
+                                    </Show>
+                                    <Show when={usageShowsComputers()}>
+                                      <td
+                                        class="mono"
+                                        data-label={t("host.admin.usage.col.computers")}
+                                      >
+                                        {formatMicroUsd(row.compute_cost_micro_usd ?? 0)}
+                                      </td>
+                                      <td
+                                        class="mono"
+                                        data-label={t("host.admin.usage.col.runtime")}
+                                      >
+                                        {formatComputeDuration(row.compute_seconds ?? 0)}
+                                      </td>
+                                    </Show>
+                                    <td class="mono" data-label={t("host.admin.usage.col.cost")}>
+                                      {formatMicroUsd(row.cost_micro_usd)}
+                                    </td>
+                                    <td
+                                      class="mono"
+                                      data-label={t("host.admin.usage.col.remaining")}
+                                    >
+                                      {formatMicroUsd(row.remaining_micro_usd)}
+                                    </td>
+                                  </tr>
+                                )}
+                              </For>
+                            </tbody>
+                          </table>
+                        </div>
+                      </Show>
+
+                      <Show when={usageShowsComputers() && data().by_computer.length > 0}>
+                        <div class="host__table-wrap">
+                          <table class="host__table">
+                            <caption class="host__muted">
+                              {t("host.admin.usage.byComputer.title")}
+                            </caption>
+                            <thead>
+                              <tr>
+                                <th scope="col">{t("host.admin.usage.col.space")}</th>
+                                <th scope="col">{t("host.admin.usage.col.computer")}</th>
+                                <th scope="col">{t("host.admin.usage.col.runtime")}</th>
+                                <th scope="col">{t("host.admin.usage.col.sessions")}</th>
+                                <th scope="col">{t("host.admin.usage.col.cost")}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <For each={data().by_computer}>
+                                {(row) => (
+                                  <tr>
+                                    <td data-label={t("host.admin.usage.col.space")}>
+                                      {usageSpaceNames()[row.space_id] ?? row.space_id}
+                                    </td>
+                                    <td
+                                      class="mono"
+                                      data-label={t("host.admin.usage.col.computer")}
+                                    >
+                                      {row.computer_id}
+                                    </td>
+                                    <td class="mono" data-label={t("host.admin.usage.col.runtime")}>
+                                      {formatComputeDuration(row.seconds)}
+                                    </td>
+                                    <td
+                                      class="mono"
+                                      data-label={t("host.admin.usage.col.sessions")}
+                                    >
+                                      {row.sessions.toLocaleString()}
+                                    </td>
+                                    <td class="mono" data-label={t("host.admin.usage.col.cost")}>
+                                      {formatMicroUsd(row.cost_micro_usd)}
+                                    </td>
+                                  </tr>
+                                )}
+                              </For>
+                            </tbody>
+                          </table>
+                        </div>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+              </section>
 
               <Show
                 when={data().spaces.length > 0}

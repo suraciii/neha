@@ -486,6 +486,8 @@ When the fingerprint changes, the Firing starts one normal Unattended Run unless
 
 A User MAY create an Automation for a Bot they can use. In a Group, the User MUST be able to address that Bot.
 
+A Bot that creates a Watcher on a worker-backed Hosted Computer states that each check runs on that Computer and is metered as Hosted Compute.
+
 The Automations tab in the Bot's details panel lists each Automation the reader can read. Each row shows its name, `When to run`, next run time, state, and recent 20 Firings.
 
 Only the creator and the Bot's owner MAY change, pause, resume, run, or delete an Automation.

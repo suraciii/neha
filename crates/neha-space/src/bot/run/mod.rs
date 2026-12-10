@@ -58,7 +58,8 @@ pub(crate) use journal::{
 };
 pub use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run};
 pub(crate) use lifecycle::{
-    fail_resume, fail_run, fail_run_locked, known_usage, resume_pending_with_billing, run_is_active,
+    compute_refusal_text, fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
+    resume_pending_with_billing, run_is_active,
 };
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};

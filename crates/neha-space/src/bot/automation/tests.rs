@@ -670,6 +670,137 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
     ));
 }
 
+/// A Group records its firings for every member: an owner's exact monthly
+/// amounts must not reach one through a skipped occurrence.
+#[tokio::test]
+async fn a_group_automation_never_records_the_computer_owners_amounts() {
+    let (_directory, store) = store().await;
+    let (state, user, bot, chat) = base_state();
+    let computer = state.read().unwrap().bots[&bot].computer;
+    state.write().unwrap().computers.insert(
+        computer,
+        crate::state::ComputerView {
+            id: computer,
+            owner: user,
+            kind: "hosted".to_owned(),
+            online: false,
+            workspace: "/tmp".to_owned(),
+            name: "Hosted".to_owned(),
+            sharing: neha::record::ComputerSharing::Exclusive,
+            space: false,
+            screen: false,
+            supports_local_viewing: false,
+            supports_local_control: false,
+            screen_viewers: None,
+            app_control: false,
+            permissions: vec![],
+            asleep: false,
+            starting: false,
+            awake_since: None,
+            draining_reason: None,
+            supports_grants: true,
+            supports_full_access: true,
+            supports_cwd: true,
+            path_style: Default::default(),
+            sandboxed: None,
+        },
+    );
+    // A zero monthly limit refuses admission and names the owner's amounts to
+    // the owner.
+    store
+        .set_member_quota(&crate::billing::StoredMemberQuota {
+            user_id: user,
+            mode: neha::surface::MemberQuotaMode::Custom,
+            monthly_limit_micro_usd: Some(0),
+            updated_at: 0,
+            updated_by: user,
+        })
+        .await
+        .unwrap();
+    let meter = crate::compute_meter::ComputeMeter::new(
+        store.clone(),
+        state.clone(),
+        None,
+        None,
+        None,
+        neha::usage::ComputePolicy {
+            rate_micro_usd_per_hour: 60_000,
+            paused: false,
+        },
+    );
+    let projected = ProjectedStore::open(Arc::new(store.clone())).await.unwrap();
+    let reservations = Arc::new(crate::billing::QuotaReservations::default());
+    let (events, _) = tokio::sync::broadcast::channel(64);
+    let runs = crate::bot::run::RunQueue::new();
+    let links = crate::computer_link::ComputerLinks::new();
+    let expiry = Expiry::with_clock(
+        Arc::new(crate::clock::ManualClock::default()),
+        Duration::from_secs(30 * 60),
+    );
+    let control = StandingControl::new(LimitsConfig::default());
+    let ops = StandingOps {
+        store: &store,
+        state: &state,
+        events: &events,
+        runs: &runs,
+        links: &links,
+        expiry: &expiry,
+        control: &control,
+        server: None,
+        quota: Some(StandingQuota {
+            store: &projected,
+            delegated_models: None,
+            reservations: &reservations,
+            compute_meter: Some(&meter),
+        }),
+    };
+    let work = ops
+        .create(
+            Id::new(),
+            "create".to_owned(),
+            bot,
+            chat,
+            user,
+            "group quota".to_owned(),
+            StandingTrigger::Schedule(StandingSchedule {
+                every_seconds: Some(300),
+                ..StandingSchedule::default()
+            }),
+            "do it".to_owned(),
+            "UTC".to_owned(),
+        )
+        .await
+        .unwrap();
+    let detail = |admission: Admission| match admission {
+        Admission::Skip(StandingSkipReason::QuotaExceeded, Some(detail)) => detail,
+        other => panic!("the exhausted limit must skip the firing: {other:?}"),
+    };
+
+    let private = detail(ops.admission(&work, true, None, true).await.unwrap());
+    assert!(
+        private.contains("$0.00"),
+        "a private Chat tells the owner what they spent: {private}"
+    );
+
+    // The same firing in a Group must not record the owner's amounts for the
+    // Group's other readers.
+    state.write().unwrap().groups.insert(
+        chat,
+        serde_json::from_value(json!({
+            "id": chat,
+            "owner": user,
+            "name": "Team",
+            "members": [{"member": {"kind": "user", "id": user}, "role": "manage"}],
+        }))
+        .unwrap(),
+    );
+    let group = detail(ops.admission(&work, true, None, true).await.unwrap());
+    assert!(
+        !group.contains('$'),
+        "a Group firing must never carry the owner's amounts: {group}"
+    );
+}
+
 #[tokio::test]
 async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
     for concurrent in [1, 3] {

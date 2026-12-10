@@ -6248,6 +6248,12 @@ impl HostBackend for SqliteHostStore {
     ) -> BoxFuture<'_, Result<Vec<super::HostComputeUsageRow>, HostError>> {
         Box::pin(self.list_host_compute_usage(since_micros, space_id))
     }
+    fn list_host_compute_seconds(
+        &self,
+        space_id: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<(Id, u64)>, HostError>> {
+        Box::pin(self.list_host_compute_seconds(space_id))
+    }
 }
 
 impl HostBackendInternal for SqliteHostStore {

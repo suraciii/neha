@@ -674,7 +674,7 @@ describe("SettingsDialog section boundaries", () => {
 
     back(view.container);
     expect(view.getByRole("button", { name: "个人计算机" })).toBeTruthy();
-    expect(view.getByRole("button", { name: "空间计算机" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Space 计算机" })).toBeTruthy();
     flush(() => setLocale("en-US"));
     view.open("space-computers");
     expect(view.container.querySelector(".dialog__title")?.textContent).toBe("Space Computers");

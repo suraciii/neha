@@ -982,6 +982,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--sp-2);
+    min-width: 0;
     margin: 0;
     padding: 0;
     border: 0;
@@ -1149,7 +1150,9 @@
 
   .usage-swatch--compute,
   .usage-chart__seg--compute {
-    background: var(--accent-2);
+    /* A mid-gray a reader can tell from Deployment ink in both themes. The
+       near-ink accent sat too close to the Deployment segment. */
+    background: var(--control-line);
   }
 
   .usage-chart {

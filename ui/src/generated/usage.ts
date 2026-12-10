@@ -39,19 +39,6 @@ cost_micro_usd: number,
 unpriced_calls: number, };
 
 /**
- * The effective Hosted Compute billing policy for one Space.
- */
-export type ComputePolicy = { 
-/**
- * Hourly computed rate in integer micro-USD; `0` is explicit Free.
- */
-rate_micro_usd_per_hour: number, 
-/**
- * Whether the Operator paused Hosted Compute deployment-wide.
- */
-paused: boolean, };
-
-/**
  * One Computer's Hosted Compute usage over a query window.
  */
 export type ComputerUsageRow = { 
@@ -82,7 +69,15 @@ seconds: number,
 /**
  * Recorded cost in micro-USD.
  */
-cost_micro_usd: number, };
+cost_micro_usd: number, 
+/**
+ * Owner of the Computer, when the Computer still exists.
+ */
+owner_user_id?: string, 
+/**
+ * Display name of the Computer's owner, when the owner still exists.
+ */
+owner_name?: string, };
 
 /**
  * Daily aggregated spend and token point for trend charts.
@@ -356,7 +351,11 @@ deployment_credit?: SpaceCreditSummary,
 /**
  * Whether the Space allows Members to configure Personal Providers.
  */
-allow_personal_providers: boolean, };
+allow_personal_providers: boolean, 
+/**
+ * Whether the Operator paused Hosted Compute deployment-wide.
+ */
+hosted_compute_paused: boolean, };
 
 /**
  * One Space's Deployment hosted credit balance summary.
@@ -556,7 +555,7 @@ period: UsagePeriod,
 /**
  * Which usage families to aggregate.
  */
-kind: UsageKindFilter, 
+kind?: UsageKindFilter, 
 /**
  * Optional Bot filter.
  */

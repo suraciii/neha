@@ -1473,3 +1473,27 @@ fn the_memory_capability_admits_the_memory_kinds() {
         );
     }
 }
+
+#[test]
+fn a_usage_summary_request_omits_the_default_kind_family() {
+    // An N-1 Space rejects unknown fields, so the default `all` family must
+    // stay off the wire while an explicit filter still travels.
+    let default_request = super::UsageSummaryRequest::default();
+    let value = serde_json::to_value(&default_request).unwrap();
+    assert!(
+        value.get("kind").is_none(),
+        "the default family must not be serialized: {value}"
+    );
+    let parsed: super::UsageSummaryRequest =
+        serde_json::from_value(serde_json::json!({"scope": "me", "period": "month"})).unwrap();
+    assert_eq!(parsed.kind, crate::usage::UsageKindFilter::All);
+
+    let model_request = super::UsageSummaryRequest {
+        kind: crate::usage::UsageKindFilter::Model,
+        ..super::UsageSummaryRequest::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&model_request).unwrap()["kind"],
+        serde_json::json!("model")
+    );
+}

@@ -140,7 +140,8 @@ pub(crate) async fn computer_add(
         &added,
         context.runtime,
         context.links,
-        context.worker
+        context.worker,
+        context.compute_meter(),
     ));
     let appended = match append(
         context.store,
@@ -235,7 +236,7 @@ pub(crate) fn list_computers(
         .iter()
         .filter_map(|computer| state.computers.get(computer))
         .filter(|computer| computer.owner == owner)
-        .map(|computer| viewed_computer_with_meter(computer, runtime, links, worker, meter))
+        .map(|computer| viewed_computer(computer, runtime, links, worker, meter))
         .collect();
     serde_json::to_value(computers).map_err(json_error)
 }
@@ -584,7 +585,8 @@ pub(crate) async fn computer_create(
         &view,
         context.runtime,
         context.links,
-        context.worker
+        context.worker,
+        context.compute_meter(),
     ));
     let draft = computer_created(account.id, &view);
     #[cfg(test)]
@@ -685,7 +687,8 @@ pub(crate) async fn computer_update(
         &updated,
         context.runtime,
         context.links,
-        context.worker
+        context.worker,
+        context.compute_meter(),
     ));
     let draft = EventDraft::new(
         EventKind::ComputerUpdated,
@@ -767,7 +770,8 @@ pub(crate) async fn computer_rename(
         &updated,
         context.runtime,
         context.links,
-        context.worker
+        context.worker,
+        context.compute_meter(),
     ));
     let draft = EventDraft::new(
         EventKind::ComputerRenamed,
@@ -1056,7 +1060,8 @@ pub(crate) async fn computer_revoke(
             &view,
             context.runtime,
             context.links,
-            context.worker
+            context.worker,
+            context.compute_meter(),
         )),
         queued: Vec::new(),
         events: Vec::new(),
@@ -1115,10 +1120,13 @@ pub(crate) async fn computer_wake(
         .wake(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not start: {error}")))?;
+    // The drain may just have lifted: subscribed clients refresh now instead
+    // of waiting for the manager's next recorded change.
+    context.links.notify_change(computer);
 
     Ok(Outcome {
         committed: None,
-        result: json!({"computer": viewed_computer_with_meter(
+        result: json!({"computer": viewed_computer(
             &view,
             context.runtime,
             context.links,
@@ -1186,10 +1194,11 @@ pub(crate) async fn computer_stop(
         .stop(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
+    context.links.notify_change(computer);
 
     Ok(Outcome {
         committed: None,
-        result: json!({"computer": viewed_computer_with_meter(
+        result: json!({"computer": viewed_computer(
             &view,
             context.runtime,
             context.links,
@@ -1246,7 +1255,13 @@ pub(crate) fn computer_admin_inventory(
     let rows = computers
         .into_iter()
         .map(|computer| {
-            let viewed = viewed_computer(computer, context.runtime, context.links, context.worker);
+            let viewed = viewed_computer(
+                computer,
+                context.runtime,
+                context.links,
+                context.worker,
+                context.compute_meter(),
+            );
             let mut bots: Vec<&BotView> = state
                 .bots
                 .values()
@@ -1327,6 +1342,7 @@ pub(crate) async fn computer_admin_stop(
         .stop(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
+    context.links.notify_change(computer);
 
     Ok(Outcome {
         committed: None,
@@ -1334,7 +1350,8 @@ pub(crate) async fn computer_admin_stop(
             &view,
             context.runtime,
             context.links,
-            context.worker
+            context.worker,
+            context.compute_meter(),
         )}),
         queued: Vec::new(),
         events: Vec::new(),
@@ -1682,10 +1699,11 @@ pub(crate) fn viewed_computer_for(
     runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
     worker: Option<&WorkerRuntime>,
+    meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
     owner: Id,
     viewer: Id,
 ) -> ComputerView {
-    let mut view = viewed_computer(computer, runtime, links, worker);
+    let mut view = viewed_computer(computer, runtime, links, worker, meter);
     if viewer != owner {
         view.workspace = String::new();
     }
@@ -1696,26 +1714,15 @@ pub(crate) fn viewed_computer_for(
     view
 }
 
-/// Returns a Computer as a client sees it.
+/// Returns a Computer as a client sees it, with Hosted Compute runtime facts.
 ///
 /// A real Computer is online only while its channel is up; the projection
 /// cannot know that, so the runtime links answer for it. A managed Computer
-/// runs inside the Space and is always online.
+/// runs inside the Space and is always online. The meter owns the awake-session
+/// start and the Worker runtime owns the draining reason; both are
+/// process-local observations the projection cannot hold, so they are overlaid
+/// here rather than recorded.
 pub(crate) fn viewed_computer(
-    computer: &ComputerView,
-    runtime: &crate::state::SharedRuntime,
-    links: &ComputerLinks,
-    worker: Option<&WorkerRuntime>,
-) -> ComputerView {
-    viewed_computer_with_meter(computer, runtime, links, worker, None)
-}
-
-/// Returns a Computer as a client sees it, with Hosted Compute runtime facts.
-///
-/// The meter owns the awake-session start and the Worker runtime owns the
-/// draining reason; both are process-local observations the projection cannot
-/// hold, so they are overlaid here rather than recorded.
-pub(super) fn viewed_computer_with_meter(
     computer: &ComputerView,
     runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
@@ -1739,6 +1746,15 @@ pub(super) fn viewed_computer_with_meter(
     // worker-backed one is online only while its channel is up.
     let remote = computer.kind == "local" || (computer.kind == "hosted" && links.hosted_workers());
     computer.online = !remote || links.online(computer.id);
+    // The meter's session is the billing truth for a worker-backed Computer:
+    // while one is open the Desktop is awake even if a replaced channel's
+    // close event already reached the client.
+    if computer.kind == "hosted"
+        && links.hosted_workers()
+        && meter.is_some_and(|meter| meter.awake_since(computer.id).is_some())
+    {
+        computer.online = true;
+    }
     (computer.screen, computer.permissions) = links.screen(computer.id, &computer.kind);
     computer.app_control = links.app_control(computer.id, &computer.kind);
     // A worker-backed Desktop's list entry says what its runtime is doing:
@@ -1942,16 +1958,16 @@ mod tests {
         let links = ComputerLinks::default();
 
         assert_eq!(
-            viewed_computer(&hosted, &runtime, &links, None).workspace,
+            viewed_computer(&hosted, &runtime, &links, None, None).workspace,
             "/current/workspace"
         );
         assert_eq!(
-            viewed_computer(&local, &runtime, &links, None).workspace,
+            viewed_computer(&local, &runtime, &links, None, None).workspace,
             "/machine/workspace"
         );
         runtime.lock().unwrap().remove_hosted_workspace(hosted.id);
         assert_eq!(
-            viewed_computer(&hosted, &runtime, &links, None).workspace,
+            viewed_computer(&hosted, &runtime, &links, None, None).workspace,
             "",
             "a missing hosted root fails closed instead of trusting Hot"
         );

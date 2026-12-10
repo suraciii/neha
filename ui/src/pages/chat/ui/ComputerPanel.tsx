@@ -79,6 +79,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const [capability, setCapability] = createSignal<ComputerCapability | null>(null);
   const [stopping, setStopping] = createSignal(false);
   const [stopFailed, setStopFailed] = createSignal(false);
+  // A billed Computer's `Awake · Xm` must move on its own; one interval serves
+  // the whole panel and only runs while the Computer reports a start.
+  const [now, setNow] = createSignal(Date.now());
   let generation = 0;
   createEffect(
     () =>
@@ -137,6 +140,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     () => {
       setStopping(false);
       setStopFailed(false);
+    },
+  );
+  createEffect(
+    () => props.computer?.awake_since != null,
+    (awake) => {
+      if (!awake) return;
+      setNow(Date.now());
+      const timer = setInterval(() => setNow(Date.now()), 30_000);
+      return () => clearInterval(timer);
     },
   );
   const subagents = (): SubagentItem[] => {
@@ -205,11 +217,23 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const localWatchable = () =>
     localComputerCanWatch(props.computer, props.bot, props.accountId, props.localComputerId);
   const viewers = () => Math.max(0, props.computer?.screen_viewers ?? 0);
+  // The built-in Space Computer keeps its own translated name; every other
+  // Computer carries the name its owner gave it.
+  const displayName = () => {
+    const computer = props.computer;
+    if (computer === null) return t("computer.panel.title");
+    return computer.space ? t("computer.space") : computer.name;
+  };
   // A Desktop states its worker's phase; a Computer without a screen keeps the
-  // online or offline word the record and its channel agree on.
+  // online or offline word the record and its channel agree on. Only a Hosted
+  // Computer is billed for Compute, so a Local Computer never reads a billing
+  // phase from the Space's Compute capability.
   const desktopState = (): "asleep" | "starting" | "awake" | null => {
     const computer = props.computer;
-    if (computer === null || !screenOffered()) return null;
+    // A Hosted Computer bills while it is awake whether or not it offers a
+    // screen, so the worker phase is shown for either capability.
+    const hostedCompute = computer?.kind === "hosted" && computeSupported();
+    if (computer === null || (!screenOffered() && !hostedCompute)) return null;
     if (computer.starting) return "starting";
     if (computer.asleep) return "asleep";
     return "awake";
@@ -219,7 +243,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     if (state === "starting") return t("computer.state.starting");
     if (state === "asleep") return t("computer.state.asleep");
     if (state === "awake") {
-      const seconds = computeAwakeSeconds(props.computer);
+      const seconds = computeAwakeSeconds(props.computer, now());
       return seconds === null
         ? t("computer.state.awake")
         : `${t("computer.state.awake")} · ${formatComputeDuration(seconds)}`;
@@ -228,16 +252,20 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   };
   const computeSupported = () => computerComputeSupported(capability());
   const computeRate = () => capability()?.compute_rate_micro_usd_per_hour ?? 0;
-  const draining = () => computeDrainingReason(props.computer) !== null;
-  // Stopping ends a billed Computer now; it is offered only to the owner while
-  // no Run is working, so it never kills in-flight work.
+  const drainingReason = () => computeDrainingReason(props.computer);
+  const draining = () => drainingReason() !== null;
+  // Stopping ends a billed Computer now. The owner keeps it while the Chat is
+  // idle, because the Space refuses a Stop with a Run or watcher in flight, and
+  // never on an always-on Space or a Computer this Space does not bill.
   const canStopComputer = () =>
     props.computer?.kind === "hosted" &&
     props.computer.owner === props.accountId &&
+    props.status === "idle" &&
+    capability() !== null &&
+    computeSupported() &&
     capability()?.always_on !== true &&
     props.computer.asleep !== true &&
     (props.computer.online === true || props.computer.starting === true) &&
-    props.status === "idle" &&
     !stopping();
   async function stopComputer() {
     const computer = props.computer;
@@ -246,6 +274,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     setStopFailed(false);
     try {
       await props.commands.command("computer_stop", { computer: computer.id });
+      // Stopping ends the charge the panel exists to control; leaving it open
+      // would keep a now-sleeping Computer in front of the reader.
+      props.onClose?.();
     } catch {
       setStopFailed(true);
     } finally {
@@ -318,9 +349,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           onFocus={warmScreen}
         >
           <span class="computer__screen-meta">
-            <span class="computer__screen-title">
-              {props.computer?.name ?? t("computer.panel.title")}
-            </span>
+            <span class="computer__screen-title">{displayName()}</span>
             <span class="computer__screen-text">{previewText()}</span>
             <span class="computer__screen-cta">
               <span
@@ -356,10 +385,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         )}
       </Show>
       {/* A draining Computer is winding down after its usage ran out; the
-          Workspace stays, so the reader is told the files are safe. */}
+          Workspace stays, so the reader is told the files are safe. The
+          server's reason names the actual limit: usage, an Operator pause, or
+          a ban. */}
       <Show when={draining()}>
         <p class="computer__drain" role="status">
-          {t("computer.panel.draining")}
+          {t("computer.panel.drainingReason", { reason: drainingReason() ?? "" })}
         </p>
       </Show>
       <Show
@@ -379,7 +410,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       <Show when={canStopComputer()}>
         <div class="computer__controls">
           <button
-            class="btn btn--quiet computer__stop"
+            class="btn btn--quiet btn--sm computer__stop"
             type="button"
             disabled={stopping()}
             onClick={() => void stopComputer()}
@@ -531,7 +562,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             <dl class="computer__facts">
               <div class="computer__fact">
                 <dt>{t("bot.computer.name")}</dt>
-                <dd>{computer().name}</dd>
+                <dd>{displayName()}</dd>
               </div>
               <div class="computer__fact">
                 <dt>{t("bot.computer.kind")}</dt>

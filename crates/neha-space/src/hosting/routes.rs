@@ -837,6 +837,9 @@ pub struct DeploymentConfig {
     pub initialized: bool,
     pub ux_mode: String,
     pub address_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mode: Option<String>,
     pub require_email: bool,
     pub email_delivery: bool,
     pub email_otp_enabled: bool,
@@ -1156,11 +1159,20 @@ async fn config(
         crate::config::AddressMode::SingleOrigin { .. } => "single_origin",
         crate::config::AddressMode::Subdomain { .. } => "subdomain",
     };
+    // The client hides Hosted Compute billing affordances on a Local
+    // deployment; only this deployment fact distinguishes the two.
+    let mode = match hosting.proxy.deployment() {
+        crate::config::DeploymentMode::Local => "local",
+        crate::config::DeploymentMode::Standalone | crate::config::DeploymentMode::Cluster => {
+            "hosted"
+        }
+    };
     let email_delivery = hosting.mailer().is_some();
     Ok(Json(DeploymentConfig {
         initialized,
         ux_mode: ux_mode.to_owned(),
         address_mode: address_mode.to_owned(),
+        mode: Some(mode.to_owned()),
         require_email: hosting.policy.security.require_email,
         email_delivery,
         email_otp_enabled: hosting.policy.security.require_email && email_delivery,
@@ -1947,6 +1959,8 @@ struct AdminUsageQuery {
     period: Option<String>,
     #[serde(default)]
     space_id: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 async fn admin_billing_catalog(
@@ -2151,8 +2165,14 @@ async fn admin_deployment_usage(
         ),
         None => None,
     };
+    let kind = match query.kind.as_deref().filter(|kind| !kind.is_empty()) {
+        None => neha::usage::UsageKindFilter::All,
+        Some(raw) => neha::usage::UsageKindFilter::parse(raw).ok_or_else(|| {
+            HostApiError::invalid("unknown usage kind; use all, model, or compute")
+        })?,
+    };
     let summary = hosting
-        .admin_deployment_usage(&authed.account, period, space_filter)
+        .admin_deployment_usage(&authed.account, period, space_filter, kind)
         .await?;
     Ok(Json(json!(summary)))
 }

@@ -251,6 +251,9 @@ export default function SettingsPage(props: SettingsPageProps) {
           get usagePeriod() {
             return props.state.usagePeriod;
           },
+          get myUsageKind() {
+            return props.state.myUsageKind;
+          },
           get myUsage() {
             return props.state.myUsage;
           },

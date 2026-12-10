@@ -1410,12 +1410,9 @@ pub async fn admin_usage(
     credential: &HostCredential,
     period: &str,
     space_id: Option<&str>,
+    kind: &str,
 ) -> Result<Value> {
-    let mut url = format!("{}/api/host/admin/usage?period={period}", credential.url);
-    if let Some(space_id) = space_id {
-        url.push_str("&space_id=");
-        url.push_str(space_id);
-    }
+    let url = admin_usage_url(&credential.url, period, space_id, kind);
     let response = client()
         .get(url)
         .bearer_auth(&credential.token)
@@ -1428,6 +1425,17 @@ pub async fn admin_usage(
         .json()
         .await
         .context("the deployment did not answer with JSON")
+}
+
+/// Names the usage family in the request, so the Deployment can filter the
+/// report it answers rather than leaving the CLI to discard figures.
+fn admin_usage_url(deployment: &str, period: &str, space_id: Option<&str>, kind: &str) -> String {
+    let mut url = format!("{deployment}/api/host/admin/usage?period={period}&kind={kind}");
+    if let Some(space_id) = space_id {
+        url.push_str("&space_id=");
+        url.push_str(space_id);
+    }
+    url
 }
 
 /// Creates an Account invitation and returns its one-time link.
@@ -1733,6 +1741,18 @@ mod tests {
         .unwrap();
         assert_eq!(account.identifier(), "owner@example.com");
         assert_eq!(account.username, None);
+    }
+
+    #[test]
+    fn admin_usage_asks_the_deployment_for_one_usage_family() {
+        assert_eq!(
+            admin_usage_url("https://neha.example", "month", None, "compute"),
+            "https://neha.example/api/host/admin/usage?period=month&kind=compute"
+        );
+        assert_eq!(
+            admin_usage_url("https://neha.example", "7d", Some("space-id"), "all"),
+            "https://neha.example/api/host/admin/usage?period=7d&kind=all&space_id=space-id"
+        );
     }
 
     #[test]

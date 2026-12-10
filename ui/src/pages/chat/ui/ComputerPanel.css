@@ -440,8 +440,4 @@
   .computer__controls {
     display: flex;
   }
-
-  .computer__stop {
-    min-height: 36px;
-  }
 }

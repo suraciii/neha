@@ -1,4 +1,16 @@
 @layer pages {
+  /* A row of narrowing chips that wraps onto as many lines as the viewport
+     needs, so the Host's Usage filters never overflow a phone. */
+  .host__filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
   .host__space-delete-form,
   .host__space-leave-form {
     display: grid;

@@ -219,10 +219,26 @@ pub(crate) async fn history(
             for firing in &mut history {
                 firing.run_status = None;
                 firing.run_error = None;
+                conceal_quota_detail(firing);
             }
         }
         serde_json::to_value(history).map_err(json_error)
     })
+}
+
+/// Drops the monthly amounts a quota skip names.
+///
+/// A skipped occurrence's detail can carry the creator's Model spend or the
+/// Computer owner's monthly amounts. Only the creator and the Bot's owner may
+/// read them, so another reader keeps the outcome and loses the detail.
+fn conceal_quota_detail(firing: &mut crate::state::StandingWorkFireView) {
+    if let neha::record::StandingOutcome::Skipped {
+        reason: neha::record::StandingSkipReason::QuotaExceeded,
+        detail,
+    } = &mut firing.outcome
+    {
+        *detail = None;
+    }
 }
 
 /// The creator, Bot owner, or a reader of the source Conversation may read it.
@@ -407,4 +423,55 @@ pub(crate) async fn tool(
         .map_err(crate::commands::store_error)?
         .and_then(|record| record.result)
         .ok_or_else(|| ApiError::internal("the Standing Work command has no recorded result"))
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::record::{StandingOutcome, StandingSkipReason};
+    use neha::time::Timestamp;
+
+    use super::conceal_quota_detail;
+    use crate::state::StandingWorkFireView;
+
+    fn firing(outcome: StandingOutcome) -> StandingWorkFireView {
+        StandingWorkFireView {
+            scheduled_at: Timestamp::UNIX_EPOCH,
+            fired_at: Timestamp::UNIX_EPOCH,
+            outcome,
+            run_status: None,
+            run_error: None,
+        }
+    }
+
+    /// A reader who is neither the creator nor the Bot's owner keeps the
+    /// outcome but never the amounts a quota skip named.
+    #[test]
+    fn a_quota_skip_loses_its_amounts_for_another_reader() {
+        let mut skipped = firing(StandingOutcome::Skipped {
+            reason: StandingSkipReason::QuotaExceeded,
+            detail: Some("$12.34 / $20.00, resets 2026-01-01".to_owned()),
+        });
+        conceal_quota_detail(&mut skipped);
+        assert_eq!(
+            skipped.outcome,
+            StandingOutcome::Skipped {
+                reason: StandingSkipReason::QuotaExceeded,
+                detail: None,
+            }
+        );
+
+        let mut paused = firing(StandingOutcome::Skipped {
+            reason: StandingSkipReason::Paused,
+            detail: Some("the work is paused".to_owned()),
+        });
+        conceal_quota_detail(&mut paused);
+        assert_eq!(
+            paused.outcome,
+            StandingOutcome::Skipped {
+                reason: StandingSkipReason::Paused,
+                detail: Some("the work is paused".to_owned()),
+            },
+            "a skip that names no amounts keeps its explanation"
+        );
+    }
 }

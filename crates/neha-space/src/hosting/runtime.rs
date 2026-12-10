@@ -661,17 +661,39 @@ impl DeploymentRuntime {
                 })
                 .await
         {
+            // Refuse new work and wait for every accepted socket handler to
+            // finish before settling: a handler that is still in `on_connected`
+            // would otherwise open a session the flush can never see. The
+            // meter is flushed afterwards, while the store is still open.
+            // `begin_drain` is intentionally skipped here: it also marks the
+            // shared Pod draining, which stopping one Space must not do.
+            if let Some(meter) = runtime.server.compute_meter() {
+                meter.stop_accepting();
+            }
             runtime.server.close();
             runtime.server.runs.shutdown().await;
             runtime.tasks.shutdown().await;
+            runtime.server.wait_for_accepted_sockets().await;
+            if let Some(meter) = runtime.server.compute_meter() {
+                meter.flush_all().await;
+            }
             let _ = Self::park_workers(runtime).await;
             let _ = runtime.server.store.checkpoint().await;
         }
         let runtime = self.spaces.lock().await.remove(&id);
         if let Some(runtime) = runtime {
+            // Same graceful settlement as the opening path: a stop or delete
+            // must not drop the final slices of its live Worker sessions.
+            if let Some(meter) = runtime.server.compute_meter() {
+                meter.stop_accepting();
+            }
             runtime.server.close();
             runtime.server.runs.shutdown().await;
             runtime.tasks.shutdown().await;
+            runtime.server.wait_for_accepted_sockets().await;
+            if let Some(meter) = runtime.server.compute_meter() {
+                meter.flush_all().await;
+            }
             let _ = Self::park_workers(&runtime).await;
             let _ = runtime.server.store.checkpoint().await;
         }
@@ -936,6 +958,11 @@ impl DeploymentRuntime {
             .config
             .multi_space
             .then(|| Arc::clone(self) as Arc<dyn crate::server::DelegatedModels>);
+        // One Hosted Compute price for every Hosted deployment: the Control
+        // Plane's configuration row, read through this seam. A Local
+        // deployment is free and has no Control Plane row to read.
+        let hosted_compute = (self.cp.proxy.deployment() != crate::config::DeploymentMode::Local)
+            .then(|| Arc::clone(self) as Arc<dyn crate::server::HostedComputePricing>);
         let mut options = crate::server::SpaceOptions {
             home,
             ui: self.cp.config.ui.clone(),
@@ -957,6 +984,7 @@ impl DeploymentRuntime {
                 storage: Some(storage),
                 shared: Some(Arc::clone(&self.shared_transport)),
                 models: delegated_models.clone(),
+                hosted_compute,
             }),
         };
         #[cfg(feature = "test-support")]
@@ -1390,9 +1418,21 @@ impl DeploymentRuntime {
         let Some(runtime) = runtime else {
             return Ok(());
         };
+        // Sessions are process-local: settle every open slice while the store
+        // is still open, or a rolling upgrade loses up to one slice per Worker.
+        // Refuse new work and let the accepted computer-socket handlers end
+        // before settling, so a handshake still in `on_connected` cannot open a
+        // session after the flush and leave it unbilled.
+        if let Some(meter) = runtime.server.compute_meter() {
+            meter.stop_accepting();
+        }
         runtime.server.close();
         runtime.server.runs.shutdown().await;
         runtime.tasks.shutdown().await;
+        runtime.server.wait_for_accepted_sockets().await;
+        if let Some(meter) = runtime.server.compute_meter() {
+            meter.flush_all().await;
+        }
         let checkpoint_result = if release {
             let _ = Self::park_workers(&runtime).await;
             if prepare_passivation {

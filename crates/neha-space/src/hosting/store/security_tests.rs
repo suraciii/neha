@@ -341,8 +341,10 @@ pub(crate) async fn compute_billing_contract(store: &HostStore) {
 
     let mut config = store.deployment_config().await.expect("the config");
     assert_eq!(config.hosted_compute_rate_micro_usd_per_hour, 0);
+    assert!(!config.hosted_compute_rate_configured);
     assert!(!config.hosted_compute_paused);
     config.hosted_compute_rate_micro_usd_per_hour = 60_000;
+    config.hosted_compute_rate_configured = true;
     config.hosted_compute_paused = true;
     config.updated_at = 1;
     store
@@ -351,6 +353,7 @@ pub(crate) async fn compute_billing_contract(store: &HostStore) {
         .expect("write the compute policy");
     let stored = store.deployment_config().await.expect("the stored config");
     assert_eq!(stored.hosted_compute_rate_micro_usd_per_hour, 60_000);
+    assert!(stored.hosted_compute_rate_configured);
     assert!(stored.hosted_compute_paused);
 
     let space = Id::new();
@@ -482,4 +485,50 @@ pub(crate) async fn compute_billing_contract(store: &HostStore) {
         .expect("recent compute usage");
     assert_eq!(recent.len(), 1);
     assert_eq!(recent[0].space_id, other_space);
+
+    // Billed seconds aggregate per Space in SQL, optionally for one Space.
+    let mut seconds = store
+        .list_host_compute_seconds(None)
+        .await
+        .expect("compute seconds per Space");
+    seconds.sort_by_key(|(space_id, _)| *space_id);
+    let mut expected = vec![(space, 120), (other_space, 60)];
+    expected.sort_by_key(|(space_id, _)| *space_id);
+    assert_eq!(seconds, expected);
+    assert_eq!(
+        store
+            .list_host_compute_seconds(Some(space))
+            .await
+            .expect("one Space's compute seconds"),
+        vec![(space, 120)]
+    );
+
+    // A Free (`$0/hr`) slice records usage without ever opening a balance row.
+    let free_space = Id::new();
+    let free = store
+        .record_host_compute_usage(&ComputeUsageDebit {
+            idempotency_key: format!("compute:{free_space}:free:0"),
+            space_id: free_space,
+            computer_id: Id::new(),
+            session_id: "free".to_owned(),
+            slice_index: 0,
+            duration_seconds: 60,
+            rate_micro_usd_per_hour: 0,
+            cost_micro_usd: 0,
+            created_at: 5_000,
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-10".to_owned(),
+        })
+        .await
+        .expect("a Free slice");
+    assert_eq!(free.spent_micro_usd, 0);
+    assert_eq!(free.compute_spent_micro_usd, 0);
+    assert!(
+        store
+            .space_credit(free_space)
+            .await
+            .expect("the credit read")
+            .is_none(),
+        "a $0 slice must not fabricate an exhausted balance"
+    );
 }

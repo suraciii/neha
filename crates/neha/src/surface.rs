@@ -3122,7 +3122,7 @@ pub struct UsageSummaryRequest {
     #[serde(default)]
     pub period: UsagePeriod,
     /// Which usage families to aggregate.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::usage::UsageKindFilter::is_all")]
     pub kind: crate::usage::UsageKindFilter,
     /// Optional Bot filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3205,6 +3205,9 @@ pub struct QuotaStatusResult {
     /// Whether the Space allows Members to configure Personal Providers.
     #[serde(default)]
     pub allow_personal_providers: bool,
+    /// Whether the Operator paused Hosted Compute deployment-wide.
+    #[serde(default)]
+    pub hosted_compute_paused: bool,
 }
 
 /// Daily aggregated spend and token point for trend charts.

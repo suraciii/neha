@@ -5842,6 +5842,21 @@ impl SqliteStore {
         Ok(u64::try_from(total.max(0)).unwrap_or(0))
     }
 
+    async fn unsynced_deployment_pending_inner(&self) -> Result<bool, StoreError> {
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT \
+                 EXISTS(SELECT 1 FROM usage_records \
+                     INDEXED BY usage_records_unsynced_deployment \
+                     WHERE provider_scope = 'deployment' AND deployment_synced = 0) \
+               OR EXISTS(SELECT 1 FROM compute_usage_records \
+                     INDEXED BY compute_usage_unsynced_deployment \
+                     WHERE billing_scope = 'deployment' AND deployment_synced = 0)",
+        )
+        .fetch_one(&self.reader)
+        .await?;
+        Ok(pending != 0)
+    }
+
     async fn mark_deployment_usage_synced_inner(&self, id: Id) -> Result<(), StoreError> {
         let (reply, answer) = oneshot::channel();
         self.writer
@@ -6536,6 +6551,9 @@ impl RecordBackend for SqliteStore {
     }
     fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(self.unsynced_deployment_spend_micro_usd_inner())
+    }
+    fn unsynced_deployment_pending(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.unsynced_deployment_pending_inner())
     }
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.mark_deployment_usage_synced_inner(id))

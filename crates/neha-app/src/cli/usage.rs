@@ -67,6 +67,15 @@ impl UsageKind {
             Self::Compute => UsageKindFilter::Compute,
         }
     }
+
+    /// The query value the Deployment usage API accepts for this family.
+    pub(super) fn as_query(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Model => "model",
+            Self::Compute => "compute",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -459,6 +468,15 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
             format_micro_usd(credit.granted_micro_usd),
             state
         ));
+        // The credit is one balance: this split only finds the figure again
+        // once Hosted Compute has spent some of it.
+        if credit.compute_spent_micro_usd > 0 {
+            out.push_str(&format!(
+                "    Models {} · Computers {}\n",
+                format_micro_usd(credit.model_spent_micro_usd),
+                format_micro_usd(credit.compute_spent_micro_usd)
+            ));
+        }
     }
     if show_models && !summary.unpriced_space_models.is_empty() {
         out.push_str(
@@ -474,23 +492,63 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
     }
     if !summary.by_member.is_empty() {
         out.push_str("\nBy Member:\n");
-        out.push_str(&format!(
-            "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
-            "MEMBER", "ROLE", "PERIOD", "MONTH", "LIMIT"
-        ));
-        for row in &summary.by_member {
-            let limit = row
-                .effective_limit_micro_usd
-                .map(format_micro_usd)
-                .unwrap_or_else(|| "unlimited".to_owned());
-            out.push_str(&format!(
-                "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
-                escape_text(&row.display_name),
-                format!("{:?}", row.role).to_lowercase(),
-                format_micro_usd(row.period_spent_micro_usd),
-                format_micro_usd(row.month_spent_micro_usd),
-                limit
-            ));
+        match kind {
+            UsageKind::All => {
+                out.push_str(&format!(
+                    "  {:<24} {:<8} {:<12} {:<12} {:<12} {:<12} {:<12}\n",
+                    "MEMBER", "ROLE", "MODELS", "COMPUTERS", "TOTAL", "MONTH", "LIMIT"
+                ));
+                for row in &summary.by_member {
+                    out.push_str(&format!(
+                        "  {:<24} {:<8} {:<12} {:<12} {:<12} {:<12} {:<12}\n",
+                        escape_text(&row.display_name),
+                        format!("{:?}", row.role).to_lowercase(),
+                        format_micro_usd(
+                            row.period_spent_micro_usd
+                                .saturating_sub(row.compute_cost_micro_usd)
+                        ),
+                        format_micro_usd(row.compute_cost_micro_usd),
+                        format_micro_usd(row.period_spent_micro_usd),
+                        format_micro_usd(row.month_spent_micro_usd),
+                        member_limit(row),
+                    ));
+                }
+            }
+            UsageKind::Model => {
+                out.push_str(&format!(
+                    "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
+                    "MEMBER", "ROLE", "MODELS", "MONTH", "LIMIT"
+                ));
+                for row in &summary.by_member {
+                    out.push_str(&format!(
+                        "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
+                        escape_text(&row.display_name),
+                        format!("{:?}", row.role).to_lowercase(),
+                        format_micro_usd(
+                            row.period_spent_micro_usd
+                                .saturating_sub(row.compute_cost_micro_usd)
+                        ),
+                        format_micro_usd(row.month_spent_micro_usd),
+                        member_limit(row),
+                    ));
+                }
+            }
+            UsageKind::Compute => {
+                out.push_str(&format!(
+                    "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
+                    "MEMBER", "ROLE", "COMPUTERS", "MONTH", "LIMIT"
+                ));
+                for row in &summary.by_member {
+                    out.push_str(&format!(
+                        "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
+                        escape_text(&row.display_name),
+                        format!("{:?}", row.role).to_lowercase(),
+                        format_micro_usd(row.compute_cost_micro_usd),
+                        format_micro_usd(row.month_spent_micro_usd),
+                        member_limit(row),
+                    ));
+                }
+            }
         }
     }
     if show_models && !summary.by_model.is_empty() {
@@ -549,27 +607,63 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
     }
     if show_compute && !summary.by_computer.is_empty() {
         out.push_str("\nBy Computer:\n");
-        out.push_str(&format!(
-            "  {:<24} {:<8} {:<10} {:<8} {:<12}\n",
-            "COMPUTER", "DEFAULT", "RUNTIME", "SESSIONS", "COST"
-        ));
+        // A Member's own report cannot own another Member's Computer, so only
+        // the Space report has an Owner column to name.
+        if space_scope {
+            out.push_str(&format!(
+                "  {:<24} {:<20} {:<8} {:<10} {:<8} {:<12}\n",
+                "COMPUTER", "OWNER", "DEFAULT", "RUNTIME", "SESSIONS", "COST"
+            ));
+        } else {
+            out.push_str(&format!(
+                "  {:<24} {:<8} {:<10} {:<8} {:<12}\n",
+                "COMPUTER", "DEFAULT", "RUNTIME", "SESSIONS", "COST"
+            ));
+        }
         for row in &summary.by_computer {
             let label = if row.deleted {
                 format!("{} (deleted)", escape_text(&row.computer_name))
             } else {
                 escape_text(&row.computer_name)
             };
-            out.push_str(&format!(
-                "  {:<24} {:<8} {:<10} {:<8} {:<12}\n",
-                label,
-                if row.is_default { "yes" } else { "-" },
-                format_duration(row.seconds),
-                row.sessions,
-                format_micro_usd(row.cost_micro_usd),
-            ));
+            if space_scope {
+                // A Computer's owner is an identity, not a byte of usage: a
+                // summary that carries none says so instead of guessing.
+                let owner = row
+                    .owner_name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .map(escape_text)
+                    .unwrap_or_else(|| "-".to_owned());
+                out.push_str(&format!(
+                    "  {:<24} {:<20} {:<8} {:<10} {:<8} {:<12}\n",
+                    label,
+                    owner,
+                    if row.is_default { "yes" } else { "-" },
+                    format_duration(row.seconds),
+                    row.sessions,
+                    format_micro_usd(row.cost_micro_usd),
+                ));
+            } else {
+                out.push_str(&format!(
+                    "  {:<24} {:<8} {:<10} {:<8} {:<12}\n",
+                    label,
+                    if row.is_default { "yes" } else { "-" },
+                    format_duration(row.seconds),
+                    row.sessions,
+                    format_micro_usd(row.cost_micro_usd),
+                ));
+            }
         }
     }
     out
+}
+
+/// Formats one Member's effective monthly limit, naming the unlimited case.
+fn member_limit(row: &neha::surface::MemberUsageRow) -> String {
+    row.effective_limit_micro_usd
+        .map(format_micro_usd)
+        .unwrap_or_else(|| "unlimited".to_owned())
 }
 
 fn print_space_quota(view: &SpaceQuotaGetResult) {
@@ -723,6 +817,69 @@ mod tests {
         .expect("a usage summary")
     }
 
+    /// One Space report with Member and Computer breakdowns and a Deployment
+    /// credit that Hosted Compute has partly spent.
+    fn space_summary() -> UsageSummaryResult {
+        let mut value = serde_json::to_value(summary()).expect("a usage summary");
+        value["scope"] = json!("space");
+        value["by_member"] = json!([{
+            "user_id": "01900000-0000-7000-8000-000000000001",
+            "display_name": "Ada",
+            "role": "owner",
+            "month_spent_micro_usd": 5_000_000,
+            "period_spent_micro_usd": 5_000_000,
+            "space_cost_micro_usd": 0,
+            "deployment_cost_micro_usd": 1_000_000,
+            "compute_cost_micro_usd": 4_000_000,
+            "compute_seconds": 45_300,
+            "compute_sessions": 8,
+            "usage": {
+                "uncached_input": 10,
+                "cache_read": 20,
+                "cache_write": 0,
+                "output": 30,
+                "reasoning": 0
+            },
+            "calls": 1,
+            "unpriced_calls": 0,
+            "mode": "custom",
+            "effective_limit_micro_usd": 20_000_000,
+            "exhausted": false
+        }]);
+        value["by_computer"] = json!([
+            {
+                "computer_name": "Space Computer",
+                "is_default": true,
+                "deleted": false,
+                "sessions": 8,
+                "seconds": 45_300,
+                "cost_micro_usd": 4_200_000,
+                "owner_name": "Ada",
+            },
+            {
+                "computer_name": "Laptop",
+                "is_default": false,
+                "deleted": true,
+                "sessions": 1,
+                "seconds": 60,
+                "cost_micro_usd": 1_000,
+            }
+        ]);
+        value["deployment_credit"] = json!({
+            "granted_micro_usd": 10_000_000,
+            "spent_micro_usd": 5_000_000,
+            "model_spent_micro_usd": 1_000_000,
+            "compute_spent_micro_usd": 4_000_000,
+            "remaining_micro_usd": 5_000_000,
+            "suspended": false,
+            "global_paused": false,
+            "low_credit": false,
+            "exhausted": false,
+        });
+
+        serde_json::from_value(value).expect("a Space usage summary")
+    }
+
     #[test]
     fn a_usage_report_follows_its_kind() {
         let summary = summary();
@@ -765,5 +922,58 @@ mod tests {
             .find(|line| line.contains("Hosted Compute:"))
             .expect("a Hosted Compute line");
         assert_eq!(line, "  Hosted Compute: 12h 35m · 8 sessions");
+    }
+
+    #[test]
+    fn a_space_report_splits_member_spend_and_names_computer_owners() {
+        let summary = space_summary();
+
+        let report = usage_summary_text(&summary, true, UsageKind::All);
+        let member = report
+            .lines()
+            .find(|line| line.contains("Ada") && line.contains("owner"))
+            .expect("a Member row");
+        assert!(member.contains("$1.00"), "{member}");
+        assert!(member.contains("$4.00"), "{member}");
+        assert!(member.contains("$5.00"), "{member}");
+        assert!(member.contains("$20.00"), "{member}");
+        assert!(
+            report.contains("    Models $1.00 · Computers $4.00"),
+            "{report}"
+        );
+        assert!(
+            report
+                .lines()
+                .any(|line| line.contains("Space Computer") && line.contains("Ada")),
+            "a Computer row names its owner:\n{report}"
+        );
+        // A summary without an owner degrades instead of inventing one.
+        assert!(
+            report
+                .lines()
+                .any(|line| line.contains("Laptop (deleted)") && line.contains(" - ")),
+            "an ownerless Computer row:\n{report}"
+        );
+    }
+
+    #[test]
+    fn a_compute_report_leaves_member_models_out() {
+        let summary = space_summary();
+
+        let report = usage_summary_text(&summary, true, UsageKind::Compute);
+        let header = report
+            .lines()
+            .find(|line| line.contains("MEMBER"))
+            .expect("a Member header");
+        assert!(header.contains("COMPUTERS"), "{header}");
+        assert!(!header.contains("MODELS"), "{header}");
+
+        let report = usage_summary_text(&summary, true, UsageKind::Model);
+        let header = report
+            .lines()
+            .find(|line| line.contains("MEMBER"))
+            .expect("a Member header");
+        assert!(header.contains("MODELS"), "{header}");
+        assert!(!header.contains("COMPUTERS"), "{header}");
     }
 }

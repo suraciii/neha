@@ -10,8 +10,8 @@ use neha::surface::{
 
 use crate::billing::{
     StoredMemberQuota, StoredQuotaPolicy, aggregate_usage_summary, build_member_usage_rows,
-    compute_totals_by_member, period_start_micros, resolve_member_quota_status,
-    unpriced_space_models,
+    compute_totals_by_member, model_period_spend_by_member, period_start_micros,
+    resolve_member_quota_status, unpriced_space_models,
 };
 use crate::identity::Account;
 use crate::server::ApiError;
@@ -19,6 +19,16 @@ use crate::space::authority::require_still_administers;
 use crate::store::{MemberQuotaWrite, QuotaPolicyWrite};
 
 use super::{CommandContext, Outcome, existing, existing_outcome, json_error, store_error};
+
+/// Wakes this Space's Hosted Computers because a Member's monthly limit moved.
+///
+/// A lowered cap, or a new override, can stop a running Computer at once; the
+/// Worker manager re-checks admission instead of waiting for its next slice.
+fn notify_member_limit_changed(context: &CommandContext<'_>) {
+    if let Ok(space_id) = context.space_id.parse::<Id>() {
+        crate::workers::notify_demand_for_space(space_id);
+    }
+}
 
 async fn load_space_credit(
     context: &CommandContext<'_>,
@@ -179,10 +189,15 @@ pub(super) async fn quota_status(
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .allow_personal_providers();
+    let hosted_compute_paused = match context.compute_meter() {
+        Some(meter) => meter.policy().await.paused,
+        None => false,
+    };
     let result = QuotaStatusResult {
         member: my_quota,
         deployment_credit,
         allow_personal_providers,
+        hosted_compute_paused,
     };
     Ok(Outcome {
         committed: None,
@@ -204,16 +219,13 @@ async fn build_space_quota_result(
         .all_members_month_space_spend(&month_key)
         .await
         .map_err(store_error)?;
-    let period_map: HashMap<Id, (u64, u64, u64, neha::usage::Usage, u64, u64)> = month_spend
-        .iter()
-        .map(|(uid, spent)| (*uid, (*spent, 0, 0, neha::usage::Usage::default(), 0, 0)))
-        .collect();
     let compute_rows = context
         .store
         .compute_usage_records(Some(now.utc_month_start().as_microseconds()), None)
         .await
         .map_err(store_error)?;
     let compute_by_member = compute_totals_by_member(&compute_rows);
+    let period_map = model_period_spend_by_member(&month_spend, &compute_by_member);
     let deployment_credit = load_space_credit(context).await;
     let (members, unpriced) = {
         let state = context
@@ -313,6 +325,7 @@ pub(super) async fn space_quota_default_set(
     {
         return existing_outcome(context.store, command_id, record).await;
     }
+    notify_member_limit_changed(context);
     Ok(Outcome {
         committed: None,
         result,
@@ -402,6 +415,7 @@ pub(super) async fn space_quota_member_set(
     {
         return existing_outcome(context.store, command_id, record).await;
     }
+    notify_member_limit_changed(context);
     Ok(Outcome {
         committed: None,
         result,

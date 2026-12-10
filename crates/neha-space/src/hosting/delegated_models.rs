@@ -87,6 +87,15 @@ impl DelegatedModels for DeploymentRuntime {
     }
 }
 
+impl crate::server::HostedComputePricing for DeploymentRuntime {
+    fn compute_policy(
+        &self,
+        space_id: Id,
+    ) -> crate::server::BoxFuture<'_, Result<ComputePolicy, String>> {
+        Box::pin(self.cp.delegated_compute_policy(space_id))
+    }
+}
+
 fn host_provider_to_view(provider: &HostProviderRecord) -> ProviderView {
     ProviderView {
         id: provider.id,

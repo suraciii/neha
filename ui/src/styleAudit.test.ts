@@ -95,6 +95,18 @@ describe("the static style audit", () => {
     expect(phoneValue("pages/chat/ui/BotPanel.css", ".bot-panel__tabs", "overflow-x")).toBe("auto");
   });
 
+  it("wraps the Usage filters so they never overflow a narrow viewport", () => {
+    for (const [file, selector] of [
+      ["pages/settings/ui/SettingsDialog.css", ".usage-periods"],
+      ["pages/hosting/ui/HostApp.css", ".host__filters"],
+    ] as const) {
+      const rule = findRules(selector, { path: file })[0];
+      if (!rule) throw new Error(`no ${selector} in ${file}`);
+      expect(declValue(rule, "flex-wrap"), selector).toBe("wrap");
+      expect(declValue(rule, "min-width"), selector).toBe("0");
+    }
+  });
+
   it("wraps the Bot Model's thinking segments on a narrow phone", () => {
     const wrap = findRules(".bot-model__segmented", {
       path: "pages/chat/ui/BotPanel.css",

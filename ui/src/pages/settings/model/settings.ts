@@ -978,7 +978,9 @@ export function createSettings(deps: SettingsDeps) {
       const summary = await commands.command<UsageSummaryResult>("usage_summary", {
         scope: "me",
         period: activePeriod,
-        kind: activeKind,
+        // An `all` read stays off the wire: an older Space rejects the unknown
+        // field, and `all` is that Space's own default.
+        ...(activeKind === "all" ? {} : { kind: activeKind }),
       });
       if (request !== myUsageRequest) return;
       patch({ myUsage: summary, myUsageStatus: "ready" });

@@ -1221,3 +1221,107 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     local.provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_usage_attributes_computers_to_their_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::default());
+    let running = start_with_clock(test_home(dir.path()), 0, clock.clone())
+        .await
+        .unwrap();
+    let (mut owner_ws, _owner_token) = admin(&running, "").await;
+    let users = command(&mut owner_ws, Id::new(), CommandCall::UserList).await;
+    let owner_id: Id = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["role"] == json!("owner"))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Two live computers: one billed to its Owner, one whose recorded owner is
+    // no longer a User (a departed member's Computer keeps its ledger rows).
+    let mine = command(
+        &mut owner_ws,
+        Id::new(),
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Mine".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let mine: Id = serde_json::from_value(mine["id"].clone()).unwrap();
+    let theirs = command(
+        &mut owner_ws,
+        Id::new(),
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Theirs".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let theirs: Id = serde_json::from_value(theirs["id"].clone()).unwrap();
+
+    let server = neha_space::test_support::server::server_for_test(&running);
+    let ledger = neha_space::test_support::server::store(&server);
+    let now = clock.now();
+    for (computer_id, computer_name, owner_user_id) in [
+        (mine, "Mine", Some(owner_id)),
+        (theirs, "Theirs", Some(Id::new())),
+    ] {
+        ledger
+            .record_compute_usage(neha_space::billing::ComputeUsageRecordRow {
+                id: Id::new(),
+                idempotency_key: format!("compute:test:{computer_id}"),
+                created_at: now.as_microseconds(),
+                month_key: now.utc_month_key(),
+                day_key: now.date(),
+                owner_user_id: owner_user_id.unwrap(),
+                computer_id,
+                computer_name: computer_name.to_owned(),
+                is_default: false,
+                session_id: format!("session-{computer_id}"),
+                slice_index: 0,
+                duration_seconds: 60,
+                billing_scope: neha_space::billing::ComputeBillingScope::Space,
+                rate_micro_usd_per_hour: 60_000,
+                cost_micro_usd: 1_000,
+                deployment_synced: true,
+            })
+            .await
+            .unwrap();
+    }
+
+    let usage = command(
+        &mut owner_ws,
+        Id::new(),
+        CommandCall::UsageSummary(UsageSummaryRequest {
+            scope: UsageQueryScope::Space,
+            period: UsagePeriod::Month,
+            kind: neha::usage::UsageKindFilter::All,
+            bot: None,
+        }),
+    )
+    .await;
+    let rows = usage["by_computer"].as_array().expect("by_computer rows");
+    let mine_row = rows
+        .iter()
+        .find(|row| row["computer_id"] == json!(mine))
+        .expect("the owner's Computer row");
+    assert_eq!(mine_row["owner_user_id"], json!(owner_id));
+    assert_eq!(mine_row["owner_name"], json!("Ada"));
+    let theirs_row = rows
+        .iter()
+        .find(|row| row["computer_id"] == json!(theirs))
+        .expect("the departed owner's Computer row");
+    assert!(
+        theirs_row.get("owner_user_id").is_none(),
+        "a removed owner is omitted rather than shown as a stale name"
+    );
+    assert!(theirs_row.get("owner_name").is_none());
+
+    running.shutdown().await;
+}

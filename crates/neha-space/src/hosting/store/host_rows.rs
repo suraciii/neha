@@ -23,21 +23,15 @@ pub(crate) fn parse_id_col(raw: String) -> Result<Id, sqlx::Error> {
 
 /// Reads one integer column from either backend row.
 ///
-/// SQLite stores every integer as `INTEGER` while the PostgreSQL Host ledger
-/// declares its counters `INTEGER`, so one shared decoder must accept both
-/// `INT4` and `INT8`. The `i64` read covers SQLite and PostgreSQL `BIGINT`;
-/// the `i32` fallback covers PostgreSQL `INTEGER`.
+/// The Hosted Compute ledger declares every counter `BIGINT` on PostgreSQL and
+/// `INTEGER` on SQLite; both decode as `i64`.
 fn integer_column<'r, R>(row: &'r R, column: &'r str) -> Result<i64, sqlx::Error>
 where
     R: Row,
     &'r str: ColumnIndex<R>,
     i64: Decode<'r, R::Database> + Type<R::Database>,
-    i32: Decode<'r, R::Database> + Type<R::Database>,
 {
-    match row.try_get::<i64, _>(column) {
-        Ok(value) => Ok(value),
-        Err(_) => row.try_get::<i32, _>(column).map(i64::from),
-    }
+    row.try_get(column)
 }
 
 /// Validates one credit grant/revoke amount and returns it in database range.
@@ -211,6 +205,9 @@ macro_rules! impl_billing_rows {
                         row.try_get::<i64, _>("hosted_compute_rate_micro_usd_per_hour")?,
                     )
                     .unwrap_or(0),
+                    hosted_compute_rate_configured: row
+                        .try_get::<i64, _>("hosted_compute_rate_configured")?
+                        != 0,
                     hosted_compute_paused: row.try_get::<i64, _>("hosted_compute_paused")? != 0,
                     default_initial_credit_micro_usd: u64::try_from(
                         row.try_get::<i64, _>("default_initial_credit_micro_usd")?,

@@ -6181,6 +6181,21 @@ impl PostgresStore {
         Ok(u64::try_from(total.max(0)).unwrap_or(0))
     }
 
+    async fn unsynced_deployment_pending_inner(&self) -> Result<bool, StoreError> {
+        let pending: bool = space_raw_query_scalar(
+            self.space_id,
+            "SELECT \
+                 EXISTS(SELECT 1 FROM usage_records \
+                     WHERE space_id = $1 AND provider_scope = 'deployment' AND deployment_synced = 0) \
+               OR EXISTS(SELECT 1 FROM compute_usage_records \
+                     WHERE space_id = $1 AND billing_scope = 'deployment' AND deployment_synced = 0)",
+        )
+        .bind(self.space_id.as_uuid())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(pending)
+    }
+
     async fn mark_deployment_usage_synced_inner(&self, id: Id) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
@@ -6721,6 +6736,9 @@ impl RecordBackend for PostgresStore {
     }
     fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(self.unsynced_deployment_spend_micro_usd_inner())
+    }
+    fn unsynced_deployment_pending(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.unsynced_deployment_pending_inner())
     }
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.mark_deployment_usage_synced_inner(id))

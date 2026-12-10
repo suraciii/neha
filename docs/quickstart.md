@@ -215,7 +215,7 @@ Answer `y`. It prints `Paired Computer <id> with <url>.`; the Computer belongs t
 target/debug/neha computer run
 ```
 
-In another terminal, list the Computers and create a Bot on the Local one. `computer list` prints each Computer's id, name, kind, sharing, online state, and workspace; this machine shows `local` and the Space's Hosted Computers show `hosted`. The workspace column is empty for this machine because the Space records no path for a Local Computer, and the daemon's `Workspace root:` line names it:
+In another terminal, list the Computers and create a Bot on the Local one. `computer list` prints each Computer's id, name, kind, sharing, state, and workspace; this machine shows `local` and the Space's Hosted Computers show `hosted`. The workspace column is empty for this machine because the Space records no path for a Local Computer, and the daemon's `Workspace root:` line names it:
 
 ```bash
 target/debug/neha computer list
@@ -254,7 +254,7 @@ The panel shows the Bot's name, its picture (chosen at creation or drawn from it
 
 For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Rules & memory tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
-Settings → Space → Models shows the Space's Providers and Models and the model catalog's state. Settings → Personal → Personal Computers shows the Computers you added or created with each one's name, kind, sharing, and whether it is online. The Default Computer is not listed there: it needs no setup or management. Removing a Provider from Settings → Space → Models removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model for them.
+Settings → Space → Models shows the Space's Providers and Models and the model catalog's state. Settings → Personal → Personal Computers shows the Computers you added or created with each one's name, kind, sharing, and state. On a worker-backed Space it also starts with the Default Computer, which offers Wake and Stop; every other Space does not list one. Removing a Provider from Settings → Space → Models removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model for them.
 
 Notifications are opt-in for each installed browser. You can mute one Bot from its details panel or roster row menu, one Group from its header, or the whole Space in Settings → Personal → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
 

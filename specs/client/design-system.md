@@ -43,6 +43,8 @@ The exact role values live in [tokens.css](../../ui/src/shared/styles/tokens.css
 
 The chrome carries no hue: every surface, line, and text role is a neutral gray in both themes. Only a Bot's picture and the danger and success marks spend real saturation. The Chat header attention pill uses solid ink fill with inverse ink text and no border in both themes, while focus rings and selected rows stay neutral.
 
+A usage chart separates Models and Computers with existing neutral roles or a stripe, and the two stay distinguishable in both themes.
+
 The roles the two themes share:
 
 | Role | Use |

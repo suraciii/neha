@@ -276,7 +276,6 @@ fn main() {
         neha::usage::PricingStatus,
         neha::usage::UsageCallKind,
         neha::usage::UsageKindFilter,
-        neha::usage::ComputePolicy,
         neha::usage::ComputerUsageRow,
         neha::usage::TierPricing,
         neha::usage::ModelPricing,

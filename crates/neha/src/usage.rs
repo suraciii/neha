@@ -167,6 +167,12 @@ impl UsageKindFilter {
     pub const fn includes_compute(self) -> bool {
         matches!(self, Self::All | Self::Compute)
     }
+
+    /// Whether this filter is the default "all families" view.
+    #[must_use]
+    pub const fn is_all(&self) -> bool {
+        matches!(self, Self::All)
+    }
 }
 
 /// The effective Hosted Compute billing policy for one Space.
@@ -187,12 +193,6 @@ impl ComputePolicy {
             rate_micro_usd_per_hour: 0,
             paused: false,
         }
-    }
-
-    /// Whether this policy charges nothing and never blocks on credit.
-    #[must_use]
-    pub const fn is_free(self) -> bool {
-        self.rate_micro_usd_per_hour == 0 && !self.paused
     }
 }
 
@@ -216,6 +216,14 @@ pub struct ComputerUsageRow {
     pub seconds: u64,
     /// Recorded cost in micro-USD.
     pub cost_micro_usd: u64,
+    /// Owner of the Computer, when the Computer still exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub owner_user_id: Option<Id>,
+    /// Display name of the Computer's owner, when the owner still exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub owner_name: Option<String>,
 }
 
 /// Computes the cost of a Hosted Compute duration at an hourly rate.

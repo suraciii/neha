@@ -174,7 +174,7 @@ describe("the Chat's Computer panel", () => {
     // The Bot works on the Space Computer, a Hosted one with its Workspace.
     space.bot.computer = "p5";
     const hosted = await openChat();
-    expect(fact(hosted, "Name")).toBe("Space Computer");
+    expect(fact(hosted, "Name")).toBe("Default Computer");
     expect(fact(hosted, "Kind")).toBe("Hosted Computer");
     expect(fact(hosted, "Workspace")).toBe("/hosted");
     // A Hosted Computer has a screen of its own: the frame says where it opens.

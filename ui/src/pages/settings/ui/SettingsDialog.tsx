@@ -391,6 +391,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // and revoke invitations, and only the Space Owner changes a role or
   // transfers the Space.
   const administers = () => props.state.account.is_admin;
+  // A Local Deployment runs no Control Plane billing, so the priced Hosted
+  // Compute surfaces stay hidden there. Newer Hosts name the mode; an older
+  // answer leaves the surfaces in their default state.
+  const localDeployment = () => {
+    return props.state.deployment?.mode === "local";
+  };
   // The switch shows the value the Admin just chose while the write is on its
   // way: a switch that snapped back would say the press did nothing. When the
   // answer lands, the Space's value is the one it shows again.
@@ -637,6 +643,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   summary={props.state.myUsage ?? null}
                   status={props.state.myUsageStatus ?? "idle"}
                   computeSupported={computerComputeSupported(props.state.computersCapability)}
+                  isLocalDeployment={localDeployment()}
                   onPeriod={async (period) => {
                     await props.actions.onRefreshMyUsage?.(period);
                   }}
@@ -699,6 +706,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   quota={props.state.spaceQuota ?? null}
                   quotaStatus={props.state.spaceQuotaStatus ?? "idle"}
                   computeSupported={computerComputeSupported(props.state.computersCapability)}
+                  isLocalDeployment={localDeployment()}
                   busy={props.state.busy}
                   onPeriod={async (period) => {
                     await props.actions.onRefreshSpaceUsage?.(period);
@@ -740,6 +748,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   computers={props.state.computers}
                   bots={props.state.bots}
                   computersCapability={props.state.computersCapability}
+                  isLocalDeployment={localDeployment()}
                   status={props.state.computersStatus}
                   onRefresh={props.actions.onRefreshComputers}
                   busy={props.state.busy}
@@ -760,6 +769,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   <SpaceComputersSection
                     state={sections.spaceComputers}
                     capability={props.state.computersCapability}
+                    isLocalDeployment={localDeployment()}
                     adminComputers={props.state.adminComputers}
                     status={props.state.adminComputersStatus}
                     onRefresh={props.actions.onRefreshAdminComputers}

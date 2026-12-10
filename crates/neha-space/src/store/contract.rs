@@ -2466,6 +2466,7 @@ async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
     let seeded = HostDeploymentConfig {
         managed_models_paused: true,
         hosted_compute_rate_micro_usd_per_hour: 0,
+        hosted_compute_rate_configured: false,
         hosted_compute_paused: false,
         default_initial_credit_micro_usd: 5_000_000,
         default_model_id: None,

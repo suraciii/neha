@@ -303,6 +303,7 @@ fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
                     &plane.runtime,
                     &plane.links,
                     plane.worker_runtime.as_deref(),
+                    plane.compute_meter.as_ref(),
                 )
                 .online
             });
@@ -361,6 +362,7 @@ fn list_computers(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value>
                 &plane.runtime,
                 &plane.links,
                 plane.worker_runtime.as_deref(),
+                plane.compute_meter.as_ref(),
             ))
             .unwrap_or(Value::Null)
         })
