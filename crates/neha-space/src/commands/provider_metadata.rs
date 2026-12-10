@@ -897,7 +897,7 @@ async fn record_provider(
         });
     }
     let _commit = context.provider_commit.lock().await;
-    let appended = append_request(context.store, context.state, request).await?;
+    let appended = append_request(context.store, request).await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
@@ -2108,7 +2108,6 @@ async fn append_models_updated(
     let _commit = context.provider_commit.lock().await;
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(

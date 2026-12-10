@@ -111,7 +111,6 @@ pub(super) async fn vault_set(
     let result = json!({"entry": entry, "user": account.id});
     let appended = append_with_vault(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -171,7 +170,6 @@ pub(super) async fn vault_remove(
     let result = json!({"entry": entry, "user": account.id});
     let appended = append_with_vault(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -267,7 +265,6 @@ pub(super) async fn vault_update(
     let result = json!({"entry": view.entry, "user": account.id});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -339,7 +336,6 @@ pub(super) async fn vault_replace(
     let result = json!({"entry": entry, "user": account.id});
     let appended = append_with_vault(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -499,7 +495,6 @@ pub(super) async fn vault_submit(
         });
         let appended = append(
             context.store,
-            context.state,
             command_id,
             fingerprint,
             vec![crate::expiry::expiry_draft(due)],
@@ -577,7 +572,6 @@ pub(super) async fn vault_submit(
     drafts.push(draft);
     let appended = append_with_vault(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -697,7 +691,6 @@ pub(super) async fn vault_decline(
         });
         let appended = append(
             context.store,
-            context.state,
             command_id,
             fingerprint,
             vec![crate::expiry::expiry_draft(due)],
@@ -785,7 +778,6 @@ pub(super) async fn vault_decline(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,

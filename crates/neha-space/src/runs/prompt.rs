@@ -1445,7 +1445,7 @@ mod tests {
 
     fn prompt(fixture: &Fixture) -> String {
         prompt_for(
-            &std::sync::RwLock::new(fixture.state.clone()),
+            &crate::state::SharedState::from_state(fixture.state.clone()),
             "Scout",
             fixture.bot,
             fixture.chat,

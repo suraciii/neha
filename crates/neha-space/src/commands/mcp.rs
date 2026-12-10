@@ -438,7 +438,6 @@ pub(super) async fn mcp_remove(
     });
     let appended = append_with_secrets(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -536,7 +535,6 @@ pub(super) async fn bot_mcp(
     let result = json!({"bot": bot, "server": server, "name": server_view.name});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -749,7 +747,6 @@ pub(super) async fn mcp_add(
         });
         let appended = append_with_secrets(
             context.store,
-            context.state,
             command_id,
             fingerprint,
             vec![draft],
@@ -842,7 +839,6 @@ pub(super) async fn mcp_add(
     }
     let appended = append_with_secrets(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -962,7 +958,6 @@ async fn mcp_attach_space_credential(
     });
     let appended = append_with_secrets(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -1209,7 +1204,6 @@ pub(super) async fn mcp_connect(
     });
     let appended = append_with_secrets(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],

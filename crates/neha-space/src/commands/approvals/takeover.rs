@@ -82,7 +82,11 @@ pub(crate) async fn takeover_decide(
     let computer = first
         .computer
         .ok_or_else(|| ApiError::internal("the run has no Computer"))?;
-    let ordering = context.screens.lock_control(computer, first.bot).await;
+    let ordering = context
+        .screens
+        .lock_control(computer, first.bot)
+        .await
+        .map_err(|_| ApiError::internal("state lock"))?;
     // One answer per request, even when two clients answer at once.
     let _decisions = context.approvals.lock().await;
     let hot_view = {
@@ -269,7 +273,6 @@ pub(crate) async fn takeover_decide(
     };
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -412,7 +415,11 @@ pub(crate) async fn control_release(
     // The release and the Computer notice happen under the screen's control
     // guard: the state the Space applies and the truth the Computer hears are
     // ordered with every claim and with a reconnect's restatement.
-    let ordering = context.screens.lock_control(computer, bot).await;
+    let ordering = context
+        .screens
+        .lock_control(computer, bot)
+        .await
+        .map_err(|_| ApiError::internal("state lock"))?;
     let Some(change) = context
         .screens
         .release_held_intent(computer, bot, account.id)
@@ -459,7 +466,6 @@ pub(crate) async fn control_release(
     // the control held, so a retry records one release and wakes the run.
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -591,7 +597,6 @@ async fn release_unclaimed_takeover(
     ));
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,

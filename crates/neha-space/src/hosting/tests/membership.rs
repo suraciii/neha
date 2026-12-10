@@ -1648,7 +1648,6 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
         std::fs::create_dir_all(&workspace).expect("the Workspace");
         crate::commands::append(
             &server.store,
-            &server.state,
             Id::new(),
             "disabled-leave-computer".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -1810,7 +1809,6 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         let computer = Id::new();
         crate::commands::append(
             &server.store,
-            &server.state,
             Id::new(),
             "page-race-computer".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -1936,7 +1934,6 @@ async fn departure_previews_count_the_members_resources_without_names() {
     let computer = Id::new();
     crate::commands::append(
         &server.store,
-        &server.state,
         Id::new(),
         "impact-computer".to_owned(),
         vec![neha::record::EventDraft::new(
@@ -2441,7 +2438,6 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         let run = Id::new();
         crate::commands::append(
             &server.store,
-            &server.state,
             Id::new(),
             "queued-run".to_owned(),
             vec![
@@ -2648,7 +2644,6 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         let computer = Id::new();
         crate::commands::append(
             &server.store,
-            &server.state,
             Id::new(),
             "run-leave-computer".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -2706,7 +2701,6 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         let message = Id::new();
         crate::commands::append(
             &server.store,
-            &server.state,
             Id::new(),
             "run-leave-queued".to_owned(),
             vec![
@@ -2731,7 +2725,6 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         .expect("the queued Run");
         crate::commands::append(
             &server.store,
-            &server.state,
             Id::new(),
             "run-leave-started".to_owned(),
             vec![

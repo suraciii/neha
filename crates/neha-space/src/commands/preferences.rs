@@ -50,7 +50,6 @@ pub(super) async fn preference_set(
     let result = json!({"user": account.id, "in_flight_mode": in_flight_mode});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -87,7 +86,6 @@ pub(super) async fn preference_set_approval_mode(
     let result = json!({"user": account.id, "approval_mode": approval_mode});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(

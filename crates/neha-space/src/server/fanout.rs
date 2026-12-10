@@ -258,10 +258,13 @@ impl FanoutRouter {
         event: &Event,
         routing: Option<&Arc<crate::commit::CommitRoutingMeta>>,
     ) {
-        let candidates = state
-            .read()
-            .map(|state| candidate_accounts_with_routing(event, &state, routing.map(Arc::as_ref)))
-            .unwrap_or(None);
+        let candidates = match state.read() {
+            Ok(state) => candidate_accounts_with_routing(event, &state, routing.map(Arc::as_ref)),
+            // A poisoned state is fatal and has already closed the Space. The
+            // only safe audience is none: falling back to `None` here would
+            // mean "everyone" and broadcast an event past its visibility rule.
+            Err(_) => return,
+        };
         let event = Arc::new(event.clone());
         let mut registry = self.registry.lock().expect("fanout registry");
         let mut closed = Vec::new();
@@ -331,6 +334,35 @@ pub(crate) fn publish_with_routing(
     for event in events {
         let _ = internal.send(event.clone());
         router.enqueue_with_routing(state, event, routing);
+    }
+}
+
+/// The server's [`EventPublisher`](crate::store::EventPublisher): the one
+/// bridge from a committed batch to the internal bus and live connections.
+pub(crate) struct ServerEventPublisher {
+    internal: broadcast::Sender<Event>,
+    state: crate::state::SharedState,
+    fanout: Arc<FanoutRouter>,
+}
+
+impl ServerEventPublisher {
+    /// Builds the publisher for one opened Space.
+    pub(crate) fn new(
+        internal: broadcast::Sender<Event>,
+        state: crate::state::SharedState,
+        fanout: Arc<FanoutRouter>,
+    ) -> Self {
+        Self {
+            internal,
+            state,
+            fanout,
+        }
+    }
+}
+
+impl crate::store::EventPublisher for ServerEventPublisher {
+    fn publish(&self, events: &[Event], routing: Option<&Arc<crate::commit::CommitRoutingMeta>>) {
+        publish_with_routing(&self.internal, &self.state, &self.fanout, events, routing);
     }
 }
 
@@ -967,9 +999,41 @@ mod tests {
     }
 
     #[test]
+    fn a_poisoned_state_sends_no_event_instead_of_every_event_to_everyone() {
+        let router = FanoutRouter::default();
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let poisoner = state.clone();
+        std::thread::spawn(move || {
+            let _guard = poisoner.write().expect("an unpoisoned state");
+            panic!("poison the state lock");
+        })
+        .join()
+        .expect_err("the writer panicked while holding the lock");
+        assert!(state.read().is_err());
+
+        let account = Id::new();
+        let connection = ConnectionId::new();
+        router.register(connection, account, Id::new(), Arc::new(HashSet::new()));
+        let mut queue = router
+            .subscribe(connection, Arc::new(HashSet::new()))
+            .unwrap();
+        let (internal, _) = broadcast::channel(8);
+        publish(
+            &internal,
+            &state,
+            &router,
+            &[event(1, EventKind::SpaceUpdated, account)],
+        );
+        assert!(
+            queue.receiver.try_recv().is_err(),
+            "a poisoned state must not fall back to the broadcast-everyone audience"
+        );
+    }
+
+    #[test]
     fn a_slow_connection_does_not_block_another_connection_on_the_same_session() {
         let router = FanoutRouter::default();
-        let state = std::sync::RwLock::new(crate::state::HotControlState::default());
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let session = Id::new();
@@ -1006,7 +1070,7 @@ mod tests {
     #[test]
     fn overflow_recovery_discards_the_old_buffered_batch() {
         let router = FanoutRouter::default();
-        let state = std::sync::RwLock::new(crate::state::HotControlState::default());
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let id = ConnectionId::new();
@@ -1030,7 +1094,7 @@ mod tests {
     #[test]
     fn resubscribing_replaces_the_queue_and_keeps_capabilities_per_connection() {
         let router = FanoutRouter::default();
-        let state = std::sync::RwLock::new(crate::state::HotControlState::default());
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let session = Id::new();
@@ -1078,7 +1142,7 @@ mod tests {
     #[test]
     fn a_closed_receiver_stops_the_subscription_without_overflow() {
         let router = FanoutRouter::default();
-        let state = std::sync::RwLock::new(crate::state::HotControlState::default());
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let id = ConnectionId::new();

@@ -246,7 +246,6 @@ pub(crate) async fn approval_decide(
     }
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -473,7 +472,6 @@ async fn record_expiry(
     });
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![crate::expiry::expiry_draft(due)],

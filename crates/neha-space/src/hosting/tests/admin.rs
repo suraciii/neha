@@ -267,7 +267,6 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         let computer = Id::new();
         crate::commands::append(
             &server.store,
-            &server.state,
             Id::new(),
             "freeze-computer".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -308,7 +307,6 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         let run = Id::new();
         crate::commands::append(
             &server.store,
-            &server.state,
             Id::new(),
             "freeze-queued-run".to_owned(),
             vec![

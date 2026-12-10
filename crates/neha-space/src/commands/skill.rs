@@ -113,7 +113,6 @@ pub(super) async fn skill_add(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -375,7 +374,6 @@ pub(super) async fn skill_update(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -483,7 +481,6 @@ pub(super) async fn skill_remove(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -595,7 +592,6 @@ pub(super) async fn bot_skill(
     let draft = EventDraft::new(kind, Author::User(account.id), data);
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],

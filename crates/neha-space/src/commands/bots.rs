@@ -439,7 +439,6 @@ pub(super) async fn bot_create(
     });
     let appended = match append(
         context.store,
-        context.state,
         command_id,
         fingerprint.clone(),
         drafts,
@@ -596,7 +595,6 @@ pub async fn ensure_primary_bot(
     });
     let appended = match append(
         context.store,
-        context.state,
         // The offer is a stable command: every trigger names the same one, so
         // the Store answers a second offer with the recorded outcome.
         primary_bot_offer_command(account.id),
@@ -680,7 +678,6 @@ pub(super) async fn user_primary_bot_set(
     let result = json!({"user": account.id, "primary_bot": bot});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -818,7 +815,6 @@ pub(super) async fn bot_move(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -837,7 +833,11 @@ pub(super) async fn bot_move(
     // the Bot left is ordered before or after the whole move.
     #[cfg(any(test, feature = "test-support"))]
     context.screens.pause_move(bot).await;
-    let guards = context.screens.lock_controls_for_bot(bot).await;
+    let guards = context
+        .screens
+        .lock_controls_for_bot(bot)
+        .await
+        .map_err(|_| ApiError::internal("state lock"))?;
     let ended = context.screens.close_for_bot_locked(bot);
     for screen in &ended.sessions {
         if let Some(link) = context.links.link(screen.computer) {
@@ -878,7 +878,6 @@ pub(super) async fn bot_move(
     if !drafts.is_empty() {
         let recorded = append(
             context.store,
-            context.state,
             Id::new(),
             format!("screen.control:move:{bot}"),
             drafts,
@@ -1031,7 +1030,7 @@ pub(super) async fn bot_delete_inner(
     let notice_drafts = match notice_reason {
         Some(reason) => {
             let affected_work =
-                super::member_leave::affected_work_by_others_for_bot(context, account.id, bot);
+                super::member_leave::affected_work_by_others_for_bot(context, account.id, bot)?;
             super::member_leave::affected_work_drafts(context, &affected_work, reason, true)?
         }
         None => Vec::new(),
@@ -1072,7 +1071,11 @@ pub(super) async fn bot_delete_inner(
     // Inspect the screen before BotDeleted removes the Bot's Computer. The
     // release and the waits it settles commit with the delete, while a shared
     // Local screen's generation can still advance for the Bots that survive.
-    let guards = context.screens.lock_controls_for_bot(bot).await;
+    let guards = context
+        .screens
+        .lock_controls_for_bot(bot)
+        .await
+        .map_err(|_| ApiError::internal("state lock"))?;
     let ended = context.screens.inspect_for_bot_locked(bot);
     #[cfg(any(test, feature = "test-support"))]
     context.screens.pause_move(bot).await;
@@ -1104,7 +1107,6 @@ pub(super) async fn bot_delete_inner(
     let result = json!({"bot": bot, "deleted": true, "user": account.id});
     let appended = append_confirming(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -1210,7 +1212,6 @@ pub(super) async fn bot_sharing(
     )];
     let appended = append_confirming(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -1327,7 +1328,6 @@ pub(super) async fn bot_update(
     }
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,

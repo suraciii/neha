@@ -35,6 +35,7 @@ pub(crate) mod projected;
 pub(crate) mod read;
 pub(crate) mod sqlite;
 
+pub(crate) use projected::EventPublisher;
 pub use projected::ProjectedStore;
 pub use read::FileSearchMatch;
 pub use read::PageLibraryRows;

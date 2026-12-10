@@ -1421,23 +1421,20 @@ async fn work(
             match work {
                 Work::Deny(run) => {
                     drop(admit);
-                    let events =
-                        match fail_denied_run(&deps.store, &deps.state, &run, &deps.runs).await {
-                            Ok(events) => events,
-                            Err(error) => {
-                                crate::metrics::install().store_error("fail_denied_run");
-                                tracing::error!(
-                                    target: "neha::store",
-                                    event = "store.fail",
-                                    operation = "fail_denied_run",
-                                    run_id = %run.id,
-                                    error_message = scrub_error(&error.to_string()).as_str(),
-                                    "cannot record a denied run"
-                                );
-                                return;
-                            }
-                        };
-                    deps.plane.publish(&events);
+                    if let Err(error) =
+                        fail_denied_run(&deps.store, &deps.state, &run, &deps.runs).await
+                    {
+                        crate::metrics::install().store_error("fail_denied_run");
+                        tracing::error!(
+                            target: "neha::store",
+                            event = "store.fail",
+                            operation = "fail_denied_run",
+                            run_id = %run.id,
+                            error_message = scrub_error(&error.to_string()).as_str(),
+                            "cannot record a denied run"
+                        );
+                        return;
+                    }
                     if lane != Lane::Main
                         && let Err(error) = enqueue_delivery(&deps, bot, &run).await
                     {
@@ -1493,9 +1490,8 @@ async fn work(
                         .instrument(run_span.clone())
                         .await
                     {
-                        Ok(commands::Finished::Completed(events)) => {
+                        Ok(commands::Finished::Completed(_)) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
-                            deps.plane.publish(&events);
                         }
                         // The run may wait again on a later action. A screen
                         // that was given back while the wait was recorded
@@ -1927,9 +1923,8 @@ async fn work(
                             .await
                     };
                     match outcome {
-                        Ok(commands::Finished::Completed(events)) => {
+                        Ok(commands::Finished::Completed(_)) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
-                            deps.plane.publish(&events);
                         }
                         Ok(commands::Finished::Waiting) => {
                             resume_if_free(&deps, run.id).await;
@@ -2930,7 +2925,7 @@ mod tests {
     #[tokio::test]
     async fn a_stale_owner_claim_is_replaced() {
         let queue = super::RunQueue::new();
-        let state = std::sync::RwLock::new(crate::state::HotControlState::default());
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
         let key = (
             neha::id::Id::new(),
             neha::id::Id::new(),
@@ -2950,9 +2945,7 @@ mod tests {
         use std::sync::Arc;
 
         let queue = Arc::new(super::RunQueue::new());
-        let state = Arc::new(std::sync::RwLock::new(
-            crate::state::HotControlState::default(),
-        ));
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
         let owner_a = neha::id::Id::new();
         let owner_b = neha::id::Id::new();
         let key = (
@@ -2968,7 +2961,7 @@ mod tests {
         let first = queue.claim_first_use_with_state(key, owner_a, &state).await;
         let waiter = {
             let queue = Arc::clone(&queue);
-            let state = Arc::clone(&state);
+            let state = state.clone();
             tokio::spawn(async move {
                 queue
                     .claim_first_use_with_state(key, owner_b, &state)

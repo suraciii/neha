@@ -214,7 +214,6 @@ pub(crate) async fn message_send(
     .map_err(json_error)?;
     let appended = append_confirming(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         recorded.drafts,
@@ -1407,7 +1406,6 @@ pub(crate) async fn bot_handoff_message(
     });
     let appended = append(
         store,
-        state,
         command,
         fingerprint,
         drafts,

@@ -4,6 +4,8 @@
 //! events, then apply the same events to keep the projection current.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
 use ts_rs::TS;
 
@@ -1893,11 +1895,167 @@ fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
 /// The control state shared by commands, runs, screens, and fanout.
 pub type HotControlState = State;
 
+/// The synchronous fatal-close hooks one Space registers.
+///
+/// The projected store and the Hot state share one handle: a poisoned state
+/// lock must close the Space exactly like a failed projection does, instead of
+/// letting one reader continue on stale or inconsistent data.
+#[derive(Default)]
+pub(crate) struct FatalHandlers {
+    triggered: AtomicBool,
+    handlers: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl FatalHandlers {
+    /// Replaces the registered hooks with one.
+    pub(crate) fn set(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .handlers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = vec![handler];
+    }
+
+    /// Appends one hook.
+    pub(crate) fn add(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        self.handlers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(handler);
+    }
+
+    /// Runs every hook once. A later poison is the same fatal condition.
+    pub(crate) fn trigger(&self) {
+        if self.triggered.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let handlers = self
+            .handlers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        for handler in handlers {
+            handler();
+        }
+    }
+}
+
+struct SharedStateInner {
+    state: RwLock<HotControlState>,
+    fatal: Arc<FatalHandlers>,
+}
+
 /// The shared Hot control state handle.
-pub type SharedState = std::sync::Arc<std::sync::RwLock<HotControlState>>;
+///
+/// A poisoned lock is a fatal condition: it closes the Space through the same
+/// hooks a failed projection uses, and every caller sees [`StatePoisoned`]
+/// instead of a panicking or silently degraded reader.
+#[derive(Clone)]
+pub struct SharedState(Arc<SharedStateInner>);
+
+impl std::fmt::Debug for SharedState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SharedState")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SharedState {
+    /// Builds the handle around one Hot state and the Space's fatal hooks.
+    pub(crate) fn new(state: HotControlState, fatal: Arc<FatalHandlers>) -> Self {
+        Self(Arc::new(SharedStateInner {
+            state: RwLock::new(state),
+            fatal,
+        }))
+    }
+
+    /// Builds an independent handle for a unit or integration fixture.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_state(state: HotControlState) -> Self {
+        Self::new(state, Arc::new(FatalHandlers::default()))
+    }
+
+    /// Locks the Hot state for reading.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StatePoisoned`] and closes the Space when a writer panicked
+    /// while holding the lock.
+    pub fn read(&self) -> Result<RwLockReadGuard<'_, HotControlState>, StatePoisoned> {
+        self.0.state.read().map_err(|_| {
+            self.0.fatal.trigger();
+            StatePoisoned
+        })
+    }
+
+    fn write_inner(&self) -> Result<RwLockWriteGuard<'_, HotControlState>, StatePoisoned> {
+        self.0.state.write().map_err(|_| {
+            self.0.fatal.trigger();
+            StatePoisoned
+        })
+    }
+
+    /// Locks the Hot state for writing.
+    #[cfg(not(any(test, feature = "test-support")))]
+    pub(crate) fn write(&self) -> Result<RwLockWriteGuard<'_, HotControlState>, StatePoisoned> {
+        self.write_inner()
+    }
+
+    /// Locks the Hot state for writing in a fixture.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn write(&self) -> Result<RwLockWriteGuard<'_, HotControlState>, StatePoisoned> {
+        self.write_inner()
+    }
+
+    /// Returns whether a writer currently holds the Hot state.
+    ///
+    /// Contention is not a fatal condition: only a poisoned lock closes the
+    /// Space, and a live reader or writer leaves it untouched.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn write_is_held(&self) -> bool {
+        match self.0.state.try_write() {
+            Ok(_) => false,
+            Err(std::sync::TryLockError::WouldBlock) => true,
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                self.0.fatal.trigger();
+                true
+            }
+        }
+    }
+
+    /// Returns whether two handles share one Hot state.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Consumes an unshared handle and returns its Hot state.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn into_inner(self) -> Result<HotControlState, StatePoisoned> {
+        let inner = Arc::try_unwrap(self.0).map_err(|_| StatePoisoned)?;
+        match inner.state.into_inner() {
+            Ok(state) => Ok(state),
+            Err(_) => {
+                inner.fatal.trigger();
+                Err(StatePoisoned)
+            }
+        }
+    }
+}
+
+/// Why the Hot state cannot be read or written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the Space state is locked")]
+pub struct StatePoisoned;
 
 /// A borrowed Hot control state lock.
-pub type StateRef<'a> = &'a std::sync::RwLock<HotControlState>;
+pub type StateRef<'a> = &'a SharedState;
+
+/// A read guard for the Hot control state.
+pub type StateRead<'a> = RwLockReadGuard<'a, HotControlState>;
+
+/// A write guard for the Hot control state.
+pub type StateWrite<'a> = RwLockWriteGuard<'a, HotControlState>;
 
 /// The Space's record, projected into memory.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

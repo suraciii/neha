@@ -205,13 +205,13 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                 return Ok(tokio::spawn(async {}));
             }
             let first_use = approval_first_use(&server, request.wait);
-            if let Some(events) =
-                expire_request(&server.store, &server.state, &server.expiry, request.wait).await?
+            if expire_request(&server.store, &server.state, &server.expiry, request.wait)
+                .await?
+                .is_some()
             {
                 if let Some(key) = first_use {
                     server.runs.release_first_use(key);
                 }
-                crate::server::publish(&server, &events);
                 server.runs.enqueue_deps(&server.run_deps(), request.bot);
             }
         }
@@ -247,11 +247,10 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                     }
                     let first_use = approval_first_use(&server, wait);
                     match expire_request(&server.store, &server.state, &server.expiry, wait).await {
-                        Ok(Some(events)) => {
+                        Ok(Some(_)) => {
                             if let Some(key) = first_use {
                                 server.runs.release_first_use(key);
                             }
-                            crate::server::publish(&server, &events);
                             server.runs.enqueue_deps(&server.run_deps(), bot);
                         }
                         Ok(None) => {}
@@ -402,8 +401,7 @@ async fn fail_stale_runs(server: &SpaceServer) {
         .await
         .map_err(|error| error.to_string());
         match result {
-            Ok(events) => {
-                crate::server::publish(server, &events);
+            Ok(_) => {
                 server
                     .runs
                     .clear_active_run(current.bot, current.id, current.subagent);

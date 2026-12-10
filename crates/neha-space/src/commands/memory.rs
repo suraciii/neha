@@ -178,7 +178,6 @@ pub(super) async fn memory_save(
     let draft = EventDraft::new(EventKind::MemoryAdded, Author::Bot(bot), data).acting(account.id);
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -256,7 +255,6 @@ pub(super) async fn memory_remove(
     let result = json!({"memory": entry.memory, "user": account.id});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],

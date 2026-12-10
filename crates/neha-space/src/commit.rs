@@ -20,7 +20,6 @@ pub(crate) use plan::{CommitPlan, CommitPlanError, CommitRoutingMeta};
 
 pub(crate) async fn append(
     store: &ProjectedStore,
-    _state: crate::state::StateRef<'_>,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -29,7 +28,6 @@ pub(crate) async fn append(
 ) -> Result<AppendResult, ApiError> {
     append_confirming(
         store,
-        _state,
         command,
         fingerprint,
         drafts,
@@ -42,7 +40,6 @@ pub(crate) async fn append(
 /// Appends one command's events with Vault value changes in the same transaction.
 pub(crate) async fn append_with_vault(
     store: &ProjectedStore,
-    _state: crate::state::StateRef<'_>,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -54,13 +51,12 @@ pub(crate) async fn append_with_vault(
     if let Some(result) = result {
         request = request.with_result(result);
     }
-    append_request(store, _state, request).await
+    append_request(store, request).await
 }
 
 /// Appends one command's events with auxiliary secret changes in the same transaction.
 pub(crate) async fn append_with_secrets(
     store: &ProjectedStore,
-    _state: crate::state::StateRef<'_>,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -72,13 +68,12 @@ pub(crate) async fn append_with_secrets(
     if let Some(result) = result {
         request = request.with_result(result);
     }
-    append_request(store, _state, request).await
+    append_request(store, request).await
 }
 
 /// Appends a command's events and settles other commands' results with them.
 pub(crate) async fn append_confirming(
     store: &ProjectedStore,
-    _state: crate::state::StateRef<'_>,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -92,12 +87,11 @@ pub(crate) async fn append_confirming(
     for (confirmed, result) in confirmations {
         request = request.with_confirmation(confirmed, result);
     }
-    append_request(store, _state, request).await
+    append_request(store, request).await
 }
 
 pub(crate) async fn append_request(
     store: &ProjectedStore,
-    _state: crate::state::StateRef<'_>,
     request: AppendRequest,
 ) -> Result<AppendResult, ApiError> {
     let appended = store.append(request).await.map_err(|error| match error {

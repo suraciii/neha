@@ -161,7 +161,6 @@ pub(crate) async fn rule_add(
     let (draft, result) = rule_draft(added, bot, account.id, effect, &resolved, &rule);
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -661,7 +660,6 @@ pub(crate) async fn rule_remove(
     let result = json!({"rule": rule, "user": account.id});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],

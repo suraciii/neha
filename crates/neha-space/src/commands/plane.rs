@@ -251,11 +251,6 @@ impl CommandPlane {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Publishes recorded events to internal consumers and live connections.
-    pub(crate) fn publish(&self, events: &[neha::record::Event]) {
-        self.store.publish_recorded(events);
-    }
-
     /// Returns whether a local Account still belongs to this delegated Space.
     pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
         member_active(
@@ -268,8 +263,12 @@ impl CommandPlane {
     }
 
     /// Counts what leaving disposes, without naming any private resource.
-    pub(crate) fn departure_impact(&self, account: Id) -> DepartureImpact {
-        DepartureImpact::for_state(&self.state.read().expect("state lock"), account)
+    pub(crate) fn departure_impact(&self, account: Id) -> Result<DepartureImpact, ApiError> {
+        let state = self
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        Ok(DepartureImpact::for_state(&state, account))
     }
 
     /// Stops every Run that acts for one Account or uses one of its Bots.
@@ -371,11 +370,6 @@ impl CommandPlane {
 }
 
 impl CommandContext<'_> {
-    /// Publishes recorded events to internal consumers and live connections.
-    pub(crate) fn publish(&self, events: &[neha::record::Event]) {
-        self.store.publish_recorded(events);
-    }
-
     /// Returns whether one local Account still belongs to this delegated Space.
     pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
         member_active(self.identity, self.authority, self.space_id, account).await

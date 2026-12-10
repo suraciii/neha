@@ -527,7 +527,6 @@ pub(crate) async fn finish_completion(
         completion_drafts(store, state, pending, text, usage, succeeded, silent).await?;
     let completion = append(
         store,
-        state,
         Id::new(),
         format!("run.finish:{}", pending.run),
         drafts,

@@ -33,7 +33,7 @@ async fn members_list_installed_packages() {
     );
     assert_eq!(space.state.read().unwrap().plugins[0].source_identity, None);
     let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
-    let replayed = std::sync::RwLock::new(crate::state::HotControlState::default());
+    let replayed = crate::state::SharedState::from_state(crate::state::HotControlState::default());
     super::super::apply(&replayed, &page.events).unwrap();
     assert_eq!(replayed.read().unwrap().plugins[0].source_identity, None);
 }
@@ -5486,7 +5486,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         plugin_list(&context, &member).unwrap().result[0]["source_identity"],
         json!(official)
     );
-    let replayed = std::sync::RwLock::new(crate::state::HotControlState::default());
+    let replayed = crate::state::SharedState::from_state(crate::state::HotControlState::default());
     super::super::apply(&replayed, &page.events).unwrap();
     assert_eq!(
         replayed.read().unwrap().plugins[0]

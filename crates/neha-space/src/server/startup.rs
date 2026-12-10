@@ -913,7 +913,11 @@ impl SpaceServer {
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
         let fanout = Arc::new(crate::server::FanoutRouter::default());
-        store.set_publisher(events.clone(), Arc::clone(&fanout));
+        store.set_publisher(Arc::new(crate::server::fanout::ServerEventPublisher::new(
+            events.clone(),
+            store.shared_state(),
+            Arc::clone(&fanout),
+        )));
         let worker_runtime = match worker_config {
             Some(config) => {
                 let runtime = match shared.as_ref() {
@@ -942,7 +946,7 @@ impl SpaceServer {
                 closed: Arc::clone(&closed),
                 identity,
                 blobs: Arc::new(blobs),
-                state: Arc::clone(&state),
+                state: state.clone(),
                 runtime: Arc::clone(&runtime),
                 secrets: Arc::new(secrets),
                 catalog,
@@ -1128,7 +1132,7 @@ impl SpaceServer {
         RunDeps {
             _home_lock: Arc::clone(&self._home_lock),
             store: Arc::clone(&self.store),
-            state: Arc::clone(&self.state),
+            state: self.state.clone(),
             runtime: Arc::clone(&self.runtime),
             config: self.config.clone(),
             local_hosted: self.local_hosted.clone(),
@@ -2475,7 +2479,7 @@ mod projected_store_tests {
         let server = Arc::new(SpaceServer::open(home).await.unwrap());
 
         assert!(Arc::ptr_eq(&server.store, &server.plane.store));
-        assert!(Arc::ptr_eq(&server.store.shared_state(), &server.state));
+        assert!(server.store.shared_state().ptr_eq(&server.state));
         server.store.drain().await;
         server.store.checkpoint().await.unwrap();
     }
@@ -2502,7 +2506,7 @@ mod projected_store_tests {
         );
 
         assert!(Arc::ptr_eq(&server.store, &server.plane.store));
-        assert!(Arc::ptr_eq(&server.store.shared_state(), &server.state));
+        assert!(server.store.shared_state().ptr_eq(&server.state));
         server.store.drain().await;
         server.store.checkpoint().await.unwrap();
     }

@@ -1255,7 +1255,6 @@ async fn append_test_page(
     .acting(owner);
     crate::commands::append(
         &server.store,
-        &server.state,
         Id::new(),
         "test-page-created".to_owned(),
         vec![created],
@@ -1278,7 +1277,6 @@ async fn append_test_page(
     .acting(owner);
     crate::commands::append(
         &server.store,
-        &server.state,
         Id::new(),
         "test-page-saved".to_owned(),
         vec![saved],
@@ -1472,7 +1470,6 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         std::fs::create_dir_all(&space_workspace).expect("the Space Computer Workspace");
         crate::commands::append(
             &server.store,
-            &server.state,
             Id::new(),
             "test-space-computer".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -1739,7 +1736,6 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         let history = Id::new();
         crate::commands::append(
             &server.store,
-            &server.state,
             Id::new(),
             "test-group-history".to_owned(),
             vec![neha::record::EventDraft::new(

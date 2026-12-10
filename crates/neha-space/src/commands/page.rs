@@ -110,7 +110,6 @@ pub(super) async fn page_rename(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -193,7 +192,6 @@ pub(super) async fn page_sharing(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -251,7 +249,6 @@ pub(super) async fn page_delete(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],

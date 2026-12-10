@@ -71,7 +71,10 @@ pub(super) async fn screen(
         return Err(ApiError::not_found("no such Bot"));
     };
     let (computer, owner) = {
-        let state = server.state.read().expect("the state is not poisoned");
+        let Ok(state) = server.state.read() else {
+            // No viewer session is registered yet: the handshake refuses here.
+            return Err(ApiError::internal("state lock"));
+        };
         let Some(bot) = state.bots.get(&bot) else {
             return Err(ApiError::not_found("no such Bot"));
         };
@@ -109,7 +112,9 @@ pub(super) async fn screen(
                 // assignment here.
                 let _assignment = server.computer_assignments.lock().await;
                 let (current, kind) = {
-                    let state = server.state.read().expect("the state is not poisoned");
+                    let Ok(state) = server.state.read() else {
+                        return;
+                    };
                     (
                         state.bots.get(&bot).map(|bot| bot.computer),
                         state
@@ -180,6 +185,14 @@ pub(super) async fn screen(
 /// are the control protocol ([`crate::screens::ViewerFrame`]): a claim or a
 /// release changes who holds the screen, and input reaches the Computer only
 /// from the session that holds it.
+/// Drops one registered screen when the Hot state cannot be read.
+///
+/// Called on the poison paths: removing the registration keeps a later request
+/// from joining a dead session without touching the poisoned projection.
+fn discard_viewer_session(server: &SpaceServer, session: &str) {
+    let _ = server.screens.close(session);
+}
+
 async fn serve_viewer(
     server: Arc<SpaceServer>,
     bot: Id,
@@ -273,7 +286,10 @@ async fn serve_viewer(
             // session. Only the Bot's assignment says which reason the viewer
             // gets: a Bot that left is not an offline Computer.
             let moved = {
-                let state = server.state.read().expect("the state is not poisoned");
+                let Ok(state) = server.state.read() else {
+                    discard_viewer_session(&server, &session);
+                    return;
+                };
                 state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
             };
             let text = if moved {
@@ -299,7 +315,10 @@ async fn serve_viewer(
     {
         let _assignment = server.computer_assignments.lock().await;
         let current = {
-            let state = server.state.read().expect("the state is not poisoned");
+            let Ok(state) = server.state.read() else {
+                discard_viewer_session(&server, &session);
+                return;
+            };
             state.bots.get(&bot).map(|bot| bot.computer)
         };
         if current != Some(computer) || *cancelled.borrow() {
@@ -491,7 +510,10 @@ async fn serve_viewer(
                 // connection without a word. The `Moved` event and this
                 // cancellation race, so either path sends the same frame.
                 let moved = {
-                    let state = server.state.read().expect("the state is not poisoned");
+                    let Ok(state) = server.state.read() else {
+                    discard_viewer_session(&server, &session);
+                    break;
+                };
                     state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
                 };
                 if moved {
@@ -596,7 +618,11 @@ async fn forward_control(
     bot: Id,
     event: neha_computer::channel::ControlEvent,
 ) -> Forwarded {
-    let ordering = server.screens.lock_control(computer, bot).await;
+    let Ok(ordering) = server.screens.lock_control(computer, bot).await else {
+        // A poisoned projection has already closed the Space: forwarding input
+        // would act on ownership the Space can no longer vouch for.
+        return Forwarded::NotControlling;
+    };
     if !server.screens.controls(session)
         || !crate::screens::control::session_can_control(server, session, computer)
     {

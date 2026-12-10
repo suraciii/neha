@@ -156,7 +156,7 @@ struct Inner {
 
 /// The screens this Space relays, by session.
 pub struct Screens {
-    state: Option<crate::state::SharedState>,
+    state: crate::state::SharedState,
     inner: Mutex<Inner>,
     /// How long control survives its viewer's disconnect, in milliseconds.
     grace: AtomicU64,
@@ -168,7 +168,14 @@ pub struct Screens {
 impl Default for Screens {
     fn default() -> Self {
         Self {
-            state: None,
+            // A fixture starts with an empty projection; a real Space replaces
+            // it with the one its record projects in `Screens::with_state`.
+            // The screen key still comes from a real state, so a poisoned
+            // projection can never be mistaken for a fresh one.
+            state: crate::state::SharedState::new(
+                crate::state::HotControlState::default(),
+                Arc::new(crate::state::FatalHandlers::default()),
+            ),
             inner: Mutex::new(Inner::default()),
             grace: AtomicU64::new(CONTROL_GRACE.as_millis() as u64),
             pointer_interval: AtomicU64::new(POINTER_INTERVAL.as_micros() as u64),
@@ -212,7 +219,7 @@ pub struct Closed {
 impl Screens {
     pub(crate) fn with_state(state: crate::state::SharedState) -> Self {
         Self {
-            state: Some(state),
+            state,
             ..Self::default()
         }
     }
@@ -358,7 +365,11 @@ impl Screens {
         controls.sort_unstable();
         controls.dedup();
         for (computer, bot) in controls {
-            let ordering = self.lock_control(computer, bot).await;
+            let Ok(ordering) = self.lock_control(computer, bot).await else {
+                // The Space is closing: the remaining controls stay in the
+                // record for the next process to recover.
+                return Ok(cancelled);
+            };
             let Some(change) = self.release_held_intent(computer, bot, account) else {
                 continue;
             };

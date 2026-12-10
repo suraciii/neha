@@ -184,7 +184,6 @@ async fn serve(
             ));
         }
     };
-    plane.publish(&outcome.events);
     Ok(outcome.result)
 }
 

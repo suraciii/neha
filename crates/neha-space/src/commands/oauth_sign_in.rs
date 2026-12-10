@@ -234,17 +234,15 @@ pub(crate) fn sweep_sign_ins(signins: &mut HashMap<Id, PendingSignIn>) {
 /// Records the events and sealed credential a finished MCP sign-in writes.
 ///
 /// A sign-in is not a client command: it has no recorded answer to replay, so
-/// it appends under a fresh id and keeps nothing. The caller broadcasts the
-/// returned events to the open clients.
+/// it appends under a fresh id and keeps nothing. The store publishes the
+/// returned events to the open clients when the append commits.
 pub(crate) async fn record_sign_in(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
     drafts: Vec<EventDraft>,
     secret_writes: Vec<SecretWrite>,
 ) -> Result<Vec<Event>, super::ApiError> {
     let appended = super::append_with_secrets(
         store,
-        state,
         Id::new(),
         "mcp-sign-in".to_owned(),
         drafts,
@@ -349,7 +347,7 @@ pub(crate) struct SignInWrites<'a> {
 ///
 /// The credential is stored before the append and put back when the record
 /// refuses it, the order `mcp_add` uses for the same decision. The returned
-/// events are the record's; the caller broadcasts them.
+/// events are the record's; the store publishes them when the append commits.
 pub(crate) async fn complete_sign_in(
     writes: SignInWrites<'_>,
     pending: &PendingExchange,
@@ -430,7 +428,7 @@ pub(crate) async fn complete_sign_in(
     }) else {
         return Err("the sign-in named no MCP server".to_owned());
     };
-    match record_sign_in(writes.store, writes.state, vec![draft], vec![secret_write]).await {
+    match record_sign_in(writes.store, vec![draft], vec![secret_write]).await {
         Ok(events) => {
             writes.mcp_tools.invalidate();
             Ok((server_id, events))
