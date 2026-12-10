@@ -43,6 +43,7 @@ function buildMenuTemplate({
   const otherStops = computerStops.filter(
     (stop) => !active || stop.key !== active.key,
   );
+  /** @type {Array<Record<string, any>>} */
   const computerItems = [
     { label: active ? active.status : computerStatus, enabled: false },
   ];

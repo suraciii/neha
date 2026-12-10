@@ -6,6 +6,8 @@ const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 
+const { exposeMain } = require("./support/main-harness");
+
 const { buildMenuTemplate } = require("../src/menu");
 const { hidesOnClose, quitsWhenAllWindowsClosed } = require("../src/lifecycle");
 
@@ -356,6 +358,7 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   };
   const src = path.join(__dirname, "../src");
   const context = vm.createContext({
+    __nehaTestBridge: {},
     __dirname: src,
     console: { error() {} },
     process: {
@@ -382,6 +385,7 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
     },
   });
   vm.runInContext(fs.readFileSync(path.join(src, "main.js"), "utf8"), context);
+  exposeMain(context);
   vm.runInContext("createWindow(); installTray();", context);
 
   const first = windows[0];

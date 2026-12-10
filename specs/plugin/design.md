@@ -21,17 +21,26 @@ Owned by plugin. [Bot](../bot/product.md) depends on this topic for Plugin-provi
 11. A tool a Plugin brings meets the same [Approval](../bot/design.md#approvals) as a built-in tool.
 12. An update reuses identities only for components whose identity matches and preserves their credentials, Bot bindings, and Approval rules.
 
-## Seams
+## Extension points
 
-A seam is an internal extension point in Neha's built-in implementation: a Rust trait and a registry of its providers.
+Neha's built-in implementation is fixed. The points where a new behavior joins
+it are compile-time dispatch over a closed set, not runtime extension: an
+exhaustive `match` over a Rust enum or a fixed table in Neha's own source. A
+case the enum does not name fails to compile until every arm handles it.
 
-| Seam | Providers | The topic that uses it |
+A Plugin adds behavior as data, not code: its MCP servers contribute tools to
+the Bots that enable them, and its Skills are records, so neither needs a
+Kernel change. The record folds the same way in replay, so no configuration
+adds a provider or an event without a change to the Kernel, and an unknown Card
+kind stays opaque.
+
+| Extension point | Closed set | The topic that owns it |
 | --- | --- | --- |
-| Model adapter | Any number | [Model](../model/product.md) |
-| Tool | Any number | [Bot](../bot/product.md) |
-| Group | One | [Group](../messaging/group/product.md) |
-| Sign-in method | Any number | [Identity](../identity/product.md) |
-| Card kind | Any number | [Message](../messaging/message/product.md) |
+| Model protocol adapter | `ProviderProtocol`: Chat Completions, Responses, Anthropic Messages | [Model](../model/product.md) |
+| Bot tool | the built-in tool table (shell, file, skill, subagent, task, and so on); the MCP tools an installed Plugin contributes are data | [Bot](../bot/product.md) |
+| Sign-in method | the methods the Deployment offers: a passkey, a password, an email code, an external provider an Admin added as a Plugin, and an Authenticator | [Identity](../identity/product.md) |
+| Record event | `EventData`, matched exhaustively by the state reducer | [Space](../space/design.md#storage) |
+| Card kind | the kinds this build renders; an unknown kind stays opaque, so a reader shows a placeholder and still replays the record | [Message](../messaging/message/product.md) |
 
 ## What a Plugin brings
 

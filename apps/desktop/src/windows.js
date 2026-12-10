@@ -1,0 +1,633 @@
+// The desktop shell's windows, views, and navigation.
+//
+// One window hosts a view per page: the launcher, a Space, the picker, and the
+// deployment root. This module owns their geometry, which one is attached, what
+// each may navigate to, and the window title and tray attention the pages drive.
+// It reaches the local-Space and Computer domains through the shared ctx.
+
+const { CHANNELS } = require("./ipc-channels");
+
+/**
+ * The shared shell every domain module reads and writes: configuration, live
+ * state, and the functions the modules call by name. The composition root
+ * assembles it from this file and the module exports.
+ * @typedef {import("./shell-context").ShellContext} ShellContext
+ */
+
+/**
+ * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ */
+module.exports = function createWindows({ ctx, electron, lib }) {
+  const { BrowserWindow, WebContentsView, app, protocol, session, shell } = electron;
+  const { URL, hidesOnClose, logs, parseSpaceTitle, path, process, selection, send, spaceKey } = lib;
+function createWindow() {
+  ctx.mainWindow = new BrowserWindow({
+    width: 1200,
+    height: 800,
+    minWidth: 720,
+    minHeight: 520,
+    backgroundColor: "#ffffff",
+    // The window paints its own ground until the first view is attached; a
+    // window that waited for a page's first paint would never show one.
+    show: true,
+    title: "Neha",
+    icon: app.isPackaged
+      ? path.join(process.resourcesPath, "icon.png")
+      : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "icon.png"),
+    autoHideMenuBar: true,
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, "preload.js"),
+    },
+  });
+  ctx.installMenu();
+
+  ctx.mainWindow.on("resize", () => ctx.layout());
+  ctx.mainWindow.on("close", (event) => {
+    if (hidesOnClose({
+      platform: process.platform,
+      quitting: ctx.quitting,
+      quitOnClose: ctx.model.quitOnClose,
+      capture: process.env.NEHA_DESKTOP_CAPTURE,
+    })) {
+      event.preventDefault();
+      ctx.mainWindow.hide();
+    }
+  });
+  ctx.mainWindow.on("closed", () => {
+    ctx.mainWindow = null;
+  });
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => {
+    callback(false);
+  });
+}
+
+/** Bring the shell back from the Dock, tray, or a second launch. */
+function showMainWindow() {
+  if (ctx.quitting) return;
+  if (!ctx.mainWindow || ctx.mainWindow.isDestroyed()) {
+    ctx.createWindow();
+    const active = ctx.liveView(ctx.activeView());
+    if (active) {
+      ctx.attach(active);
+      ctx.applyWindowTitle();
+    } else if (ctx.liveView(ctx.launcherView)) {
+      ctx.rootActive = false;
+      ctx.activeKey = ctx.LAUNCHER_KEY;
+      ctx.attach(ctx.launcherView);
+      ctx.applyWindowTitle();
+      ctx.installMenu();
+    } else {
+      ctx.showLauncher();
+    }
+  } else {
+    if (ctx.mainWindow.isMinimized()) ctx.mainWindow.restore();
+    ctx.mainWindow.show();
+    ctx.mainWindow.focus();
+  }
+  if (process.platform === "darwin" && typeof app.focus === "function") {
+    app.focus({ steal: true });
+  }
+}
+
+/** A view that runs one page, with the shell's preload and no Node. */
+function createView(
+  url,
+  entry = null,
+  kind = url.startsWith(ctx.UI_SCHEME) ? "trusted" : "space",
+) {
+  const view = new WebContentsView({
+    webPreferences: {
+      session: session.defaultSession,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, "preload.js"),
+      additionalArguments: kind === "trusted" ? [] : [`--neha-${kind}`],
+    },
+  });
+  const contents = view.webContents;
+  contents.setWindowOpenHandler(({ url: opened }) => {
+    if (ctx.isExternalHttp(opened)) void shell.openExternal(opened);
+    return { action: "deny" };
+  });
+  // A Space page keeps its own origin, except the loopback-to-canonical
+  // `*.localhost` redirect and the deployment root's one Space sign-in page.
+  // The root page has its own view and may only return through one handoff.
+  const spaceKey = kind === "space" ? selection.originKey(url) : null;
+  const viewRoot = kind === "root" ? selection.normalizedRoot(url) : null;
+  const guardNavigation = (event, next, redirect) => {
+    if (viewRoot !== null) {
+      const handoff = selection.rootHandoff(viewRoot, next);
+      if (handoff) {
+        event.preventDefault();
+        void ctx.openRootHandoff(handoff).catch((error) =>
+          ctx.logLoadError("could not open the Space from Your Spaces", handoff.key, error),
+        );
+        return;
+      }
+    }
+    if (spaceKey !== null && selection.canonicalRootLogin(spaceKey, next)) {
+      event.preventDefault();
+      const root = selection.hostedRootFor(spaceKey);
+      if (root !== null && entry?.loading) {
+        entry.rootRedirect = next;
+      } else if (root !== null && ctx.activeKey === spaceKey) {
+        void ctx.openRoot(root, next, spaceKey).catch((error) =>
+          ctx.logLoadError("could not open Your Spaces", root, error),
+        );
+        return;
+      }
+    }
+    if (!ctx.navigationAllowed(spaceKey, next, viewRoot)) {
+      event.preventDefault();
+      ctx.log(`blocked a ${redirect ? "redirect" : "navigation"} to ${logs.redactUrl(next)}`);
+    }
+  };
+  contents.on("will-navigate", (event, next) => guardNavigation(event, next, false));
+  contents.on("will-redirect", (event, next) => guardNavigation(event, next, true));
+  if (entry) {
+    // The page a Space shows is what the shell remembers: the invitation it
+    // consumed, the canonical host a loopback address redirected to.
+    const shown = (_event, next) => ctx.notePage(entry, next);
+    contents.on("did-navigate", shown);
+    contents.on("did-navigate-in-page", (event, next, isMainFrame) => {
+      if (isMainFrame) shown(event, next);
+    });
+    contents.on("did-fail-load", (_event, _code, _text, _url, isMainFrame) => {
+      if (isMainFrame) ctx.setOnline(entry, false);
+    });
+  }
+  return view;
+}
+
+/** Records the origin of the page a Space shows, and settles its saved address. */
+function notePage(entry, url) {
+  const shownOrigin = selection.originKey(url);
+  // The root sign-in page is a page for this Space, but it is not the Space's
+  // origin. Keep the saved address, its cookies, and its saved row bound to the
+  // Space; a root page must never settle into another entry.
+  const ownsPage =
+    shownOrigin === entry.origin || selection.canonicalLocalRedirect(entry.origin, url);
+  // Only a navigation that committed reaches here: the error page a failed load
+  // draws does not.
+  ctx.setOnline(entry, true);
+  if (selection.canonicalRootLogin(entry.origin, url)) {
+    ctx.rememberRoot(selection.rootOriginFor(entry.origin));
+  }
+  if (!ownsPage) return;
+  entry.origin = shownOrigin;
+  const settled = selection.settledRemoteUrl(ctx.model, url);
+  if (settled && selection.originKey(settled) === shownOrigin) ctx.settleEntry(entry, settled);
+}
+
+/**
+ * Points a saved Space at the page it serves now.
+ *
+ * The key is the address's origin, so settling moves the entry: the same view
+ * answers to the new key, and the stored list and the active Space follow. The
+ * addresses the shell shows and signs out of are the ones that work.
+ */
+function settleEntry(entry, url) {
+  const nextKey = selection.originKey(url);
+  if (nextKey === null || nextKey === selection.LOCAL_KEY) return;
+  // Only the Space the User left on keeps the last choice: a Space that moved
+  // in the background does not become the one a launch opens.
+  const wasLast = ctx.model.last === entry.key;
+  const settled = selection.withRemote(ctx.model, url);
+  ctx.writeModel({ ...settled, last: wasLast ? nextKey : ctx.model.last });
+  const wasActive = ctx.activeKey === entry.key;
+  // A Space that settles to the origin it really serves keeps the Local
+  // Computer controller it already had, under the Space's new key.
+  const controller = ctx.computerControllers.get(entry.key);
+  if (controller) {
+    ctx.computerControllers.delete(entry.key);
+    controller.key = nextKey;
+    ctx.computerControllers.set(nextKey, controller);
+  }
+  ctx.spaces.delete(entry.key);
+  entry.key = nextKey;
+  entry.url = url;
+  ctx.spaces.set(nextKey, entry);
+  if (wasActive) ctx.activeKey = nextKey;
+  ctx.installMenu();
+  ctx.applyWindowTitle();
+}
+
+/** Records whether a Space's page answers. */
+function setOnline(entry, online) {
+  if (entry.online === online) return;
+  entry.online = online;
+  ctx.refreshPicker();
+}
+
+function isExternalHttp(value) {
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function navigationAllowed(spaceKey, value, viewRoot = null) {
+  if (viewRoot !== null) return selection.rootNavigationAllowed(viewRoot, value);
+  let next;
+  try {
+    next = new URL(value);
+  } catch {
+    return false;
+  }
+  if (next.protocol === ctx.UI_SCHEME && next.hostname === "ui") return spaceKey === null;
+  if (spaceKey === null) return false;
+  if (next.origin === spaceKey) return true;
+  return (
+    selection.canonicalLocalRedirect(spaceKey, next.href) ||
+    selection.canonicalRootLogin(spaceKey, next.href)
+  );
+}
+
+/** Places the active view and the picker at the window's own size. */
+function layout() {
+  if (!ctx.mainWindow) return;
+  const [width, height] = ctx.mainWindow.getContentSize();
+  const active = ctx.liveView(ctx.activeView());
+  if (active) active.setBounds({ x: 0, y: 0, width, height });
+  if (ctx.pickerOpen && ctx.liveView(ctx.pickerView)) {
+    const bounds = ctx.pickerBounds(width, height);
+    ctx.pickerView.setBounds(bounds);
+  }
+}
+
+function pickerBounds(width, height) {
+  const anchor = ctx.pickerAnchor;
+  const panelHeight = Math.min(ctx.PICKER_HEIGHT, height - 16);
+  // Where the panel's own corner goes, then the view that holds it.
+  const panelX = anchor ? anchor.x - 4 : Math.round((width - 320) / 2);
+  const panelY = anchor ? anchor.y + anchor.height + ctx.PICKER_GAP : 56;
+  const x = Math.max(0, Math.min(panelX - ctx.PICKER_MARGIN, width - ctx.PICKER_WIDTH));
+  const y = Math.max(0, Math.min(panelY - ctx.PICKER_MARGIN, height - panelHeight));
+  return { x, y, width: ctx.PICKER_WIDTH, height: panelHeight };
+}
+
+function liveView(view) {
+  return view && !view.webContents?.isDestroyed?.() ? view : null;
+}
+
+function activeView() {
+  if (ctx.rootActive) return ctx.rootView ?? null;
+  if (ctx.activeKey === ctx.LAUNCHER_KEY) return ctx.launcherView ?? null;
+  const entry = ctx.spaces.get(ctx.activeKey);
+  return entry ? entry.view : null;
+}
+
+/** Shows one view alone, in front of the picker. */
+function attach(view) {
+  if (!ctx.mainWindow || !ctx.liveView(view)) return;
+  ctx.removeView(view);
+  ctx.mainWindow.contentView.addChildView(view);
+  for (const known of ctx.allViews()) {
+    if (known !== view) ctx.removeView(known);
+  }
+  if (ctx.pickerOpen && ctx.liveView(ctx.pickerView)) ctx.mainWindow.contentView.addChildView(ctx.pickerView);
+  ctx.layout();
+}
+
+function removeView(view) {
+  if (!ctx.mainWindow || !view) return;
+  try {
+    ctx.mainWindow.contentView.removeChildView(view);
+  } catch {}
+}
+
+function allViews() {
+  const views = [];
+  if (ctx.launcherView) views.push(ctx.launcherView);
+  if (ctx.rootView) views.push(ctx.rootView);
+  for (const entry of ctx.spaces.values()) views.push(entry.view);
+  if (ctx.pickerView) views.push(ctx.pickerView);
+  return views;
+}
+
+function showLauncher() {
+  if (!ctx.mainWindow) throw new Error("the desktop window is not open");
+  if (!ctx.liveView(ctx.launcherView)) ctx.launcherView = ctx.createView(ctx.LAUNCHER_URL);
+  ctx.rootActive = false;
+  ctx.activeKey = ctx.LAUNCHER_KEY;
+  ctx.log("loading the Space chooser");
+  ctx.attach(ctx.launcherView);
+  void ctx.launcherView.webContents.loadURL(ctx.LAUNCHER_URL);
+  ctx.mainWindow.setTitle("Neha");
+  ctx.installMenu();
+  ctx.maybeCapture();
+}
+
+// ---------------------------------------------------------------------- space ---
+
+async function openRoot(value, url = `${value}/`, returnKey = null) {
+  if (!ctx.mainWindow) throw new Error("the desktop window is not open");
+  const root = selection.normalizedRoot(value);
+  if (root === null) throw new Error("this Space has no deployment root");
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    throw new Error("the deployment root address is not valid");
+  }
+  if (target.origin !== root || target.username || target.password) {
+    throw new Error("the deployment root address is not allowed");
+  }
+  if (returnKey !== null && selection.hostedRootFor(returnKey) !== root) {
+    throw new Error("the return Space belongs to another deployment");
+  }
+  ctx.rememberRoot(root);
+  if (!ctx.rootView || ctx.rootOrigin !== root || ctx.rootView.webContents.isDestroyed()) {
+    if (ctx.rootView) ctx.rootView.webContents.close();
+    ctx.rootView = ctx.createView(`${root}/`, null, "root");
+    ctx.rootOrigin = root;
+  }
+  ctx.rootReturnKey = returnKey;
+  ctx.rootActive = true;
+  ctx.activeKey = null;
+  ctx.attach(ctx.rootView);
+  ctx.applyWindowTitle();
+  ctx.installMenu();
+  try {
+    await ctx.rootView.webContents.loadURL(target.href);
+  } catch (error) {
+    // The root client canonicalizes its login URL with history.replaceState
+    // while the first document is still loading. Electron reports that
+    // same-document navigation as an aborted load, not a failed root view.
+    if (error?.code !== "ERR_ABORTED") throw error;
+  }
+  ctx.maybeCapture();
+}
+
+/** Consumes a validated root handoff in its Space, keeping the code out of the model. */
+async function openRootHandoff(handoff) {
+  await ctx.showSpace(handoff.key, handoff.url, true);
+}
+
+/** The native menu's way back from Your Spaces to the Space that opened it. */
+async function returnToRootSpace() {
+  if (ctx.rootReturnKey === null) return;
+  await ctx.showSpace(ctx.rootReturnKey, null, true);
+}
+
+/** Shows the Space `key` names, loading it when no live view holds it. */
+async function showSpace(key, handoffUrl = null, fromRoot = false) {
+  if (!ctx.mainWindow) throw new Error("the desktop window is not open");
+  const returningFromRoot = fromRoot || ctx.rootActive;
+  const handoff = handoffUrl === null ? null : selection.rememberedRemoteUrl(handoffUrl);
+  if (handoffUrl !== null && (handoff === null || selection.originKey(handoff) !== key)) {
+    throw new Error("the Space handoff address is not allowed");
+  }
+  if (handoffUrl !== null && selection.hostedRootFor(key) === null) {
+    throw new Error("the Space handoff has no deployment root");
+  }
+  const address =
+    key === selection.LOCAL_KEY ? null : (handoff ?? selection.addressOf(ctx.model, key));
+  if (key !== selection.LOCAL_KEY && address === null) {
+    throw new Error("that Space is not in the saved list");
+  }
+  const url = key === selection.LOCAL_KEY ? await ctx.ensureLocalSpace(ctx.localComputerWanted()) : address;
+  let entry = ctx.spaces.get(key);
+  let fresh = false;
+  if (!entry) {
+    entry = {
+      key,
+      view: null,
+      waiting: 0,
+      lastUsed: 0,
+      url: url ?? key,
+      origin: selection.originKey(url ?? key),
+      online: true,
+    };
+    entry.view = ctx.createView(entry.url, entry);
+    ctx.watchTitle(entry);
+    ctx.spaces.set(key, entry);
+    fresh = true;
+  } else if (handoff !== null) {
+    entry.url = handoff;
+    entry.origin = key;
+  }
+  entry.lastUsed = Date.now();
+  ctx.rootActive = false;
+  ctx.activeKey = key;
+  ctx.attach(entry.view);
+  // A hidden Space may have reached the root sign-in while another Space was
+  // on screen. Returning to it moves that sign-in into the independent root
+  // view before the root can hand a code back.
+  if (!fresh && handoff === null) {
+    const current = entry.view.webContents.getURL();
+    if (selection.canonicalRootLogin(entry.origin, current)) {
+      ctx.writeModel({ ...ctx.model, last: entry.key });
+      const root = selection.hostedRootFor(entry.origin);
+      if (root !== null) {
+        await ctx.openRoot(root, current, entry.key);
+        return;
+      }
+    }
+  }
+  // A live view keeps the page it reached. Loading its address again would
+  // revisit the invitation that page consumed, or drop what the User typed. A
+  // Space whose last load failed is the exception: coming back is the retry.
+  if (fresh || !entry.online || handoff !== null) {
+    entry.loading = true;
+    try {
+      await entry.view.webContents.loadURL(
+        handoffUrl ?? entry.url,
+        handoffUrl === null ? undefined : { httpReferrer: `${selection.hostedRootFor(key)}/` },
+      );
+    } catch (error) {
+      // The root redirect was prevented before the Space loaded it. The root
+      // view owns the rest of that navigation now.
+      if (!entry.rootRedirect) throw error;
+    } finally {
+      entry.loading = false;
+    }
+  }
+  const rootRedirect = entry.rootRedirect;
+  delete entry.rootRedirect;
+  if (rootRedirect) {
+    ctx.writeModel({ ...ctx.model, last: entry.key });
+    const root = selection.hostedRootFor(entry.origin);
+    if (root !== null) {
+      await ctx.openRoot(root, rootRedirect, entry.key);
+      return;
+    }
+  }
+  ctx.evictBeyondCap();
+  // Loading the page may have settled the address to the host the Space serves,
+  // which moves the entry's key: the saved last choice follows the entry.
+  ctx.writeModel(
+    handoff === null ? { ...ctx.model, last: entry.key } : selection.withRemote(ctx.model, handoff),
+  );
+  if (key !== selection.LOCAL_KEY) ctx.log(`opened the remote Space at ${entry.key}`);
+  ctx.applyWindowTitle();
+  ctx.installMenu();
+  ctx.pushAttention();
+  ctx.maybeCapture();
+  if (returningFromRoot) {
+    ctx.rootReturnKey = null;
+    ctx.refreshSpaceLists();
+    void ctx.syncCatalog(true).then(() => ctx.refreshSpaceLists());
+  }
+}
+function watchTitle(entry) {
+  entry.view.webContents.on("page-title-updated", (event, title) => {
+    event.preventDefault();
+    const parsed = parseSpaceTitle(title);
+    entry.waiting = parsed ? parsed.waiting : 0;
+    if (ctx.activeKey === entry.key) ctx.applyWindowTitle();
+    ctx.pushAttention();
+    ctx.refreshPicker();
+  });
+}
+
+function applyWindowTitle() {
+  if (!ctx.mainWindow) return;
+  if (ctx.rootActive) {
+    ctx.mainWindow.setTitle("Your Spaces — Neha");
+    return;
+  }
+  if (ctx.activeKey === ctx.LAUNCHER_KEY) {
+    ctx.mainWindow.setTitle("Neha");
+    return;
+  }
+  const entry = ctx.spaces.get(ctx.activeKey);
+  const label = ctx.labelFor(ctx.activeKey);
+  const waiting = entry?.waiting ?? 0;
+  ctx.mainWindow.setTitle(
+    label ? `${waiting > 0 ? `(${waiting}) ` : ""}${label} — Neha` : "Neha",
+  );
+}
+
+/** Tells the active Space how much work waits in the others. */
+function pushAttention() {
+  const entry = ctx.spaces.get(ctx.activeKey);
+  if (!entry || !entry.view || !ctx.mainWindow) return;
+  let waiting = 0;
+  for (const [key, other] of ctx.spaces) {
+    if (key !== ctx.activeKey) waiting += other.waiting;
+  }
+  // The label rides along: a User who renames the Space on screen sees the chip
+  // and the window title change without the page reloading.
+  entry.view.webContents.send(CHANNELS.spaceAttention, {
+    waiting,
+    label: ctx.labelFor(ctx.activeKey),
+  });
+}
+
+function refreshPicker() {
+  if (!ctx.pickerView || ctx.pickerView.webContents.isDestroyed()) return;
+  ctx.pickerView.webContents.send(CHANNELS.spacesChanged);
+}
+
+/** Tells every trusted list that its rows changed. */
+function refreshSpaceLists() {
+  ctx.refreshPicker();
+  if (ctx.launcherView && !ctx.launcherView.webContents.isDestroyed()) {
+    ctx.launcherView.webContents.send(CHANNELS.spacesChanged);
+  }
+}
+
+/** Update state belongs only to the two trusted `neha:` pages. */
+function evictBeyondCap() {
+  while (ctx.spaces.size > ctx.MAX_RESIDENT) {
+    const live = [...ctx.spaces.values()].map((entry) => ({
+      key: entry.key,
+      lastUsed: entry.lastUsed,
+    }));
+    const key = selection.evictionVictim(live, ctx.activeKey);
+    if (key === null) return;
+    const entry = ctx.spaces.get(key);
+    if (!entry) return;
+    ctx.log(`dropping the saved view for ${key}`);
+    ctx.spaces.delete(key);
+    entry.view.webContents.close();
+  }
+}
+
+/**
+ * Reads the Spaces the Account can open at each deployment root it already
+ * knows, and folds them into this computer's list. A root without a session or
+ * a reachable answer is left alone; the local list is still usable.
+ */
+async function clearSpaceCookies(origin, onlyName = null) {
+  try {
+    const cookies = await session.defaultSession.cookies.get({ url: origin });
+    for (const cookie of cookies) {
+      if (onlyName === null && !selection.isSpaceCookie(cookie.name)) continue;
+      if (onlyName !== null && cookie.name !== onlyName) continue;
+      await session.defaultSession.cookies.remove(origin, cookie.name);
+    }
+    return true;
+  } catch (error) {
+    ctx.log("could not clear the Space's cookies:", error.message);
+    return false;
+  }
+}
+
+function spaceEntries() {
+  const waiting = {};
+  const online = {};
+  for (const entry of ctx.spaces.values()) {
+    waiting[entry.key] = entry.waiting;
+    online[entry.key] = entry.online;
+  }
+  return {
+    spaces: selection.spaceEntries(ctx.model, {
+      activeKey: ctx.activeKey,
+      waiting,
+      online,
+      localLabel: "This computer",
+      localHost: ctx.localOrigin ? new URL(ctx.localOrigin).host : "",
+    }),
+    last: ctx.model.last,
+  };
+}
+
+// --------------------------------------------------------------- local computer ---
+
+/** The controller for one Space key, created when the shell first needs it. */
+async function openPicker(anchor) {
+  if (!ctx.mainWindow) return;
+  if (!ctx.pickerView) {
+    ctx.pickerView = ctx.createView(ctx.SPACES_URL);
+    // The panel floats over the Space's page; everything around it is the page
+    // underneath.
+    ctx.pickerView.setBackgroundColor("#00000000");
+    ctx.pickerView.webContents.on("did-finish-load", () => ctx.refreshPicker());
+  }
+  ctx.pickerAnchor = anchor ?? null;
+  ctx.pickerOpen = true;
+  const base = ctx.activeView() ?? ctx.launcherView;
+  if (base) ctx.attach(base);
+  else if (ctx.mainWindow) ctx.mainWindow.contentView.addChildView(ctx.pickerView);
+  await ctx.pickerView.webContents.loadURL(ctx.SPACES_URL);
+  ctx.layout();
+  ctx.pickerView.webContents.focus();
+}
+
+function closePicker() {
+  if (!ctx.pickerOpen) return;
+  ctx.pickerOpen = false;
+  ctx.pickerAnchor = null;
+  ctx.removeView(ctx.pickerView);
+  const active = ctx.activeView();
+  if (active) {
+    active.webContents.focus();
+    return;
+  }
+  const next = selection.nextAfterRemoval(ctx.model);
+  if (next) void ctx.showSpace(next).catch((error) => ctx.logLoadError("cannot open that Space", next, error));
+  else void ctx.showLauncher();
+}
+
+// ----------------------------------------------------------------------- menu ---
+
+
+  return { activeView, allViews, applyWindowTitle, attach, clearSpaceCookies, closePicker, createView, createWindow, evictBeyondCap, isExternalHttp, layout, liveView, navigationAllowed, notePage, openPicker, openRoot, openRootHandoff, pickerBounds, pushAttention, refreshPicker, refreshSpaceLists, removeView, returnToRootSpace, setOnline, settleEntry, showLauncher, showMainWindow, showSpace, spaceEntries, watchTitle };
+};

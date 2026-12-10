@@ -70,7 +70,6 @@ import {
 import { t } from "@/shared/i18n";
 import { compareBotIds, orderBots } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
-import { clearCursor, readCursor, saveCursor } from "@/shared/lib/session";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
 import { appContextFor, appContextKey } from "./appContext";
@@ -250,6 +249,20 @@ export async function listSubagents(commands: Commands, chat: string): Promise<S
   return answer.subagents;
 }
 
+// The app's record feed, owned by the app model: the one subscription, the
+// cursor it resumes from, calibration, and the workspace load. The page gives
+// the feed its event fold through `recordHooks` and calls it when it needs the
+// Space's word.
+export interface RecordPort {
+  startFollowing(): Promise<void>;
+  handleRecordEvent(event: RecordEvent): void;
+  queueCalibrate(): void;
+  loadWorkspace(selectTarget?: boolean): Promise<void>;
+  setWorkspaceReadyHandler(handler: () => Promise<void>): void;
+  shouldRestoreScreen(): boolean;
+  resetSession(): void;
+}
+
 // What the shell hands the runtime.
 export interface ChatRuntimeDeps {
   account: Accessor<Account | null>;
@@ -259,6 +272,9 @@ export interface ChatRuntimeDeps {
   errorText: Accessor<string | null>;
   isMobile: Accessor<boolean>;
   providers: Accessor<Provider[]>;
+  // Created by the shell after this runtime, which gives the feed its fold: the
+  // feed is read through a getter so construction order stays one way.
+  record: () => RecordPort;
   readComputers: () => Promise<Computer[] | null>;
   remember: (screen: ChatRouteScreen, force?: boolean) => void;
   screenOf: (written: unknown) => WrittenScreen;
@@ -308,6 +324,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setComputerEvents,
     setTaskEvents,
     setView,
+    record,
     settingsOpen,
     searchOpen,
     updateChat,
@@ -477,6 +494,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     callback?.();
   }
   let runGeneration = 0;
+  // Moves when the signed-in session ends. A calibration that reads across a
+  // sign-out must not write its answer into the next session.
+  let sessionGeneration = 0;
   let navigationGeneration = 0;
   createEffect(
     () => `${view()}|${settingsOpen()}|${searchOpen()}`,
@@ -486,39 +506,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     },
   );
   let computerChangeGeneration = 0;
-  let following = false;
   let refreshTimer: number | null = null;
   let refreshAgain = false;
-  let calibrating = false;
-  let calibrateAgain = false;
   let previewLoad = 0;
-  // The workspace read's own generation and whether its lists have ever
-  // committed. A stale answer must not relabel a newer session, and a reread
-  // that fails keeps the last successful snapshot instead of claiming the
-  // Space was never read.
-  let workspaceLoad = 0;
-  let workspaceRead = false;
-  // A workspace read reads six lists together; overlapping reads would publish
-  // orders they did not see together. A call while one is in flight queues one
-  // reread and remembers whether it must open the first Chat.
-  let workspaceLoading = false;
-  let workspaceAgain = false;
-  let workspaceAgainSelect = false;
-  // Callers that ask for a read while another read is running wait for the
-  // coalesced read to finish, not for their queue slot to be accepted.
-  let workspaceWaiters: (() => void)[] = [];
-  function resolveWorkspaceWaiters(): void {
-    const waiters = workspaceWaiters;
-    workspaceWaiters = [];
-    for (const resolve of waiters) resolve();
-  }
-  // The session's first-success work (restore the phone's screen, read the
-  // vendors) runs once, even when the first read failed and a queued reread
-  // succeeded later.
-  let workspaceReadyHandler: (() => Promise<void>) | null = null;
-  // A link that named a Chat or Message is the screen the new page opens; the
-  // phone's saved screen must not replace it after the first successful read.
-  let skipRestore = false;
 
   // The Run this page follows: the newest one it submitted, or the one its Chat
   // was already running when it opened. It only moves forward, queued → running,
@@ -644,9 +634,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The Chats whose Runs the page learned from a snapshot rather than from an
   // event. When such a Run ends, the Space's word is read once more.
   const seeded = new Set<string>();
-  // The events that landed while a calibration read was in flight, so they can
-  // be replayed over the answer the read gives.
-  let calibrateEvents: RecordEvent[] | null = null;
   const runActivity = createRunActivity({
     activeId,
     runChatOf: (run) => runChats.get(run),
@@ -1163,7 +1150,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const held = Object.keys(chatState.runs[chat]?.active ?? {}).some((id) => id !== run);
     if (seeded.has(chat) && !held) {
       seeded.delete(chat);
-      queueCalibrate();
+      record().queueCalibrate();
     }
   }
 
@@ -1456,55 +1443,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  async function startFollowing() {
-    if (following) return;
-    following = true;
-    try {
-      await commands.subscribe(
-        {
-          // A page that asked to continue reads the events it missed: the gap
-          // is bounded, and the page was gone for it. A page that asked for no
-          // cursor has nothing to catch up on, so it takes the Space's word
-          // instead of reading the whole record.
-          onSnapshot: (events, cursor, resumed) => {
-            saveCursor(cursor);
-            for (const event of events ?? []) {
-              if (resumed) {
-                saveCursor(event.seq);
-                handleRecordEvent(event);
-              } else if (event.kind === "neha.notification.muted") {
-                notifications.applyEvent(event);
-              }
-            }
-            queueCalibrate();
-            // A resumed snapshot may have missed ephemeral Computer notices.
-            if (resumed) {
-              void refreshAfterResume();
-              void notifications.loadMutes();
-            }
-          },
-          onEvent: (event) => {
-            saveCursor(event.seq);
-            handleRecordEvent(event);
-          },
-          onCursor: saveCursor,
-          onCursorExpired: clearCursor,
-          onError: (reason) => updateShell({ error: reason }),
-        },
-        { cursor: readCursor() },
-      );
-      presence.start();
-      await notifications.loadMutes();
-      mutesLoaded = true;
-      setChatState((draft) => {
-        draft.standing.supported = commands.supportsStandingWork();
-      });
-    } catch (reason) {
-      following = false;
-      updateShell({ error: reason });
-    }
-  }
-
   // The Chat list owns roster order and the availability mark. Publishing it
   // also updates the open Chat, whose Bot may have left the usable Bot list.
   function publishChatList(chats: Chat[]): Chat | undefined {
@@ -1555,11 +1493,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the whole attention list, not only the Chat on screen, because the events a
   // page missed can leave an answer waiting in any Chat.
   async function calibrate() {
-    // The events that land while these reads run are replayed over the answer,
-    // in order: the answer describes the record as it was when the reads were
-    // sent, and the events since are the newer word about it.
-    const during: RecordEvent[] = [];
-    calibrateEvents = during;
+    const session = sessionGeneration;
     try {
       let chats: Chat[];
       try {
@@ -1568,6 +1502,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // A read that failed leaves the replayed events as the answer.
         return;
       }
+      if (session !== sessionGeneration) return;
       const refreshed = publishChatList(chats);
       if (
         refreshed !== undefined &&
@@ -1575,15 +1510,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         chatState.activeBot === null
       ) {
         await restoreActiveBot(refreshed);
+        if (session !== sessionGeneration) return;
       }
       let groups: Group[] = [];
       try {
         groups = await commands.command<Group[]>("group_list");
+        if (session !== sessionGeneration) return;
         seedGroups(groups);
         updateChat({ groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)) });
       } catch {
         // A failed Group read leaves the live membership events as the answer.
       }
+      // A reset closes the socket and rejects its waiters; issuing the next
+      // read here would reconnect the signed-out page before the stale-write
+      // check below could stop it.
+      if (session !== sessionGeneration) return;
       let approvals: GroupApproval[];
       try {
         // One read names every approval that waits for this User, in every
@@ -1592,9 +1533,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       } catch {
         // Without the Space's word the page keeps what its events tell it.
         approvals = [];
+        if (session !== sessionGeneration) return;
         if (activeConversation()) await refreshActive(activeConversation()!, runGeneration);
         return;
       }
+      if (session !== sessionGeneration) return;
       const answerable = approvals.filter((card): card is Approval => !isAudienceApproval(card));
       rememberApprovalSeqs(setChatState, answerable);
       // The Space's word about each Chat becomes part of the page's own
@@ -1656,6 +1599,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       );
       updateSettings({ vaultStatus: "loading" });
       const vault = await readVault();
+      // The sign-out closes the socket while this read is in flight; the answer
+      // about the old session must not put its approvals or requests back.
+      if (session !== sessionGeneration) return;
       const currentVaultRead =
         sentVaultRequest === vaultRequest && sentVaultEpoch === vaultReadEpoch;
       if (vault && currentVaultRead) {
@@ -1729,34 +1675,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           clearFollowed();
           releaseRuns(setChatState, answered.id);
         }
+        if (session !== sessionGeneration) return;
         if (isGroup(answered)) updateChat({ activeGroup: answered });
         else updateChat({ activeChat: answered });
         await refreshActive(answered, runGeneration);
       }
-    } finally {
-      const landed = [...during];
-      if (calibrateEvents === during) calibrateEvents = null;
-      // What landed while the reads ran is replayed over the answer, so an
-      // answer the User has already given stays given.
-      for (const event of landed) handleRecordEvent(event);
+    } catch {
+      // A failed read leaves the replayed events as the answer.
     }
-  }
-
-  // Coalesces the calibrations a burst of snapshot frames asks for: the page
-  // takes the Space's word now, and once more after the last frame has landed.
-  function queueCalibrate() {
-    if (calibrating) {
-      calibrateAgain = true;
-      return;
-    }
-    calibrating = true;
-    void calibrate().finally(() => {
-      calibrating = false;
-      if (calibrateAgain) {
-        calibrateAgain = false;
-        queueCalibrate();
-      }
-    });
   }
 
   async function refreshGroups() {
@@ -1878,9 +1804,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   };
 
   function handleRecordEvent(event: RecordEvent) {
-    // A calibration read in flight answers about the record as it was when the
-    // read was sent, so what lands now is replayed over that answer later.
-    calibrateEvents?.push(event);
     if (notifications.applyEvent(event)) return;
     const data = event.data ?? {};
     // Another client changed this User's sending preference: the composer
@@ -1943,7 +1866,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // read and queues one reread, so the last event still asks for the open.
       const firstOpen =
         !isMobile() && chatState.chats.length === 0 && chatState.groups.length === 0;
-      void loadWorkspace(firstOpen);
+      void record().loadWorkspace(firstOpen);
       // A Computer another client paired or created is one the Settings
       // surface lists.
       if (event.kind === "neha.computer.created") {
@@ -3283,157 +3206,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the shell selects is a step of its own, so the history gets an entry for
   // it: the system Back then leaves the library for the surface before it
   // rather than skipping it.
-  async function loadWorkspace(selectTarget = true) {
-    if (workspaceLoading) {
-      workspaceAgain = true;
-      workspaceAgainSelect = workspaceAgainSelect || selectTarget;
-      return new Promise<void>((resolve) => workspaceWaiters.push(resolve));
-    }
-    workspaceLoading = true;
-    const generation = ++workspaceLoad;
-    updateShell({ busy: true, error: null, readFailed: false });
-    try {
-      const [providers, models, bots, chats, groups, users] = await Promise.all([
-        commands.command<Provider[]>("provider_list"),
-        commands.command<Model[]>("model_list"),
-        commands.command<Bot[]>("bot_list"),
-        commands.command<Chat[]>("chat_list"),
-        commands.command<Group[]>("group_list"),
-        // The Space's Users name the owner of a Bot this User does not own, so
-        // the roster reads them with the Bots it lists.
-        commands.command<User[]>("user_list"),
-      ]);
-      if (generation !== workspaceLoad) return;
-      updateShell({ providers, models });
-      const orderedBots = orderBots(bots);
-      const orderedChats = [...chats].sort((left, right) => left.id.localeCompare(right.id));
-      // The workspace snapshot names every Subagent working in each
-      // Conversation: take them into the page's own record before a read of
-      // one Chat or Group answers with only its own copy.
-      seedChats(orderedChats);
-      seedGroups(groups);
-      updateChat({
-        bots: orderedBots,
-        chats: orderedChats,
-        groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),
-        users,
-      });
-      const firstSuccess = !workspaceRead;
-      workspaceRead = true;
-      updateShell({ workspace: "ready" });
-      const query = new URLSearchParams(location.search);
-      const requested = query.get("chat");
-      const requestedApproval = query.get("approval");
-      const requestedMessage = query.get("message");
-      const requestedThread = query.get("thread");
-      const requestedCredential = query.get("credential");
-      const requestedQuestion = query.get("question");
-      const hasRequest = Boolean(
-        requested ||
-          requestedApproval ||
-          requestedMessage ||
-          requestedThread ||
-          requestedCredential ||
-          requestedQuestion,
-      );
-      // A link that a failed first read never consumed is still the page's
-      // screen: the first successful read, even one an event triggered, opens it.
-      if (!selectTarget && !(firstSuccess && hasRequest)) {
-        void loadPreviews([...chats, ...groups]);
-        if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
-        return;
-      }
-      if (hasRequest) {
-        history.replaceState(history.state, "", `${location.pathname}${location.hash}`);
-      }
-      if (firstSuccess && hasRequest) skipRestore = true;
-      const active = activeConversation()
-        ? [...chats, ...groups].find((chat) => chat.id === activeId())
-        : undefined;
-      const primaryChat = orderedBots.find((bot) => bot.primary === true)?.viewer_chat;
-      const defaultChat = primaryChat
-        ? orderedChats.find((chat) => chat.id === primaryChat)
-        : undefined;
-      // A refresh reads the Chat that is open again. A wide window then follows
-      // a link, opens the Primary Bot's Chat, or falls back to the first Chat.
-      // What a phone reloads into is its history entry's screen, which enter()
-      // restores once the workspace is read.
-      const target =
-        active ??
-        (requested ? [...chats, ...groups].find((chat) => chat.id === requested) : undefined) ??
-        (!isMobile() ? (defaultChat ?? orderedChats[0]) : undefined);
-      // The Chat a link names is a step of its own the way choosing one is, so
-      // the entry it landed on records it before it opens: the restore that
-      // follows reads it there rather than closing the Chat the link opened.
-      if (requested && target) {
-        remember({
-          chat: target.id,
-          view: "chats",
-          settings: false,
-          search: false,
-          section: null,
-          bot: null,
-        });
-      }
-      // A notification names the Card it is about: an Approval or a credential
-      // request. Both are Cards in the stream, so the Chat's focus path takes
-      // either identifier.
-      if (target) {
-        await selectConversation(
-          target,
-          requestedQuestion ?? requestedApproval ?? requestedCredential,
-          requestedMessage,
-          requestedThread,
-        );
-        // This read consumed the first-open intent; a queued event reread must
-        // not reopen the Chat and clear the focus the deep link just set.
-        if (selectTarget || (firstSuccess && hasRequest)) workspaceAgainSelect = false;
-      }
-      // Previews fill in behind the initial surface. A slow history read for
-      // one Conversation must not hold the roster, a deep link, or the first
-      // Chat on the opening screen.
-      void loadPreviews([...chats, ...groups]);
-      // The store writes above are batched; entry work reads the store, so it
-      // must run after the batch, not inside this turn.
-      if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
-    } catch (reason) {
-      if (generation !== workspaceLoad) return;
-      updateShell({
-        error: reason,
-        readFailed: true,
-        workspace: workspaceRead ? "ready" : "failed",
-      });
-    } finally {
-      // A reset session already cleared the flags; an older read must not clear
-      // the lock a newer session's read holds.
-      if (generation === workspaceLoad) {
-        workspaceLoading = false;
-        if (workspaceAgain) {
-          const select = workspaceAgainSelect;
-          workspaceAgain = false;
-          workspaceAgainSelect = false;
-          void loadWorkspace(select);
-        } else {
-          updateShell({ busy: false });
-          resolveWorkspaceWaiters();
-        }
-      }
-    }
-  }
-
-  // The entry steps that follow the session's first successful read. A failure
-  // here must not turn the read that succeeded into a failed read.
-  async function runWorkspaceReady(): Promise<void> {
-    const handler = workspaceReadyHandler;
-    if (!handler) return;
-    try {
-      await handler();
-    } catch {
-      // The lists are read; restoring a route or loading vendors can still fail
-      // without making the workspace unread.
-    }
-  }
-
   async function loadPreviews(conversations: Conversation[]) {
     const generation = ++previewLoad;
     if (conversations.length === 0) {
@@ -4100,7 +3872,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // A wide window opens the Primary Chat once it exists. A phone keeps its
     // roster, so the Provider step hands the User the Bot rather than a Chat
     // the phone never chose.
-    await loadWorkspace(!isMobile());
+    await record().loadWorkspace(!isMobile());
   }
 
   // Reads the directory only when first run needs it. An unavailable catalog
@@ -4880,20 +4652,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // a Bot page closes its read generation, and the app's cleanup stops the
   // timers the runtime owns.
   function resetSession(): void {
-    workspaceLoad += 1;
-    workspaceRead = false;
-    workspaceReadyHandler = null;
-    skipRestore = false;
-    workspaceLoading = false;
-    workspaceAgain = false;
-    workspaceAgainSelect = false;
-    resolveWorkspaceWaiters();
+    record().resetSession();
     setProviderWriting(false);
     notifications.reset();
     presence.stop();
     mutesLoaded = false;
-    following = false;
     invalidateBotReads();
+    sessionGeneration += 1;
     runGeneration += 1;
     vaultRequest += 1;
     vaultReadEpoch += 1;
@@ -4904,7 +4669,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     followVersion = 0;
     runReads.clear();
     runChangeListeners.clear();
-    calibrateEvents = null;
     vendorsRead = false;
     setVendors([]);
   }
@@ -4937,6 +4701,38 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     paneHandoff.dispose();
   }
+
+  // The port the app model's record feed consumes: this page's event fold and
+  // the reads calibration and the workspace load publish through. The shell
+  // creates the feed with this object after this runtime exists.
+  const recordHooks = {
+    commands,
+    updateShell,
+    updateChat,
+    applyRecordEvent: handleRecordEvent,
+    applyMutedEvent: (event: RecordEvent) => notifications.applyEvent(event),
+    calibrate,
+    refreshAfterResume,
+    loadMutes: notifications.loadMutes,
+    startPresence: () => presence.start(),
+    setStandingSupported: (supported: boolean) => {
+      setChatState((draft) => {
+        draft.standing.supported = supported;
+      });
+    },
+    markMutesLoaded: () => {
+      mutesLoaded = true;
+    },
+    orderBots,
+    seedChats,
+    seedGroups,
+    activeConversation,
+    activeId,
+    isMobile,
+    remember,
+    selectConversation,
+    loadPreviews,
+  };
 
   return {
     activity,
@@ -4977,18 +4773,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     groupProgress,
     groupStates,
     groupWaitingOn,
-    handleRecordEvent,
+    handleRecordEvent: (event: RecordEvent) => record().handleRecordEvent(event),
     invalidateBotReads,
     loadVendors,
     providerWriting,
-    setWorkspaceReadyHandler(handler: () => Promise<void>) {
-      workspaceReadyHandler = handler;
-    },
-    shouldRestoreScreen(): boolean {
-      return !skipRestore;
-    },
+    recordHooks,
+    setWorkspaceReadyHandler: (handler: () => Promise<void>) =>
+      record().setWorkspaceReadyHandler(handler),
+    shouldRestoreScreen: () => record().shouldRestoreScreen(),
     leavingChat: paneHandoff.leavingChat,
-    loadWorkspace,
+    loadWorkspace: (selectTarget?: boolean) => record().loadWorkspace(selectTarget),
     loadStandingHistory: standingWork.loadHistory,
     loadStandingWork: standingWork.load,
     loadMutes: notifications.loadMutes,
@@ -5039,7 +4833,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     subagentList: (chat: string) => listSubagents(commands, chat),
     shownActivity,
     shownActivities,
-    startFollowing,
+    startFollowing: () => record().startFollowing(),
     stopRun,
     stoppedActivity,
     takeoverClaim,

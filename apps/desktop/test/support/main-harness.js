@@ -16,9 +16,32 @@ function flush() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+/** Publishes the shell's surface as globals for a test that evaluated main.js. */
+function exposeMain(context) {
+  const published = context.__nehaTestBridge?.published;
+  if (!published) throw new Error("main.js did not publish its shell surface");
+  const scope = { ...published.extras };
+  for (const name of Object.keys(published.ctx ?? {})) {
+    Object.defineProperty(scope, name, {
+      enumerable: true,
+      configurable: true,
+      get: () => published.ctx[name],
+      set: (value) => {
+        published.ctx[name] = value;
+      },
+    });
+  }
+  for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(scope))) {
+    if (Object.prototype.hasOwnProperty.call(context, name)) continue;
+    Object.defineProperty(context, name, { configurable: true, enumerable: true, ...descriptor });
+  }
+}
+
 function loadMain(t, options = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-main-lifecycle-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // A background pairing transaction can still write into the home while the
+  // test ends; retry the removal instead of failing the test on that race.
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const handlers = new Map();
   const ipc = new Map();
   const dialogs = [];
@@ -96,6 +119,9 @@ function loadMain(t, options = {}) {
   };
   const fileSystem = options.fs ?? fs;
   const context = vm.createContext({
+    // The shell publishes its surface for the lifecycle tests, which evaluate
+    // main.js in this context and reach the shell by name.
+    __nehaTestBridge: {},
     require(name) {
       if (name === "electron") return electron;
       if (name === "./logs") return logs;
@@ -131,6 +157,7 @@ function loadMain(t, options = {}) {
     setImmediate,
   });
   vm.runInContext(fs.readFileSync(path.join(source, "main.js"), "utf8"), context);
+  exposeMain(context);
   return {
     context,
     handlers,
@@ -146,7 +173,7 @@ function loadMain(t, options = {}) {
     electron,
     quitCalls: () => quitCalls,
     cleanup() {
-      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     },
   };
 }
@@ -168,4 +195,4 @@ function fakeComputerChild({ pid, exitCode = null, spawn = true } = {}) {
   return child;
 }
 
-module.exports = { fakeComputerChild, flush, loadMain };
+module.exports = { exposeMain, fakeComputerChild, flush, loadMain };

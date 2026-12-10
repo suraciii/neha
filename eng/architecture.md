@@ -78,7 +78,7 @@ HA PostgreSQL + S3 + KMS      Namespace: neha-workers
                               + NetworkPolicy) ──► outbound WS to gateway
 ```
 
-The built-in Bot loop runs inside the Space and acts as a Bot through the command surface; a Worker reaches it over the same Computer channel as a Local Computer. [Bot](../specs/bot/design.md) states where work runs.
+The built-in Bot loop runs inside the Space process and calls the Space's domain code in-process through the run `Recorder`/`Runtime`; it does not open a command-surface connection. Only the Bot's Computer-side shell CLI (`neha file get`, `neha chat send --file`, `neha page save`) carries the run token over the `/api/bot/*` HTTP surface. A Worker reaches a Computer over the same computer channel as a Local Computer. [Bot](../specs/bot/design.md#where-work-runs) states where work runs.
 
 A single-Space Deployment uses a one-step setup that creates its first Account and default Space together. A multi-Space Deployment uses an Operator token to create its first Operator Account. [Identity](../specs/identity/product.md) states both flows.
 
@@ -122,7 +122,7 @@ Stateless Cluster Control Plane replicas keep sign-in budgets, email codes, WebA
 
 ## Plugin kernel
 
-The [Kernel](../CONTEXT.md) and Neha's built-in components stay fixed; internal extension points ("seams") are Rust traits and registries inside Neha's own implementation. A Plugin is an installable Agent Plugins archive (from the built-in official index, an external index, a pinned repository, or a local directory) that adds MCP servers and Skills to Bots without executing code on install; an Admin or User may also connect an MCP server directly. [Plugin](../specs/plugin/design.md) states the internal seams, the Plugin archive format, and what an installed Plugin can contribute.
+The [Kernel](../CONTEXT.md) and Neha's built-in components stay fixed; internal extension points ("seams") are static, exhaustive dispatch over a closed enum or a fixed table inside Neha's own source, not traits or dynamic registries. A new built-in case is a compile-time change to the Kernel and its record replay. A Plugin is an installable Agent Plugins archive (from the built-in official index, an external index, a pinned repository, or a local directory) that adds MCP servers and Skills to Bots as data, without executing code on install and without a Kernel case of its own; an Admin or User may also connect an MCP server directly. [Plugin](../specs/plugin/design.md#extension-points) states the extension points, the Plugin archive format, and what an installed Plugin can contribute.
 
 ## Where authority is enforced
 
@@ -156,7 +156,7 @@ The repository root is a virtual manifest: the root `Cargo.toml` declares the me
 
 The Android shell keeps the Capacitor bridge on its bundled address and error pages. The Space is user-supplied content and runs in a plain `WebView` with no JavaScript interface; the two share Android's cookie jar, and a provider sign-in gets one temporary plain `WebView` so its bind nonce and callback stay in one browser. This is the shell's native security boundary, not a UI preference.
 
-Within `ui/src` the client keeps Feature-Sliced Design's minimal layers, `app/`, `pages/`, and `shared/`, and adds a layer only when code earns one. The app shell owns the connection, the session, and the route; a page owns its runtime and reaches the shell only through what the shell hands it. The Chat runtime keeps event folding and cross-page orchestration, while Bot page generations and pure display selectors have their own model modules. Settings sections are focused modules inside the Settings page slice; test fixtures remain under `ui/src/test/`. [ui/README.md](../ui/README.md) states the layers, the import rules, and each page's `index.ts` as its public API.
+Within `ui/src` the client keeps Feature-Sliced Design's minimal layers, `app/`, `pages/`, and `shared/`, and adds a layer only when code earns one. The app model owns the connection: `app/model/record.ts` holds the one WebSocket subscription, the cursor it resumes from, snapshot replay, calibration coalescing, the workspace load, and the session reset; `app/model/session.ts` and `app/model/route.ts` own the session and the route, and the route owns the five cross-page refresh signals. A page owns its runtime and reaches the shell only through what the shell hands it: the Chat runtime keeps the record-event fold — the per-kind routing of `RecordEvent`, calibration's reads, the raising of the refresh signals, and the fold for Chats, Groups, Runs, Cards, and the Composer — while Bot page generations and pure display selectors have their own model modules. Settings sections are focused modules inside the Settings page slice; test fixtures remain under `ui/src/test/`. [ui/README.md](../ui/README.md) states the layers, the import rules, and each page's `index.ts` as its public API.
 
 ## Adding a crate
 

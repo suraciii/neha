@@ -1,5 +1,6 @@
 import { createRoot, createStore } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createRecordFeed } from "@/app/model/record";
 import type { Account, Commands } from "@/shared/api";
 import { createChatRuntime } from "./runtime";
 import { emptyChatState } from "./store";
@@ -46,6 +47,7 @@ function runtime() {
   } as unknown as Commands;
   const [chatState, setChatState] = createStore(emptyChatState());
   let value!: ReturnType<typeof createChatRuntime>;
+  let record!: ReturnType<typeof createRecordFeed>;
   const dispose = createRoot((end) => {
     value = createChatRuntime({
       account: () => account,
@@ -71,7 +73,9 @@ function runtime() {
       updateSettings: vi.fn(),
       updateShell: vi.fn(),
       view: () => "chats",
+      record: () => record,
     });
+    record = createRecordFeed(value.recordHooks);
     return () => {
       value.dispose();
       end();

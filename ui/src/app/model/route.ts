@@ -30,6 +30,15 @@ import { watchViewportHeight } from "@/shared/lib/viewport";
 // does: out of a detail, out of a surface, out of a Chat. An entry names the
 // screen rather than only that something is open, so Back and Forward both land
 // on a screen instead of on a guess.
+//
+// This shape is a cross-shell contract, not only a route detail: the Android
+// shell reads the same `history.state` to decide whether the system Back leaves
+// the app or steps back inside it. `apps/android/.../MainActivity.java`
+// (`ROOT_STATE_JS`) calls an entry "root" when it names no Chat, Bot, section,
+// Settings, or Search, and its view is absent or `chats`. Add or rename a field
+// here and update that script in the same change;
+// `routeContract.test.ts` executes the Android script against the history this
+// route actually writes, so either drift fails the client's own suite.
 export interface Screen {
   chat: string | null;
   view: ShellView;

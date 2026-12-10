@@ -61,6 +61,11 @@ public class MainActivity extends BridgeActivity {
 
     private static final int DOWNLOAD_PERMISSION = 7001;
 
+    // Whether the page's history entry is the root screen. This is the other
+    // half of a contract with the browser client: ui/src/app/model/route.ts
+    // documents the Screen fields written into history.state, and
+    // routeContract.test.ts runs this script against the entries that route
+    // writes. Change both halves together.
     private static final String ROOT_STATE_JS =
         "(function(){try{var s=history.state||null;" +
         "return s===null||(s.chat==null&&s.bot==null&&s.section==null&&!s.settings&&!s.search" +

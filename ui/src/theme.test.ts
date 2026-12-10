@@ -340,8 +340,9 @@ describe("the theme's palette", () => {
         new RegExp(`name="theme-color" content="(?!${launch}")`),
       );
     }
-    // The desktop shell paints its window before the page does.
-    expect(readDesktop("src", "main.js")).toContain(`backgroundColor: "${LIGHT_THEME_COLOR}"`);
+    // The desktop shell paints its window before the page does. The window
+    // lives in the shell's window module; main.js composes it.
+    expect(readDesktop("src", "windows.js")).toContain(`backgroundColor: "${LIGHT_THEME_COLOR}"`);
   });
 
   it("draws the live screen badge in the ground on the accent", () => {

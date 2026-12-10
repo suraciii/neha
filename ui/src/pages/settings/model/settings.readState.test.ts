@@ -1,5 +1,6 @@
 import { createRoot, createSignal, createStore } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createRecordFeed } from "@/app/model/record";
 import type {
   Account,
   CatalogStatus,
@@ -233,6 +234,7 @@ function harness(
   };
   let settings!: ReturnType<typeof createSettings>;
   let runtime: ReturnType<typeof createChatRuntime> | undefined;
+  let record: ReturnType<typeof createRecordFeed> | undefined;
   const dispose = createRoot((end) => {
     if (options.sharedVault) {
       runtime = createChatRuntime({
@@ -265,7 +267,12 @@ function harness(
           }),
         updateShell: vi.fn(),
         view: () => "chats",
+        record: () => {
+          if (!record) throw new Error("the record feed is created after the runtime");
+          return record;
+        },
       });
+      record = createRecordFeed(runtime.recordHooks);
     }
     settings = createSettings({
       commands,

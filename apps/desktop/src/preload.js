@@ -1,5 +1,8 @@
 // The shell's page bridges.
 //
+// Generated from src/ipc-channels.js by scripts/generate-preload.mjs. Edit
+// src/preload.template.js or the shared table, then run pnpm run channels.
+//
 // The launcher and the Spaces picker are the shell's own pages, so they may read
 // the saved Space list, act on it, and update the shell. A Space page gets only
 // its own narrow methods: it can ask for the picker, learn its own label, hear
@@ -7,6 +10,41 @@
 // root page gets no bridge. Every call is authorized again in the main process
 // against the view it came from.
 const { contextBridge, ipcRenderer } = require("electron");
+
+// The channel names come from the shared table at generation time: a sandboxed
+// preload cannot require a local module, so scripts/generate-preload.mjs writes
+// this map into the file and desktop-check regenerates it.
+const CHANNELS = Object.freeze({
+  chooseLocal: "desktop:choose-local",
+  localSettings: "desktop:local-settings",
+  localSettingsSet: "desktop:local-settings-set",
+  connectRemote: "desktop:connect-remote",
+  spacesRoot: "desktop:spaces-root",
+  spacesOpenRoot: "desktop:spaces-open-root",
+  spacesList: "desktop:spaces-list",
+  spacesOpen: "desktop:spaces-open",
+  spacesAdd: "desktop:spaces-add",
+  spacesRemove: "desktop:spaces-remove",
+  spacesRename: "desktop:spaces-rename",
+  spacesSync: "desktop:spaces-sync",
+  spacesClose: "desktop:spaces-close",
+  spacesChanged: "desktop:spaces-changed",
+  spaceOpenPicker: "desktop:space-open-picker",
+  spaceLabel: "desktop:space-label",
+  spaceAttention: "desktop:space-attention",
+  hostedRoot: "desktop:hosted-root",
+  openYourSpaces: "desktop:open-your-spaces",
+  localComputerConnect: "desktop:local-computer-connect",
+  localComputerId: "desktop:local-computer-id",
+  localComputerCode: "desktop:local-computer-code",
+  localComputerState: "desktop:local-computer-state",
+  updaterState: "updater:state",
+  updaterCheck: "updater:check",
+  updaterInstall: "updater:install",
+  updaterDismiss: "updater:dismiss",
+  updaterReleaseNotes: "updater:release-notes",
+  updaterChanged: "updater:changed",
+});
 
 const pageKind = process.argv.includes("--neha-root")
   ? "root"
@@ -20,77 +58,77 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // isolated Hosted Computers off, as a page from before it existed does.
     chooseLocal: (useLocalComputer, useIsolatedComputers) =>
       ipcRenderer.invoke(
-        "desktop:choose-local",
+        CHANNELS.chooseLocal,
         useLocalComputer === true,
         useIsolatedComputers === true,
       ),
     // A Local Space that is already saved is opened from the list; these
     // carry the same two choices to the launcher, which changes them for the
     // next start without restarting the running Space.
-    localSettings: () => ipcRenderer.invoke("desktop:local-settings"),
+    localSettings: () => ipcRenderer.invoke(CHANNELS.localSettings),
     setIsolatedComputers: (enabled) =>
-      ipcRenderer.invoke("desktop:local-settings-set", enabled === true),
-    connectRemote: (url) => ipcRenderer.invoke("desktop:connect-remote", String(url)),
+      ipcRenderer.invoke(CHANNELS.localSettingsSet, enabled === true),
+    connectRemote: (url) => ipcRenderer.invoke(CHANNELS.connectRemote, String(url)),
     // The launcher reads the platform only to word what a Local Space's
     // Local Computer consent enables on macOS and Windows.
     platform: process.platform,
   });
 
   contextBridge.exposeInMainWorld("nehaSpaces", {
-    list: () => ipcRenderer.invoke("desktop:spaces-list"),
-    open: (key) => ipcRenderer.invoke("desktop:spaces-open", String(key)),
-    add: (url) => ipcRenderer.invoke("desktop:spaces-add", String(url)),
-    remove: (key) => ipcRenderer.invoke("desktop:spaces-remove", String(key)),
-    rename: (key, label) => ipcRenderer.invoke("desktop:spaces-rename", String(key), String(label)),
-    sync: () => ipcRenderer.invoke("desktop:spaces-sync"),
-    hostedRoot: () => ipcRenderer.invoke("desktop:spaces-root"),
-    openYourSpaces: () => ipcRenderer.invoke("desktop:spaces-open-root"),
-    close: () => ipcRenderer.invoke("desktop:spaces-close"),
+    list: () => ipcRenderer.invoke(CHANNELS.spacesList),
+    open: (key) => ipcRenderer.invoke(CHANNELS.spacesOpen, String(key)),
+    add: (url) => ipcRenderer.invoke(CHANNELS.spacesAdd, String(url)),
+    remove: (key) => ipcRenderer.invoke(CHANNELS.spacesRemove, String(key)),
+    rename: (key, label) => ipcRenderer.invoke(CHANNELS.spacesRename, String(key), String(label)),
+    sync: () => ipcRenderer.invoke(CHANNELS.spacesSync),
+    hostedRoot: () => ipcRenderer.invoke(CHANNELS.spacesRoot),
+    openYourSpaces: () => ipcRenderer.invoke(CHANNELS.spacesOpenRoot),
+    close: () => ipcRenderer.invoke(CHANNELS.spacesClose),
     onChanged: (callback) => {
       const listener = () => callback();
-      ipcRenderer.on("desktop:spaces-changed", listener);
-      return () => ipcRenderer.removeListener("desktop:spaces-changed", listener);
+      ipcRenderer.on(CHANNELS.spacesChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.spacesChanged, listener);
     },
   });
 
   contextBridge.exposeInMainWorld("nehaUpdater", {
-    state: () => ipcRenderer.invoke("updater:state"),
-    check: () => ipcRenderer.invoke("updater:check"),
+    state: () => ipcRenderer.invoke(CHANNELS.updaterState),
+    check: () => ipcRenderer.invoke(CHANNELS.updaterCheck),
     install: (confirmed = false) =>
-      ipcRenderer.invoke("updater:install", { confirmed: confirmed === true }),
-    dismiss: () => ipcRenderer.invoke("updater:dismiss"),
-    openReleaseNotes: () => ipcRenderer.invoke("updater:release-notes"),
+      ipcRenderer.invoke(CHANNELS.updaterInstall, { confirmed: confirmed === true }),
+    dismiss: () => ipcRenderer.invoke(CHANNELS.updaterDismiss),
+    openReleaseNotes: () => ipcRenderer.invoke(CHANNELS.updaterReleaseNotes),
     onChanged: (callback) => {
       const listener = (_event, state) => callback(state);
-      ipcRenderer.on("updater:changed", listener);
-      return () => ipcRenderer.removeListener("updater:changed", listener);
+      ipcRenderer.on(CHANNELS.updaterChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.updaterChanged, listener);
     },
   });
 } else if (pageKind === "space") {
   contextBridge.exposeInMainWorld("nehaDesktop", {
-    openSpaces: (rect) => ipcRenderer.invoke("desktop:space-open-picker", rect),
-    getSpaceLabel: () => ipcRenderer.invoke("desktop:space-label"),
-    localComputerId: (candidateId) => ipcRenderer.invoke("desktop:local-computer-id", candidateId),
+    openSpaces: (rect) => ipcRenderer.invoke(CHANNELS.spaceOpenPicker, rect),
+    getSpaceLabel: () => ipcRenderer.invoke(CHANNELS.spaceLabel),
+    localComputerId: (candidateId) => ipcRenderer.invoke(CHANNELS.localComputerId, candidateId),
     // One-click Local Computer pairing: the main process derives the Space from
     // this view, asks the User in a native dialog, and returns only the one-use
     // code. A menu-triggered pairing delivers that code through the event below.
-    pairLocalComputer: () => ipcRenderer.invoke("desktop:local-computer-connect"),
+    pairLocalComputer: () => ipcRenderer.invoke(CHANNELS.localComputerConnect),
     onLocalComputerCode: (callback) => {
       const listener = (_event, payload) => callback(payload);
-      ipcRenderer.on("desktop:local-computer-code", listener);
-      return () => ipcRenderer.removeListener("desktop:local-computer-code", listener);
+      ipcRenderer.on(CHANNELS.localComputerCode, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.localComputerCode, listener);
     },
     onLocalComputerState: (callback) => {
       const listener = (_event, payload) => callback(payload);
-      ipcRenderer.on("desktop:local-computer-state", listener);
-      return () => ipcRenderer.removeListener("desktop:local-computer-state", listener);
+      ipcRenderer.on(CHANNELS.localComputerState, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.localComputerState, listener);
     },
-    hostedRoot: () => ipcRenderer.invoke("desktop:hosted-root"),
-    openYourSpaces: () => ipcRenderer.invoke("desktop:open-your-spaces"),
+    hostedRoot: () => ipcRenderer.invoke(CHANNELS.hostedRoot),
+    openYourSpaces: () => ipcRenderer.invoke(CHANNELS.openYourSpaces),
     onSpaceAttention: (callback) => {
       const listener = (_event, payload) => callback(payload);
-      ipcRenderer.on("desktop:space-attention", listener);
-      return () => ipcRenderer.removeListener("desktop:space-attention", listener);
+      ipcRenderer.on(CHANNELS.spaceAttention, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.spaceAttention, listener);
     },
   });
 }

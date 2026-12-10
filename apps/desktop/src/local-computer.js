@@ -117,9 +117,9 @@ function pairingRecord(entry) {
  * must not reach a log through it.
  */
 function unreadablePairings(configFile, reason) {
-  const error = new Error(
+  const error = /** @type {Error & { code: string }} */ (new Error(
     `the saved Computer configuration at ${configFile} could not be read: ${reason}`,
-  );
+  ));
   error.code = UNREADABLE_PAIRINGS;
   return error;
 }
@@ -359,6 +359,12 @@ async function migratePairing(binaryPath, computerHome, migration) {
  * takes back what its own transaction wrote and leaves a record another
  * process put under the same key meanwhile; a missing record is no error.
  */
+/**
+ * @param {string} binaryPath
+ * @param {string} computerHome
+ * @param {string} key
+ * @param {{ computer?: string }} [options]
+ */
 async function removePairing(binaryPath, computerHome, key, { computer } = {}) {
   const args = ["computer", "pairings", "apply", "--operation", "remove-if", "--space", key];
   if (computer !== undefined) args.push("--computer", computer);
@@ -594,13 +600,13 @@ function stopComputerDaemon(child, { force = false, graceMs = 8000, closeMs = 50
     // A daemon that exited but has not emitted "close" still holds its handle.
     // Wait briefly so the caller can clear it instead of spinning.
     if (!child?.pid) return;
-    return new Promise(resolve => {
-      const timeout = setTimeout(resolve, closeMs);
+    return /** @type {Promise<void>} */ (new Promise(resolve => {
+      const timeout = setTimeout(() => resolve(undefined), closeMs);
       child.once("close", () => {
         clearTimeout(timeout);
         resolve();
       });
-    });
+    }));
   }
   const pid = child.pid;
   const terminate = () => {
@@ -612,12 +618,12 @@ function stopComputerDaemon(child, { force = false, graceMs = 8000, closeMs = 50
       killDaemonGroups(pid, log);
     }
   };
-  return new Promise(resolve => {
+  return /** @type {Promise<void>} */ (new Promise(resolve => {
     const timeout = setTimeout(terminate, graceMs);
     child.once("close", () => { clearTimeout(timeout); resolve(); });
     if (force) terminate();
     else if (!child.stdin.writableEnded) child.stdin.end();
-  });
+  }));
 }
 
 module.exports = {

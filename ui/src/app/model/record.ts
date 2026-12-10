@@ -1,0 +1,418 @@
+// The record feed: the one record subscription, the cursor it resumes from,
+// snapshot replay, the calibration coalescing that asks the page to read the
+// Space's word after a gap, and the workspace load. The Chat page owns what a
+// record event means and what calibration reads; this module owns when the page
+// hears an event and how its reads are sequenced. The shell composes it with the
+// chat runtime's fold through `RecordFeedDeps`.
+
+import type { ChatState } from "@/pages/chat";
+import type {
+  Bot,
+  Chat,
+  Commands,
+  Conversation,
+  Group,
+  Model,
+  Provider,
+  RecordEvent,
+  User,
+} from "@/shared/api";
+import { clearCursor, readCursor, saveCursor } from "@/shared/lib/session";
+import type { Screen as ChatRouteScreen } from "./route";
+
+/** The app-facing surface: the subscription, calibration sequencing, and the
+ * workspace lifecycle. */
+export interface RecordFeed {
+  /** Subscribes to the record and resumes from the saved cursor. */
+  startFollowing(): Promise<void>;
+  /** Routes one record event into the calibration buffer and the page fold. */
+  handleRecordEvent(event: RecordEvent): void;
+  /** Coalesces the calibrations a burst of snapshot frames asks for and
+   * replays what landed during the page's reads. */
+  queueCalibrate(): void;
+  /** Reads the six workspace lists, coalescing overlapping reads. */
+  loadWorkspace(selectTarget?: boolean): Promise<void>;
+  /** Registers the session's first-success work. */
+  setWorkspaceReadyHandler(handler: () => Promise<void>): void;
+  /** Whether the restored screen should replace the one the page opens on. */
+  shouldRestoreScreen(): boolean;
+  /** Drops the subscription and workspaces of the session that just ended. */
+  resetSession(): void;
+}
+
+/**
+ * What the Chat page hands the feed: its event fold, the reads calibration and
+ * the workspace load publish through, and the connection-side notices the page
+ * shows.
+ */
+export interface RecordFeedDeps {
+  commands: Commands;
+  updateShell: (patch: {
+    busy?: boolean;
+    error?: unknown;
+    models?: Model[];
+    providers?: Provider[];
+    readFailed?: boolean;
+    workspace?: "opening" | "ready" | "failed";
+  }) => void;
+  updateChat: (patch: Partial<ChatState>) => void;
+  /** Applies one record event to the page. */
+  applyRecordEvent(event: RecordEvent): void;
+  /** Applies a mute event that arrived in a snapshot that was not resumed. */
+  applyMutedEvent(event: RecordEvent): void;
+  /** Reads every waiting answer after a resumed snapshot. */
+  calibrate(): Promise<void>;
+  /** Re-reads ephemeral Computer notices after a resumed snapshot. */
+  refreshAfterResume(): Promise<void>;
+  /** Reads this User's notification mutes. */
+  loadMutes(): Promise<void>;
+  /** Starts the presence reporter. */
+  startPresence(): void;
+  /** Records whether the Space supports Standing Work. */
+  setStandingSupported(supported: boolean): void;
+  /** Marks the mutes of this session as read, so a reconnect reloads them. */
+  markMutesLoaded(): void;
+  orderBots(bots: Bot[]): Bot[];
+  seedChats(chats: Chat[]): void;
+  seedGroups(groups: Group[]): void;
+  activeConversation(): Conversation | null;
+  activeId(): string | null;
+  isMobile(): boolean;
+  remember(screen: ChatRouteScreen, force?: boolean): void;
+  selectConversation(
+    conversation: Conversation,
+    focus?: string | null,
+    message?: string | null,
+    thread?: string | null,
+  ): Promise<void>;
+  loadPreviews(conversations: Conversation[]): void;
+}
+
+export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
+  const {
+    commands,
+    updateShell,
+    updateChat,
+    applyRecordEvent,
+    applyMutedEvent,
+    calibrate,
+    refreshAfterResume,
+    loadMutes,
+    startPresence,
+    setStandingSupported,
+    markMutesLoaded,
+    orderBots,
+    seedChats,
+    seedGroups,
+    activeConversation,
+    activeId,
+    isMobile,
+    remember,
+    selectConversation,
+    loadPreviews,
+  } = deps;
+
+  let following = false;
+  let calibrating = false;
+  let calibrateAgain = false;
+  // A calibration belongs to the session that asked for it: the events that
+  // landed while it read must not replay over a workspace that replaced it.
+  let calibrateGeneration = 0;
+  // The events that land while a calibration read runs: the answer describes
+  // the record as it was when the reads were sent, so what landed since is
+  // replayed over it, in order, once the reads answer.
+  let calibrateEvents: RecordEvent[] | null = null;
+
+  // The workspace read's own generation and whether its lists have ever
+  // committed. A stale answer must not relabel a newer session, and a reread
+  // that fails keeps the last successful snapshot instead of claiming the
+  // Space was never read.
+  let workspaceLoad = 0;
+  let workspaceRead = false;
+  // A workspace read reads six lists together; overlapping reads would publish
+  // orders they did not see together. A call while one is in flight queues one
+  // reread and remembers whether it must open the first Chat.
+  let workspaceLoading = false;
+  let workspaceAgain = false;
+  let workspaceAgainSelect = false;
+  // Callers that ask for a read while another read is running wait for the
+  // coalesced read to finish, not for their queue slot to be accepted.
+  let workspaceWaiters: (() => void)[] = [];
+  // The session's first-success work (restore the phone's screen, read the
+  // vendors) runs once, even when the first read failed and a queued reread
+  // succeeded later.
+  let workspaceReadyHandler: (() => Promise<void>) | null = null;
+  // A link that named a Chat or Message is the screen the new page opens; the
+  // phone's saved screen must not replace it after the first successful read.
+  let skipRestore = false;
+
+  function resolveWorkspaceWaiters(): void {
+    const waiters = workspaceWaiters;
+    workspaceWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+
+  function handleRecordEvent(event: RecordEvent): void {
+    calibrateEvents?.push(event);
+    applyRecordEvent(event);
+  }
+
+  async function startFollowing(): Promise<void> {
+    if (following) return;
+    following = true;
+    try {
+      await commands.subscribe(
+        {
+          // A page that asked to continue reads the events it missed: the gap
+          // is bounded, and the page was gone for it. A page that asked for no
+          // cursor has nothing to catch up on, so it takes the Space's word
+          // instead of reading the whole record.
+          onSnapshot: (events, cursor, resumed) => {
+            saveCursor(cursor);
+            for (const event of events ?? []) {
+              if (resumed) {
+                saveCursor(event.seq);
+                handleRecordEvent(event);
+              } else if (event.kind === "neha.notification.muted") {
+                applyMutedEvent(event);
+              }
+            }
+            queueCalibrate();
+            // A resumed snapshot may have missed ephemeral Computer notices.
+            if (resumed) {
+              void refreshAfterResume();
+              void loadMutes();
+            }
+          },
+          onEvent: (event) => {
+            saveCursor(event.seq);
+            handleRecordEvent(event);
+          },
+          onCursor: saveCursor,
+          onCursorExpired: clearCursor,
+          onError: (reason) => updateShell({ error: reason }),
+        },
+        { cursor: readCursor() },
+      );
+      startPresence();
+      await loadMutes();
+      markMutesLoaded();
+      setStandingSupported(commands.supportsStandingWork());
+    } catch (reason) {
+      following = false;
+      updateShell({ error: reason });
+    }
+  }
+
+  // Coalesces the calibrations a burst of snapshot frames asks for: the page
+  // takes the Space's word now, and once more after the last frame has landed.
+  function queueCalibrate(): void {
+    if (calibrating) {
+      calibrateAgain = true;
+      return;
+    }
+    calibrating = true;
+    const generation = calibrateGeneration;
+    const during: RecordEvent[] = [];
+    calibrateEvents = during;
+    void calibrate()
+      .catch(() => {})
+      .finally(() => {
+        if (generation !== calibrateGeneration) return;
+        calibrating = false;
+        if (calibrateEvents === during) calibrateEvents = null;
+        // What landed while the reads ran is replayed over the answer, so an
+        // answer the User has already given stays given.
+        for (const event of during) handleRecordEvent(event);
+        if (calibrateAgain) {
+          calibrateAgain = false;
+          queueCalibrate();
+        }
+      });
+  }
+
+  async function loadWorkspace(selectTarget = true): Promise<void> {
+    if (workspaceLoading) {
+      workspaceAgain = true;
+      workspaceAgainSelect = workspaceAgainSelect || selectTarget;
+      return new Promise<void>((resolve) => workspaceWaiters.push(resolve));
+    }
+    workspaceLoading = true;
+    const generation = ++workspaceLoad;
+    updateShell({ busy: true, error: null, readFailed: false });
+    try {
+      const [providers, models, bots, chats, groups, users] = await Promise.all([
+        commands.command<Provider[]>("provider_list"),
+        commands.command<Model[]>("model_list"),
+        commands.command<Bot[]>("bot_list"),
+        commands.command<Chat[]>("chat_list"),
+        commands.command<Group[]>("group_list"),
+        // The Space's Users name the owner of a Bot this User does not own, so
+        // the roster reads them with the Bots it lists.
+        commands.command<User[]>("user_list"),
+      ]);
+      if (generation !== workspaceLoad) return;
+      updateShell({ providers, models });
+      const orderedBots = orderBots(bots);
+      const orderedChats = [...chats].sort((left, right) => left.id.localeCompare(right.id));
+      // The workspace snapshot names every Subagent working in each
+      // Conversation: take them into the page's own record before a read of
+      // one Chat or Group answers with only its own copy.
+      seedChats(orderedChats);
+      seedGroups(groups);
+      updateChat({
+        bots: orderedBots,
+        chats: orderedChats,
+        groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),
+        users,
+      });
+      const firstSuccess = !workspaceRead;
+      workspaceRead = true;
+      updateShell({ workspace: "ready" });
+      const query = new URLSearchParams(location.search);
+      const requested = query.get("chat");
+      const requestedApproval = query.get("approval");
+      const requestedMessage = query.get("message");
+      const requestedThread = query.get("thread");
+      const requestedCredential = query.get("credential");
+      const requestedQuestion = query.get("question");
+      const hasRequest = Boolean(
+        requested ||
+          requestedApproval ||
+          requestedMessage ||
+          requestedThread ||
+          requestedCredential ||
+          requestedQuestion,
+      );
+      // A link that a failed first read never consumed is still the page's
+      // screen: the first successful read, even one an event triggered, opens it.
+      if (!selectTarget && !(firstSuccess && hasRequest)) {
+        loadPreviews([...chats, ...groups]);
+        if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
+        return;
+      }
+      if (hasRequest) {
+        history.replaceState(history.state, "", `${location.pathname}${location.hash}`);
+      }
+      if (firstSuccess && hasRequest) skipRestore = true;
+      const active = activeConversation()
+        ? [...chats, ...groups].find((chat) => chat.id === activeId())
+        : undefined;
+      const primaryChat = orderedBots.find((bot) => bot.primary === true)?.viewer_chat;
+      const defaultChat = primaryChat
+        ? orderedChats.find((chat) => chat.id === primaryChat)
+        : undefined;
+      // A refresh reads the Chat that is open again. A wide window then follows
+      // a link, opens the Primary Bot's Chat, or falls back to the first Chat.
+      // What a phone reloads into is its history entry's screen, which enter()
+      // restores once the workspace is read.
+      const target =
+        active ??
+        (requested ? [...chats, ...groups].find((chat) => chat.id === requested) : undefined) ??
+        (!isMobile() ? (defaultChat ?? orderedChats[0]) : undefined);
+      // The Chat a link names is a step of its own the way choosing one is, so
+      // the entry it landed on records it before it opens: the restore that
+      // follows reads it there rather than closing the Chat the link opened.
+      if (requested && target) {
+        remember({
+          chat: target.id,
+          view: "chats",
+          settings: false,
+          search: false,
+          section: null,
+          bot: null,
+        });
+      }
+      // A notification names the Card it is about: an Approval or a credential
+      // request. Both are Cards in the stream, so the Chat's focus path takes
+      // either identifier.
+      if (target) {
+        await selectConversation(
+          target,
+          requestedQuestion ?? requestedApproval ?? requestedCredential,
+          requestedMessage,
+          requestedThread,
+        );
+        // This read consumed the first-open intent; a queued event reread must
+        // not reopen the Chat and clear the focus the deep link just set.
+        if (selectTarget || (firstSuccess && hasRequest)) workspaceAgainSelect = false;
+      }
+      // Previews fill in behind the initial surface. A slow history read for
+      // one Conversation must not hold the roster, a deep link, or the first
+      // Chat on the opening screen.
+      loadPreviews([...chats, ...groups]);
+      // The store writes above are batched; entry work reads the store, so it
+      // must run after the batch, not inside this turn.
+      if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
+    } catch (reason) {
+      if (generation !== workspaceLoad) return;
+      updateShell({
+        error: reason,
+        readFailed: true,
+        workspace: workspaceRead ? "ready" : "failed",
+      });
+    } finally {
+      // A reset session already cleared the flags; an older read must not clear
+      // the lock a newer session's read holds.
+      if (generation === workspaceLoad) {
+        workspaceLoading = false;
+        if (workspaceAgain) {
+          const select = workspaceAgainSelect;
+          workspaceAgain = false;
+          workspaceAgainSelect = false;
+          void loadWorkspace(select);
+        } else {
+          updateShell({ busy: false });
+          resolveWorkspaceWaiters();
+        }
+      }
+    }
+  }
+
+  // The entry steps that follow the session's first successful read. A failure
+  // here must not turn the read that succeeded into a failed read.
+  async function runWorkspaceReady(): Promise<void> {
+    const handler = workspaceReadyHandler;
+    if (!handler) return;
+    try {
+      await handler();
+    } catch {
+      // The lists are read; restoring a route or loading vendors can still fail
+      // without making the workspace unread.
+    }
+  }
+
+  function setWorkspaceReadyHandler(handler: () => Promise<void>): void {
+    workspaceReadyHandler = handler;
+  }
+
+  function shouldRestoreScreen(): boolean {
+    return !skipRestore;
+  }
+
+  function resetSession(): void {
+    workspaceLoad += 1;
+    workspaceRead = false;
+    workspaceReadyHandler = null;
+    skipRestore = false;
+    workspaceLoading = false;
+    workspaceAgain = false;
+    workspaceAgainSelect = false;
+    resolveWorkspaceWaiters();
+    calibrating = false;
+    calibrateAgain = false;
+    calibrateEvents = null;
+    calibrateGeneration += 1;
+    following = false;
+  }
+
+  return {
+    startFollowing,
+    handleRecordEvent,
+    queueCalibrate,
+    loadWorkspace,
+    setWorkspaceReadyHandler,
+    shouldRestoreScreen,
+    resetSession,
+  };
+}

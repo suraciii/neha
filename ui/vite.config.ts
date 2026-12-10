@@ -65,5 +65,6 @@ export default defineConfig({
     environment: "jsdom",
     pool: "vmForks",
     include: ["src/**/*.test.{ts,tsx}"],
+    setupFiles: ["./src/test/i18n.ts"],
   },
 });

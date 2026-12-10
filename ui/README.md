@@ -7,7 +7,9 @@ The Solid client the Space serves at its own origin.
 The client is organized by [Feature-Sliced Design](https://fsd.how)'s minimal
 layers, and only those:
 
-- `src/app/` — the three entry points, the signed-in shell, global styles.
+- `src/app/` — the four entry points (`index.html`, `host.html`,
+  `desktop.html`, `spaces.html`), the signed-in shell, the app model and global
+  styles.
 - `src/pages/` — page surfaces and the state they own; each page exposes one
   `index.ts`.
 - `src/shared/` — transport, i18n, the UI kit and infrastructure, with no
@@ -22,20 +24,29 @@ page or `app`, and `shared` imports neither.
 UI component through its folder (`@/shared/ui/Icon`), the transport through its
 segment API (`@/shared/api`), and a shared rule through its module folder
 (`@/shared/lib/theme`). Each shared module has its own `index.ts` boundary so
-the three client entries (`app`, `desktop`, `spaces`) keep their own bundles.
+the four client entries (`app`, `host`, `desktop`, `spaces`) keep their own
+bundles; the language catalogs are split by surface as well, so an entry loads
+only the copy it renders.
 
 Every surface now lives in its page slice: `pages/chat` (the Chat, its
 runtime, the Bot details panel and the chat rules), `pages/library`,
 `pages/settings` (with its `reach` and `vault` rules and focused `ui/settings/`
-sections), `pages/search`,
-`pages/setup`, `pages/desktop-launcher` and `pages/spaces`; the shell's roster and
-notification setting live in `app/shell/`. The transitional `src/components/` and
-`src/lib/` directories are gone; only `src/novnc.d.ts` (an ambient shim for the
+sections), `pages/search`, `pages/boards` (Board and all-task surfaces), `pages/hosting`
+(the Host pages the `host` entry and a SingleOrigin root render), `pages/setup`,
+`pages/desktop-launcher` and `pages/spaces`; the shell's roster and
+notification setting live in `app/shell/`. The transitional `src/components/`
+and `src/lib/` directories are gone; only `src/novnc.d.ts` (an ambient shim for the
 frame buffer client) and the cross-cutting style tests stay at the root.
 
-`pages/chat/model/runtime.ts` is the chat page's runtime: the Conversations, the
-runs the page follows, the record-event fold, the Cards that wait for an answer,
-the Vault reads and the cross-page command orchestration. The runtime forwards
+`app/model/record.ts` is the app's record feed: the one subscription, the cursor
+it resumes from, snapshot replay, calibration coalescing, the workspace load and
+the session reset. It calls the Chat page's fold through `recordHooks`, so the
+Chat never owns the connection. `pages/chat/model/runtime.ts` is the chat page's
+runtime: the Conversations, the runs the page follows, the record-event fold
+(the per-kind routing of `RecordEvent` and calibration's reads), the Cards that
+wait for an answer, the Vault reads, the raising of the cross-page refresh
+signals (whose stores `app/model/route.ts` owns) and the cross-page command
+orchestration. The runtime forwards
 rule and memory events to the Bot page model; that model refreshes the open
 Bot's rules and memories and discards stale responses.
 It also folds Bot access changes: a Bot another User shares opens the caller's
@@ -47,15 +58,16 @@ history and stale-page rejection; `paneHandoff.ts` owns the Chat panes that wait
 for an app's teardown; `selectors.ts` owns the pure Chat and Group display
 queries. The shell
 creates the runtime in `App.tsx` with the stores, the route and the session it
-owns, and reaches the chat only through the object it returns; the page's public
-API exports that factory. `app/model/session.ts` owns the session
+owns, then creates the record feed from the runtime's `recordHooks`, and reaches
+the chat only through the object it returns; the page's public API exports that
+factory. `app/model/session.ts` owns the session
 lifecycle: booting the Space, entering the signed-in workspace, leaving it when
 the Space refuses the session, the connection's refusal handler and the effect
 that lands the page on sign-in. `app/model/route.ts` owns the route: the view
 and the surfaces over it, the phone's history steps and restore, the viewport,
 the keyboard shortcuts, the focus each surface owes the next and the window
 title. `App.tsx` is the composition root: it creates route → chat runtime →
-session with the stores it owns and renders the shell over them.
+record feed → session with the stores it owns and renders the shell over them.
 
 Each page's `index.ts` is its public API: the barrels export only what the
 shell or another surface reads (the page component, its root types and the
