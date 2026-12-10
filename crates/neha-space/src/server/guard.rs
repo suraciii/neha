@@ -18,8 +18,11 @@ use crate::error::ErrorCause;
 /// Seeds the debug lock-order root for one HTTP request.
 ///
 /// The request's handler runs in this task, so a command-plane lock it takes
-/// is checked against the global order. `tokio::spawn` starts a new task that
-/// does not inherit the root; a spawned task seeds itself.
+/// is checked against the global order. It is compiled only in debug and test
+/// builds: a release request must not pay for a stack that is compiled out.
+/// `tokio::spawn` starts a new task that does not inherit the root; a spawned
+/// task seeds itself.
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 pub(super) async fn lock_order_root(request: Request, next: Next) -> Response {
     crate::commands::command_root(next.run(request)).await
 }

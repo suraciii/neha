@@ -505,7 +505,20 @@ impl Hosting {
     }
 
     /// Applies one action only to an already-open local runtime.
+    ///
+    /// The internal control endpoint and the retry task reach this directly,
+    /// outside the Hosting router's debug lock-order middleware. Enter the
+    /// root here so a control action that stops Runs takes the command plane's
+    /// admits and gates with the rank stack seeded.
     async fn apply_control(
+        &self,
+        request: &ControlRequest,
+        epoch: u64,
+    ) -> Result<StatusCode, HostingError> {
+        crate::commands::command_root(self.apply_control_inner(request, epoch)).await
+    }
+
+    async fn apply_control_inner(
         &self,
         request: &ControlRequest,
         epoch: u64,

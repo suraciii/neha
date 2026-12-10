@@ -73,7 +73,9 @@ use files::{
     file_upload, page_content, run_action_image,
 };
 pub(crate) use guard::add_space_security_headers;
-use guard::{guard, lock_order_root, matched_route, trace_request};
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
+use guard::lock_order_root;
+use guard::{guard, matched_route, trace_request};
 pub(crate) use models::{
     DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime, DeploymentUsageDebit,
 };
@@ -1512,6 +1514,23 @@ pub mod test_support {
     }
 
     impl Running {
+        /// Stops one Account's Runs through the command plane's shared entry,
+        /// as a cluster freeze or session revocation does.
+        pub async fn stop_account_runs_for_test(
+            &self,
+            account: neha::id::Id,
+        ) -> Result<(), crate::server::ApiError> {
+            self.server.plane.stop_account_runs(account).await
+        }
+
+        /// Returns one Run's durable status.
+        pub async fn run_status_for_test(
+            &self,
+            run: neha::id::Id,
+        ) -> Option<crate::state::RunStatus> {
+            run_status_for_test(&self.server, run).await
+        }
+
         /// Issues a process-local Bot token for an integration test.
         pub fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
             self.server

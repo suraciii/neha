@@ -94,6 +94,8 @@ pub mod plane;
 pub(crate) mod space_management;
 pub(crate) use admission::{admit_write_gate, spec};
 pub use locks::OwnedLockGuard;
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub(crate) use locks::in_lock_order_root;
 pub(crate) use locks::{GroupLocks, LockGuard, LockKey, Locks, Rank, command_root, pump_root};
 pub use plane::CommandPlane;
 // The tests drive the delegated check and the unkeyed fingerprint on their

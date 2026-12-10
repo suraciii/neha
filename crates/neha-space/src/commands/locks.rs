@@ -21,20 +21,22 @@
 //! locks (`pairings`, `signins`) and locks outside the command plane (`screens`,
 //! uploads, standing decisions) keep their own order and are not ranked here.
 //!
-//! Under `debug_assertions` every acquisition records its key in a task-local
-//! stack and panics when the key is not strictly above the highest held key:
-//! an inversion, a descending id, or a second take of a held lock that would
-//! otherwise deadlock. The check runs before the lock is awaited, so a
-//! contended inversion panics instead of blocking. Release builds compile the
-//! stack and the check out.
+//! Under `debug_assertions` every acquisition records its key in the root
+//! stack of its task and panics when the key is not strictly above the highest
+//! held key: an inversion, a descending id, or a second take of a held lock
+//! that would otherwise deadlock. The check runs before the lock is awaited, so
+//! a contended inversion panics instead of blocking. A root's stack is shared
+//! by the guards it hands out, so a guard that ends up dropped in another task
+//! releases the entry of the task that took it instead of erasing the current
+//! task's entry. Release builds compile the stack and the check out.
 //!
 //! `tokio::spawn` does not inherit task-locals, so a task that may take one of
 //! these locks must enter a root with [`command_root`] or [`pump_root`] itself:
 //! the command entry, each Run pump, the HTTP request tasks (middleware seeds
-//! them), the WebSocket upgrade tasks, the expiry and standing loops, and a
-//! departure cleanup do. A task that enters no root is unchecked, never
-//! refused; tests that drive handlers directly can wrap them in
-//! [`command_root`] when they want the check.
+//! them in debug and test builds only), the WebSocket upgrade tasks, the expiry
+//! and standing loops, the cluster control and departure cleanup entries, and
+//! the tests that drive handlers directly. A task that enters no root is
+//! unchecked, never refused.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -106,7 +108,7 @@ impl LockKey {
 /// One root a task can enter; the domain only labels a diagnosis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Domain {
-    /// A command handler, an HTTP write, or an in-loop tool.
+    /// A command handler, an HTTP write, an in-loop tool, or a control action.
     Command,
     /// A Run pump.
     Pump,
@@ -323,15 +325,24 @@ pub(crate) async fn pump_root<F: Future>(future: F) -> F::Output {
     order::root(Domain::Pump, future).await
 }
 
+/// Returns whether the current task has entered a lock-order root, for tests.
+///
+/// Test builds assert it where a path must seed itself (for example the Run
+/// stop shared by cluster control and departure cleanup).
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub(crate) fn in_lock_order_root() -> bool {
+    order::in_root()
+}
+
 #[cfg(debug_assertions)]
 mod order {
-    use std::cell::RefCell;
+    use std::sync::{Arc, Mutex, MutexGuard};
 
     use tokio::task_local;
 
     use super::{Domain, Future, LockKey};
 
-    /// The locks one task holds, with a token per acquisition so a guard can
+    /// The locks one root holds, with a token per acquisition so a guard can
     /// release its own entry even when guards drop out of order.
     #[derive(Default)]
     struct Held {
@@ -365,55 +376,76 @@ mod order {
         }
     }
 
-    /// A task root: the domain that labels diagnoses and the held locks.
-    struct Stack {
+    /// A panic inside `acquire` poisons the region; a rank check must still be
+    /// able to release through it, so every holder recovers the poison.
+    fn lock_held(held: &Mutex<Held>) -> MutexGuard<'_, Held> {
+        held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// A task root: the domain that labels diagnoses and the stack it shares
+    /// with every guard the task hands out.
+    struct Root {
         domain: Domain,
-        held: Held,
+        held: Arc<Mutex<Held>>,
     }
 
     task_local! {
-        static STACK: RefCell<Stack>;
+        static ROOT: Root;
     }
 
-    /// A rank recorded in the task-local stack, released on drop.
+    /// A rank recorded in the root's stack, released on drop.
+    ///
+    /// The guard carries the root's stack, not a lookup of the current task's
+    /// task-local: a guard that is moved to another task must release the entry
+    /// of the task that acquired it, and must not touch the receiving task's
+    /// stack.
     pub(super) struct RankGuard {
         token: Option<u64>,
+        held: Option<Arc<Mutex<Held>>>,
     }
 
     impl RankGuard {
         pub(super) fn enter(key: LockKey) -> Self {
-            STACK
-                .try_with(|stack| {
-                    let mut stack = stack.borrow_mut();
-                    let domain = stack.domain;
-                    let token = stack.held.acquire(domain, key);
-                    RankGuard { token: Some(token) }
-                })
-                .unwrap_or(RankGuard { token: None })
+            ROOT.try_with(|root| {
+                let token = lock_held(&root.held).acquire(root.domain, key);
+                RankGuard {
+                    token: Some(token),
+                    held: Some(Arc::clone(&root.held)),
+                }
+            })
+            .unwrap_or(RankGuard {
+                token: None,
+                held: None,
+            })
         }
     }
 
     impl Drop for RankGuard {
         fn drop(&mut self) {
-            if let Some(token) = self.token {
-                let _ = STACK.try_with(|stack| stack.borrow_mut().held.release(token));
+            if let (Some(token), Some(held)) = (self.token, &self.held) {
+                lock_held(held).release(token);
             }
         }
     }
 
+    /// Returns whether the current task is inside a root.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn in_root() -> bool {
+        ROOT.try_with(|_| ()).is_ok()
+    }
+
     pub(super) async fn root<F: Future>(domain: Domain, future: F) -> F::Output {
-        if STACK.try_with(|_| ()).is_ok() {
+        if ROOT.try_with(|_| ()).is_ok() {
             return future.await;
         }
-        STACK
-            .scope(
-                RefCell::new(Stack {
-                    domain,
-                    held: Held::default(),
-                }),
-                future,
-            )
-            .await
+        ROOT.scope(
+            Root {
+                domain,
+                held: Arc::new(Mutex::new(Held::default())),
+            },
+            future,
+        )
+        .await
     }
 }
 
@@ -437,6 +469,10 @@ mod order {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
+    #[cfg(debug_assertions)]
     use std::time::Duration;
 
     use super::*;
@@ -636,21 +672,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_spawned_task_does_not_inherit_the_root() {
-        // The parent holds the highest rank; a child that inherited the stack
-        // would panic on the acquisitions below. `tokio::spawn` starts a new
-        // task, so the child is unchecked until it enters a root itself.
         let locks = Arc::new(Locks::default());
         command_root(async {
-            let _approvals = locks.approvals().await;
+            // The parent holds the highest rank for as long as the child runs.
+            let _high = locks.computer_assignments().await;
+            let child_locks = Arc::clone(&locks);
+            // If the spawn inherited the parent's stack, the child's Approvals
+            // acquisition would invert; a spawned task enters no root, so it is
+            // unchecked until it seeds itself.
+            tokio::spawn(async move {
+                let _approvals = child_locks.approvals().await;
+                let _groups = child_locks.groups().lock_many(&[Id::new()]).await;
+            })
+            .await
+            .expect("the unseeded child checks no order");
         })
         .await;
-        let child = Arc::clone(&locks);
-        tokio::spawn(async move {
-            let _assignment = child.computer_assignments().await;
-            let _approvals = child.approvals().await;
-        })
-        .await
-        .expect("the unseeded child checks no order");
     }
 
     #[tokio::test]
@@ -667,36 +704,143 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_stack_survives_awaiting_another_worker_thread() {
-        let locks = Locks::default();
-        let runs = crate::runs::RunQueue::new();
-        let bot = Id::new();
-        command_root(async {
-            let _approvals = locks.approvals().await;
-            // The task may be stolen by another worker at either await.
-            for _ in 0..8 {
-                tokio::task::yield_now().await;
+    /// A future that stays pending until the test hands the task to another
+    /// thread, so one scoped future can be polled on two OS threads.
+    struct Handoff(std::sync::mpsc::Receiver<()>);
+
+    impl Future for Handoff {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            match self.0.try_recv() {
+                Ok(()) => Poll::Ready(()),
+                Err(std::sync::mpsc::TryRecvError::Empty) => Poll::Pending,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    panic!("the thread hand-off sender was dropped")
+                }
             }
+        }
+    }
+
+    /// Polls a pinned future once with a no-op waker.
+    fn poll_once<F: Future>(future: &mut Pin<Box<F>>) -> Poll<F::Output> {
+        let mut context = Context::from_waker(Waker::noop());
+        future.as_mut().poll(&mut context)
+    }
+
+    #[test]
+    fn the_rank_stack_follows_the_task_across_threads() {
+        let locks = Locks::default();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut future = Box::pin(command_root(async move {
+            let _approvals = locks.approvals().await;
+            let before = std::thread::current().id();
+            Handoff(receiver).await;
+            let after = std::thread::current().id();
             let _groups = locks.groups().lock_many(&[Id::new()]).await;
-            let _gate = runs.gate(bot).await;
-        })
-        .await;
+            (before, after)
+        }));
+        assert!(poll_once(&mut future).is_pending());
+        sender
+            .send(())
+            .expect("the future waits for a thread hand-off");
+        // A `block_on` task never migrates; polling the same scoped future on
+        // another OS thread is the deterministic form of what the runtime does
+        // when it moves a task between workers.
+        let (before, after) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| match poll_once(&mut future) {
+                    Poll::Ready(threads) => threads,
+                    Poll::Pending => panic!("the resumed future finished"),
+                })
+                .join()
+                .expect("the migrated poll finishes")
+        });
+        assert_ne!(
+            before, after,
+            "the rank stack must follow the task onto the resuming thread"
+        );
     }
 
     #[cfg(debug_assertions)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[should_panic(expected = "lock order violation")]
-    async fn an_inversion_after_a_worker_thread_switch_panics() {
+    #[test]
+    fn an_inversion_after_a_thread_migration_panics() {
         let locks = Locks::default();
-        command_root(async {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut future = Box::pin(command_root(async move {
             let _assignment = locks.computer_assignments().await;
-            for _ in 0..8 {
-                tokio::task::yield_now().await;
-            }
+            Handoff(receiver).await;
             let _approvals = locks.approvals().await;
-        })
-        .await;
+        }));
+        assert!(poll_once(&mut future).is_pending());
+        sender
+            .send(())
+            .expect("the future waits for a thread hand-off");
+        let panicked = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let _ = poll_once(&mut future);
+                    }))
+                    .is_err()
+                })
+                .join()
+                .expect("the hand-off thread runs")
+        });
+        assert!(
+            panicked,
+            "the rank held before the migration must be visible after it"
+        );
+    }
+
+    // A release build compiles the guards to no-ops, so there is no stack to
+    // corrupt and no expected inversion to observe.
+    #[cfg(debug_assertions)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn moving_a_guard_to_another_task_keeps_both_stacks_intact() {
+        let locks = Arc::new(Locks::default());
+        let runs = Arc::new(crate::runs::RunQueue::new());
+        let bot = Id::new();
+        let (guard_tx, guard_rx) = tokio::sync::oneshot::channel();
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+
+        // The receiving task holds a higher rank. Dropping the moved guard
+        // must release the sender's token in the sender's root; if it erased
+        // this task's token instead, the approval below would not panic.
+        let receive_locks = Arc::clone(&locks);
+        let receiver = tokio::spawn(command_root(async move {
+            let _assignment = receive_locks.computer_assignments().await;
+            let moved = guard_rx.await.expect("the sender's guard arrives");
+            drop(moved);
+            assert!(
+                dropped_tx.send(()).is_ok(),
+                "the sender learns the guard was dropped"
+            );
+            let _approvals = receive_locks.approvals().await;
+        }));
+
+        let send_runs = Arc::clone(&runs);
+        let sender = tokio::spawn(command_root(async move {
+            let admit = send_runs.admit(bot).await;
+            assert!(
+                guard_tx.send(admit).is_ok(),
+                "the receiver takes the transferred guard"
+            );
+            dropped_rx
+                .await
+                .expect("the receiver dropped the moved guard");
+            // The moved guard must have released this root's token, so the same
+            // Bot can be admitted again instead of seeing a stale equal rank.
+            let _again = send_runs.admit(bot).await;
+        }));
+
+        sender
+            .await
+            .expect("the sending root released its own token");
+        let receiving = receiver
+            .await
+            .expect_err("the receiving root still holds its assignment rank");
+        assert!(receiving.is_panic());
     }
 
     #[test]
@@ -741,5 +885,40 @@ mod tests {
             !deps.contains("Mutex<()>"),
             "RunDeps duplicates a command-plane lock instead of holding Locks"
         );
+    }
+
+    /// Whether the installation line in `source` carries the debug/test cfg.
+    fn middleware_gated(source: &str) -> bool {
+        let lines: Vec<&str> = source.lines().collect();
+        lines.iter().enumerate().any(|(index, line)| {
+            line.contains("from_fn(lock_order_root)")
+                && lines[..index]
+                    .iter()
+                    .rev()
+                    .find(|line| {
+                        let line = line.trim();
+                        !line.is_empty() && !line.starts_with("//")
+                    })
+                    .is_some_and(|previous| {
+                        previous.trim()
+                            == "#[cfg(any(debug_assertions, test, feature = \"test-support\"))]"
+                    })
+        })
+    }
+
+    #[test]
+    fn the_http_lock_order_middleware_is_debug_and_test_only() {
+        // A release build must not pay a middleware layer for a guard that is
+        // compiled out. The handler is defined under the same cfg, so an
+        // ungated installation would be a release compile error as well.
+        for (name, source) in [
+            ("server/startup.rs", include_str!("../server/startup.rs")),
+            ("hosting/routes.rs", include_str!("../hosting/routes.rs")),
+        ] {
+            assert!(
+                middleware_gated(source),
+                "{name} installs the lock-order middleware without the debug/test cfg"
+            );
+        }
     }
 }

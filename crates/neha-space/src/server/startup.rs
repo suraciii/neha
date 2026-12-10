@@ -1276,7 +1276,7 @@ impl SpaceServer {
         } else if self.ui.is_some() {
             router = router.fallback(get(client_file));
         }
-        router
+        let router = router
             .route_layer(middleware::from_fn(matched_route))
             .layer(DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn_with_state(
@@ -1284,9 +1284,13 @@ impl SpaceServer {
                 internal_gateway_guard,
             ))
             .layer(middleware::from_fn_with_state(Arc::clone(self), guard))
-            .layer(middleware::from_fn(trace_request))
-            .layer(middleware::from_fn(lock_order_root))
-            .with_state(Arc::clone(self))
+            .layer(middleware::from_fn(trace_request));
+        // The lock-order root is a debug and test aid; `lock_order_root` is
+        // compiled out with this same cfg, so installing it in a release build
+        // would not resolve. The request path stays direct in release.
+        #[cfg(any(debug_assertions, test, feature = "test-support"))]
+        let router = router.layer(middleware::from_fn(lock_order_root));
+        router.with_state(Arc::clone(self))
     }
 }
 

@@ -731,6 +731,14 @@ async fn stop_runs(
     command_seed: &[u8],
     fingerprint_prefix: &str,
 ) -> Result<(), ApiError> {
+    // The cluster control endpoint, its retry task, and the departure cleanup
+    // reach this without having entered a root. A test that calls the shared
+    // entry must see it seeded before admits and gates are taken.
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+    debug_assert!(
+        crate::commands::in_lock_order_root(),
+        "the Run stop path must enter a command root before taking admits"
+    );
     let bots = {
         let state = context
             .state
