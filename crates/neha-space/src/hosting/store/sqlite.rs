@@ -4583,6 +4583,124 @@ async fn ensure_directory_index_schema(connection: &mut SqliteConnection) -> Res
     Ok(())
 }
 
+/// The physical shape a freshly migrated SQLite Host database carries.
+///
+/// The DDL drift test compares this with the PostgreSQL Host baseline without
+/// duplicating either catalog.
+#[cfg(test)]
+pub(crate) type HostIndexSnapshot = (
+    String,
+    String,
+    Vec<Option<String>>,
+    Option<String>,
+    String,
+    bool,
+);
+
+#[cfg(test)]
+pub(crate) struct HostSchemaSnapshot {
+    /// Table name to `(column, declared type, NOT NULL, primary-key ordinal)`.
+    pub tables: std::collections::BTreeMap<String, Vec<(String, String, bool, i64)>>,
+    /// Explicit `CREATE INDEX` objects: `(name, table, columns, predicate, SQL, UNIQUE)`.
+    pub indexes: Vec<HostIndexSnapshot>,
+    /// Table name to its UNIQUE constraint column groups.
+    pub unique: std::collections::BTreeMap<String, Vec<Vec<String>>>,
+}
+
+/// Opens a temporary Host database and returns its migrated SQLite shape.
+#[cfg(test)]
+pub(crate) async fn schema_snapshot(root: &std::path::Path) -> HostSchemaSnapshot {
+    let store = SqliteHostStore::open(root)
+        .await
+        .expect("a fresh SQLite Host database");
+    let mut tables = std::collections::BTreeMap::new();
+    let mut unique = std::collections::BTreeMap::new();
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master \
+         WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .expect("the Host catalog");
+    for name in names {
+        let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT name, type, \"notnull\", pk FROM pragma_table_info(?) ORDER BY cid",
+        )
+        .bind(&name)
+        .fetch_all(&store.pool)
+        .await
+        .expect("a Host table shape");
+        tables.insert(
+            name.clone(),
+            rows.into_iter()
+                .map(|(column, data_type, not_null, primary_key)| {
+                    (column, data_type, not_null != 0, primary_key)
+                })
+                .collect(),
+        );
+        let unique_indexes: Vec<(String, String)> =
+            sqlx::query_as("SELECT name, origin FROM pragma_index_list(?) ORDER BY name")
+                .bind(&name)
+                .fetch_all(&store.pool)
+                .await
+                .expect("Host UNIQUE constraints");
+        let mut groups = Vec::new();
+        for (index_name, origin) in unique_indexes {
+            if origin != "u" {
+                continue;
+            }
+            let columns: Vec<(Option<String>,)> =
+                sqlx::query_as("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
+                    .bind(&index_name)
+                    .fetch_all(&store.pool)
+                    .await
+                    .expect("Host UNIQUE columns");
+            groups.push(
+                columns
+                    .into_iter()
+                    .map(|(column,)| column.expect("a UNIQUE constraint has plain columns"))
+                    .collect(),
+            );
+        }
+        unique.insert(name, groups);
+    }
+    let index_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT name, sql FROM sqlite_master \
+         WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .expect("the Host index catalog");
+    let mut indexes = Vec::new();
+    for (name, sql) in index_rows {
+        let sql = sql.expect("an explicit Host index has SQL text");
+        let table = sql
+            .split_once(" ON ")
+            .and_then(|(_, rest)| rest.split_once('('))
+            .map(|(table, _)| table.trim().to_owned())
+            .expect("a Host index names its table");
+        let columns: Vec<Option<String>> =
+            sqlx::query_as("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
+                .bind(&name)
+                .fetch_all(&store.pool)
+                .await
+                .expect("Host index columns")
+                .into_iter()
+                .map(|(column,): (Option<String>,)| column)
+                .collect();
+        let predicate = sql
+            .split_once(" WHERE ")
+            .map(|(_, predicate)| predicate.trim().to_owned());
+        let unique = sql.to_ascii_uppercase().starts_with("CREATE UNIQUE INDEX");
+        indexes.push((name, table, columns, predicate, sql, unique));
+    }
+    HostSchemaSnapshot {
+        tables,
+        indexes,
+        unique,
+    }
+}
+
 /// Adds the schema 12 security tables idempotently to an older Host database.
 /// Introspection keeps a retried or partially expanded v11 database usable.
 async fn ensure_security_schema(connection: &mut SqliteConnection) -> Result<(), HostError> {

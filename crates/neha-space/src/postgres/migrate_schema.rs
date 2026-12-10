@@ -13,10 +13,11 @@ use crate::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use super::PostgresError;
 use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
-    column_exists, enable_space_security, ensure_cluster_schema, ensure_host_schema,
-    ensure_migrate_reader, ensure_v37_schema, ensure_v38_schema, grant_runtime_role,
-    host_v11_schema_present, host_v12_schema_present, quote_pg_identifier, table_exists,
-    v37_tables_present, v38_tables_present,
+    column_exists, configured_runtime_role, enable_space_security, ensure_cluster_schema,
+    ensure_event_delete_guard, ensure_host_schema, ensure_migrate_reader, ensure_v37_schema,
+    ensure_v38_schema, event_guard_finalized, finalize_event_delete_guard, grant_runtime_role,
+    host_v11_schema_present, host_v12_schema_present, preserve_finalized_event_delete_guard,
+    quote_pg_identifier, table_exists, v37_tables_present, v38_tables_present,
 };
 
 /// The rollout phase to run.
@@ -213,9 +214,19 @@ async fn apply(
                 )
             })?;
             expand(connection).await?;
+            // A repeated expand must not reopen the direct event grant once
+            // contract marked the record finalized. An unmarked shared 39
+            // baseline still belongs to the N-1 binary and keeps the grant.
+            preserve_finalized_event_delete_guard(connection).await?;
             (space_minimum, host_minimum, 0, 0)
         }
         SchemaMigration::Contract => {
+            if configured_runtime_role()?.is_none() {
+                return Err(PostgresError::Config(
+                    "contract requires NEHA_PG_RUNTIME_ROLE so the runtime role's direct UPDATE/DELETE on events can be revoked; set it and rerun contract"
+                        .to_owned(),
+                ));
+            }
             match contract_state(space_version, space_min, host_version, host_min) {
                 ContractState::TooOld => {
                     return Err(PostgresError::Config(format!(
@@ -236,9 +247,29 @@ async fn apply(
                 }
                 ContractState::AlreadyContracted => {
                     verify_contract_objects_present(connection).await?;
+                    // Physical 39 is shared with the old binary, so a record
+                    // that never finalized still needs the same N-1 Pod gate
+                    // before contract may tighten the event ACL.
+                    let old_nodes = if event_guard_finalized(connection).await? {
+                        0
+                    } else {
+                        let old_nodes = old_active_nodes(connection).await?;
+                        if old_nodes != 0 {
+                            return Err(PostgresError::Config(format!(
+                                "contract refused: {old_nodes} active N-1 Cluster Pods still heartbeat"
+                            )));
+                        }
+                        old_nodes
+                    };
                     drop_retired_space_tables(connection).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
-                    (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
+                    finalize_event_delete_guard(connection, true).await?;
+                    (
+                        SCHEMA_VERSION,
+                        HOST_SCHEMA_VERSION,
+                        updated_spaces,
+                        old_nodes,
+                    )
                 }
                 ContractState::Ready => {
                     verify_contract_objects_present(connection).await?;
@@ -251,6 +282,9 @@ async fn apply(
                     drop_retired_space_tables(connection).await?;
                     write_versions(connection, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
+                    // The N-1 Pods are gone, so the direct event-delete grant
+                    // that kept them compatible may now be revoked.
+                    finalize_event_delete_guard(connection, true).await?;
                     (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
                 }
             }
@@ -284,6 +318,7 @@ pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), Postgres
     ensure_host_schema(connection).await?;
     ensure_v37_schema(connection).await?;
     ensure_v38_schema(connection).await?;
+    ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
@@ -302,6 +337,33 @@ async fn verify_contract_objects_present(
             "contract requires schema 37, schema 38, and Host schema 11/12 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
+    }
+    // Contract must never tighten the event ACL without the guard that owns
+    // the only supported deletion path. Resolve it in the active schema so a
+    // same-named function elsewhere cannot satisfy this check.
+    let guard: Option<bool> = sqlx::query_scalar(
+        "SELECT p.prosecdef \
+         FROM pg_catalog.pg_proc p \
+         WHERE p.oid = pg_catalog.to_regprocedure( \
+             pg_catalog.quote_ident(current_schema()) \
+             || '.neha_purge_space_events(uuid)')",
+    )
+    .fetch_optional(&mut *connection)
+    .await?;
+    match guard {
+        None => {
+            return Err(PostgresError::Config(
+                "contract requires the owner-owned neha_purge_space_events guard; run migrate-schema --expand first"
+                    .to_owned(),
+            ));
+        }
+        Some(false) => {
+            return Err(PostgresError::Config(
+                "contract requires neha_purge_space_events to be SECURITY DEFINER; run migrate-schema --expand first"
+                    .to_owned(),
+            ));
+        }
+        Some(true) => {}
     }
     Ok(())
 }
@@ -618,7 +680,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_expand_refuses_host_nine() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (runtime, schema) = test_pool(&url).await.unwrap();
@@ -655,7 +717,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v39_expand_preserves_previously_expanded_v37() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL v37 rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -837,7 +899,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v39_expand_refuses_v36_and_installs_missing_objects_on_v37() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL v36/v37 expand: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -901,7 +963,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v39_expand_and_contract_drop_retired_tables_and_advance_versions() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL schema rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -951,11 +1013,14 @@ mod tests {
             .await
             .unwrap();
         }
-        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(SCHEMA_VERSION - 1)
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE neha_schema \
+             SET version = $1, min_reader_version = $1, event_guard_finalized = false",
+        )
+        .bind(SCHEMA_VERSION - 1)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
         sqlx::query("UPDATE host_schema SET min_reader_version = $1")
             .bind(HOST_SCHEMA_VERSION)
             .execute(&mut *transaction)
@@ -1139,7 +1204,7 @@ mod tests {
             .unwrap();
             assert!(
                 select && insert && update && delete,
-                "expand did not restore runtime privileges on {table}"
+                "expand did not preserve the N-1 runtime grants on {table}"
             );
             let count: i64 =
                 sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
@@ -1377,6 +1442,60 @@ mod tests {
             .await
             .unwrap();
 
+        // 3) A contract without the event-delete guard is refused before any
+        //    schema change instead of failing on a raw missing function.
+        sqlx::query("SAVEPOINT missing_guard_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION neha_purge_space_events(UUID)")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let guardless_contract = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(
+            guardless_contract
+                .to_string()
+                .contains("neha_purge_space_events")
+                && guardless_contract
+                    .to_string()
+                    .contains("migrate-schema --expand"),
+            "{guardless_contract}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT missing_guard_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
+        // 4) A SECURITY INVOKER guard is not acceptable either.
+        sqlx::query("SAVEPOINT invoker_guard_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION neha_purge_space_events(target_space UUID) \
+             RETURNS BIGINT LANGUAGE sql AS 'SELECT 0'",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        let invoker_contract = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(
+            invoker_contract.to_string().contains("SECURITY DEFINER")
+                && invoker_contract
+                    .to_string()
+                    .contains("migrate-schema --expand"),
+            "{invoker_contract}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT invoker_guard_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
         // Put one synthetic row in every new table so purge proves that the
         // shared catalog, not only the legacy tables, is fully cleared.
         sqlx::query("SELECT set_config('neha.space_id', $1, true)")
@@ -1467,5 +1586,339 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(tombstone, (1, true), "purge keeps the fencing tombstone");
+    }
+
+    #[tokio::test]
+    async fn postgres_event_delete_guard_defers_revocation_until_contract() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL event-delete rollout: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_EVENT_DELETE_ROLLOUT_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            // The configured runtime role is production owner configuration;
+            // run the rollout in a child so the environment is process-local.
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "postgres_event_delete_guard_defers_revocation_until_contract",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "event-delete rollout child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+
+        // Simulate a real N-1 schema 39 database: the old binary shares this
+        // physical version, has no guard, no finalization marker, and restores
+        // the prior direct event grant.
+        sqlx::query("DROP FUNCTION neha_purge_space_events(UUID)")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE neha_schema DROP COLUMN event_guard_finalized")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("GRANT UPDATE, DELETE ON events TO neha_runtime")
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        // New-build startup convergence on the shared 39 baseline must also
+        // keep the N-1 direct grant; only the marker may finalize.
+        crate::postgres::initialize(&admin).await.unwrap();
+        let finalized: bool = sqlx::query_scalar("SELECT event_guard_finalized FROM neha_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        assert!(!finalized, "startup convergence marked the shared 39 final");
+        let mut transaction = runtime.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(neha::id::Id::new().to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM events WHERE space_id = $1")
+            .bind(uuid::Uuid::nil())
+            .execute(&mut *transaction)
+            .await
+            .expect("startup convergence must keep the N-1 direct event delete");
+        transaction.rollback().await.unwrap();
+
+        // New --expand on the shared 39 baseline keeps the N-1 direct grant.
+        let mut transaction = admin.begin().await.unwrap();
+        apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert_eq!(
+            read_version(&mut connection, "neha_schema").await.unwrap(),
+            (SCHEMA_VERSION, Some(SCHEMA_VERSION)),
+            "expand advanced the shared schema 39 baseline"
+        );
+        drop(connection);
+        let finalized: bool = sqlx::query_scalar("SELECT event_guard_finalized FROM neha_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        assert!(!finalized, "expand must not mark the shared 39 final");
+
+        // Even though the physical version is 39, an unfinalized record still
+        // refuses contract while a real N-1 Pod heartbeats.
+        let old_pod = uuid::Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining, app_version) \
+             VALUES ($1, '10.0.0.9:8080', now(), false, '0.0.0-old')",
+        )
+        .bind(old_pod)
+        .execute(&admin)
+        .await
+        .unwrap();
+        let mut transaction = admin.begin().await.unwrap();
+        let refused = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        transaction.rollback().await.unwrap();
+        assert!(
+            refused
+                .to_string()
+                .contains("active N-1 Cluster Pods still heartbeat"),
+            "{refused}"
+        );
+        let finalized: bool = sqlx::query_scalar("SELECT event_guard_finalized FROM neha_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        assert!(!finalized, "refused contract marked the shared 39 final");
+        sqlx::query("DELETE FROM cluster_nodes WHERE pod_id = $1")
+            .bind(old_pod)
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        // An N-1 binary still purges an expired Space with a direct DELETE.
+        let space = neha::id::Id::new();
+        sqlx::query(
+            "INSERT INTO events \
+             (space_id, seq, kind, class, version, at, author, command, data) \
+             VALUES ($1, 1, 'x', 'presentation', 1, 0, '{}', NULL, '{}')",
+        )
+        .bind(*space.as_uuid())
+        .execute(&admin)
+        .await
+        .unwrap();
+        let mut transaction = runtime.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let deleted = sqlx::query("DELETE FROM events WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .expect("expand must keep the N-1 direct event-delete purge working");
+        assert_eq!(deleted.rows_affected(), 1);
+        transaction.commit().await.unwrap();
+
+        // Contract on the same 39 baseline finalizes and revokes the grant.
+        let mut transaction = admin.begin().await.unwrap();
+        let contracted = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        assert_eq!(contracted.space_version, SCHEMA_VERSION);
+        assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
+        assert_eq!(contracted.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(contracted.host_min_reader_version, HOST_SCHEMA_VERSION);
+        let finalized: bool = sqlx::query_scalar("SELECT event_guard_finalized FROM neha_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        assert!(finalized, "contract must record finalization durably");
+        crate::postgres::verify_schema_versions(&runtime)
+            .await
+            .unwrap();
+
+        // A repeated expand on the finalized shared 39 baseline must not reopen
+        // the direct event grant.
+        let mut transaction = admin.begin().await.unwrap();
+        apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        // Contract tightens the ACL: a direct DELETE is denied.
+        sqlx::query(
+            "INSERT INTO events \
+             (space_id, seq, kind, class, version, at, author, command, data) \
+             VALUES ($1, 2, 'x', 'presentation', 1, 0, '{}', NULL, '{}')",
+        )
+        .bind(*space.as_uuid())
+        .execute(&admin)
+        .await
+        .unwrap();
+        let mut transaction = runtime.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let refused = sqlx::query("DELETE FROM events WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.as_database_error().unwrap().code().as_deref(),
+            Some("42501"),
+            "contract must revoke the runtime's direct event delete: {refused}"
+        );
+        transaction.rollback().await.unwrap();
+
+        // The SECURITY DEFINER guard remains the supported purge path.
+        let mut transaction = runtime.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let deleted: i64 = sqlx::query_scalar("SELECT neha_purge_space_events($1::uuid)")
+            .bind(*space.as_uuid())
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+        assert_eq!(deleted, 1);
+        transaction.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_contract_requires_the_runtime_role_before_finalizing() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL contract-role test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_CONTRACT_NO_ROLE_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "postgres_contract_requires_the_runtime_role_before_finalizing",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env_remove("NEHA_PG_RUNTIME_ROLE")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "contract-role child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        // Simulate an expanded 38/38 + Host 11/11 record with no guard, no
+        // finalization marker, and the prior runtime event grant.
+        sqlx::query("DROP FUNCTION neha_purge_space_events(UUID)")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE neha_schema DROP COLUMN event_guard_finalized")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(HOST_SCHEMA_VERSION - 1)
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("GRANT UPDATE, DELETE ON events TO neha_runtime")
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        let mut transaction = admin.begin().await.unwrap();
+        let refused = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        transaction.rollback().await.unwrap();
+        assert!(
+            refused.to_string().contains("NEHA_PG_RUNTIME_ROLE"),
+            "{refused}"
+        );
+
+        // The refusal changed neither the version nor the runtime grant and
+        // did not record finalization.
+        let mut connection = admin.acquire().await.unwrap();
+        assert_eq!(
+            read_version(&mut connection, "neha_schema").await.unwrap(),
+            (SCHEMA_VERSION - 1, Some(SCHEMA_VERSION - 1))
+        );
+        assert_eq!(
+            read_version(&mut connection, "host_schema").await.unwrap(),
+            (HOST_SCHEMA_VERSION - 1, Some(HOST_SCHEMA_VERSION - 1))
+        );
+        drop(connection);
+        let (update, delete): (bool, bool) = sqlx::query_as(
+            "SELECT has_table_privilege('neha_runtime', 'events', 'UPDATE'), \
+                    has_table_privilege('neha_runtime', 'events', 'DELETE')",
+        )
+        .fetch_one(&*runtime)
+        .await
+        .unwrap();
+        assert!(
+            update && delete,
+            "refused contract changed the runtime's event grant"
+        );
+        let marker: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'neha_schema' \
+               AND column_name = 'event_guard_finalized')",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(!marker, "refused contract wrote the finalization marker");
+        let guard: bool = sqlx::query_scalar(
+            "SELECT to_regprocedure('neha_purge_space_events(uuid)') IS NOT NULL",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(!guard, "refused contract created the event-delete guard");
     }
 }

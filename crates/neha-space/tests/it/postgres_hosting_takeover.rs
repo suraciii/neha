@@ -100,11 +100,10 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
         );
         return;
     }
-    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping Hosting takeover: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let database_url = database_url.to_string_lossy();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await

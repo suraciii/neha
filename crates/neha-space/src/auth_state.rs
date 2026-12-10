@@ -811,7 +811,7 @@ mod tests {
     async fn rate_limits_slide_across_aligned_window_boundaries() {
         let mut backends = vec![local()];
         #[cfg(feature = "postgres")]
-        if let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") {
+        if let Some(url) = crate::postgres::test_database_url() {
             let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
             backends.push(postgres((*pool).clone()));
         }
@@ -839,7 +839,7 @@ mod tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_state_is_shared_and_one_use() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();

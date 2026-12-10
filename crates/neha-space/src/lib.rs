@@ -153,7 +153,9 @@ pub mod test_support {
             bump_fencing_token, due_wakeups_in, expire_pod_for_test, fencing_token_for_test,
             lease_for_test, next_wakeup, try_wake_scanner_lock,
         };
-        pub use super::super::postgres::{control_pool_from, test_admin_pool, test_pool};
+        pub use super::super::postgres::{
+            control_pool_from, test_admin_pool, test_database_url, test_pool,
+        };
         pub use super::super::schema::{
             RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
         };

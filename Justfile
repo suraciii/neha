@@ -60,8 +60,17 @@ test-pg:
         sleep 1
     done
     docker exec "$name" pg_isready -U neha -d neha >/dev/null
-    NEHA_TEST_DATABASE_URL="postgres://neha:neha@127.0.0.1:${port}/neha" \
-        cargo test --locked -p neha-space --all-features --lib -- --test-threads=8 postgres
+    export NEHA_TEST_DATABASE_URL="postgres://neha:neha@127.0.0.1:${port}/neha"
+    export NEHA_TEST_REQUIRE_POSTGRES=1
+    # Run the whole library suite: a PostgreSQL-only case does not always have
+    # "postgres" in its test name, and a name filter silently misses it.
+    cargo test --locked -p neha-space --all-features --lib -- --test-threads=8
+    cargo test --locked -p neha-space --all-features --test it -- --test-threads=8 postgres
+    cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 migrate_db
+    cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 gateway
+    cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 \
+        cli::a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls
+    cargo test --locked -p neha-gateway --all-features
 
 # Replay synthetic records of 10^5, 10^6, and 10^7 events and report time and
 # memory. Not part of the gate: the largest record needs about 5 GB of disk.

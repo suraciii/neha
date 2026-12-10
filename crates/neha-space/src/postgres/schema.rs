@@ -377,6 +377,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         "CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version)",
         "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
         "ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
+        "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false",
     ] {
         push(statement);
     }
@@ -697,8 +698,12 @@ pub(super) async fn initialize_connection(
         sqlx::raw_sql(sqlx::AssertSqlSafe(FRESH_BASELINE_SQL.as_str()))
             .execute(&mut *transaction)
             .await?;
+        ensure_event_delete_guard(&mut transaction).await?;
         ensure_migrate_reader(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
+        // A fresh baseline has no N-1 Pod to keep compatible; make its event
+        // log append-only immediately.
+        finalize_event_delete_guard(&mut transaction, false).await?;
         transaction.commit().await?;
         return Ok(());
     }
@@ -760,9 +765,13 @@ pub(super) async fn initialize_connection(
                 // missing rollout tables or columns.
                 ensure_v37_schema(&mut transaction).await?;
                 ensure_v38_schema(&mut transaction).await?;
+                ensure_event_delete_guard(&mut transaction).await?;
                 ensure_migrate_reader(&mut transaction).await?;
                 enable_space_security(&mut transaction).await?;
                 grant_runtime_role(&mut transaction).await?;
+                // A shared schema 39 is not proof that contract finalized the
+                // event ACL; only the durable marker is.
+                preserve_finalized_event_delete_guard(&mut transaction).await?;
                 transaction.commit().await?;
                 return Ok(());
             }
@@ -792,11 +801,13 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
     }
     ensure_host_schema(connection).await?;
     ensure_cluster_schema(connection).await?;
+    ensure_event_delete_guard(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
     check_version(connection, "host_schema", HOST_SCHEMA_VERSION).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
+    preserve_finalized_event_delete_guard(connection).await?;
     Ok(())
 }
 
@@ -1122,6 +1133,7 @@ pub(super) async fn ensure_cluster_schema(
          CREATE TABLE IF NOT EXISTS space_worker_cleanups (space_id UUID PRIMARY KEY, epoch BIGINT NOT NULL, keep_data BOOLEAN NOT NULL, created_at BIGINT NOT NULL);\n\
          ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT;\n\
          UPDATE neha_schema SET min_reader_version = version WHERE min_reader_version IS NULL;\n\
+         ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false;\n\
          ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT;\n\
          UPDATE host_schema SET min_reader_version = version WHERE min_reader_version IS NULL;\n\
          CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key));\n\
@@ -1201,16 +1213,24 @@ pub(super) fn quote_pg_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
-pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    grant_gateway_role(connection).await?;
+/// The runtime role named by `NEHA_PG_RUNTIME_ROLE`, when one is configured.
+pub(super) fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
     let Some(role) = std::env::var("NEHA_PG_RUNTIME_ROLE").ok() else {
-        return Ok(());
+        return Ok(None);
     };
     if !valid_role(&role) {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
             "NEHA_PG_RUNTIME_ROLE must be a simple SQL identifier".into(),
         )));
     }
+    Ok(Some(role))
+}
+
+pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    grant_gateway_role(connection).await?;
+    let Some(role) = configured_runtime_role()? else {
+        return Ok(());
+    };
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await?;
@@ -1219,7 +1239,177 @@ pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<
         "GRANT USAGE ON SCHEMA {current_schema} TO {role};\n\
          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {current_schema} TO {role};\n\
          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {current_schema} TO {role};\n\
-         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {current_schema} TO {role};\n"
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {current_schema} TO {role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n"
+    )))
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+/// Whether the event ACL finalization ran for this record.
+///
+/// Schema version 39 predates the guard, so an old 39 binary and this build
+/// share it: the physical version cannot mean finalized. This durable marker is
+/// set only by the fresh-baseline finalize and by contract.
+async fn ensure_event_guard_marker_column(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    if !column_exists(connection, "neha_schema", "event_guard_finalized").await? {
+        sqlx::query(
+            "ALTER TABLE neha_schema \
+             ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false",
+        )
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn event_guard_finalized(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    ensure_event_guard_marker_column(connection).await?;
+    let finalized: Option<bool> =
+        sqlx::query_scalar("SELECT event_guard_finalized FROM neha_schema")
+            .fetch_optional(&mut *connection)
+            .await?;
+    Ok(finalized.unwrap_or(false))
+}
+
+async fn mark_event_guard_finalized(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    ensure_event_guard_marker_column(connection).await?;
+    sqlx::query("UPDATE neha_schema SET event_guard_finalized = true")
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+/// Revokes the runtime role's direct event mutation privileges and records the
+/// finalization.
+///
+/// `events` becomes append-only only after every N-1 Pod has exited. Expand
+/// keeps the previous binary's `UPDATE`/`DELETE` grant so that binary can still
+/// purge an expired Space by direct `DELETE`; contract tightens the grant after
+/// the rollout gate passes.
+///
+/// `require_runtime_role` is set by explicit contract: a missing role cannot
+/// remove the runtime grants and must refuse rather than report a finalized
+/// rollout. A fresh baseline has no prior runtime grant, so it may finalize
+/// without one.
+pub(super) async fn finalize_event_delete_guard(
+    connection: &mut PgConnection,
+    require_runtime_role: bool,
+) -> Result<(), SchemaError> {
+    let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await?;
+    let current_schema = quote_pg_identifier(&current_schema);
+    // PUBLIC never keeps direct event mutation, even when this owner
+    // connection names no runtime role.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "REVOKE UPDATE, DELETE ON {current_schema}.events FROM PUBLIC;"
+    )))
+    .execute(&mut *connection)
+    .await?;
+    let role = configured_runtime_role()?;
+    if require_runtime_role && role.is_none() {
+        return Err(SchemaError::Database(sqlx::Error::Configuration(
+            "finalizing the event-delete guard requires NEHA_PG_RUNTIME_ROLE; the runtime role's direct UPDATE/DELETE on events cannot be revoked without it"
+                .into(),
+        )));
+    }
+    if let Some(role) = role {
+        revoke_runtime_event_mutation(connection, &current_schema, &role).await?;
+    }
+    mark_event_guard_finalized(connection).await?;
+    Ok(())
+}
+
+/// Re-applies the finalized ACL after a code path restores broad runtime
+/// grants. Nothing changes until the durable marker says finalization ran, so a
+/// shared schema 39 remains compatible with an N-1 binary.
+pub(super) async fn preserve_finalized_event_delete_guard(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    if !event_guard_finalized(connection).await? {
+        return Ok(());
+    }
+    let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await?;
+    let current_schema = quote_pg_identifier(&current_schema);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "REVOKE UPDATE, DELETE ON {current_schema}.events FROM PUBLIC;"
+    )))
+    .execute(&mut *connection)
+    .await?;
+    if let Some(role) = configured_runtime_role()? {
+        revoke_runtime_event_mutation(connection, &current_schema, &role).await?;
+    }
+    Ok(())
+}
+
+async fn revoke_runtime_event_mutation(
+    connection: &mut PgConnection,
+    current_schema: &str,
+    role: &str,
+) -> Result<(), SchemaError> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "REVOKE UPDATE, DELETE ON {current_schema}.events FROM {role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n"
+    )))
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+/// Creates the owner-owned function that is the only path deleting event rows.
+///
+/// Once contract finalizes the guard ACL, the runtime role may append events
+/// but never update or delete them. An expired-Space purge and
+/// `migrate-db --resume` clear history through this `SECURITY DEFINER` function
+/// instead of a raw `DELETE FROM events`.
+///
+/// The function re-checks the transaction's `neha.space_id` scope against the
+/// target and requires either a draining Space lease (purge) or an explicit
+/// transaction-local `neha.migration_resume = 'events'` scope (offline
+/// migration). The runtime process runs trusted code and could set the migration
+/// GUC itself, so this is defense in depth against a missing or reordered
+/// application check, not an authorization boundary against the runtime binary.
+pub(super) async fn ensure_event_delete_guard(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await?;
+    let schema = quote_pg_identifier(&schema);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE OR REPLACE FUNCTION {schema}.neha_purge_space_events(target_space UUID) \
+         RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
+         SET search_path = {schema}, pg_catalog, pg_temp \
+         AS $neha$ \
+         DECLARE \
+           scoped UUID := NULLIF(current_setting('neha.space_id', true), '')::UUID; \
+           draining BOOLEAN := false; \
+           deleted BIGINT := 0; \
+         BEGIN \
+           IF scoped IS NULL OR scoped IS DISTINCT FROM target_space THEN \
+             RAISE EXCEPTION \
+               'neha_purge_space_events: the transaction Space scope does not match the target'; \
+           END IF; \
+           SELECT COALESCE(bool_or(lease.draining), false) INTO draining \
+             FROM space_leases lease WHERE lease.space_id = target_space; \
+           IF NOT draining \
+              AND current_setting('neha.migration_resume', true) IS DISTINCT FROM 'events' THEN \
+             RAISE EXCEPTION \
+               'neha_purge_space_events: the Space is not draining and no migration resume scope is set'; \
+           END IF; \
+           DELETE FROM events WHERE space_id = target_space; \
+           GET DIAGNOSTICS deleted = ROW_COUNT; \
+           RETURN deleted; \
+         END $neha$; \
+         REVOKE ALL ON FUNCTION {schema}.neha_purge_space_events(UUID) FROM PUBLIC;"
     )))
     .execute(&mut *connection)
     .await?;
@@ -1403,14 +1593,14 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        BASELINE_V36_TABLE_NAMES, HOST_SCHEMA, RETIRED_SPACE_TABLES, SPACE_SCHEMA, SPACE_TABLES,
-        V37_ENTITY_INDEX, V37_EVENT_INDEX, V37_SCHEMA, V37_SEARCH_INDEX, V38_SCHEMA,
+        BASELINE_V36_TABLE_NAMES, HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, RETIRED_SPACE_TABLES,
+        SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_EVENT_INDEX, V37_SCHEMA,
+        V37_SEARCH_INDEX, V38_ACTIVE_BOT_INDEX, V38_ACTIVE_SUBAGENT_INDEX,
+        V38_PENDING_DELIVERY_INDEX, V38_RUN_HISTORY_INDEX, V38_RUN_SEQ_INDEX, V38_SCHEMA,
+        V38_STANDING_ACTIVE_INDEX, V38_STANDING_BASELINE_INDEX, V38_STANDING_QUIET_INDEX,
+        V38_SUBAGENT_HISTORY_INDEX, V38_SUBAGENT_THREAD_INDEX, V38_TASK_READY_INDEX,
     };
-    use crate::schema::{
-        SCHEMA_VERSION, V37_EVENT_INDEX as SQLITE_V37_EVENT_INDEX,
-        V37_SEARCH_INDEX as SQLITE_V37_SEARCH_INDEX, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-        VERSION_THIRTY_EIGHT_STATEMENTS, VERSION_THIRTY_SEVEN_STATEMENTS,
-    };
+    use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES};
 
     async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
         let event_indexes: i64 = sqlx::query_scalar(
@@ -1493,11 +1683,51 @@ mod tests {
         not_null: bool,
     }
 
-    #[derive(Debug, Eq, PartialEq)]
-    struct Index {
+    #[derive(Clone, Debug, Default, Eq, PartialEq)]
+    struct TableShape {
+        columns: BTreeMap<String, Column>,
+        key: Vec<String>,
+        unique: Vec<Vec<String>>,
+    }
+
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct IndexShape {
         table: String,
         columns: Vec<String>,
         predicate: Option<String>,
+        unique: bool,
+        expression: bool,
+    }
+
+    /// SQLite and PostgreSQL spell the same portable column differently.
+    fn portable_type(data_type: &str) -> String {
+        match data_type.trim().to_ascii_uppercase().as_str() {
+            "INTEGER" | "BIGINT" => "INTEGER".to_owned(),
+            "BLOB" | "BYTEA" => "BLOB".to_owned(),
+            other => other.to_owned(),
+        }
+    }
+
+    fn normalize_expression(expression: &str) -> String {
+        expression
+            .replace(" COLLATE \"C\"", "")
+            .replace(" COLLATE \"c\"", "")
+            .split_whitespace()
+            .collect::<String>()
+    }
+
+    /// Index columns compare by expression only: sort direction and the
+    /// PostgreSQL `COLLATE "C"` modifier do not change the indexed key.
+    fn normalize_index_column(column: &str) -> String {
+        let normalized = normalize_expression(column);
+        let upper = normalized.to_ascii_uppercase();
+        if upper.ends_with("DESC") {
+            normalized[..normalized.len() - 4].to_owned()
+        } else if upper.ends_with("ASC") {
+            normalized[..normalized.len() - 3].to_owned()
+        } else {
+            normalized
+        }
     }
 
     fn split_top_level(input: &str) -> Vec<&str> {
@@ -1519,7 +1749,11 @@ mod tests {
         parts
     }
 
-    fn table_shape(statement: &str) -> (String, BTreeMap<String, Column>, Vec<String>) {
+    /// Parses one PostgreSQL `CREATE TABLE` statement into its portable shape.
+    ///
+    /// Inline and table-level primary keys both count. `space_id` is stripped
+    /// later because it is the PostgreSQL-only tenant column.
+    fn table_shape(statement: &str) -> (String, TableShape) {
         let (name, body) = statement
             .split_once(" (")
             .unwrap_or_else(|| panic!("not a table statement: {statement}"));
@@ -1530,8 +1764,7 @@ mod tests {
         let body = body
             .strip_suffix(')')
             .unwrap_or_else(|| panic!("unterminated table: {statement}"));
-        let mut columns = BTreeMap::new();
-        let mut primary_key = Vec::new();
+        let mut shape = TableShape::default();
         for definition in split_top_level(body) {
             if definition.starts_with("PRIMARY KEY") {
                 let key = definition
@@ -1539,249 +1772,709 @@ mod tests {
                     .and_then(|value| value.trim().strip_prefix('('))
                     .and_then(|value| value.strip_suffix(')'))
                     .unwrap_or_else(|| panic!("unsupported primary key: {definition}"));
-                primary_key.extend(
+                shape.key.extend(
                     split_top_level(key)
                         .into_iter()
                         .map(|column| column.to_owned()),
                 );
                 continue;
             }
+            if let Some(unique) = definition.strip_prefix("UNIQUE") {
+                let unique = unique
+                    .trim()
+                    .strip_prefix('(')
+                    .and_then(|value| value.strip_suffix(')'))
+                    .unwrap_or_else(|| panic!("unsupported unique constraint: {definition}"));
+                shape.unique.push(
+                    split_top_level(unique)
+                        .into_iter()
+                        .map(|column| column.to_owned())
+                        .collect(),
+                );
+                continue;
+            }
+            let lower = definition.to_ascii_uppercase();
+            if lower.starts_with("CHECK ") || lower.starts_with("CONSTRAINT ") {
+                continue;
+            }
             let mut words = definition.split_whitespace();
-            let name = words.next().expect("column name");
-            let data_type = words.next().expect("column type").to_ascii_uppercase();
-            let not_null = words.any(|word| word.eq_ignore_ascii_case("NOT NULL"));
-            columns.insert(
-                name.to_owned(),
+            let column = words.next().expect("column name");
+            let data_type = words.next().expect("column type");
+            let rest = words.collect::<Vec<_>>();
+            let not_null = rest.windows(2).any(|pair| {
+                pair[0].eq_ignore_ascii_case("NOT") && pair[1].eq_ignore_ascii_case("NULL")
+            });
+            let inline_key = rest.windows(2).any(|pair| {
+                pair[0].eq_ignore_ascii_case("PRIMARY") && pair[1].eq_ignore_ascii_case("KEY")
+            });
+            if inline_key {
+                shape.key.push(column.to_owned());
+            }
+            if rest.iter().any(|word| word.eq_ignore_ascii_case("UNIQUE")) {
+                shape.unique.push(vec![column.to_owned()]);
+            }
+            shape.columns.insert(
+                column.to_owned(),
                 Column {
-                    data_type,
-                    not_null,
+                    data_type: portable_type(data_type),
+                    not_null: not_null || inline_key,
                 },
             );
         }
-        (name.to_owned(), columns, primary_key)
+        (name.to_owned(), shape)
     }
 
-    fn index_shape(statement: &str) -> Option<Index> {
-        let body = statement.strip_prefix("CREATE INDEX IF NOT EXISTS ")?;
-        let (_name, body) = body.split_once(" ON ")?;
-        let (table, columns) = body.split_once('(')?;
-        let (columns, predicate) = columns
-            .split_once(')')
-            .unwrap_or_else(|| panic!("unterminated index: {statement}"));
-        Some(Index {
-            table: table.to_owned(),
-            columns: split_top_level(columns)
-                .into_iter()
-                .filter(|column| *column != "space_id")
-                .map(str::to_owned)
-                .collect(),
-            predicate: predicate.strip_prefix(" WHERE ").map(str::to_owned),
-        })
+    /// Parses one PostgreSQL `CREATE [UNIQUE] INDEX` statement.
+    fn index_shape(statement: &str) -> Option<(String, IndexShape)> {
+        let (body, unique) = match statement.strip_prefix("CREATE UNIQUE INDEX IF NOT EXISTS ") {
+            Some(body) => (body, true),
+            None => (
+                statement.strip_prefix("CREATE INDEX IF NOT EXISTS ")?,
+                false,
+            ),
+        };
+        let (name, body) = body.split_once(" ON ")?;
+        let (table, rest) = body.split_once('(')?;
+        let mut depth = 0;
+        let mut close = None;
+        for (index, character) in rest.char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    close = Some(index);
+                    break;
+                }
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        let close = close.unwrap_or_else(|| panic!("unterminated index: {statement}"));
+        let columns = rest[..close].trim();
+        let predicate = rest[close + 1..]
+            .trim()
+            .strip_prefix("WHERE ")
+            .map(|predicate| predicate.trim().to_owned());
+        Some((
+            name.to_owned(),
+            IndexShape {
+                table: table.to_owned(),
+                columns: split_top_level(columns)
+                    .into_iter()
+                    .map(normalize_index_column)
+                    .collect(),
+                predicate,
+                unique,
+                expression: false,
+            },
+        ))
     }
 
-    fn raw_index_columns(statement: &str) -> Vec<String> {
-        let body = statement
-            .strip_prefix("CREATE INDEX IF NOT EXISTS ")
-            .unwrap_or_else(|| panic!("not an index statement: {statement}"));
-        let (_name, body) = body
+    /// Returns the complete key expressions of one SQLite or PostgreSQL index
+    /// definition, normalized the same way on both dialects.
+    ///
+    /// SQLite reports a `NULL` column name for every expression key element, so
+    /// the DDL is the only source for the complete key. `split_top_level` keeps
+    /// calls such as `COALESCE(started_seq, seq)` in one key element.
+    fn index_expressions(statement: &str) -> Vec<String> {
+        let (_, rest) = statement
             .split_once(" ON ")
-            .unwrap_or_else(|| panic!("index has no table: {statement}"));
-        let (_table, columns) = body
+            .unwrap_or_else(|| panic!("not an index statement: {statement}"));
+        let (_, rest) = rest
             .split_once('(')
-            .unwrap_or_else(|| panic!("index has no columns: {statement}"));
-        let (columns, _predicate) = columns
-            .split_once(')')
-            .unwrap_or_else(|| panic!("unterminated index: {statement}"));
-        split_top_level(columns)
+            .unwrap_or_else(|| panic!("an index names no key: {statement}"));
+        let mut depth = 0;
+        let mut close = None;
+        for (index, character) in rest.char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    close = Some(index);
+                    break;
+                }
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        let close = close.unwrap_or_else(|| panic!("unterminated index: {statement}"));
+        split_top_level(&rest[..close])
             .into_iter()
-            .map(str::to_owned)
+            .map(normalize_index_column)
             .collect()
     }
 
-    #[test]
-    fn v37_sqlite_and_postgres_ddl_have_the_same_portable_shape() {
-        let sqlite_tables = VERSION_THIRTY_SEVEN_STATEMENTS
+    fn postgres_tables(statements: &[&str]) -> BTreeMap<String, TableShape> {
+        statements
             .iter()
             .filter_map(|statement| {
                 statement
                     .strip_prefix("CREATE TABLE IF NOT EXISTS ")
-                    .map(|_| {
-                        let (name, columns, primary_key) = table_shape(statement);
-                        (name, (columns, primary_key))
-                    })
+                    .map(|_| table_shape(statement))
             })
-            .collect::<BTreeMap<_, _>>();
-        let postgres_tables = V37_SCHEMA
-            .iter()
-            .filter_map(|statement| {
-                statement
-                    .strip_prefix("CREATE TABLE IF NOT EXISTS ")
-                    .map(|_| {
-                        let (name, columns, primary_key) = table_shape(statement);
-                        (name, (columns, primary_key))
-                    })
-            })
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(sqlite_tables.len(), V37_TABLES.len());
-        assert_eq!(postgres_tables.len(), V37_TABLES.len());
-        for table in V37_TABLES {
-            let (sqlite_columns, sqlite_key) = &sqlite_tables[table];
-            let (postgres_columns, postgres_key) = &postgres_tables[table];
-            let postgres_columns = postgres_columns
-                .iter()
-                .filter(|(name, _)| name.as_str() != "space_id")
-                .map(|(name, column)| (name.clone(), (*column).clone()))
-                .collect::<BTreeMap<_, _>>();
-            assert_eq!(sqlite_columns, &postgres_columns, "{table} columns");
-            assert_eq!(
-                postgres_key.first().map(String::as_str),
-                Some("space_id"),
-                "{table} primary key must start with space_id"
-            );
-            assert_eq!(
-                sqlite_key,
-                &postgres_key
-                    .iter()
-                    .filter(|name| name.as_str() != "space_id")
-                    .cloned()
-                    .collect::<Vec<_>>(),
-                "{table} primary key"
-            );
-        }
-
-        let sqlite_indexes = VERSION_THIRTY_SEVEN_STATEMENTS
-            .iter()
-            .filter_map(|statement| index_shape(statement))
-            .chain(std::iter::once(SQLITE_V37_EVENT_INDEX).filter_map(index_shape))
-            .chain(std::iter::once(SQLITE_V37_SEARCH_INDEX).filter_map(index_shape))
-            .collect::<Vec<_>>();
-        let postgres_indexes = V37_SCHEMA
-            .iter()
-            .chain(std::iter::once(&V37_EVENT_INDEX))
-            .chain(std::iter::once(&V37_SEARCH_INDEX))
-            .chain(std::iter::once(&V37_ENTITY_INDEX))
-            .filter_map(|statement| index_shape(statement))
-            .filter(|index| {
-                !index
-                    .columns
-                    .iter()
-                    .any(|column| column.contains("COLLATE \"C\""))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(sqlite_indexes, postgres_indexes);
-        let prefix_indexes = V37_SCHEMA
-            .iter()
-            .chain(std::iter::once(&V37_EVENT_INDEX))
-            .chain(std::iter::once(&V37_SEARCH_INDEX))
-            .chain(std::iter::once(&V37_ENTITY_INDEX))
-            .filter_map(|statement| index_shape(statement))
-            .filter(|index| {
-                index
-                    .columns
-                    .iter()
-                    .any(|column| column.contains("COLLATE \"C\""))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(prefix_indexes.len(), 1);
-        assert_eq!(prefix_indexes[0].table, "space_entities");
-        assert_eq!(
-            prefix_indexes[0].columns,
-            vec!["kind".to_owned(), "entity_id COLLATE \"C\"".to_owned()]
-        );
-        assert!(
-            VERSION_THIRTY_SEVEN_STATEMENTS
-                .iter()
-                .all(|statement| !statement.contains("COLLATE \"C\""))
-        );
-        for statement in V37_SCHEMA
-            .iter()
-            .chain(std::iter::once(&V37_EVENT_INDEX))
-            .chain(std::iter::once(&V37_SEARCH_INDEX))
-            .chain(std::iter::once(&V37_ENTITY_INDEX))
-            .filter(|statement| statement.starts_with("CREATE INDEX"))
-        {
-            assert_eq!(
-                raw_index_columns(statement).first().map(String::as_str),
-                Some("space_id"),
-                "PostgreSQL index must start with space_id: {statement}"
-            );
-        }
-        assert!(
-            V37_SCHEMA
-                .iter()
-                .all(|statement| !statement.contains("trgm")),
-            "schema 37 must not create a text-only trigram index"
-        );
-        assert!(VERSION_THIRTY_SEVEN_STATEMENTS.iter().any(|statement| {
-            statement.contains("CREATE VIRTUAL TABLE IF NOT EXISTS proj_messages_fts")
-        }));
-        assert!(
-            V37_SCHEMA
-                .iter()
-                .all(|statement| !statement.contains("proj_messages_fts"))
-        );
+            .collect()
     }
 
-    #[test]
-    fn v38_sqlite_and_postgres_ddl_have_the_same_portable_shape() {
-        let sqlite_tables = VERSION_THIRTY_EIGHT_STATEMENTS
+    fn postgres_indexes(statements: &[&str]) -> BTreeMap<String, IndexShape> {
+        statements
             .iter()
-            .filter_map(|statement| {
-                statement
-                    .strip_prefix("CREATE TABLE IF NOT EXISTS ")
-                    .map(|_| {
-                        let (name, columns, primary_key) = table_shape(statement);
-                        (name, (columns, primary_key))
-                    })
-            })
-            .collect::<BTreeMap<_, _>>();
-        let postgres_tables = V38_SCHEMA
-            .iter()
-            .filter_map(|statement| {
-                statement
-                    .strip_prefix("CREATE TABLE IF NOT EXISTS ")
-                    .map(|_| {
-                        let (name, columns, primary_key) = table_shape(statement);
-                        (name, (columns, primary_key))
-                    })
-            })
-            .collect::<BTreeMap<_, _>>();
-        let tables = V38_TABLES
-            .iter()
-            .copied()
-            .chain(V38_PROJECTION_TABLES)
-            .collect::<Vec<_>>();
-        assert_eq!(sqlite_tables.len(), tables.len());
-        assert_eq!(postgres_tables.len(), tables.len());
-        for table in tables {
-            let (sqlite_columns, sqlite_key) = &sqlite_tables[table];
-            let (postgres_columns, postgres_key) = &postgres_tables[table];
-            let postgres_columns = postgres_columns
-                .iter()
-                .filter(|(name, _)| name.as_str() != "space_id")
-                .map(|(name, column)| (name.clone(), (*column).clone()))
-                .collect::<BTreeMap<_, _>>();
-            assert_eq!(sqlite_columns, &postgres_columns, "{table} columns");
-            assert_eq!(
-                postgres_key.first().map(String::as_str),
-                Some("space_id"),
-                "{table} primary key must start with space_id"
-            );
-            assert_eq!(
-                sqlite_key,
-                &postgres_key
-                    .iter()
-                    .filter(|name| name.as_str() != "space_id")
-                    .cloned()
-                    .collect::<Vec<_>>(),
-                "{table} primary key"
+            .filter_map(|statement| index_shape(statement))
+            .collect()
+    }
+
+    fn sqlite_table_shape(
+        rows: &[(String, String, bool, i64)],
+        unique: Vec<Vec<String>>,
+    ) -> TableShape {
+        let mut shape = TableShape {
+            unique,
+            ..TableShape::default()
+        };
+        let mut keys: Vec<(i64, String)> = Vec::new();
+        for (name, data_type, not_null, primary_key) in rows {
+            let in_key = *primary_key > 0;
+            if in_key {
+                keys.push((*primary_key, name.clone()));
+            }
+            shape.columns.insert(
+                name.clone(),
+                Column {
+                    data_type: portable_type(data_type),
+                    not_null: *not_null || in_key,
+                },
             );
         }
+        keys.sort();
+        shape.key = keys.into_iter().map(|(_, name)| name).collect();
+        shape
+    }
+
+    fn compare_tables(
+        label: &str,
+        sqlite: &TableShape,
+        postgres: &TableShape,
+        strip_space_id: bool,
+        sqlite_only_unique: &[(&str, &[&str])],
+    ) {
+        let mut pg_columns = postgres.columns.clone();
+        let mut pg_key = postgres.key.clone();
+        let mut sqlite_columns = sqlite.columns.clone();
+        let mut sqlite_key = sqlite.key.clone();
+        let mut sqlite_unique = sqlite.unique.clone();
+        let mut pg_unique = postgres.unique.clone();
+        if strip_space_id {
+            // PostgreSQL stores every tenant in one table; SQLite's single-Space
+            // database only carries an explicit `space_id` on `space_master_keys`.
+            // Check the raw primary key before stripping the tenant column: a
+            // `PRIMARY KEY(seq)` drift must fail rather than compare equal to
+            // SQLite's tenant-free key.
+            assert_eq!(
+                postgres.key.first().map(String::as_str),
+                Some("space_id"),
+                "{label} PostgreSQL primary key must start with the tenant key: {:?}",
+                postgres.key
+            );
+            pg_columns.remove("space_id");
+            pg_key.retain(|column| column != "space_id");
+            sqlite_columns.remove("space_id");
+            sqlite_key.retain(|column| column != "space_id");
+        }
+        assert_eq!(
+            sqlite_columns.keys().collect::<Vec<_>>(),
+            pg_columns.keys().collect::<Vec<_>>(),
+            "{label} column names"
+        );
+        for (column, pg) in &pg_columns {
+            let sq = &sqlite_columns[column];
+            assert_eq!(sq.data_type, pg.data_type, "{label}.{column} type");
+            assert_eq!(sq.not_null, pg.not_null, "{label}.{column} nullability");
+        }
+        assert_eq!(sqlite_key, pg_key, "{label} primary key");
+        for (table, columns) in sqlite_only_unique {
+            if *table == label {
+                sqlite_unique
+                    .retain(|group| group.iter().map(String::as_str).ne(columns.iter().copied()));
+            }
+        }
+        sqlite_unique.sort();
+        pg_unique.sort();
+        assert_eq!(sqlite_unique, pg_unique, "{label} UNIQUE constraints");
+    }
+
+    /// The Space and Host catalogs must stay shape-compatible across both SQL
+    /// dialects. PostgreSQL adds multi-tenant `space_id` columns, forced row
+    /// level security, and a few server-local bookkeeping tables; SQLite adds
+    /// the FTS5 search index. Everything else is one portable schema.
+    #[tokio::test]
+    async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
+        use sqlx::Connection as _;
+
+        let mut sqlite = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .expect("an in-memory SQLite database");
+        crate::schema::migrate(&mut sqlite)
+            .await
+            .expect("the current SQLite Space schema");
+
+        let mut sqlite_tables = BTreeMap::new();
+        let table_names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master \
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .fetch_all(&mut sqlite)
+        .await
+        .unwrap();
+        for name in table_names {
+            let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
+                "SELECT name, type, \"notnull\", pk FROM pragma_table_info(?) ORDER BY cid",
+            )
+            .bind(&name)
+            .fetch_all(&mut sqlite)
+            .await
+            .unwrap();
+            let rows = rows
+                .into_iter()
+                .map(|(column, data_type, not_null, primary_key)| {
+                    (column, data_type, not_null != 0, primary_key)
+                })
+                .collect::<Vec<_>>();
+            let unique_indexes: Vec<(String, String)> =
+                sqlx::query_as("SELECT name, origin FROM pragma_index_list(?) ORDER BY name")
+                    .bind(&name)
+                    .fetch_all(&mut sqlite)
+                    .await
+                    .unwrap();
+            let mut unique = Vec::new();
+            for (index_name, origin) in unique_indexes {
+                if origin != "u" {
+                    continue;
+                }
+                let columns: Vec<(Option<String>,)> =
+                    sqlx::query_as("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
+                        .bind(&index_name)
+                        .fetch_all(&mut sqlite)
+                        .await
+                        .unwrap();
+                unique.push(
+                    columns
+                        .into_iter()
+                        .map(|(column,)| column.expect("a UNIQUE constraint has plain columns"))
+                        .collect(),
+                );
+            }
+            sqlite_tables.insert(name, sqlite_table_shape(&rows, unique));
+        }
+
+        let mut sqlite_indexes = BTreeMap::new();
+        let index_rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT name, tbl_name, sql FROM sqlite_master \
+             WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+        )
+        .fetch_all(&mut sqlite)
+        .await
+        .unwrap();
+        for (name, table, sql) in index_rows {
+            let pragma_columns: Vec<Option<String>> =
+                sqlx::query_as("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
+                    .bind(&name)
+                    .fetch_all(&mut sqlite)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|(column,): (Option<String>,)| column)
+                    .collect();
+            let expression = pragma_columns.iter().any(Option::is_none);
+            // An expression key has no per-column pragma name; compare the
+            // complete normalized key from the DDL instead of a substring.
+            let columns: Vec<String> = if expression {
+                let parsed = index_expressions(&sql);
+                assert_eq!(
+                    parsed.len(),
+                    pragma_columns.len(),
+                    "SQLite index {name} expression key count: {sql}"
+                );
+                parsed
+            } else {
+                pragma_columns
+                    .into_iter()
+                    .map(|column| column.expect("a plain SQLite index column has a name"))
+                    .collect()
+            };
+            let predicate = sql
+                .split_once(" WHERE ")
+                .map(|(_, predicate)| predicate.trim().to_owned());
+            let unique = sql.to_ascii_uppercase().starts_with("CREATE UNIQUE INDEX");
+            sqlite_indexes.insert(
+                name,
+                IndexShape {
+                    table,
+                    columns,
+                    predicate,
+                    unique,
+                    expression,
+                },
+            );
+        }
+        for index in sqlite_indexes.values() {
+            if !index.unique || index.expression {
+                continue;
+            }
+            if let Some(table) = sqlite_tables.get_mut(&index.table) {
+                table.unique.push(index.columns.clone());
+            }
+        }
+        assert!(
+            sqlite_tables.contains_key("proj_messages_fts"),
+            "SQLite keeps its FTS5 search table"
+        );
+
+        let pg_table_statements: Vec<&str> = SPACE_SCHEMA
+            .iter()
+            .chain(V37_SCHEMA)
+            .chain(V38_SCHEMA)
+            .copied()
+            .collect();
+        let mut postgres_space_tables = postgres_tables(&pg_table_statements);
+        let mut pg_index_statements = pg_table_statements.clone();
+        pg_index_statements.extend([
+            V37_EVENT_INDEX,
+            V37_SEARCH_INDEX,
+            V37_ENTITY_INDEX,
+            V38_RUN_SEQ_INDEX,
+            V38_SUBAGENT_HISTORY_INDEX,
+            V38_RUN_HISTORY_INDEX,
+            V38_SUBAGENT_THREAD_INDEX,
+            V38_STANDING_BASELINE_INDEX,
+            V38_TASK_READY_INDEX,
+            V38_ACTIVE_BOT_INDEX,
+            V38_PENDING_DELIVERY_INDEX,
+            V38_ACTIVE_SUBAGENT_INDEX,
+            V38_STANDING_ACTIVE_INDEX,
+            V38_STANDING_QUIET_INDEX,
+        ]);
+        let postgres_space_indexes = postgres_indexes(&pg_index_statements);
+        for index in postgres_space_indexes.values().filter(|index| index.unique) {
+            let group: Vec<String> = index
+                .columns
+                .iter()
+                .filter(|column| *column != "space_id")
+                .cloned()
+                .collect();
+            // Expression UNIQUE indexes (such as `lower(display_name)`) have no
+            // portable per-column constraint shape; the index comparison below
+            // still checks them.
+            if group.is_empty() || group.iter().any(|column| column.contains('(')) {
+                continue;
+            }
+            if let Some(table) = postgres_space_tables.get_mut(&index.table) {
+                table.unique.push(group);
+            }
+        }
+
+        // PostgreSQL-only tables are the cluster and rollout bookkeeping. The
+        // SQLite FTS table (and its shadow tables) are the only SQLite-only
+        // objects; the retired schema 39 identity tables exist on neither.
+        const PG_ONLY_SPACE_TABLES: [&str; 6] = [
+            "neha_schema",
+            "space_cursors",
+            "space_leases",
+            "space_worker_cleanups",
+            "space_next_wakeups",
+            "cluster_nodes",
+        ];
+        for table in PG_ONLY_SPACE_TABLES {
+            assert!(
+                postgres_space_tables.contains_key(table),
+                "PostgreSQL must keep its server-local {table} table"
+            );
+        }
+        let shared_pg_tables: BTreeMap<_, _> = postgres_space_tables
+            .iter()
+            .filter(|(name, _)| {
+                !PG_ONLY_SPACE_TABLES.contains(&name.as_str())
+                    && !crate::postgres::RETIRED_SPACE_TABLES.contains(&name.as_str())
+            })
+            .map(|(name, shape)| (name.clone(), shape.clone()))
+            .collect();
+        assert_eq!(
+            shared_pg_tables.len() + PG_ONLY_SPACE_TABLES.len(),
+            postgres_space_tables.len(),
+            "every PostgreSQL Space table is either shared or on the PG-only whitelist"
+        );
+
+        let sqlite_only: Vec<&String> = sqlite_tables
+            .keys()
+            .filter(|name| !shared_pg_tables.contains_key(name.as_str()))
+            .collect();
+        for name in &sqlite_only {
+            assert!(
+                name.starts_with("proj_messages_fts"),
+                "unexpected SQLite-only Space table {name}"
+            );
+        }
+        for (table, pg) in &shared_pg_tables {
+            let sqlite = sqlite_tables
+                .get(table)
+                .unwrap_or_else(|| panic!("SQLite is missing the shared table {table}"));
+            compare_tables(table, sqlite, pg, true, &[("accounts", &["display_name"])]);
+        }
+
+        // Indexes on PostgreSQL-only tables belong to server-local bookkeeping
+        // and have no portable counterpart to compare.
+        let postgres_space_indexes: BTreeMap<_, _> = postgres_space_indexes
+            .into_iter()
+            .filter(|(_, index)| shared_pg_tables.contains_key(&index.table))
+            .collect();
+
+        // Every shared index has the same name, columns, and partial predicate;
+        // expression indexes and version-local indexes are explicit exceptions.
+        const SPACE_INDEX_RENAMES: [(&str, &str); 1] = [("accounts_name", "accounts_name_lower")];
+        const SPACE_PG_ONLY_INDEXES: [(&str, &str); 2] = [
+            (
+                "account_identities_subject",
+                "SQLite enforces the pair through its table-level UNIQUE constraint",
+            ),
+            (
+                "space_entities_entity_c",
+                "the COLLATE \"C\" prefix index has no SQLite equivalent",
+            ),
+        ];
+        const SPACE_EXPRESSION_INDEXES: [(&str, &str, &str); 1] = [(
+            "accounts_name",
+            "accounts_name_lower",
+            "lower(display_name)",
+        )];
+        let mut matched_sqlite = std::collections::BTreeSet::new();
+        for (pg_name, pg) in &postgres_space_indexes {
+            let renamed = SPACE_INDEX_RENAMES
+                .iter()
+                .find(|(name, _)| name == pg_name)
+                .map(|(_, sqlite_name)| *sqlite_name);
+            let sqlite_name = renamed.unwrap_or(pg_name.as_str());
+            let Some(sqlite) = sqlite_indexes.get(sqlite_name) else {
+                assert!(
+                    SPACE_PG_ONLY_INDEXES
+                        .iter()
+                        .any(|(name, _)| *name == pg_name.as_str()),
+                    "PostgreSQL index {pg_name} has no SQLite counterpart"
+                );
+                continue;
+            };
+            matched_sqlite.insert(sqlite_name.to_owned());
+            if let Some((_, _, expression)) = SPACE_EXPRESSION_INDEXES
+                .iter()
+                .find(|(name, _, _)| *name == pg_name.as_str())
+            {
+                assert_eq!(
+                    pg.columns.first().map(String::as_str),
+                    Some("space_id"),
+                    "{pg_name} must be tenant-scoped"
+                );
+                assert_eq!(
+                    pg.columns[1..].to_vec(),
+                    vec![normalize_expression(expression)],
+                    "{pg_name} expression key"
+                );
+                assert_eq!(
+                    sqlite.columns,
+                    vec![normalize_expression(expression)],
+                    "{sqlite_name} must index the complete expression {expression}: {sqlite:?}"
+                );
+            } else if sqlite.expression {
+                // SQLite reports no per-column name for an expression key.
+                // Compare the complete normalized key expressions on both
+                // dialects so a changed or wrapped expression cannot pass.
+                assert_eq!(
+                    pg.columns.first().map(String::as_str),
+                    Some("space_id"),
+                    "{pg_name} must be tenant-scoped"
+                );
+                assert_eq!(
+                    pg.columns.len() - 1,
+                    sqlite.columns.len(),
+                    "{pg_name} column count"
+                );
+                assert_eq!(
+                    pg.columns[1..].to_vec(),
+                    sqlite.columns,
+                    "{pg_name} expression keys: {sqlite:?}"
+                );
+            } else {
+                assert_eq!(
+                    pg.columns.first().map(String::as_str),
+                    Some("space_id"),
+                    "{pg_name} must be tenant-scoped"
+                );
+                assert_eq!(
+                    pg.columns[1..].to_vec(),
+                    sqlite.columns,
+                    "{pg_name} columns"
+                );
+            }
+            assert_eq!(pg.predicate, sqlite.predicate, "{pg_name} predicate");
+            assert_eq!(pg.unique, sqlite.unique, "{pg_name} uniqueness");
+        }
+        let unmatched_sqlite: Vec<&String> = sqlite_indexes
+            .keys()
+            .filter(|name| !matched_sqlite.contains(name.as_str()))
+            .collect();
+        assert!(
+            unmatched_sqlite.is_empty(),
+            "SQLite-only Space indexes are not on a whitelist: {unmatched_sqlite:?}"
+        );
+
+        // The additive deployment-usage partial index must keep both its scope
+        // and its predicate on both dialects.
+        for indexes in [&postgres_space_indexes, &sqlite_indexes] {
+            let index = indexes
+                .get("usage_records_unsynced_deployment")
+                .expect("the unsynced deployment-usage index");
+            assert_eq!(
+                index.predicate.as_deref(),
+                Some("provider_scope = 'deployment' AND deployment_synced = 0")
+            );
+        }
+
+        // Host tables use different names where a Space table took the plain
+        // name first. The six mappings below are the complete exception list.
+        let directory = tempfile::tempdir().unwrap();
+        let host = crate::hosting::store::sqlite::schema_snapshot(directory.path()).await;
+        let postgres_host_tables = postgres_tables(HOST_SCHEMA);
+        let mut host_index_statements: Vec<&str> = HOST_SCHEMA.to_vec();
+        host_index_statements.extend(HOST_V12_DIRECTORY_INDEXES);
+        let postgres_host_indexes = postgres_indexes(&host_index_statements);
+        const HOST_TABLE_RENAMES: [(&str, &str); 6] = [
+            ("host_accounts", "accounts"),
+            ("host_sessions", "sessions"),
+            ("host_spaces", "spaces"),
+            ("host_passkeys", "passkeys"),
+            ("host_authenticators", "authenticators"),
+            ("host_device_logins", "device_logins"),
+        ];
+        const PG_ONLY_HOST_TABLES: [&str; 3] = ["host_schema", "auth_state", "rate_limit_attempts"];
+        for table in PG_ONLY_HOST_TABLES {
+            assert!(
+                postgres_host_tables.contains_key(table),
+                "PostgreSQL must keep its server-local {table} table"
+            );
+        }
+        for (pg_name, pg) in &postgres_host_tables {
+            if PG_ONLY_HOST_TABLES.contains(&pg_name.as_str()) {
+                continue;
+            }
+            let sqlite_name = HOST_TABLE_RENAMES
+                .iter()
+                .find(|(name, _)| name == pg_name)
+                .map(|(_, sqlite_name)| *sqlite_name)
+                .unwrap_or(pg_name.as_str());
+            let rows = host
+                .tables
+                .get(sqlite_name)
+                .unwrap_or_else(|| panic!("SQLite is missing the Host table {sqlite_name}"));
+            let unique = host.unique.get(sqlite_name).cloned().unwrap_or_default();
+            let sqlite = sqlite_table_shape(rows, unique);
+            compare_tables(&format!("Host {sqlite_name}"), &sqlite, pg, false, &[]);
+        }
+        assert_eq!(
+            host.tables.len(),
+            postgres_host_tables.len() - PG_ONLY_HOST_TABLES.len(),
+            "every SQLite Host table is mapped from a PostgreSQL one"
+        );
+
+        const HOST_INDEX_RENAMES: [(&str, &str); 3] = [
+            ("host_accounts_username", "accounts_username"),
+            ("host_spaces_owner", "spaces_owner"),
+            ("host_device_logins_code_hash", "device_logins_code_hash"),
+        ];
+        const HOST_PG_ONLY_INDEXES: [(&str, &str); 1] = [(
+            "host_passkeys_account",
+            "the SQLite Host table scans its small passkey set instead",
+        )];
+        const HOST_EXPRESSION_INDEXES: [(&str, &str, &str); 1] = [(
+            "host_accounts_username",
+            "accounts_username",
+            "lower(username)",
+        )];
+        let mut host_sqlite_indexes = BTreeMap::new();
+        for (name, table, columns, predicate, sql, unique) in &host.indexes {
+            host_sqlite_indexes.insert(
+                name.clone(),
+                (
+                    table.clone(),
+                    columns.clone(),
+                    predicate.clone(),
+                    sql.clone(),
+                    *unique,
+                ),
+            );
+        }
+        let mut matched_host_sqlite = std::collections::BTreeSet::new();
+        for (pg_name, pg) in &postgres_host_indexes {
+            if PG_ONLY_HOST_TABLES.contains(&pg.table.as_str()) {
+                continue;
+            }
+            let renamed = HOST_INDEX_RENAMES
+                .iter()
+                .find(|(name, _)| name == pg_name)
+                .map(|(_, sqlite_name)| *sqlite_name);
+            let sqlite_name = renamed.unwrap_or(pg_name.as_str());
+            let Some((table, columns, predicate, sql, unique)) =
+                host_sqlite_indexes.get(sqlite_name)
+            else {
+                assert!(
+                    HOST_PG_ONLY_INDEXES
+                        .iter()
+                        .any(|(name, _)| *name == pg_name.as_str()),
+                    "PostgreSQL Host index {pg_name} has no SQLite counterpart"
+                );
+                continue;
+            };
+            matched_host_sqlite.insert(sqlite_name.to_owned());
+            let sqlite_table = HOST_TABLE_RENAMES
+                .iter()
+                .find(|(name, _)| *name == pg.table)
+                .map(|(_, sqlite_name)| *sqlite_name)
+                .unwrap_or(pg.table.as_str());
+            assert_eq!(sqlite_table, table, "{pg_name} table");
+            assert_eq!(&pg.predicate, predicate, "{pg_name} predicate");
+            assert_eq!(&pg.unique, unique, "{pg_name} uniqueness");
+            if let Some((_, _, expression)) = HOST_EXPRESSION_INDEXES
+                .iter()
+                .find(|(name, _, _)| *name == pg_name.as_str())
+            {
+                assert_eq!(
+                    pg.columns,
+                    vec![normalize_expression(expression)],
+                    "{pg_name} expression key"
+                );
+                assert_eq!(
+                    index_expressions(sql),
+                    vec![normalize_expression(expression)],
+                    "{sqlite_name} must index the complete expression {expression}: {sql}"
+                );
+            } else {
+                let sqlite_columns: Vec<String> = columns
+                    .iter()
+                    .map(|column| {
+                        column
+                            .clone()
+                            .unwrap_or_else(|| panic!("unexpected expression in {sql}"))
+                    })
+                    .collect();
+                assert_eq!(pg.columns, sqlite_columns, "{pg_name} columns");
+            }
+        }
+        let unmatched_host_sqlite: Vec<&String> = host_sqlite_indexes
+            .keys()
+            .filter(|name| !matched_host_sqlite.contains(name.as_str()))
+            .collect();
+        assert!(
+            unmatched_host_sqlite.is_empty(),
+            "SQLite-only Host indexes are not on a whitelist: {unmatched_host_sqlite:?}"
+        );
     }
 
     #[tokio::test]
     async fn postgres_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
 
@@ -1866,7 +2559,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_unsynced_deployment_usage_index_is_fresh_and_idempotently_repaired() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
 
@@ -1916,7 +2609,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         use sqlx::Connection as _;
@@ -2010,7 +2703,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v37_with_missing_expanded_objects_requires_expand() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2123,7 +2816,7 @@ mod tests {
     }
     #[tokio::test]
     async fn postgres_ensure_adds_expanded_run_columns_idempotently() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         use sqlx::Connection as _;
@@ -2234,7 +2927,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_standing_firing_seq_is_fresh_expanded_legacy_guarded_and_idempotent() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         use sqlx::Connection as _;
@@ -2323,7 +3016,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_event_kind_index_waits_for_the_legacy_kind_column() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         use sqlx::Connection as _;
@@ -2374,7 +3067,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_runtime_refuses_missing_subagent_columns_with_expand_hint() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2398,7 +3091,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_host_v11_baseline_requires_expand_and_preserves_rows() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2582,7 +3275,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_host_v10_without_v11_objects_is_refused() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2630,7 +3323,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_host_v10_with_v11_objects_expands_to_v12_without_advancing() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2708,7 +3401,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_expands_file_scopes_with_forced_rls_and_resets_old_markers() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2782,7 +3475,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_expands_message_cursors_with_forced_rls_and_resets_manifest_four() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2882,7 +3575,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_runtime_refuses_missing_file_scopes_and_owner_expand_repairs() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -2911,8 +3604,9 @@ mod tests {
         // The owner repair path recreates the table without the fixture's
         // creation-time runtime grants; production expand restores them with
         // `NEHA_PG_RUNTIME_ROLE`, so the test grants them here too.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime"
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
+             REVOKE UPDATE, DELETE ON {schema}.events FROM neha_runtime"
         )))
         .execute(&admin)
         .await
@@ -2928,7 +3622,7 @@ mod tests {
         use sqlx::Connection as _;
         use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let mut superuser = PgConnection::connect(&url).await.unwrap();
@@ -3115,7 +3809,7 @@ mod tests {
     async fn postgres_fresh_baseline_matches_full_convergence() {
         use sqlx::Connection as _;
 
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (runtime, fresh_schema) = crate::postgres::test_pool(&url).await.unwrap();
@@ -3272,7 +3966,7 @@ mod tests {
     #[tokio::test]
     async fn postgres_v12_host_schema_converges_directory_watermark_and_subject_indexes_idempotently()
      {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();

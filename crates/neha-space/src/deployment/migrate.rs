@@ -2168,14 +2168,27 @@ async fn delete_space_rows(
     plans: &[TablePlan],
     space: Id,
 ) -> Result<(), MigrationError> {
-    for plan in plans {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DELETE FROM {} WHERE space_id = $1::uuid",
-            quote_ident(&plan.target)
-        )))
-        .bind(*space.as_uuid())
+    // `events` is append-only for the runtime role. An offline resume clears it
+    // through the owner-owned guard, which accepts this explicit transaction
+    // scope in place of a draining lease.
+    sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
         .execute(&mut *target)
         .await?;
+    for plan in plans {
+        if plan.target == "events" {
+            sqlx::query("SELECT neha_purge_space_events($1::uuid)")
+                .bind(*space.as_uuid())
+                .execute(&mut *target)
+                .await?;
+        } else {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM {} WHERE space_id = $1::uuid",
+                quote_ident(&plan.target)
+            )))
+            .bind(*space.as_uuid())
+            .execute(&mut *target)
+            .await?;
+        }
     }
     Ok(())
 }
@@ -3028,7 +3041,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v37_initialize_adds_entity_prefix_index_for_migration_targets() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();

@@ -259,9 +259,10 @@ fn a_cluster_requires_a_valid_kek_before_the_home_opens() {
     assert!(!stderr.contains("not-a-key"), "{stderr}");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls() {
-    let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL startup: NEHA_TEST_DATABASE_URL is not set");
         return;
     };

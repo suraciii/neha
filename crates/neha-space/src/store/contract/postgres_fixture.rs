@@ -55,7 +55,7 @@ impl PostgresFixture {
 
 impl ContractFixture for PostgresFixture {
     fn skip_reason() -> Option<&'static str> {
-        if std::env::var_os("NEHA_TEST_DATABASE_URL").is_none() {
+        if crate::postgres::test_database_url().is_none() {
             Some("NEHA_TEST_DATABASE_URL is not set")
         } else {
             None
@@ -63,7 +63,7 @@ impl ContractFixture for PostgresFixture {
     }
 
     async fn open() -> ContractStores {
-        let url = std::env::var("NEHA_TEST_DATABASE_URL").unwrap();
+        let url = crate::postgres::test_database_url().unwrap();
         let shared =
             std::env::var("NEHA_TEST_DATABASE_SHARED_SCHEMA").is_ok_and(|value| value == "1");
         let (pool, _schema) = if shared {
@@ -96,7 +96,7 @@ impl ContractFixture for PostgresFixture {
     }
 
     async fn open_pair() -> (ContractStores, ContractStores) {
-        let url = std::env::var("NEHA_TEST_DATABASE_URL").unwrap();
+        let url = crate::postgres::test_database_url().unwrap();
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let first = Self::open_in_pool(&pool).await;
         let second = Self::open_in_pool(&pool).await;

@@ -1228,7 +1228,7 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
-    let Some(database_url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+    let Some(database_url) = crate::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL directory ordering test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -1416,7 +1416,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
-    let Some(database_url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+    let Some(database_url) = crate::postgres::test_database_url() else {
         eprintln!(
             "skipping PostgreSQL two-connection leave test: NEHA_TEST_DATABASE_URL is not set"
         );
@@ -1520,7 +1520,7 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space() {
-    let Some(database_url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+    let Some(database_url) = crate::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL Host recovery test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -1630,7 +1630,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
-    let Some(database_url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+    let Some(database_url) = crate::postgres::test_database_url() else {
         eprintln!(
             "skipping PostgreSQL cold-cursor recovery test: NEHA_TEST_DATABASE_URL is not set"
         );
@@ -1777,7 +1777,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
-    let Some(database_url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+    let Some(database_url) = crate::postgres::test_database_url() else {
         eprintln!(
             "skipping PostgreSQL concurrent cold-create test: NEHA_TEST_DATABASE_URL is not set"
         );

@@ -3,22 +3,23 @@
 use std::time::Duration;
 
 use crate::postgres::{pg_query, pg_query_as, pg_query_scalar};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::time::Timestamp;
 use sqlx::Row;
 use subtle::ConstantTimeEq as _;
 
 use super::{HostError, PostgresHostStore, liveness_cutoffs};
+use crate::hosting::store::host_rows::{
+    inserted_session, passkey_insert_error, passkey_limit,
+    postgres_security::{authenticator_from_row, passkey_from_row, passkey_view_from_row},
+};
 use crate::hosting::store::{
     DeviceApproval, DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAuthenticator,
     HostPasskey, HostPasskeyUpdate, HostSession, SessionRevocation, device_code_hash,
     random_device_code, random_device_id,
 };
 use crate::identity::{
-    MAX_PASSKEYS, MAX_PENDING_PAIRINGS, PAIRING_TTL_SECS, SESSION_AGE_TTL_SECS,
-    SESSION_IDLE_TTL_SECS,
+    MAX_PENDING_PAIRINGS, PAIRING_TTL_SECS, SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS,
 };
 
 /// The fixed lifetime of a CLI device code.
@@ -58,7 +59,7 @@ impl PostgresHostStore {
         .bind(idle)
         .bind(aged)
         .bind(account.to_string())
-        .bind(i64::try_from(MAX_PASSKEYS).unwrap_or(i64::MAX))
+        .bind(passkey_limit())
         .execute(&mut *transaction)
         .await;
         match inserted {
@@ -77,13 +78,7 @@ impl PostgresHostStore {
                 .bind(account.to_string())
                 .fetch_one(&mut *transaction)
                 .await?;
-                return Err(if live == 0 {
-                    HostError::SessionEnded
-                } else if count >= i64::try_from(MAX_PASSKEYS).unwrap_or(i64::MAX) {
-                    HostError::PasskeyLimit
-                } else {
-                    HostError::PasskeyMissing
-                });
+                return Err(passkey_insert_error(live, count));
             }
             Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
                 return Err(HostError::PasskeyTaken);
@@ -109,18 +104,11 @@ impl PostgresHostStore {
         .bind(account.to_string())
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| {
-                let account_id: String = row.try_get("account_id")?;
-                Ok(HostPasskey {
-                    credential_id: row.try_get("credential_id")?,
-                    account_id: account_id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
-                    passkey_json: row.try_get("passkey_json")?,
-                    name: row.try_get("name")?,
-                    created_at: row.try_get("created_at")?,
-                })
-            })
-            .collect()
+        let keys = rows
+            .iter()
+            .map(passkey_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(keys)
     }
 
     /// Returns passkey metadata with live Session counts.
@@ -150,19 +138,11 @@ impl PostgresHostStore {
         .bind(account.to_string())
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| {
-                let credential_id: Vec<u8> = row.try_get("credential_id")?;
-                let count: i64 = row.try_get("session_count")?;
-                Ok(crate::passkey::PasskeyView {
-                    id: URL_SAFE_NO_PAD.encode(credential_id),
-                    created_at: row.try_get("created_at")?,
-                    name: row.try_get("name")?,
-                    current_session: row.try_get::<bool, _>("current_session")?,
-                    session_count: u32::try_from(count).unwrap_or_default(),
-                })
-            })
-            .collect()
+        let views = rows
+            .iter()
+            .map(passkey_view_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(views)
     }
 
     /// Renames one of an Account's passkeys for a live Session.
@@ -324,17 +304,8 @@ impl PostgresHostStore {
         .bind(account.to_string())
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|row| {
-            let account_id: String = row.try_get("account_id")?;
-            Ok(HostAuthenticator {
-                account_id: account_id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
-                sealed_seed: row.try_get("sealed_seed")?,
-                confirmed: row.try_get::<i64, _>("confirmed")? != 0,
-                last_step: row.try_get("last_step")?,
-                updated_at: row.try_get("updated_at")?,
-            })
-        })
-        .transpose()
+        row.map(|row| authenticator_from_row(&row).map_err(HostError::from))
+            .transpose()
     }
 
     /// Stores a waiting seed only when the Account has no seed yet.
@@ -509,15 +480,7 @@ impl PostgresHostStore {
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
-        Ok(HostSession {
-            id,
-            account_id: account,
-            kind: kind.to_owned(),
-            name: name.to_owned(),
-            passkey_id: None,
-            created_at: now,
-            last_seen: now,
-        })
+        inserted_session(1, id, account, None, kind, name, now)
     }
 
     /// Starts a device login, retaining only the CLI's digests.
@@ -852,18 +815,15 @@ async fn insert_passkey_session(
     .bind(account.to_string())
     .execute(&mut *transaction)
     .await?;
-    if inserted.rows_affected() != 1 {
-        return Err(HostError::AccountDisabled);
-    }
-    Ok(HostSession {
+    inserted_session(
+        inserted.rows_affected(),
         id,
-        account_id: account,
-        kind: kind.to_owned(),
-        name: name.to_owned(),
-        passkey_id: Some(credential_id.to_vec()),
-        created_at: now,
-        last_seen: now,
-    })
+        account,
+        Some(credential_id),
+        kind,
+        name,
+        now,
+    )
 }
 
 #[cfg(test)]
@@ -872,7 +832,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_control_plane_security_storage_contract() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = crate::postgres::test_pool(&url)
@@ -889,7 +849,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_session_issuance_rechecks_the_disabled_account() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = crate::postgres::test_pool(&url)

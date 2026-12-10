@@ -554,7 +554,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
     if std::env::var_os("NEHA_T42_CHILD").is_none() {
         return;
     }
-    let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL stateless Host test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -987,7 +987,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_control() {
-    let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL SingleOrigin Host test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -1446,7 +1446,7 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
-    let Some(database_url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
@@ -1588,7 +1588,7 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cluster_member_provision_pending_survives_a_lease_release_race() {
-    let Some(database_url) = std::env::var("NEHA_TEST_DATABASE_URL").ok() else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
@@ -1779,7 +1779,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
-    let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping Gateway SingleOrigin role test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -1961,7 +1961,7 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn host_and_space_roles_keep_their_request_planes() {
-    let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
@@ -2112,10 +2112,9 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     if std::env::var_os("NEHA_H2_CHILD").is_none() {
         return;
     }
-    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let database_url = database_url.to_string_lossy();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
@@ -2646,10 +2645,9 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cluster_startup_refuses_missing_required_configuration() {
-    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let database_url = database_url.to_string_lossy();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let mut runtime_url = reqwest::Url::parse(&database_url).unwrap();
     runtime_url.set_username("neha_runtime").unwrap();
@@ -2754,10 +2752,9 @@ async fn cluster_startup_refuses_missing_required_configuration_child() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries() {
-    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let database_url = database_url.to_string_lossy();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
@@ -2887,10 +2884,9 @@ async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
-    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let database_url = database_url.to_string_lossy();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await

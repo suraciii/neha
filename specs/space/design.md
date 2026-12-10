@@ -569,6 +569,8 @@ For Space schema 39, expand MUST accept Space versions 37 through 39 and Host ve
 
 Expand MUST preserve existing Spaces, rows, and any pre-contract retired Space tables (`space_snapshots` and the 7 retired Space-local identity tables) with forced row-level security and runtime grants until contract.
 
+Expand MUST install the owner-owned `neha_purge_space_events` guard and grant its EXECUTE to the configured runtime role, but MUST NOT revoke the runtime role's direct `UPDATE` or `DELETE` on `events`. A real N-1 binary keeps purging an expired Space by direct `DELETE` during the mixed rollout.
+
 | Space state | Schema 39 startup | Schema 38 rollback |
 | --- | --- | --- |
 | 37/37 with schema 37 and schema 38 objects | Accept | Accept |
@@ -593,6 +595,12 @@ Each Space's `meta.min_reader_version` MUST match the global Space minimum after
 Contract MUST accept each dimension only in a supported expanded or contracted state with all schema 37, schema 38, and Host schema 11 and 12 objects present. It MUST refuse an older physical version, missing expanded objects, or any other minimum reader version. That refusal MUST name `migrate-schema --expand`.
 
 Contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete the Host rollout before contract.
+
+After the gate passes, contract MUST revoke the runtime role's direct `UPDATE` and `DELETE` on `events`, leaving the guard as the only event-deletion path.
+
+An N-1 binary shares schema 39, so expand, startup, and a repeated expand MUST NOT treat the physical version or the guard's existence as proof that the event ACL was finalized. Finalization MUST be recorded by a durable marker that only a fresh baseline or contract sets.
+
+Contract MUST refuse when `NEHA_PG_RUNTIME_ROLE` is missing rather than advance a rollout that still lets the runtime role mutate `events`.
 
 After the checks pass, contract MUST drop the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`) and any lingering transitional `space_snapshots` table, then advance each expanded dimension and minimum reader version to its target. If both dimensions are already at their targets, contract MUST drop any remaining retired tables and succeed idempotently.
 

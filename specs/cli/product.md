@@ -731,11 +731,13 @@ Every Local Computer MUST pair again. External File-store bytes and Worker conta
 
 ## Database migration
 
-`neha migrate-schema --expand|--contract` runs the PostgreSQL expand-and-contract rollout for a Cluster release. Exactly one phase is required. The command reads `NEHA_PG_INIT_DATABASE_URL` or `NEHA_DATABASE_URL` as the schema owner and holds the migration advisory lock.
+`neha migrate-schema --expand|--contract` runs the PostgreSQL expand-and-contract rollout for a Cluster release. Exactly one phase is required. The command reads `NEHA_PG_INIT_DATABASE_URL` or `NEHA_DATABASE_URL` as the schema owner, reads `NEHA_PG_RUNTIME_ROLE` for the configured runtime role's grants, and holds the migration advisory lock.
 
 `--expand` MUST add only backward-compatible objects. It MUST leave each physical schema version unchanged.
 
 Expand MUST preserve every global and per-Space minimum reader version. The [Space design](../space/design.md#postgresql-expand-and-contract) owns the independent Space and Host version gates.
+
+Expand MUST create the owner-owned `SECURITY DEFINER` guard that deletes an expired Space's events and grant its EXECUTE to the configured runtime role. It MUST NOT revoke that role's direct `UPDATE` or `DELETE` on `events`: the N-1 binary still purges an expired Space with a direct `DELETE` during the expanded window, and a rolled-back binary MUST keep serving.
 
 For Space schema 39, expand MUST accept Space versions 37 through 39 and Host versions 10 through 12. It MUST install any missing schema 37, schema 38, and Host schema 11 and 12 objects. It MUST preserve existing Spaces, rows, and any pre-contract retired Space tables (`space_snapshots` and the 7 retired Space-local identity tables) until contract.
 
@@ -752,6 +754,12 @@ A fresh PostgreSQL baseline MUST use Space version 39 and minimum reader version
 For a gate refusal, the error MUST name the found Space and Host versions when either physical version is too old. For any other gate refusal, it MUST name `migrate-schema --expand` as the required phase.
 
 Contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. The refusal MUST name the active N-1 Cluster Pods. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete their rollout before contract.
+
+Once its N-1 Pod gate passes, contract MUST revoke the runtime role's direct `UPDATE` and `DELETE` on `events`, leaving the guard as the only event-deletion path. `migrate-db --resume` clears a target Space's events through that guard under its explicit migration-resume scope.
+
+Contract MUST refuse when `NEHA_PG_RUNTIME_ROLE` is missing: it cannot revoke that role's direct event privileges and MUST NOT report a finalized rollout.
+
+Because an N-1 binary shares schema 39, expand, startup, and a repeated expand MUST NOT infer finalization from the physical version or the guard alone. Finalization MUST be recorded durably and set only by a fresh baseline or contract.
 
 After the checks pass, contract MUST drop the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`) and any lingering transitional `space_snapshots` table, then advance each expanded dimension and minimum reader version to its target. It MUST align each Space's `meta.min_reader_version`. When already at target versions, contract MUST drop any remaining retired tables and succeed idempotently.
 

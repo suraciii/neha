@@ -23,10 +23,7 @@
 //!
 //! Only File history and the cascaded Run ids are preloaded at this stage. A
 //! batch that point-reads another historical collection needs that collection's
-//! own preload entries; `ReadSet::all()` remains the production build's mode
-//! until then.
-
-#![allow(dead_code)]
+//! own preload entries.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

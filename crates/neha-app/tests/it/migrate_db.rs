@@ -531,7 +531,7 @@ struct PgTarget {
 
 impl PgTarget {
     async fn new() -> Option<Self> {
-        let base = std::env::var("NEHA_TEST_DATABASE_URL").ok()?;
+        let base = neha_space::test_support::postgres::test_database_url()?;
         let schema = format!("neha_migrate_{}", Uuid::new_v4().simple());
         let owner = format!("neha_migrate_owner_{}", Uuid::new_v4().simple());
         let role = format!("neha_migrate_{}", Uuid::new_v4().simple());
@@ -1172,7 +1172,7 @@ async fn an_expanded_v38_target_keeps_matching_minimum_reader_versions() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
-    if std::env::var_os("NEHA_TEST_DATABASE_URL").is_none() {
+    if neha_space::test_support::postgres::test_database_url().is_none() {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
     }

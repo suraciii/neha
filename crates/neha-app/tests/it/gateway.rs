@@ -40,11 +40,10 @@ impl Drop for ChildGuard {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_real_gateway_process_routes_retries_and_rejects_forged_owners() {
-    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping real Gateway process test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let database_url = database_url.to_string_lossy();
     ensure_gateway_role(&database_url).await;
     let directory = tempfile::tempdir().unwrap();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
@@ -302,11 +301,10 @@ async fn the_real_gateway_process_routes_retries_and_rejects_forged_owners() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_cluster_space_use_handshake_crosses_the_gateway() {
-    let Some(database_url) = std::env::var_os("NEHA_TEST_DATABASE_URL") else {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping real Cluster handshake: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let database_url = database_url.to_string_lossy();
     ensure_gateway_role(&database_url).await;
     let directory = tempfile::tempdir().unwrap();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();

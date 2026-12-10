@@ -1533,7 +1533,7 @@ mod remote_refresh_tests {
 
     #[tokio::test]
     async fn postgres_remote_space_receives_create_and_revoke_refreshes_on_one_socket() {
-        let Ok(database_url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(database_url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = crate::postgres::test_pool(&database_url)

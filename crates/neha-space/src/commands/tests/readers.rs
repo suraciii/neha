@@ -67,9 +67,7 @@ impl Fixture {
 
     #[cfg(feature = "postgres")]
     async fn postgres() -> Option<Self> {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
-            return None;
-        };
+        let url = crate::postgres::test_database_url()?;
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let control = crate::postgres::control_pool_from(&pool).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -732,9 +730,7 @@ impl ProjectionFixture {
 
     #[cfg(feature = "postgres")]
     async fn postgres() -> Option<Self> {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
-            return None;
-        };
+        let url = crate::postgres::test_database_url()?;
         let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
         let space = Id::new();

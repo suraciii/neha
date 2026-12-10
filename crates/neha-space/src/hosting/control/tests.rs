@@ -29,7 +29,7 @@ struct Fixture {
 
 impl Fixture {
     async fn open() -> Option<Self> {
-        let url = std::env::var("NEHA_TEST_DATABASE_URL").ok()?;
+        let url = crate::postgres::test_database_url()?;
         let directory = tempfile::tempdir().unwrap();
         let store = HostStore::open(directory.path()).await.unwrap();
         let account = store

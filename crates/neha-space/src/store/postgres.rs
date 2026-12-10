@@ -11,9 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::future::BoxFuture;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
-use neha::event::EventClass;
 use neha::id::Id;
-use neha::record::{Author, Event, EventDataError, EventDraft, EventKind, PageAccess};
+use neha::record::{Author, Event, EventDraft, PageAccess};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use sqlx::postgres::{PgConnection, PgPool, PgRow};
@@ -56,6 +55,7 @@ use super::read::{
     bot_usages, optional_id, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
     standing_baseline_from_rows, total,
 };
+use super::rows::postgres::{decode_event, decode_usage_row};
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
     MemberQuotaWrite, PageRouting, PlannedAppend, Projection, QuotaPolicyWrite, RawEvent,
@@ -686,20 +686,7 @@ impl PostgresStore {
         request: AppendRequest,
         planner: Option<AppendPlanner>,
     ) -> Result<PlannedAppend, StoreError> {
-        if request.events.is_empty() {
-            return Err(StoreError::EmptyCommand);
-        }
-        for draft in &request.events {
-            match draft.validate() {
-                Ok(()) => {}
-                Err(EventDataError::Version(_)) => {
-                    return Err(StoreError::UpgradeRequired {
-                        kind: draft.kind.as_str().to_owned(),
-                    });
-                }
-                Err(error) => return Err(StoreError::InvalidEvent(error.to_string())),
-            }
-        }
+        super::append_rules::validate(&request)?;
         #[cfg(feature = "test-support")]
         if let Ok(mut refused) = self.refused_appends.lock()
             && let Some(index) = refused
@@ -736,15 +723,11 @@ impl PostgresStore {
         .await?;
         if let Some(row) = existing {
             let fingerprint: String = row.try_get("fingerprint")?;
-            if fingerprint != request.fingerprint {
-                return Err(StoreError::IdempotencyConflict(request.command));
-            }
             let first: i64 = row.try_get("first_seq")?;
             let last: i64 = row.try_get("last_seq")?;
             let stored: Option<String> = row.try_get("result")?;
-            let result = stored
-                .map(|text| serde_json::from_str(&text).map_err(|_| corrupt("command result")))
-                .transpose()?;
+            let result =
+                super::append_rules::replay_result(&request, &fingerprint, stored.as_deref())?;
             let events = load_range(&mut transaction, self.space_id, first, last).await?;
             transaction.commit().await?;
             return Ok(PlannedAppend {
@@ -797,33 +780,9 @@ impl PostgresStore {
             .map_err(|_| StoreError::Closed)?;
         }
         let at = request.at.unwrap_or_else(Timestamp::now);
+        let finished_runs = super::append_rules::finished_runs(&request.events);
+        let events = super::append_rules::event_batch(&request, last, at)?;
         let drafts = request.events;
-        let mut events = Vec::with_capacity(drafts.len());
-        let finished_runs: Vec<String> = drafts
-            .iter()
-            .filter(|draft| draft.kind == EventKind::RunFinished)
-            .filter_map(|draft| {
-                draft
-                    .data
-                    .get("run")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
-            .collect();
-        for (index, draft) in drafts.iter().enumerate() {
-            let seq = Seq::from_i64(last + index as i64 + 1)
-                .ok_or_else(|| corrupt("sequence exhausted"))?;
-            events.push(Event {
-                seq,
-                kind: draft.kind,
-                version: draft.version,
-                at,
-                author: draft.author,
-                acting: draft.acting,
-                command: Some(request.command),
-                data: draft.data.clone(),
-            });
-        }
         let plan = if let Some(planner) = planner {
             Some(planner(expected_seq, &events, at)?)
         } else {
@@ -845,11 +804,7 @@ impl PostgresStore {
             .bind(last)
             .execute(&mut *transaction)
             .await?;
-        let stored_result = request
-            .result
-            .as_ref()
-            .map(|result| serde_json::to_string(result).map_err(|_| corrupt("command result")))
-            .transpose()?;
+        let stored_result = super::append_rules::stored_result(request.result.as_ref())?;
         space_query(
             self.space_id,
             "INSERT INTO commands \
@@ -863,8 +818,7 @@ impl PostgresStore {
         .execute(&mut *transaction)
         .await?;
         for confirmation in request.confirmations {
-            let stored = serde_json::to_string(&confirmation.result)
-                .map_err(|_| corrupt("confirmed result"))?;
+            let stored = super::append_rules::confirmation_result(&confirmation.result)?;
             let updated = space_query(
                 self.space_id,
                 "UPDATE commands SET result = ? WHERE command_id = ?",
@@ -2173,10 +2127,20 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
     .execute(&mut *transaction)
     .await?;
     for table in purge_tables() {
+        // The event log is cleared through the owner-owned guard so the runtime
+        // role never holds DELETE on `events`; that function also re-checks the
+        // Space scope and the draining lease set just above.
+        if table == "events" {
+            continue;
+        }
         space_query(space_id, &format!("DELETE FROM {table}"))
             .execute(&mut *transaction)
             .await?;
     }
+    space_raw_query(space_id, "SELECT neha_purge_space_events($1)")
+        .bind(*space_id.as_uuid())
+        .execute(&mut *transaction)
+        .await?;
     // Clear any retired Space tables in `current_schema()` if purging during an
     // expanded rollout before `--contract` drops them.
     let existing_retired =
@@ -5728,49 +5692,6 @@ fn command_from_row(row: PgRow) -> Result<CommandRecord, StoreError> {
     })
 }
 
-fn decode_event(row: &PgRow) -> Result<Option<Event>, StoreError> {
-    let kind_text: String = row.try_get("kind")?;
-    let class: String = row.try_get("class")?;
-    let kind: EventKind = match kind_text.parse() {
-        Ok(kind) => kind,
-        Err(_) if class == EventClass::Presentation.as_str() => return Ok(None),
-        Err(_) => return Err(StoreError::UpgradeRequired { kind: kind_text }),
-    };
-    let seq = Seq::from_i64(row.try_get("seq")?).ok_or_else(|| corrupt("negative seq"))?;
-    let version = u16::try_from(row.try_get::<i64, _>("version")?)
-        .map_err(|_| corrupt("version out of range"))?;
-    let at = Timestamp::from_microseconds(row.try_get("at")?)
-        .ok_or_else(|| corrupt("timestamp out of range"))?;
-    let author_text: String = row.try_get("author")?;
-    let author: Author =
-        serde_json::from_str(&author_text).map_err(|_| corrupt("author is not valid JSON"))?;
-    let acting = parse_id(row.try_get("acting")?)?;
-    let command = parse_id(row.try_get("command")?)?;
-    let data_text: String = row.try_get("data")?;
-    let data = serde_json::from_str(&data_text).map_err(|_| corrupt("event data is not JSON"))?;
-    kind.check_version(version, &data)
-        .map_err(|error| match error {
-            EventDataError::Version(_) => StoreError::UpgradeRequired {
-                kind: kind.as_str().to_owned(),
-            },
-            error => corrupt(error.to_string()),
-        })?;
-    kind.validate_author(author, acting)
-        .map_err(|error| corrupt(error.to_string()))?;
-    kind.decode(&data)
-        .map_err(|error| corrupt(error.to_string()))?;
-    Ok(Some(Event {
-        seq,
-        kind,
-        version,
-        at,
-        author,
-        acting,
-        command,
-        data,
-    }))
-}
-
 fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
     text.map(|text| text.parse().map_err(|_| corrupt("id is not a UUID")))
         .transpose()
@@ -5864,7 +5785,7 @@ impl PostgresStore {
             query = query.bind(since);
         }
         let rows = query.fetch_all(&self.pool).await?;
-        rows.into_iter().map(decode_pg_usage_row).collect()
+        rows.into_iter().map(|row| decode_usage_row(&row)).collect()
     }
 
     async fn member_month_space_spend_inner(
@@ -6212,7 +6133,7 @@ impl PostgresStore {
         .bind(self.space_id.as_uuid())
         .fetch_all(&self.pool)
         .await?;
-        rows.into_iter().map(decode_pg_usage_row).collect()
+        rows.into_iter().map(|row| decode_usage_row(&row)).collect()
     }
 
     async fn unsynced_deployment_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
@@ -6242,61 +6163,6 @@ impl PostgresStore {
         tx.commit().await?;
         Ok(())
     }
-}
-
-fn decode_pg_usage_row(
-    row: sqlx::postgres::PgRow,
-) -> Result<crate::billing::UsageRecordRow, StoreError> {
-    let id: String = row.try_get("id")?;
-    let acting: String = row.try_get("acting_user_id")?;
-    let bot: Option<String> = row.try_get("bot_id")?;
-    let run: Option<String> = row.try_get("run_id")?;
-    let provider: String = row.try_get("provider_id")?;
-    let call_kind: String = row.try_get("call_kind")?;
-    let scope: String = row.try_get("provider_scope")?;
-    let pricing_status: String = row.try_get("pricing_status")?;
-    Ok(crate::billing::UsageRecordRow {
-        id: id.parse().map_err(|_| corrupt("usage id"))?,
-        idempotency_key: row.try_get("idempotency_key")?,
-        created_at: row.try_get("created_at")?,
-        month_key: row.try_get("month_key")?,
-        day_key: row.try_get("day_key")?,
-        acting_user_id: acting
-            .parse()
-            .map_err(|_| corrupt("usage acting_user_id"))?,
-        bot_id: bot
-            .map(|s| s.parse())
-            .transpose()
-            .map_err(|_| corrupt("usage bot_id"))?,
-        bot_name: row.try_get("bot_name")?,
-        run_id: run
-            .map(|s| s.parse())
-            .transpose()
-            .map_err(|_| corrupt("usage run_id"))?,
-        call_kind: neha::usage::UsageCallKind::parse(&call_kind)
-            .ok_or_else(|| corrupt("usage call_kind"))?,
-        provider_scope: neha::usage::ProviderScope::parse(&scope)
-            .ok_or_else(|| corrupt("usage provider_scope"))?,
-        provider_id: provider.parse().map_err(|_| corrupt("usage provider_id"))?,
-        provider_name: row.try_get("provider_name")?,
-        model_name: row.try_get("model_name")?,
-        usage: neha::usage::Usage {
-            uncached_input: u64::try_from(row.try_get::<i64, _>("uncached_input")?.max(0))
-                .unwrap_or(0),
-            cache_read: u64::try_from(row.try_get::<i64, _>("cache_read")?.max(0)).unwrap_or(0),
-            cache_write: u64::try_from(row.try_get::<i64, _>("cache_write")?.max(0)).unwrap_or(0),
-            output: u64::try_from(row.try_get::<i64, _>("output")?.max(0)).unwrap_or(0),
-            reasoning: u64::try_from(row.try_get::<i64, _>("reasoning")?.max(0)).unwrap_or(0),
-        },
-        cost_micro_usd: u64::try_from(row.try_get::<i64, _>("cost_micro_usd")?.max(0)).unwrap_or(0),
-        cache_savings_micro_usd: u64::try_from(
-            row.try_get::<i64, _>("cache_savings_micro_usd")?.max(0),
-        )
-        .unwrap_or(0),
-        pricing_status: neha::usage::PricingStatus::parse(&pricing_status)
-            .ok_or_else(|| corrupt("usage pricing_status"))?,
-        deployment_synced: row.try_get::<i32, _>("deployment_synced")? != 0,
-    })
 }
 
 async fn apply_postgres_quota_policy_write(
@@ -6920,7 +6786,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_standing_baseline_filters_identity_and_orders_by_schedule_then_seq() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
@@ -6975,7 +6841,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_standing_baseline_is_space_scoped_and_legacy_safe() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
@@ -7006,7 +6872,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_run_writer_roundtrips_standing_baseline_identity() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
@@ -7096,7 +6962,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_search_across_bind_chunks_keeps_global_order_and_limit() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
@@ -7221,7 +7087,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_history_snapshot_is_repeatable_read_and_rls_scoped() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         use crate::store::ProjectedStore;
@@ -7325,7 +7191,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_subagent_history_index_is_additive() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = test_pool(&url).await.unwrap();
@@ -7452,7 +7318,7 @@ mod tests {
 
     #[tokio::test]
     async fn event_reads_wait_for_the_space_fairness_permit() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL read fairness test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -7487,7 +7353,7 @@ mod tests {
 
     #[tokio::test]
     async fn routing_reads_requested_rows_and_is_rls_scoped() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL routing test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -7647,7 +7513,7 @@ mod tests {
 
     #[tokio::test]
     async fn passivation_verifies_projection_marker_and_releases_the_lease() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL passivation test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -7697,7 +7563,7 @@ mod tests {
 
     #[tokio::test]
     async fn purge_refuses_a_live_draining_owner_and_accepts_an_expired_one() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL draining purge test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -7716,8 +7582,252 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runtime_role_cannot_rewrite_or_forget_the_event_log() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL event tamper test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let record = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        record
+            .append(AppendRequest::new(Id::new(), "tamper:seed", vec![event()]))
+            .await
+            .unwrap();
+
+        let (update, delete): (bool, bool) = sqlx::query_as(
+            "SELECT has_table_privilege('neha_runtime', 'events', 'UPDATE'), \
+                    has_table_privilege('neha_runtime', 'events', 'DELETE')",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert!(!update, "neha_runtime must not hold UPDATE on events");
+        assert!(!delete, "neha_runtime must not hold DELETE on events");
+
+        for statement in [
+            "UPDATE events SET data = '{}' WHERE seq = 1",
+            "DELETE FROM events WHERE seq = 1",
+        ] {
+            let error = space_query(space, statement)
+                .execute(&*pool)
+                .await
+                .expect_err("the runtime role must be refused");
+            assert!(
+                error.to_string().contains("permission denied"),
+                "unexpected error for {statement}: {error}"
+            );
+        }
+
+        // The refused writes changed nothing: the append alone is in the log.
+        let events: i64 = space_query_scalar(space, "SELECT COUNT(*) FROM events")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert_eq!(events, 1);
+        record.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn event_delete_guard_is_executable_only_by_the_owner_and_runtime_role() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL guard ACL test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let grantees: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT CASE WHEN a.grantee = 0 \
+                                   THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END \
+             FROM pg_proc p, \
+                  aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a \
+             WHERE p.oid = 'neha_purge_space_events(uuid)'::regprocedure \
+               AND a.privilege_type = 'EXECUTE'",
+        )
+        .fetch_all(&*pool)
+        .await
+        .unwrap();
+        assert!(
+            !grantees.iter().any(|grantee| grantee == "PUBLIC"),
+            "PUBLIC must not execute the event-delete guard: {grantees:?}"
+        );
+        assert!(
+            grantees.iter().any(|grantee| grantee == "neha_runtime"),
+            "the runtime role must execute the guard: {grantees:?}"
+        );
+        let runtime_can: bool = sqlx::query_scalar(
+            "SELECT has_function_privilege(\
+                'neha_runtime', 'neha_purge_space_events(uuid)', 'EXECUTE')",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert!(runtime_can);
+        // The Gateway and catalog-reader roles are DBA-created in production.
+        // Create them in their production shape with their production catalog
+        // grants, then prove neither can execute the guard. A missing role must
+        // fail this test instead of silently skipping the assertion. The test
+        // passwords match the other PostgreSQL fixtures so a reused database
+        // converges on the same shared roles.
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DO $neha$ BEGIN \
+               PERFORM pg_advisory_xact_lock(734_220_005); \
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_gateway') THEN \
+                 CREATE ROLE neha_gateway LOGIN PASSWORD 'neha_gateway' NOSUPERUSER NOBYPASSRLS; \
+               ELSE \
+                 ALTER ROLE neha_gateway LOGIN PASSWORD 'neha_gateway' NOSUPERUSER NOBYPASSRLS; \
+               END IF; \
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_migrate_reader') THEN \
+                 CREATE ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
+               ELSE \
+                 ALTER ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
+               END IF; \
+             END $neha$;\n\
+             GRANT USAGE ON SCHEMA {schema} TO neha_gateway, neha_migrate_reader;\n\
+             GRANT SELECT ON {schema}.cluster_nodes, {schema}.host_spaces, \
+                {schema}.space_leases TO neha_gateway;\n\
+             GRANT SELECT ON {schema}.space_cursors, {schema}.space_leases, \
+                {schema}.space_master_keys, {schema}.space_next_wakeups \
+                TO neha_migrate_reader;"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        for (role, table) in [
+            ("neha_gateway", "space_leases"),
+            ("neha_migrate_reader", "space_cursors"),
+        ] {
+            let granted: bool = sqlx::query_scalar("SELECT has_table_privilege($1, $2, 'SELECT')")
+                .bind(role)
+                .bind(format!("{schema}.{table}"))
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+            assert!(
+                granted,
+                "{role} must hold its production catalog grant on {table}"
+            );
+        }
+        for role in ["neha_gateway", "neha_migrate_reader"] {
+            let can: bool = sqlx::query_scalar(
+                "SELECT has_function_privilege($1, p.oid, 'EXECUTE') \
+                 FROM pg_proc p \
+                 WHERE p.oid = to_regprocedure( \
+                     quote_ident(current_schema()) \
+                     || '.neha_purge_space_events(uuid)')",
+            )
+            .bind(role)
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+            assert!(!can, "{role} must not execute the event-delete guard");
+        }
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn schema_verification_requires_the_event_delete_guard() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL guard presence test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_GUARD_REPAIR_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            // The owner repair path restores the runtime EXECUTE grant only
+            // with the production runtime role configured; run it in a child
+            // so the environment is not process-global.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "schema_verification_requires_the_event_delete_guard",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "guard repair child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION neha_purge_space_events(UUID)")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let error = crate::postgres::verify_schema_versions(&pool)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("event-delete guard"), "{error}");
+        crate::postgres::initialize(&admin).await.unwrap();
+        crate::postgres::verify_schema_versions(&pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn event_delete_guard_requires_a_draining_or_migration_scope() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL event guard test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let record = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        record
+            .append(AppendRequest::new(Id::new(), "guard:seed", vec![event()]))
+            .await
+            .unwrap();
+
+        let refused = space_raw_query(space, "SELECT neha_purge_space_events($1)")
+            .bind(*space.as_uuid())
+            .execute(&*pool)
+            .await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("not draining")),
+            "a live Space must refuse the guard: {refused:?}"
+        );
+
+        // A migration-resume transaction scope is the offline path's proof.
+        let mut transaction = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("SELECT neha_purge_space_events($1::uuid)")
+            .bind(*space.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        let events: i64 = space_query_scalar(space, "SELECT COUNT(*) FROM events")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert_eq!(events, 0);
+        record.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_second_writer_is_refused_until_the_lease_expires() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL lease test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -7746,7 +7856,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fresh_legacy_lease_is_not_taken_over_during_a_rolling_upgrade() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL mixed-version lease test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -7781,7 +7891,7 @@ mod tests {
 
     #[tokio::test]
     async fn standing_work_changes_update_the_wakeup_index_in_the_same_transaction() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL wakeup test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8012,7 +8122,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_spaces_keep_independent_cursor_prefixes() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL isolation test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8038,7 +8148,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_independent_reader_sees_only_committed_cursor_prefixes() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL cursor visibility test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -8106,7 +8216,7 @@ mod tests {
 
     #[tokio::test]
     async fn queued_writers_leave_reader_permits_available_and_commit_in_call_order() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL writer-order test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8176,7 +8286,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_a_queued_append_leaves_the_record_unchanged() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL writer-cancellation test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -8228,7 +8338,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_newer_minimum_reader_version_refuses_the_open() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL reader-version test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8273,7 +8383,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_newer_host_baseline_refuses_the_read_only_gate() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL host-version test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8298,7 +8408,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_space_can_be_purged_with_its_host_row() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL purge test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8356,7 +8466,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_first_owner_creates_have_one_winner() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL owner race test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8399,7 +8509,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_space_reservations_have_one_quota_winner() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL quota race test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8428,7 +8538,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_pairing_starts_obey_the_source_cap() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL pairing race test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8471,7 +8581,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_space_reservations_obey_deployment_capacity() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL capacity race test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8502,7 +8612,7 @@ mod tests {
 
     #[tokio::test]
     async fn hosting_maintenance_has_one_cross_process_owner() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL maintenance test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -8754,7 +8864,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_notification_and_metrics_reads_are_space_scoped_and_indexes_idempotent() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL projection read test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -9206,7 +9316,7 @@ mod preload_tests {
     }
 
     fn skip() -> Option<String> {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL preload test: NEHA_TEST_DATABASE_URL is not set");
             return None;
         };
@@ -9506,7 +9616,7 @@ mod runtime_read_tests {
 
     #[tokio::test]
     async fn runtime_projection_reads_are_space_scoped() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
@@ -9770,7 +9880,7 @@ mod runtime_read_tests {
 
     #[tokio::test]
     async fn the_queue_reads_are_space_scoped() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
@@ -10123,7 +10233,7 @@ mod runtime_read_tests {
 
     #[tokio::test]
     async fn the_standing_steer_and_compaction_reads_are_space_scoped() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
@@ -10397,7 +10507,7 @@ mod runtime_read_tests {
         use super::PostgresStore;
         use crate::store::{AppendRequest, ProjectedStore, Store};
 
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL wakeup skip test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
