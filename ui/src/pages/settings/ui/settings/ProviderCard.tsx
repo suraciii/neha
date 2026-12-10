@@ -55,7 +55,11 @@ export default function ProviderCard(props: {
   onRemove: (provider: string) => Promise<unknown>;
   onRefresh: (provider: string) => Promise<ProviderRefreshOutcome>;
   onTest: (provider: string) => Promise<ProviderTestResult>;
-  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
+  onTestProvider?: (input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+  }) => Promise<ProviderTestResult>;
   onEdit: (
     provider: string,
     changes: {
@@ -78,13 +82,15 @@ export default function ProviderCard(props: {
   // Whether this Provider holds the Space's default Model, which cannot be
   // paused out from under the Space.
   holdsDefault?: boolean;
-  // Whether the caller is showing only enabled Models.
-  onlyEnabled?: boolean;
   // The surface that lists the cards owns which one is open: a Provider write
   // replaces the record object, and the card must keep the state the reader
   // left it in rather than collapsing under them.
   open: boolean;
   onToggle: (open: boolean) => void;
+  // The card's Enabled filter is owned by the list so a Provider write that
+  // replaces the record does not reset it.
+  onlyEnabled?: boolean;
+  onToggleOnlyEnabled?: (enabled: boolean) => void;
   // A disabled Personal Provider may still be removed, but not edited or
   // refreshed until an Admin allows Personal Providers again.
   maintain?: boolean;
@@ -92,7 +98,6 @@ export default function ProviderCard(props: {
   total?: number;
 }) {
   const [query, setQuery] = createSignal("");
-  const [onlyEnabledHere, setOnlyEnabledHere] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
   const [editName, setEditName] = createSignal("");
   const [editBaseUrl, setEditBaseUrl] = createSignal("");
@@ -102,6 +107,10 @@ export default function ProviderCard(props: {
   const [showEditKey, setShowEditKey] = createSignal(false);
   const [addingModels, setAddingModels] = createSignal(false);
   const [newModels, setNewModels] = createSignal("");
+  const [discovered, setDiscovered] = createSignal<string[]>([]);
+  const [selectedDiscovered, setSelectedDiscovered] = createSignal<Set<string>>(new Set<string>());
+  const [fetchingModels, setFetchingModels] = createSignal(false);
+  const [fetchError, setFetchError] = createSignal<string | null>(null);
   const [note, setNote] = createSignal<string | null>(null);
   const [testing, setTesting] = createSignal(false);
   const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
@@ -126,9 +135,7 @@ export default function ProviderCard(props: {
     props.enabledCount ?? props.models.filter((model) => modelEnabled(model)).length;
   const models = () => props.models;
   const filteredByState = createMemo(() =>
-    onlyEnabledHere() || props.onlyEnabled === true
-      ? models().filter((model) => modelEnabled(model))
-      : models(),
+    props.onlyEnabled === true ? models().filter((model) => modelEnabled(model)) : models(),
   );
   const shown = () => {
     const needle = query().trim().toLowerCase();
@@ -232,18 +239,89 @@ export default function ProviderCard(props: {
     }
   }
 
+  async function testEdit() {
+    if (props.busy || testing()) return;
+    showNote(null);
+    setTestResult(null);
+    setTesting(true);
+    try {
+      const key = editKey().trim();
+      const draft =
+        key !== "" ||
+        (custom() &&
+          (editBaseUrl().trim() !== props.provider.base_url ||
+            editProtocol() !== props.provider.protocol));
+      const result = draft
+        ? await (props.onTestProvider?.({
+            baseUrl: custom() ? editBaseUrl().trim() : props.provider.base_url,
+            apiKey: key,
+            protocol: custom() ? editProtocol() : (props.provider.protocol as ProviderProtocol),
+          }) ?? props.onTest(props.provider.id))
+        : await props.onTest(props.provider.id);
+      setTestResult(result);
+    } catch (reason) {
+      setTestResult(null);
+      showNote(messageFor(providerWriteError(reason)));
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  function toggleAddModels() {
+    const next = !addingModels();
+    setAddingModels(next);
+    if (next) {
+      setNewModels("");
+      setDiscovered([]);
+      setSelectedDiscovered(new Set<string>());
+      setFetchError(null);
+    }
+  }
+
+  async function fetchModels() {
+    if (props.busy || fetchingModels()) return;
+    setFetchingModels(true);
+    setFetchError(null);
+    try {
+      const result = await props.onTest(props.provider.id);
+      const existing = new Set(models().map((model) => model.name));
+      const fresh = (result.models ?? []).filter((name) => !existing.has(name));
+      setDiscovered(fresh);
+      setSelectedDiscovered(new Set<string>());
+      if (fresh.length === 0) setFetchError(t("settings.providers.addModel.empty"));
+    } catch (reason) {
+      setDiscovered([]);
+      setFetchError(messageFor(providerWriteError(reason)));
+    } finally {
+      setFetchingModels(false);
+    }
+  }
+
+  function toggleDiscovered(name: string) {
+    setSelectedDiscovered((current) => {
+      const next = new Set(current);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
+
   async function addModels() {
     if (props.busy || saving()) return;
     const names = newModels()
       .split(/[,，\n]+/)
       .map((entry) => entry.trim())
       .filter((entry, index, all) => entry !== "" && all.indexOf(entry) === index);
-    if (names.length === 0) return;
+    const selected = [...selectedDiscovered()];
+    const allNames = [...new Set([...selected, ...names])];
+    if (allNames.length === 0) return;
     setSaving(true);
-    const saved = await props.onAddModels(props.provider.id, names);
+    const saved = await props.onAddModels(props.provider.id, allNames);
     setSaving(false);
     if (saved) {
       setNewModels("");
+      setDiscovered([]);
+      setSelectedDiscovered(new Set<string>());
       setAddingModels(false);
       showNote(t("settings.providers.addModel.done"));
     }
@@ -264,7 +342,9 @@ export default function ProviderCard(props: {
     setSaving(true);
     const saved = await props.onSetModelsEnabled(
       props.provider.id,
-      models().map((model) => model.id),
+      models()
+        .filter((model) => !modelEnabled(model))
+        .map((model) => model.id),
       true,
     );
     setSaving(false);
@@ -276,19 +356,13 @@ export default function ProviderCard(props: {
     setSaving(true);
     const saved = await props.onSetModelsEnabled(
       props.provider.id,
-      otherModels().map((model) => model.id),
+      otherModels()
+        .filter((model) => modelEnabled(model))
+        .map((model) => model.id),
       false,
     );
     setSaving(false);
     if (saved) showNote(t("settings.providers.modelsEnabled"));
-  }
-
-  async function replaceKey() {
-    if (props.busy || editKey().trim() === "") return;
-    if (await props.onReplaceKey(props.provider.id, editKey().trim())) {
-      setEditKey("");
-      showNote(t("settings.providers.keySaved"));
-    }
   }
 
   return (
@@ -532,10 +606,10 @@ export default function ProviderCard(props: {
                 <button
                   class="btn btn--quiet"
                   type="button"
-                  disabled={props.busy || editKey().trim() === ""}
-                  onClick={() => void replaceKey()}
+                  disabled={props.busy || testing()}
+                  onClick={() => void testEdit()}
                 >
-                  {t("settings.providers.replace")}
+                  {testing() ? t("common.working") : t("settings.providers.test")}
                 </button>
                 <button
                   class="btn btn--primary"
@@ -618,10 +692,16 @@ export default function ProviderCard(props: {
             class="model-filter provider-card__filters"
             aria-label={t("settings.models.filter")}
           >
-            <FilterChip active={!onlyEnabledHere()} onClick={() => setOnlyEnabledHere(false)}>
+            <FilterChip
+              active={props.onlyEnabled !== true}
+              onClick={() => props.onToggleOnlyEnabled?.(false)}
+            >
               {t("settings.models.filter.allCount", { count: total() })}
             </FilterChip>
-            <FilterChip active={onlyEnabledHere()} onClick={() => setOnlyEnabledHere(true)}>
+            <FilterChip
+              active={props.onlyEnabled === true}
+              onClick={() => props.onToggleOnlyEnabled?.(true)}
+            >
               {t("settings.models.filter.enabledCount", { count: enabledCount() })}
             </FilterChip>
             <Show when={canMaintainModels()}>
@@ -654,6 +734,41 @@ export default function ProviderCard(props: {
                 void addModels();
               }}
             >
+              <div class="provider-add-model__discover">
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={props.busy || fetchingModels()}
+                  onClick={() => void fetchModels()}
+                >
+                  {fetchingModels()
+                    ? t("settings.providers.addModel.fetching")
+                    : t("settings.providers.addModel.fetch")}
+                </button>
+                <Show when={fetchError()}>
+                  {(message) => (
+                    <p class="field__hint" role="status">
+                      {message()}
+                    </p>
+                  )}
+                </Show>
+                <Show when={discovered().length > 0}>
+                  <div class="provider-add-model__list">
+                    <For each={discovered()}>
+                      {(name) => (
+                        <label class="check">
+                          <input
+                            type="checkbox"
+                            checked={selectedDiscovered().has(name)}
+                            onChange={() => toggleDiscovered(name)}
+                          />
+                          <span class="mono">{name}</span>
+                        </label>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
               <label class="field">
                 <span class="field__label">{t("settings.providers.addModel.title")}</span>
                 <textarea
@@ -680,7 +795,11 @@ export default function ProviderCard(props: {
                 <button
                   class="btn btn--primary"
                   type="submit"
-                  disabled={props.busy || saving() || newModels().trim() === ""}
+                  disabled={
+                    props.busy ||
+                    saving() ||
+                    (newModels().trim() === "" && selectedDiscovered().size === 0)
+                  }
                 >
                   {t("settings.providers.addModel")}
                 </button>
@@ -692,7 +811,7 @@ export default function ProviderCard(props: {
             when={models().length > 0}
             fallback={
               <p class="rows__empty">
-                {props.onlyEnabled === true || onlyEnabledHere()
+                {props.onlyEnabled === true
                   ? t("settings.models.filter.empty")
                   : t("settings.models.empty.provider")}
               </p>

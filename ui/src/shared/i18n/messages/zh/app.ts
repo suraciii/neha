@@ -1811,6 +1811,9 @@ const app: Record<AppKey, string> = {
   "settings.models.quick.browsePopular": "收起，只看常用",
   "bot.model.disabled.hint": "这个模型已停用，请选择其他模型继续工作。",
   "bot.model.paused.hint": "这个模型所属的模型提供商已暂停，请选择其他模型继续工作。",
+  "settings.providers.addModel.fetch": "获取可用模型",
+  "settings.providers.addModel.fetching": "正在获取可用模型…",
+  "settings.providers.addModel.empty": "端点没有列出新的模型；请手动输入模型 ID。",
 };
 
 export default app;

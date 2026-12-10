@@ -1881,6 +1881,9 @@ const app = {
   "settings.models.quick.browsePopular": "Show popular Providers",
   "bot.model.disabled.hint": "This Model is disabled. Choose another Model to keep working.",
   "bot.model.paused.hint": "This Model's Provider is paused. Choose another Model to keep working.",
+  "settings.providers.addModel.fetch": "Fetch available models",
+  "settings.providers.addModel.fetching": "Fetching available models…",
+  "settings.providers.addModel.empty": "The endpoint listed no new Models; enter IDs manually.",
 } as const;
 
 export default app;

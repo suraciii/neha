@@ -27,7 +27,6 @@ import {
 } from "@/shared/lib/modelPresentation";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
-import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
@@ -113,7 +112,6 @@ export interface ModelSectionProps {
   onAddModels: (provider: string, names: string[]) => Promise<boolean>;
   onRemoveModel: (provider: string, model: string) => Promise<boolean>;
   onSetModelsEnabled: (provider: string, models: string[], enabled: boolean) => Promise<boolean>;
-  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onProviderEdit?: (
     provider: string,
     changes: {
@@ -122,6 +120,7 @@ export interface ModelSectionProps {
       base_url?: string;
       protocol?: ProviderProtocol;
       metadata_vendor?: string;
+      api_key?: string;
     },
   ) => Promise<boolean>;
   onRemove: (provider: string) => Promise<boolean>;
@@ -139,10 +138,17 @@ export interface ModelSectionProps {
 
 export default function ModelSection(props: ModelSectionProps) {
   const { armedRemove, setArmedRemove } = props.state;
-  const [onlyEnabled, setOnlyEnabled] = createSignal(false);
   const editProvider = props.onProviderEdit ?? (async () => false);
   // Where a new Provider comes from: null shows the quick grid, "catalog" and
   // "custom" open the shared form with that choice already made.
+  const [enabledOnly, setEnabledOnly] = createSignal<Set<string>>(new Set());
+  const toggleEnabledOnly = (provider: string, enabled: boolean) =>
+    setEnabledOnly((current) => {
+      const next = new Set(current);
+      if (enabled) next.add(provider);
+      else next.delete(provider);
+      return next;
+    });
   const [adding, setAdding] = createSignal<"catalog" | "custom" | null>(null);
   // Which connected Provider is open, kept here so a Provider write that
   // replaces the record object does not collapse the card under the reader.
@@ -643,14 +649,6 @@ export default function ModelSection(props: ModelSectionProps) {
       </div>
 
       <Show when={spaceProviders().length > 0}>
-        <fieldset class="model-filter" aria-label={t("settings.models.filter")}>
-          <FilterChip active={!onlyEnabled()} onClick={() => setOnlyEnabled(false)}>
-            {t("settings.models.filter.all")}
-          </FilterChip>
-          <FilterChip active={onlyEnabled()} onClick={() => setOnlyEnabled(true)}>
-            {t("settings.models.filter.enabled")}
-          </FilterChip>
-        </fieldset>
         <ConnectedProviderCards
           providers={spaceProviders()}
           vendors={props.vendors}
@@ -667,18 +665,17 @@ export default function ModelSection(props: ModelSectionProps) {
           onAddModels={props.onAddModels}
           onRemoveModel={props.onRemoveModel}
           onSetModelsEnabled={props.onSetModelsEnabled}
-          onReplaceKey={props.onReplaceKey}
+          onTestProvider={props.onTestProvider}
           onEdit={editProvider}
           onSet={props.onSet}
           onReset={props.onReset}
           onDefault={props.onDefault}
-          modelsFor={(id) =>
-            onlyEnabled() ? modelsOf(id).filter((model) => modelEnabled(model)) : modelsOf(id)
-          }
+          modelsFor={(id) => modelsOf(id)}
           totalFor={(id) => modelsOf(id).length}
           enabledFor={(id) => modelsOf(id).filter((model) => modelEnabled(model)).length}
           defaultFor={(id) => modelsOf(id).some((model) => model.is_default)}
-          onlyEnabled={onlyEnabled()}
+          onlyEnabledFor={(id) => enabledOnly().has(id)}
+          onToggleOnlyEnabled={toggleEnabledOnly}
         />
       </Show>
 

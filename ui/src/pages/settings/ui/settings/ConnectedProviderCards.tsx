@@ -26,10 +26,14 @@ export default function ConnectedProviderCards(props: {
   onRemove: (provider: string) => Promise<unknown>;
   onRefresh: (provider: string) => Promise<ProviderRefreshOutcome>;
   onTest: (provider: string) => Promise<ProviderTestResult>;
+  onTestProvider?: (input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+  }) => Promise<ProviderTestResult>;
   onAddModels: (provider: string, names: string[]) => Promise<boolean>;
   onRemoveModel: (provider: string, model: string) => Promise<boolean>;
   onSetModelsEnabled: (provider: string, models: string[], enabled: boolean) => Promise<boolean>;
-  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onEdit: (
     provider: string,
     changes: {
@@ -49,7 +53,9 @@ export default function ConnectedProviderCards(props: {
   enabledFor?: (provider: string) => number;
   // Whether this Provider holds the Space's default Model.
   defaultFor?: (provider: string) => boolean;
-  onlyEnabled?: boolean;
+  // The Enabled filter belongs to the list so a Provider write cannot reset it.
+  onlyEnabledFor?: (provider: string) => boolean;
+  onToggleOnlyEnabled?: (provider: string, enabled: boolean) => void;
 }) {
   return (
     <div class="provider-cards">
@@ -61,7 +67,8 @@ export default function ConnectedProviderCards(props: {
             total={props.totalFor?.(provider.id)}
             enabledCount={props.enabledFor?.(provider.id)}
             holdsDefault={props.defaultFor?.(provider.id)}
-            onlyEnabled={props.onlyEnabled}
+            onlyEnabled={props.onlyEnabledFor?.(provider.id)}
+            onToggleOnlyEnabled={(enabled) => props.onToggleOnlyEnabled?.(provider.id, enabled)}
             vendors={props.vendors}
             admin={props.admin}
             busy={props.busy}
@@ -74,10 +81,10 @@ export default function ConnectedProviderCards(props: {
             onRemove={props.onRemove}
             onRefresh={props.onRefresh}
             onTest={props.onTest}
+            onTestProvider={props.onTestProvider}
             onAddModels={props.onAddModels}
             onRemoveModel={props.onRemoveModel}
             onSetModelsEnabled={props.onSetModelsEnabled}
-            onReplaceKey={props.onReplaceKey}
             onEdit={props.onEdit}
             onSet={props.onSet}
             onReset={props.onReset}

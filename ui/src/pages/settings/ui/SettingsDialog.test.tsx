@@ -210,7 +210,6 @@ function defaults(): Props {
       onProviderAddModels: async () => true,
       onProviderRemoveModel: async () => true,
       onProviderSetModelsEnabled: async () => true,
-      onReplaceKey: async () => true,
       onRemove: async () => true,
       onDefault: async () => true,
       onSet: async () => true,
