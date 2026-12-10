@@ -49,8 +49,8 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     setError(null);
     try {
       const [works, space] = await Promise.all([
-        props.commands.command<StandingWorkView[]>("standing_work_list", {}),
-        props.commands.command<{ standing_work_paused: boolean }>("space_settings"),
+        props.commands.command("standing_work_list", {}),
+        props.commands.command("space_settings"),
       ]);
       if (read !== reads) return;
       setRows(Array.isArray(works) ? works : []);

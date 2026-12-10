@@ -74,13 +74,13 @@ function BoardFormSheet(props: {
     setError(null);
     try {
       const result = props.board
-        ? await props.commands.command<{ board: string }>("board_update", {
+        ? await props.commands.command("board_update", {
             board: props.board.board,
             name: name().trim(),
             claimants: claimants(),
             tags: taskTags(tags()),
           })
-        : await props.commands.command<{ board: string }>("board_create", {
+        : await props.commands.command("board_create", {
             name: name().trim(),
             claimants: claimants(),
             tags: taskTags(tags()),
@@ -225,7 +225,7 @@ export default function BoardsPage(props: BoardsPageProps) {
     const answers = await Promise.all(
       ids.map(async (group) => {
         try {
-          const rows = await props.commands.command<ThreadSummary[]>("group_threads_list", {
+          const rows = await props.commands.command("group_threads_list", {
             group,
           });
           return rows.map(
@@ -244,7 +244,7 @@ export default function BoardsPage(props: BoardsPageProps) {
     setLoading(true);
     setError(null);
     try {
-      const answer = await props.commands.command<TaskView[]>("task_list", scope);
+      const answer = await props.commands.command("task_list", scope);
       if (current !== taskGeneration) return;
       const rows = Array.isArray(answer) ? answer : [];
       setTasks(rows);
@@ -263,7 +263,7 @@ export default function BoardsPage(props: BoardsPageProps) {
     setLoading(true);
     setError(null);
     try {
-      const answer = await props.commands.command<BoardView[]>("board_list");
+      const answer = await props.commands.command("board_list");
       if (current !== boardGeneration) return false;
       const rows = Array.isArray(answer) ? answer : [];
       setBoards(rows);

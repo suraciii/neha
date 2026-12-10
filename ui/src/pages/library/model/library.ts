@@ -10,7 +10,6 @@ import type {
   IndexEntryView,
   InstalledPackage,
   McpServer,
-  McpSignInState,
   PackageBrowseView,
   PackageView,
   Skill,
@@ -169,7 +168,7 @@ export function createLibrary(deps: LibraryDeps) {
       const reads: Promise<void>[] = [];
       if (!loaded.servers) {
         reads.push(
-          commands.command<McpServer[]>("mcp_list").then((listed) => {
+          commands.command("mcp_list").then((listed) => {
             setServers(listed);
             loaded.servers = true;
           }),
@@ -177,7 +176,7 @@ export function createLibrary(deps: LibraryDeps) {
       }
       if (!loaded.packages) {
         reads.push(
-          commands.command<InstalledPackage[]>("plugin_list").then((listed) => {
+          commands.command("plugin_list").then((listed) => {
             setPackages(listed);
             loaded.packages = true;
             setPackagesLoaded(true);
@@ -186,7 +185,7 @@ export function createLibrary(deps: LibraryDeps) {
       }
       if (!loaded.skills) {
         reads.push(
-          commands.command<Skill[]>("skill_list", {}).then((listed) => {
+          commands.command("skill_list", {}).then((listed) => {
             setSkills(listed);
             loaded.skills = true;
           }),
@@ -194,7 +193,7 @@ export function createLibrary(deps: LibraryDeps) {
       }
       if (!loaded.bots) {
         reads.push(
-          commands.command<Bot[]>("bot_list").then((listed) => {
+          commands.command("bot_list").then((listed) => {
             setBots(orderBots(listed.map((bot) => ({ ...bot }))));
             loaded.bots = true;
           }),
@@ -224,11 +223,7 @@ export function createLibrary(deps: LibraryDeps) {
     setBrowseError(null);
     beginLibraryWork();
     try {
-      const view = await commands.command<PackageBrowseView>(
-        "plugin_browse",
-        { refresh },
-        BROWSE_TIMEOUT_MS,
-      );
+      const view = await commands.command("plugin_browse", { refresh }, BROWSE_TIMEOUT_MS);
       setBrowseView(view);
       browseLoaded = true;
     } catch (reason) {
@@ -254,26 +249,26 @@ export function createLibrary(deps: LibraryDeps) {
     try {
       await Promise.all([
         loaded.servers || force
-          ? commands.command<McpServer[]>("mcp_list").then((listed) => {
+          ? commands.command("mcp_list").then((listed) => {
               setServers(listed);
               loaded.servers = true;
             })
           : Promise.resolve(),
         loaded.packages || force
-          ? commands.command<InstalledPackage[]>("plugin_list").then((listed) => {
+          ? commands.command("plugin_list").then((listed) => {
               setPackages(listed);
               loaded.packages = true;
               setPackagesLoaded(true);
             })
           : Promise.resolve(),
         loaded.skills || force
-          ? commands.command<Skill[]>("skill_list", {}).then((listed) => {
+          ? commands.command("skill_list", {}).then((listed) => {
               setSkills(listed);
               loaded.skills = true;
             })
           : Promise.resolve(),
         loaded.bots || force
-          ? commands.command<Bot[]>("bot_list").then((listed) => {
+          ? commands.command("bot_list").then((listed) => {
               setBots(orderBots(listed.map((bot) => ({ ...bot }))));
               loaded.bots = true;
             })
@@ -391,7 +386,7 @@ export function createLibrary(deps: LibraryDeps) {
     try {
       // Retry is a fresh read: the Space re-handshakes while projecting MCP
       // state. mcp_connect requires a credential and is not a retry command.
-      setServers(await commands.command<McpServer[]>("mcp_list"));
+      setServers(await commands.command("mcp_list"));
       invalidateCapabilities();
       return true;
     } catch (reason) {
@@ -520,7 +515,7 @@ export function createLibrary(deps: LibraryDeps) {
 
   async function readPackage(plugin: string): Promise<PackageView | null> {
     try {
-      return await commands.command<PackageView>("plugin_detail", { plugin });
+      return await commands.command("plugin_detail", { plugin });
     } catch (reason) {
       setLibraryError(messageFor(reason));
       return null;
@@ -538,7 +533,7 @@ export function createLibrary(deps: LibraryDeps) {
     beginLibraryWork();
     setLibraryError(null);
     try {
-      const detail = await commands.command<PackageView>("plugin_detail", { plugin });
+      const detail = await commands.command("plugin_detail", { plugin });
       if (!packagePageCurrent(token)) return;
       packageDetailList = listed;
       setPackageDetail(detail);
@@ -590,7 +585,7 @@ export function createLibrary(deps: LibraryDeps) {
     beginLibraryWork();
     setBrowseError(null);
     try {
-      return await commands.command<PackageView>(
+      return await commands.command(
         "plugin_preview_index",
         { index: base, name: entry.name },
         INDEX_PACKAGE_TIMEOUT_MS,
@@ -678,7 +673,7 @@ export function createLibrary(deps: LibraryDeps) {
       let failure: unknown = null;
       let installed: { plugin: string } | null = null;
       try {
-        installed = await commands.command<{ plugin: string }>(
+        installed = await commands.command(
           "plugin_install_index",
           {
             index: base,
@@ -765,7 +760,7 @@ export function createLibrary(deps: LibraryDeps) {
     setBrowseError(null);
     setLibraryError(null);
     try {
-      const preview = await commands.command<PackageView>(
+      const preview = await commands.command(
         "plugin_preview_index",
         { index: base, name: entry.name },
         INDEX_PACKAGE_TIMEOUT_MS,
@@ -774,7 +769,7 @@ export function createLibrary(deps: LibraryDeps) {
         showError(t("plugins.update.notNewer"));
         return null;
       }
-      const result = await commands.command<{ plugin: string }>(
+      const result = await commands.command(
         "plugin_install_index",
         {
           index: base,
@@ -811,7 +806,7 @@ export function createLibrary(deps: LibraryDeps) {
     beginLibraryWork();
     setBrowseError(null);
     try {
-      const view = await commands.command<PackageView>(
+      const view = await commands.command(
         "plugin_preview",
         { source: source.trim() },
         INDEX_PACKAGE_TIMEOUT_MS,
@@ -849,7 +844,7 @@ export function createLibrary(deps: LibraryDeps) {
       let failure: unknown = null;
       let installed: { plugin: string } | null = null;
       try {
-        installed = await commands.command<{ plugin: string }>(
+        installed = await commands.command(
           "plugin_install_pinned",
           { source: preview.source, digest: preview.view.digest },
           INDEX_PACKAGE_TIMEOUT_MS,
@@ -962,11 +957,7 @@ export function createLibrary(deps: LibraryDeps) {
     beginLibraryWork();
     setLibraryError(null);
     try {
-      const started = await commands.command<{ sign_in: string; url: string }>(
-        "mcp_sign_in_start",
-        args,
-        SIGN_IN_START_TIMEOUT_MS,
-      );
+      const started = await commands.command("mcp_sign_in_start", args, SIGN_IN_START_TIMEOUT_MS);
       deliverSignInUrl(started.url, popup);
       watchSignIn(started.sign_in, started.url, popup);
     } catch (reason) {
@@ -986,11 +977,7 @@ export function createLibrary(deps: LibraryDeps) {
       signInAsking.add(signIn);
       void (async () => {
         try {
-          const status = await commands.command<McpSignInState>(
-            "mcp_sign_in_status",
-            { sign_in: signIn },
-            10_000,
-          );
+          const status = await commands.command("mcp_sign_in_status", { sign_in: signIn }, 10_000);
           if (status.state === "pending") {
             if (Date.now() >= deadline) {
               settleSignIn(signIn, url);

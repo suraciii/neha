@@ -57,6 +57,8 @@ import type {
   VaultList,
   VaultRequest,
   VaultSubmitResult,
+  SubagentListItem as WireSubagentListItem,
+  SubagentStopResult as WireSubagentStopResult,
 } from "@/shared/api";
 import {
   ApiError,
@@ -224,33 +226,24 @@ export interface SubagentDetail extends SubagentItem {
   output?: string | null;
 }
 
-export interface SubagentListItem {
-  subagent: string;
-  title: string;
-  status: RunStatus;
-  runs: number;
-  can_stop?: boolean;
-}
-
-export interface SubagentStopResult {
-  subagent: string;
-  status: RunStatus;
-  runs: string[];
-}
+// The Subagent roster and stop answers are generated from the Space's
+// `subagent_list` and `subagent_stop` response types.
+export type SubagentListItem = WireSubagentListItem;
+export type SubagentStopResult = WireSubagentStopResult;
 
 export async function readSubagent(commands: Commands, subagent: string): Promise<SubagentDetail> {
-  return commands.command<SubagentDetail>("subagent_show", { subagent });
+  return commands.command("subagent_show", { subagent });
 }
 
 export async function stopSubagent(
   commands: Commands,
   subagent: string,
 ): Promise<SubagentStopResult> {
-  return commands.command<SubagentStopResult>("subagent_stop", { subagent });
+  return commands.command("subagent_stop", { subagent });
 }
 
 export async function listSubagents(commands: Commands, chat: string): Promise<SubagentListItem[]> {
-  const answer = await commands.command<{ subagents: SubagentListItem[] }>("subagent_list", {
+  const answer = await commands.command("subagent_list", {
     chat,
   });
   return answer.subagents;
@@ -372,7 +365,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const notifications = createNotificationMutes({
     commands,
     account,
-    listMutes: () => commands.command<NotificationList>("notification_list"),
+    listMutes: () => commands.command("notification_list"),
   });
   const presence = createPresenceReporter({ commands, activeId: visibleConversation });
   let mutesLoaded = false;
@@ -403,18 +396,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     commands: {
       // The Bot's own answer names its owner, and that decides the reads below.
       async read(id) {
-        const shown = await commands.command<BotResult>("bot_show", { bot: id });
+        const shown = await commands.command("bot_show", { bot: id });
         const owner = shown.bot.owner === account()?.id;
         const [computers, models, rules, memories, users, skills, mcps] = await Promise.all([
-          owner ? commands.command<Computer[]>("computer_list") : Promise.resolve([] as Computer[]),
-          owner ? commands.command<Model[]>("model_list") : Promise.resolve([] as Model[]),
-          owner
-            ? commands.command<Rule[]>("rule_list", { bot: id })
-            : Promise.resolve([] as Rule[]),
-          commands.command<MemoryList>("memory_list", { bot: id }),
-          commands.command<User[]>("user_list"),
-          owner ? commands.command<Skill[]>("skill_list", {}) : Promise.resolve([] as Skill[]),
-          owner ? commands.command<McpServer[]>("mcp_list") : Promise.resolve([] as McpServer[]),
+          owner ? commands.command("computer_list") : Promise.resolve([] as Computer[]),
+          owner ? commands.command("model_list") : Promise.resolve([] as Model[]),
+          owner ? commands.command("rule_list", { bot: id }) : Promise.resolve([] as Rule[]),
+          commands.command("memory_list", { bot: id }),
+          commands.command("user_list"),
+          owner ? commands.command("skill_list", {}) : Promise.resolve([] as Skill[]),
+          owner ? commands.command("mcp_list") : Promise.resolve([] as McpServer[]),
         ]);
         return {
           page: {
@@ -430,12 +421,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           memories,
         };
       },
-      readMemories: (id) => commands.command<MemoryList>("memory_list", { bot: id }),
-      readRules: (id) => commands.command<Rule[]>("rule_list", { bot: id }),
+      readMemories: (id) => commands.command("memory_list", { bot: id }),
+      readRules: (id) => commands.command("rule_list", { bot: id }),
       // The page model narrows both halves of its write from the same
       // generated union; the transport's tuple overload cannot prove a generic
       // pair, so the adapter re-enters the checked surface with that pair.
-      write: (name, args) => commands.command<unknown>(name as never, args as never),
+      write: (name, args) => commands.commandWith(name, args),
     },
     pageBot: () => chatState.pageBot,
     viewer: () => account()?.id ?? null,
@@ -564,7 +555,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const existing = runReads.get(key);
     if (existing) return owner === "restore" ? existing : null;
     const planRead = beginPlanRead(run);
-    const promise = commands.command<RunView>("run_show", { run }, 10_000);
+    const promise = commands.command("run_show", { run }, 10_000);
     const entry = { promise, planRead, owner };
     runReads.set(key, entry);
     // Remove the settled read before its awaiters continue. A terminal
@@ -1087,7 +1078,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const refresh = { generation, again: false };
     usageRefreshes.set(run, refresh);
     try {
-      const view = await commands.command<RunView>("run_show", { run }, 10_000);
+      const view = await commands.command("run_show", { run }, 10_000);
       if (generation !== runGeneration) return;
       const adopted = usageLedger.adopt(run, view.usage_seq, view.usage);
       if (!adopted.accepted) return;
@@ -1492,7 +1483,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   async function restoreActiveBot(chat: Chat) {
     const generation = runGeneration;
     try {
-      const shown = await commands.command<BotResult>("bot_show", { bot: chat.bot });
+      const shown = await commands.command("bot_show", { bot: chat.bot });
       if (
         generation !== runGeneration ||
         chatState.activeChat?.id !== chat.id ||
@@ -1520,7 +1511,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     try {
       let chats: Chat[];
       try {
-        chats = await commands.command<Chat[]>("chat_list");
+        chats = await commands.command("chat_list");
       } catch {
         // A read that failed leaves the replayed events as the answer.
         return;
@@ -1537,7 +1528,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       let groups: Group[] = [];
       try {
-        groups = await commands.command<Group[]>("group_list");
+        groups = await commands.command("group_list");
         if (session !== sessionGeneration) return;
         seedGroups(groups);
         updateChat({ groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)) });
@@ -1552,7 +1543,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       try {
         // One read names every approval that waits for this User, in every
         // Chat, so a late answer cannot bring an answered one back.
-        approvals = await commands.command<GroupApproval[]>("approval_list", {});
+        approvals = await commands.command("approval_list", {});
       } catch {
         // Without the Space's word the page keeps what its events tell it.
         approvals = [];
@@ -1710,7 +1701,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   async function refreshGroups() {
     try {
-      const groups = await commands.command<Group[]>("group_list");
+      const groups = await commands.command("group_list");
       const sorted = [...groups].sort((left, right) => left.id.localeCompare(right.id));
       const current = chatState.activeGroup;
       const refreshed = current ? sorted.find((group) => group.id === current.id) : undefined;
@@ -1752,7 +1743,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   async function refreshGroupApprovals(group: string) {
     try {
-      const approvals = await commands.command<GroupApproval[]>("approval_list", { chat: group });
+      const approvals = await commands.command("approval_list", { chat: group });
       setChatState((draft) => {
         draft.groupApprovals[group] = mergeGroupApprovals(
           approvals,
@@ -2854,7 +2845,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat({ deciding: approval.approval });
     updateShell({ error: null });
     try {
-      const decision = await commands.command<Decision>("approval_decide", {
+      const decision = await commands.command("approval_decide", {
         approval: approval.approval,
         allow,
         lasting: isGroupConversation(approvalConversation(approval)) ? false : lasting,
@@ -2877,7 +2868,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat({ decidingQuestion: question.question });
     updateShell({ error: null });
     try {
-      await commands.command<QuestionDecisionResult>("question_decide", {
+      await commands.command("question_decide", {
         question: question.question,
         decision,
       });
@@ -2907,7 +2898,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat({ stopping: true });
     updateShell({ error: null });
     try {
-      await commands.command<RunStopResult>("run_stop", { run });
+      await commands.command("run_stop", { run });
       if (generation !== runGeneration || settledRuns.has(run)) return;
       const usage = acceptedUsage(run);
       // The event that carries the end may land after this answer; settling the
@@ -2947,7 +2938,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // null, so the page keeps what its events told it.
   async function readVault(): Promise<VaultList | null> {
     try {
-      return await commands.command<VaultList>("vault_list", {});
+      return await commands.command("vault_list", {});
     } catch {
       return null;
     }
@@ -2957,7 +2948,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // verdict outlives the visit that gave it. A failed read answers null.
   async function readChatVault(chat: string): Promise<VaultList | null> {
     try {
-      return await commands.command<VaultList>("vault_list", { chat });
+      return await commands.command("vault_list", { chat });
     } catch {
       return null;
     }
@@ -2967,7 +2958,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Space has no such read, so its live Question events remain the only source.
   async function readQuestions(conversation: string): Promise<QuestionView[] | null> {
     try {
-      return await commands.command<QuestionView[]>("question_list", { conversation });
+      return await commands.command("question_list", { conversation });
     } catch {
       return null;
     }
@@ -3070,7 +3061,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat({ answering: request.request });
     updateShell({ error: null });
     try {
-      const answer = await commands.command<VaultSubmitResult>("vault_submit", {
+      const answer = await commands.command("vault_submit", {
         request: request.request,
         value,
       });
@@ -3097,7 +3088,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat({ answering: request.request });
     updateShell({ error: null });
     try {
-      const answer = await commands.command<VaultDeclineResult>("vault_decline", {
+      const answer = await commands.command("vault_decline", {
         request: request.request,
       });
       if (generation !== runGeneration) return;
@@ -3180,7 +3171,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     generation: number,
     unavailable = false,
   ): Promise<TakeoverDecision | null> {
-    const decision = await commands.command<TakeoverDecision>("takeover_decide", {
+    const decision = await commands.command("takeover_decide", {
       run,
       request,
       take_control: takeControl,
@@ -3319,7 +3310,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const generation = runGeneration;
     const sent = beginPlanRead(run);
     try {
-      const view = await commands.command<RunView>("run_show", { run }, 10_000);
+      const view = await commands.command("run_show", { run }, 10_000);
       if (generation !== runGeneration || !isFollowing(run)) return;
       applyRunView(view, sent);
       if (view.status !== "queued" && view.status !== "running") queueRefresh();
@@ -3364,8 +3355,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     for (const chat of conversations) {
       try {
         const messages = isGroup(chat)
-          ? await commands.command<Message[]>("conversation_read", { conversation: chat.id })
-          : await commands.command<Message[]>("chat_read", { chat: chat.id });
+          ? await commands.command("conversation_read", { conversation: chat.id })
+          : await commands.command("chat_read", { chat: chat.id });
         const last = messages.at(-1);
         previews[chat.id] = last ? previewOf(last) : null;
       } catch {
@@ -3408,7 +3399,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     try {
       const navigation = navigationGeneration;
-      const opened = await commands.command<ChatOpenResult>("chat_open", { bot: bot.id });
+      const opened = await commands.command("chat_open", { bot: bot.id });
       if (
         navigation !== navigationGeneration ||
         !chatState.bots.some((known) => known.id === bot.id)
@@ -3496,10 +3487,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       let questions: QuestionView[] | null = null;
       if (isGroup(conversation)) {
         const [read, cards, shown, listed, asked, requests] = await Promise.all([
-          commands.command<Message[]>("conversation_read", { conversation: conversation.id }),
-          commands.command<GroupApproval[]>("approval_list", { chat: conversation.id }),
-          commands.command<Group>("group_show", { group: conversation.id }),
-          commands.command<FileSummary[]>("file_list", { chat: conversation.id }),
+          commands.command("conversation_read", { conversation: conversation.id }),
+          commands.command("approval_list", { chat: conversation.id }),
+          commands.command("group_show", { group: conversation.id }),
+          commands.command("file_list", { chat: conversation.id }),
           readQuestions(conversation.id),
           readChatVault(conversation.id),
         ]);
@@ -3511,12 +3502,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         vault = requests;
       } else {
         const [read, listed, cards, known, credentials, asked] = await Promise.all([
-          commands.command<Message[]>("chat_read", { chat: conversation.id }),
-          commands.command<FileSummary[]>("file_list", { chat: conversation.id }),
-          commands.command<GroupApproval[]>("approval_list", { chat: conversation.id }),
+          commands.command("chat_read", { chat: conversation.id }),
+          commands.command("file_list", { chat: conversation.id }),
+          commands.command("approval_list", { chat: conversation.id }),
           conversation.bot_usable === false
             ? Promise.resolve(null)
-            : commands.command<BotResult>("bot_show", { bot: conversation.bot }),
+            : commands.command("bot_show", { bot: conversation.bot }),
           readChatVault(conversation.id),
           readQuestions(conversation.id),
         ]);
@@ -3801,16 +3792,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       let vault: VaultList | null = null;
       if (isGroup(chat)) {
         [messages, approvals, files, vault] = await Promise.all([
-          commands.command<Message[]>("conversation_read", { conversation: chat.id }),
-          commands.command<GroupApproval[]>("approval_list", { chat: chat.id }),
-          commands.command<FileSummary[]>("file_list", { chat: chat.id }),
+          commands.command("conversation_read", { conversation: chat.id }),
+          commands.command("approval_list", { chat: chat.id }),
+          commands.command("file_list", { chat: chat.id }),
           readChatVault(chat.id),
         ]);
       } else {
         [messages, files, approvals, vault] = await Promise.all([
-          commands.command<Message[]>("chat_read", { chat: chat.id }),
-          commands.command<FileSummary[]>("file_list", { chat: chat.id }),
-          commands.command<GroupApproval[]>("approval_list", { chat: chat.id }),
+          commands.command("chat_read", { chat: chat.id }),
+          commands.command("file_list", { chat: chat.id }),
+          commands.command("approval_list", { chat: chat.id }),
           readChatVault(chat.id),
         ]);
       }
@@ -3924,7 +3915,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
     setPreview(setChatState, chat.id, previewOf(optimistic));
     try {
-      const result = await commands.command<SendResult>("message_send", {
+      const result = await commands.command("message_send", {
         chat: chat.id,
         text,
         ...(uploaded ? { file: uploaded.id } : {}),
@@ -4025,7 +4016,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (vendorsRead) return;
     vendorsRead = true;
     try {
-      setVendors(await commands.command<CatalogVendor[]>("catalog_list"));
+      setVendors(await commands.command("catalog_list"));
     } catch {
       setVendors([]);
     }
@@ -4048,7 +4039,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (input.baseUrl) args.base_url = input.baseUrl;
       if (input.protocol) args.protocol = input.protocol;
       if (input.thinking) args.thinking = input.thinking;
-      await commands.command<unknown>("provider_connect", args);
+      await commands.command("provider_connect", args);
       await refreshWorkspaceAfterProviderWrite();
       return true;
     } catch (reason) {
@@ -4063,7 +4054,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setProviderWriting(true);
     updateShell({ error: null });
     try {
-      await commands.command<unknown>("provider_add", customProviderArguments(input));
+      await commands.command("provider_add", customProviderArguments(input));
       await refreshWorkspaceAfterProviderWrite();
       return true;
     } catch (reason) {
@@ -4093,7 +4084,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateShell({ busy: true, error: null });
     let created: BotCreateResult;
     try {
-      created = await commands.command<BotCreateResult>("bot_create", {
+      created = await commands.command("bot_create", {
         name,
         ...(computer === undefined ? {} : { computer }),
         ...(picture === undefined ? {} : { picture }),
@@ -4120,8 +4111,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // The Bot is there from here on, and the create's own answer carries it and
     // its Chat, so the page reads them from the answer rather than from the
     // lists: a list that cannot be read leaves the Bot on the screen.
+    const createdBot: Bot = {
+      ...created.bot,
+      read_grants: created.bot.read_grants ?? [],
+      created: new Date().toISOString(),
+      skills: [],
+      mcps: [],
+    };
     updateChat({
-      bots: orderBots([...chatState.bots, created.bot]),
+      bots: orderBots([...chatState.bots, createdBot]),
       chats: [...chatState.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
     });
     updateShell({ busy: false });
@@ -4154,13 +4152,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   ): Promise<string | null> {
     updateShell({ error: null });
     try {
-      const created = await commands.command<{ group: string; created: boolean }>("group_create", {
+      const created = await commands.command("group_create", {
         name,
         users,
         bots,
         public: isPublic,
       });
-      const group = await commands.command<Group>("group_show", { group: created.group });
+      const group = await commands.command("group_show", { group: created.group });
       seedGroups([group]);
       updateChat({
         groups: [...chatState.groups.filter((known) => known.id !== group.id), group].sort(
@@ -4193,7 +4191,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       let shown: Group;
       try {
-        shown = await commands.command<Group>("group_show", { group: group.id });
+        shown = await commands.command("group_show", { group: group.id });
       } catch (reason) {
         if (losesAllAccess) {
           forgetGroup(group.id);
@@ -4232,7 +4230,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateShell({ error: null });
     try {
       await commands.command("group_bot_subscribe", { group: group.id, bot, subscription });
-      const shown = await commands.command<Group>("group_show", { group: group.id });
+      const shown = await commands.command("group_show", { group: group.id });
       seedGroups([shown]);
       updateChat({
         groups: chatState.groups.map((known) => (known.id === shown.id ? shown : known)),
@@ -4255,7 +4253,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         group: group.id,
         member,
       });
-      const shown = await commands.command<Group>("group_show", { group: group.id });
+      const shown = await commands.command("group_show", { group: group.id });
       seedGroups([shown]);
       updateChat({
         groups: chatState.groups.map((known) => (known.id === shown.id ? shown : known)),
@@ -4342,8 +4340,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   async function refreshBots(options: { retireMissing?: boolean } = {}): Promise<boolean> {
     try {
       const [botRead, chatRead] = await Promise.allSettled([
-        commands.command<Bot[]>("bot_list"),
-        commands.command<Chat[]>("chat_list"),
+        commands.command("bot_list"),
+        commands.command("chat_list"),
       ]);
       if (botRead.status === "rejected") return false;
       const bots = botRead.value;
@@ -4653,7 +4651,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   async function refreshBotComputer(id: string) {
     const generation = ++computerViewGeneration;
     try {
-      const shown = await commands.command<BotResult>("bot_show", { bot: id });
+      const shown = await commands.command("bot_show", { bot: id });
       if (generation !== computerViewGeneration || chatState.activeBot?.id !== id) return;
       updateChat({ activeBot: shown.bot, activeComputer: shown.computer });
     } catch {

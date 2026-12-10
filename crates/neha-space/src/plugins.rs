@@ -111,12 +111,12 @@ pub fn directory_source_identity(path: &str) -> String {
 }
 
 use neha::id::Id;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ts_rs::TS;
 
 /// One MCP server a package brings, as a package view states it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct PackageServerView {
     /// The server the Space registered, when the package is installed.
@@ -132,7 +132,7 @@ pub struct PackageServerView {
 }
 
 /// One skill a package brings, as a package view states it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct PackageSkillView {
     /// The skill the Space's library holds, when the package is installed.
@@ -149,7 +149,7 @@ pub struct PackageSkillView {
 /// install: a preview carries no record identity, no enabled state, and no
 /// digest of installed bytes, while a detail carries all three. Both carry the
 /// content digest the install would pin.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct PackageView {
     /// The package the record holds, when it is installed.

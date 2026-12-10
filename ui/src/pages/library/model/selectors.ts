@@ -59,7 +59,12 @@ export type ServerConnection = "connected" | "auth_required" | "unreachable" | "
 
 export function serverConnection(server: McpServer): ServerConnection {
   if (server.connected) return "connected";
-  return server.reason ?? "idle";
+  const reason = server.reason;
+  // The Space may explain a failure in a sentence; only its stable names map
+  // onto a connection mark, and a sentence stays the unconnected mark.
+  return reason === "auth_required" || reason === "unreachable" || reason === "failed"
+    ? reason
+    : "idle";
 }
 
 export type PackageConnection = "connected" | "auth_required" | "failed" | "idle" | "none";

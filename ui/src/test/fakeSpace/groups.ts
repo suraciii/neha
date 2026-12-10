@@ -3,6 +3,7 @@
 
 import type {
   BoardView,
+  CommandResultMap,
   EventKind,
   Group,
   GroupPrincipal,
@@ -41,7 +42,7 @@ type GroupCommandName =
   | "group_board_set"
   | "group_threads_list";
 
-export function groupCommand<T>(
+export function groupCommand(
   state: GroupState & { boards: BoardView[] },
   account: { id: string },
   emit: (kind: EventKind, data: Record<string, unknown>) => void,
@@ -49,7 +50,7 @@ export function groupCommand<T>(
   groupRole: (group: Group) => GroupRole | null,
   name: GroupCommandName,
   args: unknown,
-): T {
+): CommandResultMap[GroupCommandName] {
   switch (name) {
     case "group_list":
       return JSON.parse(
@@ -62,12 +63,12 @@ export function groupCommand<T>(
               ),
           ),
         ),
-      ) as T;
+      ) satisfies CommandResultMap["group_list"];
     case "group_show": {
       const asked = args as { group: string };
       const known = state.groups.find((group) => group.id === asked.group);
       if (!known) throw refuse("not_found", "no such Group");
-      return JSON.parse(JSON.stringify(known)) as T;
+      return JSON.parse(JSON.stringify(known)) satisfies CommandResultMap["group_show"];
     }
     case "group_grant_set": {
       const asked = args as { group: string; principal: GroupPrincipal; role: GroupRole };
@@ -100,7 +101,11 @@ export function groupCommand<T>(
         }
       }
       emit("neha.group.grant_set", { ...asked });
-      return { ...asked, group: known.id, user: account.id } as T;
+      return {
+        ...asked,
+        group: known.id,
+        user: account.id,
+      } satisfies CommandResultMap["group_grant_set"];
     }
     case "group_bot_subscribe": {
       const asked = args as {
@@ -116,7 +121,12 @@ export function groupCommand<T>(
       if (!member) throw refuse("not_found", "no such Bot");
       state.groupSubscriptions.push(asked);
       member.subscription = asked.subscription;
-      return {} as T;
+      return {
+        group: known.id,
+        bot: asked.bot,
+        subscription: asked.subscription,
+        user: account.id,
+      } satisfies CommandResultMap["group_bot_subscribe"];
     }
     case "group_grant_revoke": {
       const asked = args as { group: string; principal: GroupPrincipal };
@@ -131,7 +141,11 @@ export function groupCommand<T>(
         );
       }
       emit("neha.group.grant_revoked", { ...asked });
-      return { group: known.id, principal: asked.principal, user: account.id } as T;
+      return {
+        group: known.id,
+        principal: asked.principal,
+        user: account.id,
+      } satisfies CommandResultMap["group_grant_revoke"];
     }
     case "group_board_set": {
       const asked = args as { group: string; board?: string | null };
@@ -150,13 +164,16 @@ export function groupCommand<T>(
         group: group.id,
         ...(asked.board ? { board: asked.board } : {}),
       });
-      return { group: group.id, board: asked.board ?? null } as T;
+      return {
+        group: group.id,
+        board: asked.board ?? null,
+      } satisfies CommandResultMap["group_board_set"];
     }
     case "group_threads_list": {
       const asked = args as { group: string };
       return JSON.parse(
         JSON.stringify(state.groupThreads.filter((summary) => summary.thread.chat === asked.group)),
-      ) as T;
+      ) satisfies CommandResultMap["group_threads_list"];
     }
   }
 }

@@ -59,8 +59,8 @@ export function createStandingWorkRuntime({
     patch({ supported: true, botId: bot, loading: true, error: null });
     try {
       const [rows, space] = await Promise.all([
-        commands.command<StandingWorkView[]>("standing_work_list", { bot }),
-        commands.command<{ standing_work_paused: boolean }>("space_settings"),
+        commands.command("standing_work_list", { bot }),
+        commands.command("space_settings"),
       ]);
       if (read !== reads || pageBotId() !== bot) return;
       patch({
@@ -89,7 +89,7 @@ export function createStandingWorkRuntime({
       historyErrors: { ...chatState.standing.historyErrors, [work]: null },
     });
     try {
-      const history = await commands.command<StandingWorkFireView[]>("standing_work_history", {
+      const history = await commands.command("standing_work_history", {
         work,
         limit: 20,
       });
@@ -122,7 +122,7 @@ export function createStandingWorkRuntime({
       ),
     });
     try {
-      const answer = await commands.command<{ work: StandingWorkView }>("standing_work_update", {
+      const answer = await commands.command("standing_work_update", {
         work,
         paused,
       });

@@ -47,11 +47,7 @@ export function createCapabilities(commands: Commands) {
       [server]: { status: "loading", result: held?.result ?? null, error: null },
     }));
     try {
-      const result = await commands.command<McpToolsResult>(
-        "mcp_tools",
-        { server },
-        MCP_TOOLS_TIMEOUT_MS,
-      );
+      const result = await commands.command("mcp_tools", { server }, MCP_TOOLS_TIMEOUT_MS);
       if (readGeneration !== generation || toolRequests.get(server) !== request) return;
       const failed =
         !result.connected && (result.reason === "unreachable" || result.reason === "failed");
@@ -71,7 +67,7 @@ export function createCapabilities(commands: Commands) {
   // A bounded Skill detail may omit script bodies. Reading one script returns
   // the same SkillDetail shape with only that script and its verified content.
   async function loadSkillScript(skill: string, script: string): Promise<string> {
-    const detail = await commands.command<SkillDetail>("skill_detail", { skill, script });
+    const detail = await commands.command("skill_detail", { skill, script });
     const shown = detail.scripts.find((candidate) => candidate.name === script);
     if (shown?.content === undefined) throw new Error("the script content was not returned");
     return shown.content;
@@ -88,7 +84,7 @@ export function createCapabilities(commands: Commands) {
       [skill]: { status: "loading", detail: held?.detail ?? null, error: null },
     }));
     try {
-      const detail = await commands.command<SkillDetail>("skill_detail", { skill });
+      const detail = await commands.command("skill_detail", { skill });
       if (readGeneration !== generation || skillRequests.get(skill) !== request) return;
       setSkillDetails((known) => ({
         ...known,
@@ -106,7 +102,7 @@ export function createCapabilities(commands: Commands) {
   async function updateSkill(input: SkillUpdateInput): Promise<SkillUpdateSummary | null> {
     setSkillUpdates((known) => ({ ...known, [input.skill]: { error: null } }));
     try {
-      return await commands.command<SkillUpdateSummary>("skill_update", input);
+      return await commands.command("skill_update", input);
     } catch (reason) {
       setSkillUpdates((known) => ({ ...known, [input.skill]: { error: messageFor(reason) } }));
       return null;

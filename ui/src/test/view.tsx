@@ -87,7 +87,7 @@ export function renderApp(): View {
     },
   });
   vi.spyOn(api, "spaceMembers").mockImplementation(async () => {
-    const users = await fake.command<User[]>("user_list");
+    const users = await fake.command("user_list");
     return users.map((user, index) => ({
       local_user_id: user.id,
       account_id: `a${index + 1}`,

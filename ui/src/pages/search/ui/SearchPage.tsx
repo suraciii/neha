@@ -42,7 +42,7 @@ export default function SearchPage(props: SearchPageProps) {
     if (filters.since !== null) arguments_.since = filters.since;
     if (filters.older) arguments_.older = true;
 
-    return props.commands.command<SearchResults>("search", arguments_);
+    return props.commands.command("search", arguments_);
   }
 
   return (

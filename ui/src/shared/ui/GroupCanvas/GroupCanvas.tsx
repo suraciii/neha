@@ -96,7 +96,7 @@ export default function GroupCanvas(props: GroupCanvasProps) {
       setLoadError(null);
     }
     try {
-      const shown = await props.commands.command<Group>("group_show", { group });
+      const shown = await props.commands.command("group_show", { group });
       if (current !== generation) return;
       setConfirmed(adopt(shown.canvas ?? null));
       if (options.loading) setLoadError(null);
@@ -210,7 +210,7 @@ export default function GroupCanvas(props: GroupCanvasProps) {
     setSaveError(null);
     setConflict(null);
     try {
-      const saved = await props.commands.command<Canvas>("group_canvas_save", {
+      const saved = await props.commands.command("group_canvas_save", {
         group: targetGroup,
         expected_revision: baseRevision(),
         content: draft(),

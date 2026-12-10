@@ -33,7 +33,7 @@ export function createVaultSection(deps: VaultSectionDeps) {
   async function updateVaultEntry(input: VaultUpdate): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<VaultUpdateResult>("vault_update", input);
+      await commands.command("vault_update", input);
       await refreshVaultRead();
       patch({ managing: false });
       return true;
@@ -46,7 +46,7 @@ export function createVaultSection(deps: VaultSectionDeps) {
   async function replaceVaultValue(entry: string, value: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<VaultReplaceResult>("vault_replace", { entry, value });
+      await commands.command("vault_replace", { entry, value });
       await refreshVaultRead();
       patch({ managing: false });
       return true;

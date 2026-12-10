@@ -855,6 +855,10 @@ mod tests {
         assert_eq!(shown["actions"], json!(run.actions));
         assert_eq!(shown["steps"], json!(run.steps));
         assert_eq!(shown["plan"], json!(run.plan));
+        // The declared answer keeps the action's arguments the wire carries.
+        let typed: crate::commands::responses::RunShowResult =
+            serde_json::from_value(shown.clone()).expect("the run_show answer fits its type");
+        assert_eq!(typed.actions[0].arguments, Some(json!({"command": "true"})));
     }
 
     #[test]

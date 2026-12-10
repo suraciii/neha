@@ -1393,6 +1393,11 @@ by: string,
 scope: McpScope | null, };
 
 /**
+ * How a Space reaches an MCP server.
+ */
+export type McpTransport = "streamable-http" | "stdio";
+
+/**
  * The data of `neha.memory.added`.
  *
  * One entry of a Bot's memory: an id, a kind, a scope, the author whose

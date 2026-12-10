@@ -57,7 +57,7 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
   async function setStandingWorkPaused(value: boolean): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<SpaceSettings>("space_update", {
+      const answer = await commands.command("space_update", {
         welcome_bot: state.welcomeBot,
         standing_work_paused: value,
       });
@@ -77,7 +77,7 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
   async function setAllowPersonalProviders(value: boolean): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<SpaceSettings>("space_update", {
+      const answer = await commands.command("space_update", {
         welcome_bot: state.welcomeBot,
         standing_work_paused: state.standingWorkPaused,
         allow_personal_providers: value,

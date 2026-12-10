@@ -4,6 +4,7 @@ import type {
   CatalogPreview,
   CatalogStatus,
   CatalogVendor,
+  CommandResultMap,
   EventKind,
   Model,
   ModelDeclaration,
@@ -278,18 +279,33 @@ type ProviderCommandName =
   | "model_set"
   | "model_reset";
 
-export function providerCommand<T>(
+export function providerCommand(
   state: ProviderState,
   emit: (kind: EventKind, data: Record<string, unknown>) => void,
   ensureInitialBot: () => void,
   name: ProviderCommandName,
   args: unknown,
-): T {
+): CommandResultMap[ProviderCommandName] {
   switch (name) {
     case "catalog_list":
-      return state.vendors.map((known) => ({ ...known })) as T;
+      return state.vendors.map((known) => ({
+        ...known,
+      })) satisfies CommandResultMap["catalog_list"];
     case "catalog_status":
-      return state.catalog ? ({ ...state.catalog } as T) : (null as T);
+      return {
+        ...(state.catalog ?? {
+          source: "https://models.dev/api.json",
+          builtin: true,
+          etag: null,
+          fetched_at: null,
+          checked_at: null,
+          age_seconds: null,
+          stale: true,
+          provider_count: state.vendors.length,
+          cache_path: "/home/catalog.json",
+          model_count: 0,
+        }),
+      } satisfies CommandResultMap["catalog_status"];
     case "catalog_refresh": {
       // A refresh reads the catalog again, which replaces the cache it holds.
       state.catalogRefreshes += 1;
@@ -313,7 +329,10 @@ export function providerCommand<T>(
         age_seconds: 1,
         stale: false,
       };
-      return { status: { ...state.catalog }, changed: state.catalogRefreshChanged } as T;
+      return {
+        status: { ...state.catalog },
+        changed: state.catalogRefreshChanged,
+      } satisfies CommandResultMap["catalog_refresh"];
     }
     case "catalog_show": {
       const asked = args as { vendor: string; protocol?: string | null };
@@ -324,9 +343,9 @@ export function providerCommand<T>(
       }
       return {
         ...preview,
-        protocol: asked.protocol ?? preview.protocol,
+        protocol: (asked.protocol as ProviderProtocol | null) ?? preview.protocol,
         models: preview.models.map((entry) => ({ ...entry })),
-      } as T;
+      } satisfies CommandResultMap["catalog_show"];
     }
     case "provider_preview": {
       const asked = args as {
@@ -366,7 +385,7 @@ export function providerCommand<T>(
         models,
         default_model: models.find((entry) => entry.tools)?.name ?? null,
       };
-      return answer as T;
+      return answer satisfies CommandResultMap["provider_preview"];
     }
     case "provider_add": {
       // A current client sends sparse declarations or a selected discovery
@@ -470,10 +489,12 @@ export function providerCommand<T>(
       emit("neha.provider.added", { provider: provider.id });
       return {
         provider: provider.id,
-        protocol: provider.protocol,
+        protocol: provider.protocol as ProviderProtocol,
+        base_url: provider.base_url,
         models: added,
         default_model: defaultName,
-      } as T;
+        scope: provider.scope ?? "space",
+      } satisfies CommandResultMap["provider_add"];
     }
     case "provider_connect": {
       const asked = args as Record<string, unknown> & { vendor: string; api_key: string };
@@ -504,7 +525,14 @@ export function providerCommand<T>(
       ];
       emit("neha.provider.added", { provider: provider.id });
       ensureInitialBot();
-      return { provider, models, default_model: defaultName } as T;
+      return {
+        provider: provider.id,
+        protocol: provider.protocol as ProviderProtocol,
+        base_url: provider.base_url,
+        models,
+        default_model: defaultName,
+        scope: provider.scope ?? "space",
+      } satisfies CommandResultMap["provider_connect"];
     }
     case "provider_test": {
       const names = state.discoveredModels.map((model) => model.name);
@@ -514,7 +542,7 @@ export function providerCommand<T>(
         latency_ms: 12,
         model_count: names.length,
         models: names,
-      } as T;
+      } satisfies CommandResultMap["provider_test"];
     }
     case "provider_edit": {
       const asked = args as {
@@ -562,13 +590,17 @@ export function providerCommand<T>(
       if (added.length > 0 || removed.size > 0) {
         emit("neha.provider.models_updated", { provider: asked.provider });
       }
-      return { provider: asked.provider, models: added } as T;
+      return {
+        provider: asked.provider,
+        models: added,
+        scope: "space",
+      } satisfies CommandResultMap["provider_edit"];
     }
     case "provider_update": {
       const asked = args as { provider: string; api_key: string };
       state.replaces.push({ provider: asked.provider, api_key: asked.api_key });
       emit("neha.provider.key_replaced", { provider: asked.provider });
-      return { provider: asked.provider } as T;
+      return { provider: asked.provider } satisfies CommandResultMap["provider_update"];
     }
     case "provider_remove": {
       const asked = args as { provider: string };
@@ -576,13 +608,18 @@ export function providerCommand<T>(
       state.providers = state.providers.filter((known) => known.id !== asked.provider);
       state.models = state.models.filter((known) => known.provider !== asked.provider);
       emit("neha.provider.removed", { provider: asked.provider });
-      return { provider: asked.provider } as T;
+      return { provider: asked.provider } satisfies CommandResultMap["provider_remove"];
     }
     case "provider_refresh": {
       const asked = args as { provider: string };
       state.refreshes.push(asked.provider);
       emit("neha.provider.models_updated", { provider: asked.provider });
-      return { provider: asked.provider, models: [], refreshed_from: "endpoint" } as T;
+      return {
+        provider: asked.provider,
+        models: [],
+        default_model: null,
+        refreshed_from: "endpoint",
+      } satisfies CommandResultMap["provider_refresh"];
     }
     case "model_default": {
       const asked = args as { model: string };
@@ -603,7 +640,7 @@ export function providerCommand<T>(
           .filter((known) => known.provider === provider)
           .map((known) => ({ ...known })),
         default_model: asked.model,
-      } as T;
+      } satisfies CommandResultMap["model_default"];
     }
     case "model_set": {
       const asked = args as ModelSet;
@@ -619,7 +656,8 @@ export function providerCommand<T>(
       return {
         provider: known.provider,
         models: state.models.filter((entry) => entry.provider === known.provider),
-      } as T;
+        default_model: state.models.find((entry) => entry.is_default)?.id ?? null,
+      } satisfies CommandResultMap["model_set"];
     }
     case "model_reset": {
       const asked = args as { model: string; fields?: ModelOverrideField[] };
@@ -643,7 +681,8 @@ export function providerCommand<T>(
       return {
         provider: known.provider,
         models: state.models.filter((entry) => entry.provider === known.provider),
-      } as T;
+        default_model: state.models.find((entry) => entry.is_default)?.id ?? null,
+      } satisfies CommandResultMap["model_reset"];
     }
     case "model_thinking_set": {
       const asked = args as {
@@ -682,7 +721,7 @@ export function providerCommand<T>(
           .filter((entry) => entry.provider === known?.provider)
           .map((entry) => ({ ...entry })),
         default_model: state.models.find((entry) => entry.is_default)?.id ?? null,
-      } as T;
+      } satisfies CommandResultMap["model_thinking_set"];
     }
   }
 }

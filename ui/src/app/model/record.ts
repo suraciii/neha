@@ -242,14 +242,14 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     updateShell({ busy: true, error: null, readFailed: false });
     try {
       const [providers, models, bots, chats, groups, users] = await Promise.all([
-        commands.command<Provider[]>("provider_list"),
-        commands.command<Model[]>("model_list"),
-        commands.command<Bot[]>("bot_list"),
-        commands.command<Chat[]>("chat_list"),
-        commands.command<Group[]>("group_list"),
+        commands.command("provider_list"),
+        commands.command("model_list"),
+        commands.command("bot_list"),
+        commands.command("chat_list"),
+        commands.command("group_list"),
         // The Space's Users name the owner of a Bot this User does not own, so
         // the roster reads them with the Bots it lists.
-        commands.command<User[]>("user_list"),
+        commands.command("user_list"),
       ]);
       if (generation !== workspaceLoad) return;
       updateShell({ providers, models });
