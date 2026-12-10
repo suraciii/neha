@@ -1422,7 +1422,9 @@ mod tests {
     #[tokio::test]
     async fn windows_screen_action_reconciles_grants_after_file_transfers() {
         use crate::channel::AccessFrame;
-        use crate::daemon::test_support::{config, empty_runtimes, execute_frame};
+        use crate::daemon::test_support::{
+            config, empty_runtimes, execute_frame, execute_frame_with_isolation,
+        };
         use crate::screen_driver::ScreenCommand;
         use crate::{HostFrame, WireAction};
         use std::process::Command;
@@ -1462,8 +1464,9 @@ mod tests {
         let runtimes = empty_runtimes();
         let current = std::sync::Mutex::new(None);
         let isolation = crate::local::ReadIsolation::none();
-        let execute =
-            |frame| execute_frame(&config, &[], &[], &isolation, &runtimes, &current, frame);
+        let execute = |frame| {
+            execute_frame_with_isolation(&config, &[], &[], &isolation, &runtimes, &current, frame)
+        };
         let action = |id, action, access| HostFrame::Action {
             id,
             bot: bot.clone(),
@@ -1478,6 +1481,7 @@ mod tests {
         let standing = AccessFrame {
             full_access: false,
             write_roots: roots.clone(),
+            read_roots: Vec::new(),
             current_grants: Some(roots),
             current_read_grants: None,
         };

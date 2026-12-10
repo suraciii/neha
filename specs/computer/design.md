@@ -164,6 +164,12 @@ Those directories grant the capability write and delete rights, deny ambient chi
 
 ACL reads and writes use verified non-reparse handles, and each write root is scanned for hard links, reparse points, special files, and trees beyond the managed limits.
 
+An inheritable ACE reaches only entries created after it is written. Each command therefore applies the write capability ACE and Low label to the entries an opened write root already held. It applies a read ACE to the entries of a toolchain or standing read-only grant, within the shared scan entry and depth limits.
+
+Exceeding that budget MUST fail the command or the grant closed. A one-off root's snapshots, including its existing entries, join the command cleanup and are restored in reverse order when the command ends.
+
+A standing write grant leaves the capability ACE and Low label on its existing entries permanently. Revoking the grant does not remove them from those entries; this is the recorded **Experimental** deviation from the plan rule that the fence does not persist recursive rewrites. A standing read-only grant's entries lose the read ACE when the grant is revoked.
+
 Windows machine file tools open the volume root with `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`, then open children relative to verified handles with `NtCreateFile`. Directory listing uses `NtQueryDirectoryFile` on the opened handle. Existing path prefixes, including 8.3 aliases, resolve through handles before write-root selection.
 
 Hidden, denied, and protected paths are compared by the opened handle's final path, and reparse points and hard links are refused.

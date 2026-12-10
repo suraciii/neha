@@ -1,5 +1,6 @@
 //! Native Windows behaviour that the Unix fence tests cannot cover.
 
+use neha_computer::test_support::{reconcile_read_grants, request_access, request_access_once};
 use neha_computer::{Action, ActionStatus, ComputerRuntime, LocalRuntime};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -345,8 +346,18 @@ async fn cancelling_a_long_shell_ends_it() {
                 .await
         })
     };
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(runtime.cancel_in_flight(), "the shell should be in flight");
+    // Setup wait, not the behavior under test: a cold runner can take a
+    // moment to start the fenced shell.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut cancelled = false;
+    while tokio::time::Instant::now() < deadline {
+        if runtime.cancel_in_flight() {
+            cancelled = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(cancelled, "the shell should be in flight");
     let result = tokio::time::timeout(Duration::from_secs(5), running)
         .await
         .expect("the cancelled shell must settle")
@@ -1079,6 +1090,69 @@ fn ps_quote(path: &std::path::Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "''"))
 }
 
+#[tokio::test]
+async fn a_preexisting_read_grant_file_is_readable_and_revocation_takes_it_back() {
+    let bot = tempfile::tempdir().unwrap();
+    let grant = tempfile::tempdir().unwrap();
+    let file = grant.path().join("notes.txt");
+    std::fs::write(&file, "grant notes").unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(bot.path(), Vec::new()).unwrap();
+    let grant_text = grant.path().to_string_lossy().into_owned();
+    // The daemon records the complete read-only list before it applies the
+    // folder's capability.
+    reconcile_read_grants(runtime.workspace(), std::slice::from_ref(&grant_text));
+    // A standing read grant names a folder that already held a file: the
+    // recursive read ACE must reach that file, not only future ones.
+    let granted = request_access(
+        &runtime,
+        false,
+        &[],
+        &[grant.path().to_string_lossy().into_owned()],
+        None,
+    )
+    .unwrap();
+    let read = granted
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&file)),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    assert!(read.output.text.contains("grant notes"), "{read:?}");
+
+    // Revocation removes the read ACE from the pre-existing entry too.
+    reconcile_read_grants(granted.workspace(), &[]);
+    let after = granted
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&file)),
+        })
+        .await;
+    assert_eq!(after.status, ActionStatus::Failed, "{after:?}");
+    assert!(!after.output.text.contains("grant notes"), "{after:?}");
+}
+
+#[tokio::test]
+async fn a_one_off_run_directory_restores_its_existing_children() {
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = private_dir(folder.path(), "cwd");
+    let existing = cwd.join("existing.txt");
+    std::fs::write(&existing, "existing").unwrap();
+    let before = icacls(&existing, &[]);
+    let runtime = LocalRuntime::machine(folder.path().join("bot")).unwrap();
+    let runtime = request_access_once(&runtime, &[], &[], Some(cwd.to_str().unwrap())).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&existing)),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(result.output.text.contains("existing"), "{result:?}");
+    assert_eq!(
+        icacls(&existing, &[]),
+        before,
+        "a one-off root's existing child keeps its ACL"
+    );
+}
+
 /// Writes the grandchild script and names the pid file it records.
 ///
 /// The helper is written **after** the runtime exists, inside a folder the
@@ -1126,7 +1200,7 @@ async fn wait_for_script_path_matching(
     require_exists: bool,
 ) -> std::path::PathBuf {
     let path = folder.join("script-path.txt");
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     while tokio::time::Instant::now() < deadline {
         if let Ok(path) = std::fs::read_to_string(&path) {
             let path = std::path::PathBuf::from(path.trim());

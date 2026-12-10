@@ -1558,6 +1558,13 @@ pub mod test_support {
         runtime.with_request_access(false, write, read, cwd, &[], &[])
     }
 
+    /// Reconciles the read-only grants of a Bot folder, so a test can revoke
+    /// a grant the way a reconnect's complete list does.
+    #[cfg(windows)]
+    pub fn reconcile_read_grants(bot: &Path, current: &[String]) {
+        super::reconcile_read_grants(bot, current);
+    }
+
     /// Opens a folder a write may reach.
     pub fn open_write_root(directory: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
         super::fs::open_write_root(directory)

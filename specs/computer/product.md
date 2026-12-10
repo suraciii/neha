@@ -237,6 +237,10 @@ The Computer's configuration directory is hidden from that shell by a mandatory 
 
 A Windows Bot folder that contains a hard link, reparse point, or special file is refused until it is cleaned.
 
+The Computer applies its capability ACE and Low label to entries a write root already held, and its read ACE to entries a read-only root already held, within a bounded scan. A tree beyond that bound MUST fail the command or grant closed.
+
+A one-off answer's changes MUST be removed when the command ends. A standing write grant's existing entries keep the capability ACE and Low label after the command, and revoking the grant does not remove them from those entries; this is an **Experimental** deviation.
+
 On a Computer that several Bots share, one Bot at a time controls the keyboard and mouse.
 
 On a Local Computer, the owner chooses granted folders or full access according to the capabilities the Computer reports.

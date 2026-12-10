@@ -15,6 +15,7 @@
 
 #[cfg(feature = "test-support")]
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
@@ -22,7 +23,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::os::windows::process::ExitStatusExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -92,6 +93,12 @@ const MAX_HIDDEN_TREE_ENTRIES: usize = 10_000;
 const MAX_HIDDEN_TREE_DEPTH: usize = 32;
 /// One serialized ACL read-merge-write sequence inside this daemon.
 static ACL_LOCK: Mutex<()> = Mutex::new(());
+
+/// Toolchain and CLI roots whose existing entries this process already
+/// fenced. Their ACEs persist, and a file created later inherits the root's
+/// ACE, so one pass per process is enough; repeating the walk on every
+/// command would delay every shell by a full scan of the toolchain.
+static FENCED_TOOLCHAINS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 #[cfg(feature = "test-support")]
 thread_local! {
     static FORCE_TOKEN_FAILURE: Cell<bool> = const { Cell::new(false) };
@@ -284,8 +291,11 @@ impl WindowsSandbox {
             restore_all(&mut rollback);
             return Err(error);
         }
-        let mut command_edits = Vec::new();
+        let mut command_edits: Vec<grants::CommandAccess> = Vec::new();
         for extra in &extras {
+            // A one-off root's existing entries are command-scoped too: their
+            // snapshots join the root's in one restore guard.
+            let start = rollback.len();
             if let Err(error) =
                 fence_existing_children(&extra.opened, &extra.sid, &low, &world, &mut rollback)
             {
@@ -295,16 +305,20 @@ impl WindowsSandbox {
             let applied =
                 apply_write_root_checked(&extra.opened, &extra.sid, &low, &world, ambient.as_ref());
             match applied {
-                Ok(Some(snapshot)) => {
-                    if extra.once {
-                        command_edits.push((rollback.len(), extra.sid_text.clone()));
-                    }
-                    rollback.push(snapshot);
-                }
+                Ok(Some(snapshot)) => rollback.push(snapshot),
                 Ok(None) => {}
                 Err(error) => {
                     restore_all(&mut rollback);
                     return Err(error);
+                }
+            }
+            if extra.once {
+                let snapshots = rollback.split_off(start);
+                if !snapshots.is_empty() {
+                    command_edits.push(grants::CommandAccess::new(
+                        snapshots,
+                        extra.sid_text.clone(),
+                    ));
                 }
             }
         }
@@ -314,14 +328,36 @@ impl WindowsSandbox {
         // directories, not inside them, and the list never names a mixed-use
         // parent.
         for path in toolchain {
+            if FENCED_TOOLCHAINS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .contains(path)
+            {
+                continue;
+            }
             match OpenedPath::open(path) {
-                Ok(opened) => match apply_read_root(&opened, &root_sid) {
-                    Ok(()) => {}
-                    Err(error) => warnings.push(format!(
-                        "the toolchain directory {} could not be opened for reading: {error}",
-                        path.display()
-                    )),
-                },
+                Ok(opened) => {
+                    if let Err(error) = apply_read_root(&opened, &root_sid)
+                        .and_then(|()| fence_existing_read_children(&opened, &root_sid))
+                    {
+                        // A tree too large or deep for the scan budget is a
+                        // refusal: a read root the fence cannot prove is never
+                        // exposed half-fenced.
+                        if error.to_string().contains("exceeds the workspace") {
+                            restore_all(&mut rollback);
+                            return Err(error);
+                        }
+                        warnings.push(format!(
+                            "the toolchain directory {} could not be read for the fence: {error}",
+                            path.display()
+                        ));
+                    } else {
+                        FENCED_TOOLCHAINS
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .insert(path.clone());
+                    }
+                }
                 Err(error) => warnings.push(format!(
                     "the toolchain directory {} could not be opened: {error}",
                     path.display()
@@ -362,11 +398,7 @@ impl WindowsSandbox {
                 warnings,
                 root: root.path.clone(),
                 read_hiding_complete,
-                temporary_access: command_edits
-                    .into_iter()
-                    .rev()
-                    .map(|(index, sid)| grants::CommandAccess::new(rollback.remove(index), sid))
-                    .collect(),
+                temporary_access: command_edits,
             }),
             Err(error) => {
                 restore_all(&mut rollback);
@@ -767,6 +799,84 @@ fn fence_directory(
     Ok(())
 }
 
+/// Applies the read capability to every entry a read-only root already held.
+///
+/// The root's inheritable ACE covers future children; these existed before
+/// it. The walk shares the write-root scan's entry and depth limits and fails
+/// closed when a tree exceeds them. An entry that cannot be opened is a
+/// warning: it stays unreadable, which is the safe direction.
+fn fence_existing_read_children(opened: &OpenedPath, sid: &OwnedSid) -> Result<(), Win32Error> {
+    let mut budget = super::fs::MAX_SCAN_ENTRIES;
+    fence_read_directory(&opened.path, 0, &mut budget, sid)
+}
+
+fn fence_read_directory(
+    path: &Path,
+    depth: usize,
+    budget: &mut usize,
+    sid: &OwnedSid,
+) -> Result<(), Win32Error> {
+    if depth > super::fs::MAX_SCAN_DEPTH {
+        return Err(Win32Error::new(
+            "fence_read_root",
+            0,
+            format!("{} exceeds the workspace depth limit", path.display()),
+        ));
+    }
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(target: "neha::computer", event = "computer.fence.read_root", %error,
+                path = %path.display(), "cannot list a read-only root while fencing it");
+            return Ok(());
+        }
+    };
+    for entry in entries {
+        if *budget == 0 {
+            return Err(Win32Error::new(
+                "fence_read_root",
+                0,
+                format!("{} exceeds the workspace entry limit", path.display()),
+            ));
+        }
+        *budget -= 1;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(target: "neha::computer", event = "computer.fence.read_root", %error,
+                    path = %path.display(), "cannot list a read-only root while fencing it");
+                continue;
+            }
+        };
+        let opened = match OpenedPath::open(&entry.path()) {
+            Ok(opened) => opened,
+            Err(error) => {
+                tracing::warn!(target: "neha::computer", event = "computer.fence.read_root", %error,
+                    path = %entry.path().display(), "cannot open an entry of a read-only root");
+                continue;
+            }
+        };
+        let directory = opened
+            .file
+            .metadata()
+            .map(|metadata| metadata.is_dir())
+            .unwrap_or(false);
+        if let Err(error) = if directory {
+            apply_read_root(&opened, sid)
+        } else {
+            apply_read_file(&opened, sid)
+        } {
+            tracing::warn!(target: "neha::computer", event = "computer.fence.read_root", %error,
+                path = %opened.path.display(), "cannot fence an entry of a read-only root");
+            continue;
+        }
+        if directory {
+            fence_read_directory(&opened.path, depth + 1, budget, sid)?;
+        }
+    }
+    Ok(())
+}
+
 fn scan_write_root(root: &OpenedPath) -> Result<(), Win32Error> {
     let mut budget = super::fs::MAX_SCAN_ENTRIES;
     scan_write_directory(&root.path, 0, &mut budget)
@@ -828,6 +938,7 @@ fn scan_write_directory(path: &Path, depth: usize, budget: &mut usize) -> Result
 }
 
 /// One captured probe process.
+#[derive(Debug)]
 pub struct Capture {
     pub status: ExitStatus,
     pub stdout: Vec<u8>,
@@ -1289,6 +1400,9 @@ struct SecuritySnapshot {
     dacl: *mut ACL,
     sacl: *mut ACL,
     descriptor: HLOCAL,
+    /// Whether the object is a directory; its fence ACE carries inheritance
+    /// bits and the file variant does not.
+    directory: bool,
 }
 
 // SAFETY: the snapshot exclusively owns the LocalAlloc descriptor and file.
@@ -1387,12 +1501,17 @@ fn read_security_at(file: &std::fs::File, path: &Path) -> Result<SecuritySnapsho
             return Err(Win32Error::new("DuplicateHandle", 0, error.to_string()));
         }
     };
+    let directory = file
+        .metadata()
+        .map(|metadata| metadata.is_dir())
+        .unwrap_or(false);
     Ok(SecuritySnapshot {
         path: path.to_owned(),
         file,
         dacl,
         sacl,
         descriptor: descriptor.cast(),
+        directory,
     })
 }
 
@@ -1402,29 +1521,33 @@ fn read_security_at(file: &std::fs::File, path: &Path) -> Result<SecuritySnapsho
 /// inheritable read ACE for the Workspace's capability SID and changes no
 /// label. It is idempotent, so every shell start is cheap after the first.
 fn apply_read_root(opened: &OpenedPath, sid: &OwnedSid) -> Result<(), Win32Error> {
+    apply_read_object(opened, sid, SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+}
+
+/// Applies the read capability to one file a read-only root already held.
+fn apply_read_file(opened: &OpenedPath, sid: &OwnedSid) -> Result<(), Win32Error> {
+    apply_read_object(opened, sid, 0)
+}
+
+fn apply_read_object(opened: &OpenedPath, sid: &OwnedSid, inherit: u32) -> Result<(), Win32Error> {
     let snapshot = read_security(opened)?;
     let already = has_exact_entry(
         snapshot.dacl,
         ACCESS_ALLOWED_ACE_TYPE,
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        inherit,
         READ_GRANT,
         sid.as_ptr(),
     ) || has_exact_entry(
         snapshot.dacl,
         ACCESS_ALLOWED_ACE_TYPE,
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        inherit,
         READ_WRITE_GRANT,
         sid.as_ptr(),
     );
     if already {
         return Ok(());
     }
-    let entry = explicit_access(
-        sid.as_ptr(),
-        GRANT_ACCESS,
-        READ_GRANT,
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-    );
+    let entry = explicit_access(sid.as_ptr(), GRANT_ACCESS, READ_GRANT, inherit);
     let mut merged = std::ptr::null_mut();
     // SAFETY: the entry and old ACL are live for the call; the returned ACL is
     // a separate LocalAlloc allocation freed below.
@@ -2566,4 +2689,36 @@ fn encode_environment(environment: &[(std::ffi::OsString, std::ffi::OsString)]) 
     }
     block.push(0);
     block
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preexisting_toolchain_file_is_readable() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("bot");
+        let temporary = base.path().join("tmp");
+        let toolchain = base.path().join("toolchain");
+        std::fs::create_dir_all(toolchain.join("bin")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&temporary).unwrap();
+        let file = toolchain.join("bin/tool.txt");
+        std::fs::write(&file, "toolchain").unwrap();
+
+        // The toolchain root and its `bin` directory already existed before
+        // the fence; the read-restricted token must still read the file.
+        let sandbox = WindowsSandbox::new_with(
+            &root,
+            &temporary,
+            Vec::new(),
+            &[],
+            std::slice::from_ref(&toolchain),
+        )
+        .unwrap();
+        let capture = sandbox.capture(&read_probe_script(&file)).unwrap();
+        assert!(capture.status.success(), "{capture:?}");
+        assert_eq!(capture.stdout, b"toolchain");
+    }
 }
