@@ -373,10 +373,11 @@ A shortcut other than Cmd/Ctrl+K and Escape does nothing while the focus is in a
 A Space that a desktop or phone client reaches over the network sits behind a
 trusted TLS proxy. The proxy forwards to the Space's loopback listener and
 preserves the public `Host` and `Origin` headers. Start the Space with its
-public origin:
+public origin, and name the loopback proxy so sign-in limits count each
+client rather than the proxy:
 
 ```sh
-NEHA_PUBLIC_URL=https://space.example.com neha serve
+NEHA_TRUSTED_PROXIES=127.0.0.1 NEHA_PUBLIC_URL=https://space.example.com neha serve
 ```
 
 The printed invitation uses that public origin. The Space accepts the proxy's

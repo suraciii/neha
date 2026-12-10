@@ -5,7 +5,7 @@ use super::super::{
 };
 use super::{
     BASE_PATH, StdioError, StdioSpec, check_launch, check_space_home, prepare_launch,
-    sandbox_arguments, sandbox_command, sandboxed_environment,
+    sandbox_arguments, sandbox_arguments_with, sandbox_command, sandboxed_environment,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -175,6 +175,107 @@ fn the_sandbox_argument_list_fences_the_server() {
         !arguments.iter().any(|argument| argument == "--clearenv"),
         "the launcher's own environment is empty, so nothing needs clearing"
     );
+}
+
+/// A machine layout where the resolver is a symlink to a file outside the
+/// system directories the sandbox mounts, as systemd-resolved, NetworkManager,
+/// and NixOS install it.
+#[cfg(target_os = "linux")]
+fn symlinked_resolver() -> (TempDir, PathBuf, PathBuf) {
+    let root = TempDir::new().expect("a temporary machine layout");
+    let run = root.path().join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let target = run.join("resolv.conf");
+    std::fs::write(&target, "nameserver 127.0.0.53\n").unwrap();
+    let etc = root.path().join("etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    let resolver = etc.join("resolv.conf");
+    std::os::unix::fs::symlink(&target, &resolver).unwrap();
+    (root, resolver, target)
+}
+
+/// The resolver symlink is resolved once and exactly that file is bound: the
+/// sandbox gains DNS without the runtime directory that holds the Docker
+/// socket, the session bus, and every other socket of the machine.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sandbox_binds_only_the_resolved_resolver_file() {
+    let (_root, resolver, target) = symlinked_resolver();
+    let target = std::fs::canonicalize(&target).unwrap();
+    let (_package, _data, _home, spec) = linux_spec();
+    let arguments =
+        strings(&sandbox_arguments_with(&spec, &resolver).expect("the resolver is mountable"));
+
+    let target = target.to_string_lossy().into_owned();
+    assert!(
+        has_triple(&arguments, "--ro-bind", &target, &target),
+        "the resolved resolver file is not bound: {arguments:?}"
+    );
+    assert!(
+        !has_triple(&arguments, "--ro-bind", "/run", "/run"),
+        "the whole /run must never be mounted: {arguments:?}"
+    );
+    // The system directories, the package root, and the one resolver file.
+    let system_mounts = [
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/etc",
+        "/usr/local",
+        "/opt",
+    ]
+    .iter()
+    .filter(|directory| Path::new(directory).exists())
+    .count();
+    assert_eq!(
+        arguments
+            .iter()
+            .filter(|argument| argument.as_str() == "--ro-bind")
+            .count(),
+        system_mounts + 2,
+        "exactly the system directories, the package, and the one resolver file are bound: {arguments:?}"
+    );
+    let parent = Path::new(&target)
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        has_pair(&arguments, "--dir", &parent),
+        "the resolver's parent is not created: {arguments:?}"
+    );
+}
+
+/// A resolver that resolves to a directory, or into a root the sandbox hides
+/// (the Space's own home), refuses the launch instead of binding it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unusable_resolver_refuses_the_sandbox() {
+    // A symlink to a directory.
+    let root = TempDir::new().unwrap();
+    let directory = root.path().join("directory");
+    std::fs::create_dir(&directory).unwrap();
+    let resolver = root.path().join("resolv.conf");
+    std::os::unix::fs::symlink(&directory, &resolver).unwrap();
+    let (_package, _data, _home, spec) = linux_spec();
+    assert!(matches!(
+        sandbox_arguments_with(&spec, &resolver),
+        Err(StdioError::SandboxUnavailable(message))
+            if message == super::RESOLVER_UNUSABLE
+    ));
+
+    // A symlink into the Space's home, which the sandbox hides.
+    let (_root, resolver, target) = symlinked_resolver();
+    let (_package, _data, _home, mut spec) = linux_spec();
+    let hidden = std::fs::canonicalize(target.parent().unwrap()).unwrap();
+    spec.private_roots = vec![hidden];
+    assert!(matches!(
+        sandbox_arguments_with(&spec, &resolver),
+        Err(StdioError::SandboxUnavailable(message))
+            if message == super::RESOLVER_UNUSABLE
+    ));
 }
 
 /// The bubblewrap process itself starts with trusted values only, so its

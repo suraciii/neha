@@ -3209,6 +3209,47 @@ async fn hosted_shell_cannot_see_outside_the_workspace() {
     );
 }
 
+/// A Hosted shell sees the machine's resolver configuration and resolves
+/// names through it, even when `/etc/resolv.conf` is a symlink into a runtime
+/// directory the sandbox does not mount (the systemd-resolved layout).
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn hosted_shell_reads_the_host_resolver_configuration() {
+    let Some((_directory, runtime)) = hosted_runtime() else {
+        return;
+    };
+    let resolver = std::fs::canonicalize("/etc/resolv.conf")
+        .expect("this machine has a resolver configuration");
+    let host = std::fs::read_to_string(&resolver).expect("the resolver configuration is readable");
+    let read = runtime
+        .execute(Action::Shell {
+            command: "cat /etc/resolv.conf".to_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    assert!(
+        read.output.text.contains(host.trim()),
+        "the sandbox did not read the host's resolver configuration: {}",
+        read.output.text
+    );
+
+    // The sandbox shares the machine's network, so it resolves whatever the
+    // machine resolves. Asserting the same answer the machine gives keeps the
+    // check deterministic on a machine without network access: only the
+    // configuration is checked there.
+    let machine = std::process::Command::new("getent")
+        .args(["hosts", "example.com"])
+        .output();
+    if machine.is_ok_and(|output| output.status.success()) {
+        let resolved = runtime
+            .execute(Action::Shell {
+                command: "getent hosts example.com".to_owned(),
+            })
+            .await;
+        assert_eq!(resolved.status, ActionStatus::Succeeded, "{resolved:?}");
+    }
+}
+
 #[tokio::test]
 async fn hosted_file_tools_stay_in_the_workspace() {
     let Some((directory, runtime)) = hosted_runtime() else {

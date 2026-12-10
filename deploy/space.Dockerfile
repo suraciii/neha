@@ -88,6 +88,7 @@ RUN apt-get update \
         git \
         jq \
         locales \
+        nftables \
         poppler-utils \
         procps \
         python3 \
@@ -143,6 +144,10 @@ ENV LANG=C.UTF-8 \
 # multicall that serves `file get`, `chat send --file`, and `page save`.
 COPY --from=rust-build-worker /out/neha-worker /usr/local/bin/neha-worker
 RUN ln -s /usr/local/bin/neha-worker /usr/local/bin/neha
+# A Supervisor refuses to start an `auto` Worker whose image lacks this
+# marker: an older image would ignore the guard request and serve without
+# the netns policy. It is the enforced part of "one version per deployment".
+LABEL org.neha.egress-guard="1"
 USER 10001:10001
 WORKDIR /workspace
 ENTRYPOINT ["neha-worker"]

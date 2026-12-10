@@ -1250,22 +1250,32 @@ impl SpaceServer {
     }
 }
 
-/// Refuses internal control requests that did not come from an authenticated
-/// Gateway in the configured CIDR. Local and Standalone starts keep their
-/// existing routing because they do not enable Gateway authentication.
+/// Serves internal control requests only on a Cluster deployment, behind the
+/// authenticated Gateway and its configured CIDR. A Local or Standalone Space
+/// answers `404` for the whole tree: its owner applies control in-process and
+/// it has no signed Gateway in front of it, so a loopback peer must not reach
+/// `session-revoke`, `stop-workers`, or `unfreeze`.
 async fn internal_gateway_guard(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    if request.uri().path().starts_with("/internal/") {
+    let path = request.uri().path();
+    if path == "/internal" || path.starts_with("/internal/") {
+        // Only a Cluster Space Pod serves internal control requests, and only
+        // behind the signed Gateway. A Local or Standalone Space answers 404
+        // for the whole tree, so a loopback request cannot reach a follow-up
+        // action such as `session-revoke` or `stop-workers`.
+        if !server.proxy.deployment().is_cluster() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         let allowed = server.proxy.internal_allowed(
             peer.ip(),
             request.method(),
             request.uri(),
             request.headers(),
-        ) || (!server.proxy.internal_auth_required() && peer.ip().is_loopback());
+        );
         if !allowed {
             return StatusCode::FORBIDDEN.into_response();
         }

@@ -619,6 +619,107 @@ async fn a_space_refuses_an_invalid_configuration() {
     assert!(error.to_string().contains("storage.bucket"), "{error}");
 }
 
+/// Builds one router request with the loopback peer a same-machine caller has.
+async fn internal_request(
+    server: &std::sync::Arc<SpaceServer>,
+    path: &str,
+) -> axum::response::Response {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header("host", "localhost")
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>().unwrap()));
+    server.router().oneshot(request).await.unwrap()
+}
+
+/// The id this router's Space actually serves, so a request names a real
+/// Space rather than a random one that would 404 anyway.
+fn served_space(server: &std::sync::Arc<SpaceServer>) -> Id {
+    neha_space::test_support::server::store(server)
+        .space_scope()
+        .parse()
+        .expect("the Space's record scope is its id")
+}
+
+/// A Local Space has no Gateway and applies control in-process; its router
+/// must answer `404` for the whole internal tree instead of letting a
+/// loopback peer reach it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_space_router_answers_internal_with_404() {
+    let directory = tempfile::tempdir().unwrap();
+    let server = std::sync::Arc::new(
+        SpaceServer::open(test_home(directory.path()))
+            .await
+            .unwrap(),
+    );
+    let space = served_space(&server);
+    // The wake route is mounted on every Space router. With the Space's real
+    // id the handler would answer `204` without the middleware, so this
+    // assertion fails if the guard is removed; the other paths have no route
+    // on this router and document the absent surface.
+    let wake = format!("/internal/spaces/{space}/wake");
+    assert_eq!(
+        internal_request(&server, &wake).await.status(),
+        StatusCode::NOT_FOUND,
+        "a Local Space must not serve {wake}"
+    );
+    for path in [
+        "/internal".to_owned(),
+        format!("/internal/spaces/{space}/session-revoke"),
+        format!("/internal/spaces/{space}/stop-workers"),
+    ] {
+        let response = internal_request(&server, &path).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "a Local Space must not serve {path}"
+        );
+    }
+}
+
+/// A Standalone Space runs its owner's control in-process too; the same
+/// middleware branch must answer `404`. The deployment mode is process-wide,
+/// so this case runs in a child process like the other mode tests.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_standalone_space_router_answers_internal_with_404() {
+    const CHILD: &str = "NEHA_TEST_INTERNAL_STANDALONE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let directory = tempfile::tempdir().unwrap();
+        let server = std::sync::Arc::new(
+            SpaceServer::open(test_home(directory.path()))
+                .await
+                .unwrap(),
+        );
+        let path = format!("/internal/spaces/{}/wake", served_space(&server));
+        assert_eq!(
+            internal_request(&server, &path).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "server::startup::a_standalone_space_router_answers_internal_with_404",
+        ])
+        .env(CHILD, "1")
+        .env("NEHA_DEPLOYMENT_MODE", "standalone")
+        .env_remove("NEHA_GATEWAY_SECRET")
+        .env_remove("NEHA_WORKER_SUPERVISOR_URL")
+        .output()
+        .expect("the child test process starts");
+    assert!(
+        output.status.success(),
+        "the Standalone internal-route case failed: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_hands_the_admin_a_fresh_local_ticket() {
     let (dir, running, invite) = running().await;

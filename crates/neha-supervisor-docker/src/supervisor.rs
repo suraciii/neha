@@ -20,15 +20,16 @@ use tokio::sync::{
 };
 
 use crate::bridge::LocalSpace;
-use crate::config::{Resources, RuntimeMode, StorageBackend};
+use crate::config::{EgressMode, Resources, RuntimeMode, StorageBackend};
 use crate::docker::{
     Docker, DockerError, DockerRequest, ImageReference, encode_component, encode_query,
 };
 use crate::error::Error;
 use crate::worker::{
-    CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WorkerTarget, container_name,
-    local_worker_filters, owner_labels, owns_volume, plan_worker, reset_container_config,
-    space_volume_filters, space_worker_filters, volume_name,
+    CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WORKER_EGRESS_GUARD_LABEL,
+    WORKER_EGRESS_GUARD_LABEL_VALUE, WorkerTarget, container_name, local_worker_filters,
+    owner_labels, owns_volume, plan_worker, reset_container_config, space_volume_filters,
+    space_worker_filters, volume_name,
 };
 use crate::workspace;
 
@@ -39,6 +40,13 @@ use crate::workspace;
 /// failure in front of a waiting viewer while a transient registry failure can
 /// heal.
 const IMAGE_PULL_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
+
+/// How long a guarded Worker has to finish its startup guard.
+///
+/// The guard resolves the Space and applies one nftables table before the
+/// daemon starts; a Worker that has exited by the end of this grace failed
+/// closed, and the Supervisor removes it so the Space retries a fresh create.
+const EGRESS_GUARD_GRACE: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 300 });
 
 #[derive(Clone, Copy, Debug)]
 struct ResetEntry {
@@ -114,6 +122,12 @@ pub struct Settings {
     pub storage: StorageBackend,
     /// The Docker network every Worker joins.
     pub network: String,
+    /// The Standalone Worker egress policy (`None` for Local mode).
+    ///
+    /// `auto` starts the Worker with the netns guard; `open` keeps the
+    /// unfiltered route and says so at startup; `restricted` joins only the
+    /// internal network.
+    pub egress: Option<EgressMode>,
     /// Entries for `host.docker.internal` inside a Local Worker.
     pub extra_hosts: Vec<String>,
     /// The port the Local bridge listens on (unused in Standalone mode).
@@ -396,6 +410,13 @@ impl Supervisor {
         if let Some(existing) = &existing
             && worker_running(existing)
         {
+            // An already-running Worker from an image without the guard would
+            // already be serving unguarded; refuse to keep handing it work
+            // instead of silently retrying an unsafe lifecycle.
+            if self.egress_guard() {
+                self.ensure_egress_guard_image(container_image(existing)?)
+                    .await?;
+            }
             if self.settings.mode == RuntimeMode::Standalone {
                 self.prepare_standalone_workspace(
                     request.workspace,
@@ -470,6 +491,12 @@ impl Supervisor {
         } else if let Some(image_id) = pulled_image_id {
             plan.config.image = image_id;
         }
+        // The guard is the Worker image's entry point. Refuse an image that
+        // predates it before creating anything (and before removing a drifted
+        // Worker): such a container would run unguarded.
+        if self.egress_guard() {
+            self.ensure_egress_guard_image(&plan.config.image).await?;
+        }
         // Prepare the Workspace BEFORE removing a stopped drifted container so
         // a foreign volume or symlinked Workspace refuses without deleting the
         // existing Worker.
@@ -519,6 +546,11 @@ impl Supervisor {
     }
 
     /// Starts a Computer's existing Worker.
+    ///
+    /// In Standalone `auto` mode the Worker runs a startup network guard
+    /// before its daemon. A Worker that exits during the guard's grace failed
+    /// closed: the Supervisor removes it and reports the failure, so the Space
+    /// retries a fresh create instead of an unguarded Worker.
     pub async fn start_worker(&self, computer: &str, space_id: Option<&str>) -> Result<(), Error> {
         let _operation = self.locks.computer(space_id, computer)?;
         let (state, _) = self.reset_snapshot(computer, space_id)?;
@@ -527,8 +559,118 @@ impl Supervisor {
                 "a reset is running or failed; retry the reset before start".to_owned(),
             ));
         }
-        let id = self.worker_id(computer, space_id).await?;
-        self.container_action(&id, "start").await
+        let Some(info) = self.find_worker_info(computer, space_id).await? else {
+            return Err(Error::Docker("no such worker".to_owned()));
+        };
+        let id = container_id(&info)?;
+        // A running Worker installed its guard when it started; starting it
+        // again is a Docker no-op, and there is nothing to verify.
+        if info.pointer("/State/Running").and_then(Value::as_bool) == Some(true) {
+            if self.egress_guard() {
+                self.ensure_egress_guard_image(container_image(&info)?)
+                    .await?;
+            }
+            return Ok(());
+        }
+        if self.egress_guard() {
+            self.ensure_egress_guard_image(container_image(&info)?)
+                .await?;
+        }
+        self.container_action(&id, "start").await?;
+        if self.egress_guard() {
+            self.verify_egress_guard(computer, space_id, &id).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether Workers start through the `auto` egress guard.
+    fn egress_guard(&self) -> bool {
+        self.settings.mode == RuntimeMode::Standalone
+            && self.settings.egress == Some(EgressMode::Auto)
+    }
+
+    /// Refuses an image that cannot run the `auto` egress guard.
+    ///
+    /// The guard lives in the Worker image's entry point. An image built
+    /// before the guard — or a mismatched tag — ignores
+    /// `NEHA_WORKER_EGRESS_GUARD` and would serve unguarded even though the
+    /// container was created as root with the guard capabilities. The image
+    /// label is the enforced part of "Supervisor and Worker images ship as one
+    /// version": without it the Supervisor fails the create or start with a
+    /// clear `502` instead of starting an unguarded Worker.
+    async fn ensure_egress_guard_image(&self, image: &str) -> Result<(), Error> {
+        if image.is_empty() {
+            return Err(Error::Docker(
+                "the Worker has no image to run the egress guard; Supervisor and Worker images \
+                 must ship the same version"
+                    .to_owned(),
+            ));
+        }
+        let inspected = self
+            .docker
+            .call(DockerRequest::get(format!(
+                "/images/{}/json",
+                encode_component(image)
+            )))
+            .await;
+        let info = inspected.map_err(|error| {
+            Error::Docker(format!(
+                "the auto Worker image {image:?} is not available ({error}); the Supervisor and \
+                 Worker images must ship the same version"
+            ))
+        })?;
+        let labelled = info
+            .pointer("/Config/Labels")
+            .and_then(|labels| labels.get(WORKER_EGRESS_GUARD_LABEL))
+            .and_then(Value::as_str)
+            == Some(WORKER_EGRESS_GUARD_LABEL_VALUE);
+        if !labelled {
+            return Err(Error::Docker(format!(
+                "the auto Worker image {image:?} does not carry the \
+                 {WORKER_EGRESS_GUARD_LABEL}={WORKER_EGRESS_GUARD_LABEL_VALUE} egress-guard label; \
+                 the Supervisor and Worker images must ship the same version"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Waits out the guard's grace and refuses a Worker that failed it.
+    ///
+    /// The guard is the image's entry point: an nft, resolution, or
+    /// privilege-drop failure exits the container before the daemon starts.
+    /// The Supervisor removes that container, so the Space's retry starts from
+    /// a fresh create rather than an unguarded Worker.
+    async fn verify_egress_guard(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        id: &str,
+    ) -> Result<(), Error> {
+        tokio::time::sleep(EGRESS_GUARD_GRACE).await;
+        let Some(info) = self.find_worker_info(computer, space_id).await? else {
+            return Err(Error::Docker(
+                "the Worker egress guard removed the container".to_owned(),
+            ));
+        };
+        if info.pointer("/State/Running").and_then(Value::as_bool) == Some(true) {
+            return Ok(());
+        }
+        let exit = info
+            .pointer("/State/ExitCode")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        self.remove_container(id).await?;
+        tracing::warn!(
+            target: "neha::supervisor",
+            event = "supervisor.worker.egress_guard_failed",
+            computer_id = computer,
+            space_id = space_id.unwrap_or(""),
+            exit_code = exit,
+            "the Worker egress guard failed; the unguarded Worker was removed"
+        );
+        Err(Error::Docker(format!(
+            "the Worker egress guard failed (container exit status {exit}); the unguarded Worker was removed"
+        )))
     }
 
     /// Stops a Computer's Worker.
@@ -789,6 +931,7 @@ impl Supervisor {
             space_url: registration.url.clone(),
             worker_host: registration.host.clone(),
             public_base: None,
+            egress_guard: false,
             resources: self.settings.resources,
         }
     }
@@ -807,6 +950,7 @@ impl Supervisor {
                 .unwrap_or_else(|| crate::config::DEFAULT_SPACE_URL.to_owned()),
             worker_host: self.settings.public_host.clone().unwrap_or_default(),
             public_base: self.settings.public_host.clone(),
+            egress_guard: matches!(self.settings.egress, Some(EgressMode::Auto)),
             resources: self.settings.resources,
         }
     }
@@ -825,6 +969,7 @@ impl Supervisor {
             space_url: String::new(),
             worker_host: String::new(),
             public_base: None,
+            egress_guard: false,
             resources: self.settings.resources,
         }
     }
@@ -1611,7 +1756,10 @@ impl Supervisor {
         {
             return true;
         }
-        if !same_string_set(host.and_then(|host| host.get("CapAdd")), &[]) {
+        if !same_string_set(
+            host.and_then(|host| host.get("CapAdd")),
+            &wanted.host_config.cap_add,
+        ) {
             return true;
         }
         if !same_string_set(
@@ -1739,6 +1887,14 @@ fn container_id(info: &Value) -> Result<String, Error> {
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| Error::Docker("no such worker".to_owned()))
+}
+
+/// The immutable image id one Worker container was created from.
+fn container_image(info: &Value) -> Result<&str, Error> {
+    info.get("Image")
+        .and_then(Value::as_str)
+        .filter(|image| !image.is_empty())
+        .ok_or_else(|| Error::Docker("Docker returned no container image".to_owned()))
 }
 
 /// Inspects one image reference and returns the id the engine holds for it.
@@ -2029,6 +2185,17 @@ mod tests {
         }
     }
 
+    /// The inspect answer for one image id, with the guard label unless the
+    /// test seeded an image that predates it.
+    fn image_answer(state: &FakeState, id: &str) -> Value {
+        let labels = if state.unlabelled_images.contains(id) {
+            json!({})
+        } else {
+            json!({WORKER_EGRESS_GUARD_LABEL: WORKER_EGRESS_GUARD_LABEL_VALUE})
+        };
+        json!({"Id": id, "Config": {"Labels": labels}})
+    }
+
     #[derive(Default)]
     struct FakeState {
         calls: Vec<DockerRequest>,
@@ -2048,6 +2215,12 @@ mod tests {
         /// Whether a gated pull future was dropped before its gate opened.
         pull_aborted: bool,
         image_error: Option<u16>,
+        /// Whether the next started container exits immediately, as a failed
+        /// Worker startup guard does.
+        start_exits: bool,
+        /// Image ids whose inspect answer carries no egress-guard label, as an
+        /// image built before the guard does.
+        unlabelled_images: std::collections::HashSet<String>,
         /// The answer the next `/volumes/create` returns instead of storing
         /// the requested volume, as when another caller created the name first.
         volume_create_response: Option<Value>,
@@ -2091,6 +2264,14 @@ mod tests {
                 .unwrap()
                 .images
                 .insert(image.to_owned(), id.to_owned());
+        }
+
+        /// Seeds an image built before the egress guard: it exists, but its
+        /// inspect answer has no guard label.
+        fn seed_image_without_guard(&self, image: &str, id: &str) {
+            let mut state = self.state.lock().unwrap();
+            state.images.insert(image.to_owned(), id.to_owned());
+            state.unlabelled_images.insert(id.to_owned());
         }
 
         fn push_container(&self, info: Value) {
@@ -2203,6 +2384,12 @@ mod tests {
             *self.block_image_inspect.lock().unwrap() = None;
         }
 
+        /// Makes the next start leave the container exited, as a failed
+        /// startup guard does.
+        fn fail_next_start(&self) {
+            self.state.lock().unwrap().start_exits = true;
+        }
+
         fn script_image_inspect(&self, answers: impl IntoIterator<Item = Option<String>>) {
             self.state
                 .lock()
@@ -2275,12 +2462,16 @@ mod tests {
                 .and_then(|rest| rest.strip_suffix("/start"))
             {
                 let mut state = self.state.lock().unwrap();
+                let exits = state.start_exits;
                 let container = state
                     .containers
                     .iter_mut()
                     .find(|info| info.get("Id").and_then(Value::as_str) == Some(id))
                     .ok_or_else(|| DockerError::http(request, 404, "no such container"))?;
-                container["State"]["Running"] = json!(true);
+                container["State"]["Running"] = json!(!exits);
+                if exits {
+                    container["State"]["ExitCode"] = json!(1);
+                }
                 return Ok(Value::Null);
             }
             // Every stop carries the Supervisor's graceful-stop timeout; an
@@ -2358,15 +2549,28 @@ mod tests {
                 let mut state = self.state.lock().unwrap();
                 if let Some(answer) = state.image_inspect_answers.pop_front() {
                     return match answer {
-                        Some(id) => Ok(json!({"Id": id})),
+                        Some(id) => Ok(image_answer(&state, &id)),
                         None => Err(DockerError::http(request, 404, "no such image")),
                     };
                 }
                 if let Some(status) = state.image_error {
                     return Err(DockerError::http(request, status, "image inspect failed"));
                 }
-                return match state.images.get(&decode(image)) {
-                    Some(id) => Ok(json!({"Id": id})),
+                let name = decode(image);
+                let id = state.images.get(&name).or_else(|| {
+                    state
+                        .images
+                        .iter()
+                        .find(|(_, id)| id.as_str() == name.as_str())
+                        .map(|(_, id)| id)
+                });
+                return match id {
+                    Some(id) => Ok(image_answer(&state, id)),
+                    // Tests seed container image ids directly; a real engine
+                    // has an inspect answer for every image id it holds, and
+                    // answers those with the guard label unless the test
+                    // marked the image as built before the guard.
+                    None if name.starts_with("sha256:") => Ok(image_answer(&state, name.as_str())),
                     None => Err(DockerError::http(request, 404, "no such image")),
                 };
             }
@@ -2613,6 +2817,7 @@ mod tests {
                     volume_prefix: "neha-local-ws".to_owned(),
                 },
                 network: "bridge".to_owned(),
+                egress: None,
                 extra_hosts: vec!["host.docker.internal:host-gateway".to_owned()],
                 bridge_port: 8790,
                 space_url: None,
@@ -3790,7 +3995,7 @@ mod tests {
         use tempfile::TempDir;
 
         use super::*;
-        use crate::worker::{WORKER_TMPFS_OPTIONS, WORKER_USER};
+        use crate::worker::{WORKER_EGRESS_GUARD_ENV, WORKER_GUARD_USER, WORKER_TMPFS_OPTIONS};
 
         struct StandaloneFixture {
             fake: Arc<Fake>,
@@ -3823,6 +4028,16 @@ mod tests {
                 public_host: Option<&str>,
                 pull_missing: bool,
             ) -> Arc<Supervisor> {
+                self.supervisor_with_egress(network, public_host, pull_missing, EgressMode::Auto)
+            }
+
+            fn supervisor_with_egress(
+                &self,
+                network: &str,
+                public_host: Option<&str>,
+                pull_missing: bool,
+                egress: EgressMode,
+            ) -> Arc<Supervisor> {
                 Arc::new(Supervisor::new(
                     Arc::clone(&self.fake) as Arc<dyn Docker>,
                     Settings {
@@ -3835,6 +4050,7 @@ mod tests {
                             spaces_dir: self.spaces.path().to_path_buf(),
                         },
                         network: network.to_owned(),
+                        egress: Some(egress),
                         extra_hosts: Vec::new(),
                         bridge_port: 0,
                         space_url: Some("http://space:7337".to_owned()),
@@ -3859,6 +4075,7 @@ mod tests {
                             spaces_dir: self.spaces.path().to_path_buf(),
                         },
                         network: "neha-workers".to_owned(),
+                        egress: Some(EgressMode::Auto),
                         extra_hosts: Vec::new(),
                         bridge_port: 0,
                         space_url: Some("http://space:7337".to_owned()),
@@ -3900,7 +4117,7 @@ mod tests {
                     "Image": image_id,
                     "Config": {
                         "Image": IMAGE,
-                        "User": WORKER_USER,
+                        "User": WORKER_GUARD_USER,
                         "Labels": labels,
                         "Env": [
                             "NEHA_WORKER_SPACE_URL=http://space:7337",
@@ -3908,6 +4125,7 @@ mod tests {
                             format!("NEHA_WORKER_COMPUTER={computer}"),
                             format!("NEHA_WORKER_TOKEN={TOKEN}"),
                             "NEHA_WORKER_WORKSPACE=/workspace",
+                            "NEHA_WORKER_EGRESS_GUARD=1",
                             "PATH=/usr/bin:/bin",
                         ],
                         "WorkingDir": "/workspace",
@@ -3918,6 +4136,7 @@ mod tests {
                         "ReadonlyRootfs": true,
                         "Tmpfs": {"/tmp": WORKER_TMPFS_OPTIONS},
                         "CapDrop": ["ALL"],
+                        "CapAdd": crate::worker::WORKER_GUARD_CAPABILITIES,
                         "SecurityOpt": ["no-new-privileges"],
                         "Memory": resources.memory_bytes,
                         "NanoCpus": resources.nano_cpus,
@@ -3951,6 +4170,7 @@ mod tests {
         #[tokio::test]
         async fn standalone_ensure_creates_workspace_without_registration_or_image_pull() {
             let fx = StandaloneFixture::new();
+            fx.fake.seed_image("worker:v2", "sha256:v2");
             let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
             let ws = workspace(COMPUTER);
             let id = sup
@@ -3970,7 +4190,17 @@ mod tests {
             let create = fx.fake.calls_matching("/containers/create").pop().unwrap();
             let body = create.body.unwrap();
             assert_eq!(body["Image"], "worker:v2");
-            assert_eq!(body["User"], WORKER_USER);
+            assert_eq!(body["User"], WORKER_GUARD_USER);
+            assert_eq!(
+                body["HostConfig"]["CapAdd"],
+                json!(crate::worker::WORKER_GUARD_CAPABILITIES)
+            );
+            assert!(
+                body["Env"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(format!("{WORKER_EGRESS_GUARD_ENV}=1")))
+            );
             assert!(body["Labels"].get(LOCAL_OWNER_LABEL).is_none());
             assert_eq!(
                 body["HostConfig"]["Binds"],
@@ -4089,7 +4319,9 @@ mod tests {
                     info["HostConfig"]["Binds"] = json!(["/wrong/path:/workspace:rw"]);
                 }),
                 ("user", |info| {
-                    info["Config"]["User"] = json!("0:0");
+                    // The `auto` guard plans root at create time; a Worker
+                    // created as the image's user is the drift.
+                    info["Config"]["User"] = json!("10001:10001");
                 }),
                 ("readonly_rootfs", |info| {
                     info["HostConfig"]["ReadonlyRootfs"] = json!(false);
@@ -4098,7 +4330,9 @@ mod tests {
                     info["HostConfig"]["Privileged"] = json!(true);
                 }),
                 ("cap_add", |info| {
-                    info["HostConfig"]["CapAdd"] = json!(["NET_ADMIN"]);
+                    // The `auto` guard legitimately plans NET_ADMIN; another
+                    // capability is drift the Supervisor must rebuild for.
+                    info["HostConfig"]["CapAdd"] = json!(["SYS_ADMIN"]);
                 }),
                 ("cap_drop", |info| {
                     info["HostConfig"]["CapDrop"] = json!([]);
@@ -4358,6 +4592,180 @@ mod tests {
             sup.stop_worker(COMPUTER, None).await.unwrap();
         }
 
+        /// An `auto` Worker whose startup guard exits the container never
+        /// serves. The Supervisor removes it and reports the failure, so the
+        /// Space's retry creates a fresh Worker instead of starting the
+        /// unguarded one again.
+        #[tokio::test]
+        async fn standalone_auto_start_removes_a_worker_whose_guard_failed() {
+            let fx = StandaloneFixture::new();
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, false, "sha256:current"));
+            let sup = fx.bind_supervisor("neha-workers", None);
+            fx.fake.fail_next_start();
+
+            let error = sup.start_worker(COMPUTER, None).await.unwrap_err();
+            assert!(
+                matches!(&error, Error::Docker(message) if message.contains("egress guard")),
+                "{error:?}"
+            );
+            assert_eq!(
+                fx.fake.calls_matching("/start").len(),
+                1,
+                "the start is attempted once"
+            );
+            assert_eq!(
+                fx.fake.calls_matching("force=1").len(),
+                1,
+                "the unguarded container is removed"
+            );
+            assert!(
+                fx.fake.state.lock().unwrap().containers.is_empty(),
+                "a failed guard leaves no Worker to retry"
+            );
+        }
+
+        #[tokio::test]
+        async fn standalone_auto_start_keeps_a_worker_that_passed_the_guard() {
+            let fx = StandaloneFixture::new();
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, false, "sha256:current"));
+            let sup = fx.bind_supervisor("neha-workers", None);
+
+            sup.start_worker(COMPUTER, None).await.unwrap();
+            assert_eq!(
+                fx.fake.state.lock().unwrap().containers[0]["State"]["Running"],
+                json!(true)
+            );
+            assert!(
+                fx.fake.calls_matching("force=1").is_empty(),
+                "a running Worker is left alone"
+            );
+        }
+
+        /// `open` is the explicit unfiltered mode: it installs no guard and
+        /// expects none, so a start is not failed for a container that exits
+        /// straight away (that is the operator's unfiltered route).
+        #[tokio::test]
+        async fn standalone_open_start_expects_no_egress_guard() {
+            let fx = StandaloneFixture::new();
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, false, "sha256:current"));
+            let sup = fx.supervisor_with_egress("neha-workers", None, false, EgressMode::Open);
+            fx.fake.fail_next_start();
+
+            sup.start_worker(COMPUTER, None).await.unwrap();
+            assert!(
+                fx.fake.calls_matching("force=1").is_empty(),
+                "open mode does not treat an exiting container as a guard failure"
+            );
+            assert_eq!(fx.fake.state.lock().unwrap().containers.len(), 1);
+        }
+
+        /// The guard lives in the Worker image. An image from before it would
+        /// ignore the guard request and serve unguarded while the container
+        /// holds root and NET_ADMIN, so `auto` refuses an unlabelled image
+        /// before creating anything.
+        #[tokio::test]
+        async fn standalone_auto_refuses_an_image_without_the_guard_label() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image_without_guard(IMAGE, "sha256:old");
+            let sup = fx.bind_supervisor("neha-workers", None);
+            let ws = workspace(COMPUTER);
+
+            let error = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, Error::Docker(message) if message.contains("same version")),
+                "{error:?}"
+            );
+            assert!(
+                fx.fake.calls_matching("/containers/create").is_empty(),
+                "an unguarded image must not create a container"
+            );
+        }
+
+        /// A stopped Worker created from an old image must not be started:
+        /// the label check fails the start with a readable `502`.
+        #[tokio::test]
+        async fn standalone_auto_start_refuses_a_worker_from_an_old_image() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image_without_guard(IMAGE, "sha256:old");
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, false, "sha256:old"));
+            let sup = fx.bind_supervisor("neha-workers", None);
+
+            let error = sup.start_worker(COMPUTER, None).await.unwrap_err();
+            assert!(
+                matches!(&error, Error::Docker(message) if message.contains("same version")),
+                "{error:?}"
+            );
+            assert!(
+                fx.fake.calls_matching("/start").is_empty(),
+                "the unguarded Worker must never be started"
+            );
+            assert_eq!(fx.fake.state.lock().unwrap().containers.len(), 1);
+        }
+
+        /// An already-running old Worker is not silently reused by `auto`
+        /// either; the Space sees the failed lifecycle instead of work going
+        /// to a container that never installed the guard.
+        #[tokio::test]
+        async fn standalone_auto_ensure_refuses_a_running_worker_from_an_old_image() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image_without_guard(IMAGE, "sha256:old");
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, true, "sha256:old"));
+            let sup = fx.bind_supervisor("neha-workers", None);
+            let ws = workspace(COMPUTER);
+
+            let error = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, Error::Docker(message) if message.contains("same version")),
+                "{error:?}"
+            );
+        }
+
+        /// `open` is the explicit unfiltered mode and keeps working with an
+        /// image that has no guard label.
+        #[tokio::test]
+        async fn standalone_open_accepts_an_image_without_the_guard_label() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image_without_guard(IMAGE, "sha256:old");
+            let sup = fx.supervisor_with_egress("neha-workers", None, false, EgressMode::Open);
+            let ws = workspace(COMPUTER);
+
+            sup.ensure_worker(CreateWorker {
+                computer: COMPUTER,
+                workspace: &ws,
+                space_id: None,
+                public_host: None,
+                token: TOKEN,
+                image: None,
+            })
+            .await
+            .expect("open mode does not require the guard label");
+        }
+
         #[tokio::test]
         async fn standalone_delete_and_batch_delete_handle_keep_data_and_local_isolation() {
             let fx = StandaloneFixture::new();
@@ -4534,6 +4942,7 @@ mod tests {
                             spaces_dir: spaces.path().to_path_buf(),
                         },
                         network: "neha-workers".to_owned(),
+                        egress: Some(EgressMode::Auto),
                         extra_hosts: Vec::new(),
                         bridge_port: 0,
                         space_url: Some("http://space:7337".to_owned()),

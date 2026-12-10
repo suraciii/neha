@@ -374,6 +374,7 @@ mod tests {
     use crate::config::Resources;
     use crate::docker::{Docker, DockerError, DockerRequest};
     use crate::supervisor::Settings;
+    use crate::worker::{WORKER_EGRESS_GUARD_LABEL, WORKER_EGRESS_GUARD_LABEL_VALUE};
     use axum::body::Body;
     use axum::http::{Method, Request as HttpRequest};
     use futures_util::future::BoxFuture;
@@ -429,7 +430,10 @@ mod tests {
             return Ok(json!({"Volumes": []}));
         }
         if request.path.starts_with("/images/") {
-            return Ok(json!({"Id": "image-id"}));
+            return Ok(json!({
+                "Id": "image-id",
+                "Config": {"Labels": {WORKER_EGRESS_GUARD_LABEL: WORKER_EGRESS_GUARD_LABEL_VALUE}},
+            }));
         }
         if request.path.starts_with("/volumes/") {
             return Err(DockerError::http(request, 404, "no such volume"));
@@ -477,6 +481,7 @@ mod tests {
                 volume_prefix: "neha-local-ws".to_owned(),
             },
             network: "bridge".to_owned(),
+            egress: None,
             extra_hosts: vec!["host.docker.internal:host-gateway".to_owned()],
             bridge_port: 8790,
             space_url: None,
@@ -1169,6 +1174,7 @@ mod tests {
                 spaces_dir: spaces.path().to_path_buf(),
             },
             network: "neha-workers".to_owned(),
+            egress: Some(crate::config::EgressMode::Auto),
             extra_hosts: Vec::new(),
             bridge_port: 0,
             space_url: Some("http://space:7337".to_owned()),

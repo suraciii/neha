@@ -141,6 +141,12 @@ Untrusted multi-User Cluster deployments MUST isolate Worker Pods with a sandbox
 
 A default-deny `NetworkPolicy` in `neha-workers` MUST permit only cluster DNS, internal `neha-gateway`, and (when egress is `auto` or `open`) public internet destinations. It MUST block RFC 1918 private ranges, CGNAT (`100.64.0.0/10`), IPv4/IPv6 link-local and ULA ranges (`169.254.0.0/16`, `fc00::/7`, `fe80::/10`), and cloud metadata (`169.254.169.254`, `fd00:ec2::254/128`).
 
+A Docker Standalone deployment's `auto` egress mode MUST enforce the same allow/drop set inside the Worker's own network namespace before its daemon starts. It MUST permit loopback, established flows, Docker's embedded DNS, and the Space origin. It MUST drop IPv4/IPv6 link-local and metadata addresses, the container's default gateway, and RFC 1918, CGNAT, and ULA ranges.
+
+The guard MUST fail closed: a Worker that cannot install its policy MUST NOT start serving. The Supervisor MUST bound the rule installation so a hung ruleset exits the Worker instead of leaving it running without a daemon.
+
+A Worker image MUST carry the `org.neha.egress-guard` build marker. The Supervisor MUST refuse to create or start an `auto` Worker from an image without it, because an older image would ignore the guard request. The `open` mode deliberately installs no such guard; the Operator is warned at startup.
+
 The Computer's Workspace is the only persistent writable mount, and each Bot starts in its own directory there.
 
 A process-local sandbox has its own process list, `/dev`, `/proc`, a fresh `/tmp`, and `/dev/shm`, and it ends with the Space process. A Worker has its own `/tmp` tmpfs and ends with the Worker process. Neither mounts the Space's Record, Vault, File store, or another Computer's Workspace.
