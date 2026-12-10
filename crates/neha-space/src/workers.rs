@@ -11,7 +11,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -129,7 +129,7 @@ pub fn notify_demand_for_space(space_id: Id) {
         .ok()
         .and_then(|runtimes| runtimes.get(&space_id).and_then(Weak::upgrade));
     if let Some(runtime) = runtime {
-        runtime.notify_demand();
+        runtime.notify_billing_change();
     }
 }
 
@@ -954,6 +954,9 @@ pub struct WorkerRuntime {
     /// Wakes the manager as soon as demand appears instead of waiting out its
     /// idle reconcile interval.
     demand: tokio::sync::Notify,
+    /// Set when another resource spent the shared credit or limit, so the
+    /// manager re-checks every running Computer before its next slice.
+    billing_recheck: AtomicBool,
     /// Computers whose Hosted Compute eligibility was revoked: they take no
     /// new Worker and stop the running one after its in-flight Action.
     draining: Mutex<HashMap<Id, DrainState>>,
@@ -994,6 +997,7 @@ impl WorkerRuntime {
             pull_changes: tokio::sync::watch::channel(0).0,
             reconcile: Mutex::new(HashSet::new()),
             demand: tokio::sync::Notify::new(),
+            billing_recheck: AtomicBool::new(false),
             draining: Mutex::new(HashMap::new()),
             lifecycle: Mutex::new(HashMap::new()),
         });
@@ -1007,6 +1011,27 @@ impl WorkerRuntime {
     /// arrives before the manager waits is not lost.
     pub fn notify_demand(&self) {
         self.demand.notify_one();
+    }
+
+    /// Wakes the manager to re-check every running Computer's eligibility
+    /// after a Model debit or another billing event spent the shared limit.
+    pub fn notify_billing_change(&self) {
+        self.billing_recheck.store(true, Ordering::SeqCst);
+        self.notify_demand();
+    }
+
+    /// Takes the pending billing re-check flag.
+    pub(crate) fn take_billing_recheck(&self) -> bool {
+        self.billing_recheck.swap(false, Ordering::SeqCst)
+    }
+
+    /// The Computers currently draining their Workers.
+    #[must_use]
+    pub fn draining_computers(&self) -> Vec<Id> {
+        self.draining
+            .lock()
+            .map(|draining| draining.keys().copied().collect())
+            .unwrap_or_default()
     }
 
     /// Waits for the next demand notification. Only the manager loop calls it.
@@ -1752,6 +1777,21 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
             // Wake or channel change.
             let follow_up = tokio::select! {
                 _ = runtime.wait_demand() => {
+                    // Another resource spent the shared credit or limit: every
+                    // running Computer checks again now, without waiting for
+                    // its own next slice.
+                    if runtime.take_billing_recheck()
+                        && let Some(meter) = server.compute_meter()
+                    {
+                        for (computer, refusal) in meter.check_all_running().await {
+                            let reason = refusal.message();
+                            runtime.mark_draining(computer, &reason);
+                            crate::bot::run::fail_queued_runs_on_computer(
+                                &server, computer, &reason,
+                            )
+                            .await;
+                        }
+                    }
                     pass = Some(PassTrigger::Event);
                     None
                 }
@@ -1778,6 +1818,22 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             )
                             .await;
                             runtime.notify_demand();
+                        }
+                        // A drained Computer may be allowed again after the
+                        // Operator funds the Space or lifts the pause. Re-check
+                        // once per slice instead of on every manager pass.
+                        for computer in runtime.draining_computers() {
+                            let owner = server.state.read().ok().and_then(|state| {
+                                state.computers.get(&computer).map(|view| view.owner)
+                            });
+                            let Some(owner) = owner else {
+                                runtime.clear_draining(computer);
+                                continue;
+                            };
+                            if meter.check_allowed(computer, owner, owner).await.is_ok() {
+                                runtime.clear_draining(computer);
+                                runtime.notify_demand();
+                            }
                         }
                     }
                     None
@@ -2222,9 +2278,9 @@ impl ComputerTickOutcome {
 
 /// The Computer owner and the User a refused start acts for.
 ///
-/// A Hosted Compute refusal is shown with the Computer owner's limits only
-/// when the caller is that owner, so the acting User is the earliest Run that
-/// waits for this Computer, or the owner when no Run does.
+/// The earliest Run that waits for this Computer, or its owner when no Run
+/// does. The manager only needs the identity to ask the single billing
+/// authority; its refusal is always made privacy-safe before it is relayed.
 fn compute_identities(server: &SpaceServer, computer: Id) -> Option<(Id, Id)> {
     let state = server.state.read().ok()?;
     let owner = state.computers.get(&computer)?.owner;
@@ -2260,7 +2316,11 @@ async fn compute_admission(
 ) -> Option<crate::billing::ComputeRefusal> {
     let meter = server.compute_meter()?;
     let (owner, acting) = compute_identities(server, computer)?;
-    meter.check_allowed(computer, owner, acting).await.err()
+    meter
+        .check_allowed(computer, owner, acting)
+        .await
+        .err()
+        .map(crate::billing::ComputeRefusal::privacy_safe)
 }
 
 /// Places one Computer in draining after a refused create or start.
@@ -2322,6 +2382,7 @@ async fn drain_computer_tick(
     running: bool,
     stopped: bool,
     last_active: Instant,
+    always_on: bool,
     now: Instant,
 ) -> ComputerTickOutcome {
     let reason = runtime
@@ -2354,9 +2415,13 @@ async fn drain_computer_tick(
     }
     if !running && !server.links.online(computer) {
         // Nothing runs: a refused create never asked for a container, and an
-        // earlier stop already put the Worker down. The drain is in effect and
-        // no Supervisor call is needed; a later start asks admission again.
-        runtime.clear_draining(computer);
+        // earlier stop already put the Worker down. Without always_on a later
+        // start asks admission again; with always_on the demand never goes
+        // away, so the drain stays until the periodic re-check allows it
+        // instead of retrying admission every second.
+        if !always_on {
+            runtime.clear_draining(computer);
+        }
         return ComputerTickOutcome {
             computer,
             provisioned,
@@ -2460,6 +2525,7 @@ async fn run_computer_tick(
             running,
             stopped,
             last_active,
+            always_on,
             now,
         )
         .await;

@@ -494,7 +494,18 @@ async fn handle_computer_socket(
                         )
                     })
                     .unwrap_or_default();
-                meter.on_connected(computer, owner, name, is_default).await;
+                if let Some(refusal) = meter.on_connected(computer, owner, name, is_default).await {
+                    // The first connection check after a crash or a policy
+                    // change stops the Worker now instead of letting it run
+                    // until its next slice. A store outage is not evidence
+                    // that the Space lost eligibility, so it keeps running
+                    // and the next settlement retries the check.
+                    if !matches!(refusal, crate::billing::ComputeRefusal::StoreUnavailable) {
+                        runtime.mark_draining(computer, &refusal.message());
+                        let _ = runtime.stop(computer).await;
+                        runtime.notify_demand();
+                    }
+                }
             }
         }
     }

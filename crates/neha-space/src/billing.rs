@@ -568,6 +568,30 @@ impl ComputeRefusal {
             }
         }
     }
+
+    /// Drops any owner amounts so the refusal may be shown to another caller.
+    ///
+    /// The settlement tick and the Worker manager have no caller to ask: they
+    /// relay a reason into a Computer's drain state and into queued Run
+    /// failures that any Member using a shared Bot can read. Only an entrance
+    /// that knows the acting User may show the owner's exact amounts.
+    #[must_use]
+    pub fn privacy_safe(self) -> Self {
+        match self {
+            Self::OwnerLimitExceeded {
+                spent_micro_usd,
+                limit_micro_usd,
+                resets_at,
+                ..
+            } => Self::OwnerLimitExceeded {
+                spent_micro_usd,
+                limit_micro_usd,
+                resets_at,
+                for_owner: false,
+            },
+            other => other,
+        }
+    }
 }
 
 /// Computes authoritative `(cost_micro_usd, cache_savings_micro_usd, pricing_status)`
@@ -957,6 +981,33 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
     if policy.paused {
         return Err(ComputeRefusal::Paused);
     }
+    // A suspended Space refuses Hosted Compute even when its rate is Free: the
+    // Operator's suspension governs what the Space may run, not only what it
+    // pays. An absent credit summary means the Space was never suspended.
+    let mut credit = None;
+    if let Some(delegated) = ctx.delegated_models {
+        let Some(space_id) = ctx.space_id else {
+            return Err(ComputeRefusal::StoreUnavailable);
+        };
+        match delegated.space_credit(space_id).await {
+            Ok(value) => {
+                if value.as_ref().is_some_and(|summary| summary.suspended) {
+                    return Err(ComputeRefusal::SpaceSuspended);
+                }
+                credit = value;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.space_credit_check_failed",
+                    %space_id,
+                    error = %error,
+                    "failing closed because Control Plane Deployment credit could not be read"
+                );
+                return Err(ComputeRefusal::StoreUnavailable);
+            }
+        }
+    }
     if policy.rate_micro_usd_per_hour == 0 {
         return Ok(());
     }
@@ -1047,30 +1098,14 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
                 ComputeRefusal::StoreUnavailable
             })?;
     }
-    let credit = match delegated.space_credit(space_id).await {
-        Ok(Some(credit)) => credit,
-        Ok(None) => {
-            // A deployment that governs Hosted Compute prices has an
-            // authoritative zero balance until credit is granted.
-            return Err(ComputeRefusal::SpaceCreditExhausted {
-                granted_micro_usd: 0,
-                spent_micro_usd: unsynced,
-            });
-        }
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::billing",
-                event = "billing.space_credit_check_failed",
-                %space_id,
-                error = %error,
-                "failing closed because Control Plane Deployment credit could not be read"
-            );
-            return Err(ComputeRefusal::StoreUnavailable);
-        }
+    let Some(credit) = credit else {
+        // A Deployment that governs Hosted Compute prices has an
+        // authoritative zero balance until credit is granted.
+        return Err(ComputeRefusal::SpaceCreditExhausted {
+            granted_micro_usd: 0,
+            spent_micro_usd: unsynced,
+        });
     };
-    if credit.suspended {
-        return Err(ComputeRefusal::SpaceSuspended);
-    }
     let effective_spent = credit.spent_micro_usd.saturating_add(unsynced);
     let effective_remaining = credit.remaining_micro_usd.saturating_sub(unsynced);
     if effective_remaining == 0 {

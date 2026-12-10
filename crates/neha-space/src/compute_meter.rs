@@ -94,6 +94,9 @@ pub struct ComputeMeter {
     space_id: Option<Id>,
     delegated: Option<Arc<dyn DelegatedModels>>,
     fixed_policy: ComputePolicy,
+    /// The last policy read from the Control Plane, retained across a failed
+    /// read so a transient error never turns a paid slice into a Free one.
+    last_policy: Mutex<Option<ComputePolicy>>,
     settle_interval_micros: AtomicU64,
     sessions: Mutex<HashMap<Id, ActiveSession>>,
     /// Serializes settlement so two ticks cannot bill the same elapsed time.
@@ -136,6 +139,7 @@ impl ComputeMeter {
             space_id,
             delegated,
             fixed_policy,
+            last_policy: Mutex::new(None),
             settle_interval_micros: AtomicU64::new(
                 u64::try_from(settle_interval.as_micros()).unwrap_or(u64::MAX),
             ),
@@ -157,30 +161,50 @@ impl ComputeMeter {
         i64::try_from(self.settle_interval_micros.load(Ordering::Relaxed)).unwrap_or(i64::MAX)
     }
 
-    /// The Space's effective Hosted Compute policy.
-    pub async fn policy(&self) -> ComputePolicy {
+    /// Reads the Space's effective policy, failing when the Control Plane
+    /// cannot answer. Settlement uses this and retries instead of billing at
+    /// a guessed rate.
+    async fn policy_result(&self) -> Result<ComputePolicy, String> {
         let Some(delegated) = &self.delegated else {
-            return self.fixed_policy;
+            return Ok(self.fixed_policy);
         };
         let Some(space_id) = self.space_id else {
-            tracing::warn!(
-                target: "neha::compute",
-                event = "compute.policy_missing_space",
-                "a delegated Hosted Compute seam has no Space id; using the fixed policy"
-            );
-            return self.fixed_policy;
+            return Err("a delegated Hosted Compute seam has no Space id".to_owned());
         };
-        match delegated.compute_policy(space_id).await {
+        let policy = delegated
+            .compute_policy(space_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        *self
+            .last_policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(policy);
+        Ok(policy)
+    }
+
+    /// The last policy this process observed, if any.
+    fn cached_policy(&self) -> Option<ComputePolicy> {
+        *self
+            .last_policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The Space's effective Hosted Compute policy for display and admission.
+    ///
+    /// A failed read falls back to the last successful policy, then to the
+    /// fixed policy. Settlement never uses this fallback.
+    pub async fn policy(&self) -> ComputePolicy {
+        match self.policy_result().await {
             Ok(policy) => policy,
             Err(error) => {
                 tracing::warn!(
                     target: "neha::compute",
                     event = "compute.policy_read_failed",
-                    %space_id,
                     error = %error,
-                    "cannot read the Hosted Compute policy; using the fixed policy"
+                    "cannot read the Hosted Compute policy; using the last known policy"
                 );
-                self.fixed_policy
+                self.cached_policy().unwrap_or(self.fixed_policy)
             }
         }
     }
@@ -204,18 +228,22 @@ impl ComputeMeter {
         .await
     }
 
-    /// Opens a billing session for one connected worker-backed Hosted Computer.
+    /// Opens a billing session for one connected worker-backed Hosted Computer
+    /// and admits it at once.
     ///
-    /// The current policy rate becomes the first segment's rate. A paused
-    /// policy does not prevent the session from opening: the next settlement
-    /// reports [`ComputeRefusal::Paused`] so the Worker runtime drains it.
+    /// The current policy rate becomes the first segment's rate. When the
+    /// Control Plane cannot answer, the last known policy (or the fixed one)
+    /// seeds the segment, and the first successful settlement starts a new
+    /// segment at the authoritative rate. The returned refusal, if any, makes
+    /// a Worker that reconnects while paused or out of credit stop now instead
+    /// of running until the next settlement.
     pub async fn on_connected(
         &self,
         computer: Id,
         owner: Id,
         computer_name: String,
         is_default: bool,
-    ) {
+    ) -> Option<ComputeRefusal> {
         let (computer_name, is_default) = match self.state.read() {
             Ok(state) => match state.computers.get(&computer) {
                 Some(view) => (view.name.clone(), view.space),
@@ -223,7 +251,19 @@ impl ComputeMeter {
             },
             Err(_) => (computer_name, is_default),
         };
-        let policy = self.policy().await;
+        let policy = match self.policy_result().await {
+            Ok(policy) => policy,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::compute",
+                    event = "compute.policy_read_failed",
+                    %computer,
+                    error = %error,
+                    "opening a Hosted Compute session at the last known rate"
+                );
+                self.cached_policy().unwrap_or(self.fixed_policy)
+            }
+        };
         let now = Timestamp::now().as_microseconds();
         let session = ActiveSession {
             owner,
@@ -251,6 +291,10 @@ impl ComputeMeter {
                 "a Hosted Computer connected again without a disconnect; the previous session was closed unbilled"
             );
         }
+        self.check_allowed(computer, owner, owner)
+            .await
+            .err()
+            .map(ComputeRefusal::privacy_safe)
     }
 
     /// Settles the final slice and closes the session when its channel drops.
@@ -365,7 +409,40 @@ impl ComputeMeter {
         {
             return None;
         }
-        let policy = self.policy().await;
+        let policy = match self.policy_result().await {
+            Ok(policy) => policy,
+            Err(error) => {
+                if !force {
+                    // Never write a slice at a guessed rate: the immutable row
+                    // cannot be corrected later. Keep the boundary and retry.
+                    tracing::warn!(
+                        target: "neha::compute",
+                        event = "compute.policy_unavailable",
+                        %computer,
+                        error = %error,
+                        "deferring the Hosted Compute slice because the policy could not be read"
+                    );
+                    return None;
+                }
+                // A disconnect must still settle its last seconds. Use the
+                // last known rate; a successful later read covers the rest.
+                tracing::warn!(
+                    target: "neha::compute",
+                    event = "compute.policy_unavailable_final",
+                    %computer,
+                    error = %error,
+                    "settling the final Hosted Compute slice at the last known rate"
+                );
+                ComputePolicy {
+                    rate_micro_usd_per_hour: self
+                        .cached_policy()
+                        .map_or(snapshot.segment_rate, |policy| {
+                            policy.rate_micro_usd_per_hour
+                        }),
+                    paused: false,
+                }
+            }
+        };
         let elapsed_micros = now_micros.saturating_sub(snapshot.boundary_at);
         let delta_seconds = u64::try_from(elapsed_micros / 1_000_000).unwrap_or(0);
         if delta_seconds == 0 {
@@ -432,11 +509,15 @@ impl ComputeMeter {
         // The settlement has no caller, so its refusal must never carry the
         // owner's amounts: the Worker runtime only relays its message to
         // whoever triggered the running action. Entry points check again with
-        // the real acting User and show the owner the exact amounts.
-        self.check_allowed(computer, snapshot.owner, snapshot.owner)
+        // the real acting User and show the owner the exact amounts. A store
+        // outage is not a reason to stop a paid Worker.
+        match self
+            .check_allowed(computer, snapshot.owner, snapshot.owner)
             .await
-            .err()
-            .map(privacy_safe_refusal)
+        {
+            Err(ComputeRefusal::StoreUnavailable) | Ok(()) => None,
+            Err(refusal) => Some(refusal.privacy_safe()),
+        }
     }
 
     /// Advances a session's billing boundary after its slice was persisted.
@@ -516,22 +597,30 @@ impl ComputeMeter {
         self.space_id
             .map_or_else(|| "space".to_owned(), |space_id| space_id.to_string())
     }
-}
 
-fn privacy_safe_refusal(refusal: ComputeRefusal) -> ComputeRefusal {
-    match refusal {
-        ComputeRefusal::OwnerLimitExceeded {
-            spent_micro_usd,
-            limit_micro_usd,
-            resets_at,
-            ..
-        } => ComputeRefusal::OwnerLimitExceeded {
-            spent_micro_usd,
-            limit_micro_usd,
-            resets_at,
-            for_owner: false,
-        },
-        other => other,
+    /// Re-checks every running Hosted Computer after another resource spent
+    /// the shared credit or Member limit.
+    ///
+    /// The Model ledger calls this through the Worker manager when a debit
+    /// lands, so a Computer stops on the same event that spent the last
+    /// credit instead of waiting for its next 60-second slice. The refusals are
+    /// privacy-safe: the manager relays them to shared-Bot callers.
+    pub async fn check_all_running(&self) -> Vec<(Id, ComputeRefusal)> {
+        let sessions: Vec<(Id, Id)> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(computer, session)| (*computer, session.owner))
+            .collect();
+        let mut refusals = Vec::new();
+        for (computer, owner) in sessions {
+            match self.check_allowed(computer, owner, owner).await {
+                Ok(()) | Err(ComputeRefusal::StoreUnavailable) => {}
+                Err(refusal) => refusals.push((computer, refusal.privacy_safe())),
+            }
+        }
+        refusals
     }
 }
 
@@ -588,6 +677,8 @@ mod tests {
         space_id: Id,
         rate: u64,
         paused: bool,
+        policy_ok: AtomicBool,
+        exhausted: AtomicBool,
         debit_ok: AtomicBool,
         debits: Mutex<Vec<ComputeUsageDebit>>,
     }
@@ -609,7 +700,14 @@ mod tests {
             &self,
             _space_id: Id,
         ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
-            Box::pin(async { Ok(Some(build_credit_summary(1_000_000_000, 0, false, false))) })
+            let exhausted = self.exhausted.load(Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(Some(if exhausted {
+                    build_credit_summary(1_000, 1_000, false, false)
+                } else {
+                    build_credit_summary(1_000_000_000, 0, false, false)
+                }))
+            })
         }
 
         fn record_debit(&self, _debit: DeploymentUsageDebit) -> BoxFuture<'_, Result<(), String>> {
@@ -617,6 +715,9 @@ mod tests {
         }
 
         fn compute_policy(&self, _space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>> {
+            if !self.policy_ok.load(Ordering::SeqCst) {
+                return Box::pin(async { Err("host db unreachable".to_owned()) });
+            }
             let policy = ComputePolicy {
                 rate_micro_usd_per_hour: self.rate,
                 paused: self.paused,
@@ -653,6 +754,8 @@ mod tests {
             space_id,
             rate: 60_000,
             paused: false,
+            policy_ok: AtomicBool::new(true),
+            exhausted: AtomicBool::new(false),
             debit_ok: AtomicBool::new(true),
             debits: Mutex::new(Vec::new()),
         });
@@ -686,7 +789,7 @@ mod tests {
         );
         let owner = Id::new();
         let computer = Id::new();
-        meter
+        let _ = meter
             .on_connected(computer, owner, "Default Computer".to_owned(), true)
             .await;
         assert!(meter.awake_since(computer).is_some());
@@ -763,7 +866,7 @@ mod tests {
         );
         let owner = Id::new();
         let computer = Id::new();
-        meter
+        let _ = meter
             .on_connected(computer, owner, "Default Computer".to_owned(), true)
             .await;
         advance(&meter, computer, 30);
@@ -851,5 +954,118 @@ mod tests {
             }
         ));
         assert!(own.message().contains("$0.0015"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_policy_read_defers_its_slice_instead_of_billing_free() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter: Arc<dyn DelegatedModels> = delegated.clone();
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(meter),
+            ComputePolicy::free(),
+            Duration::ZERO,
+        );
+        let owner = Id::new();
+        let computer = Id::new();
+        let _ = meter
+            .on_connected(computer, owner, "Default Computer".to_owned(), true)
+            .await;
+        advance(&meter, computer, 90);
+
+        delegated.policy_ok.store(false, Ordering::SeqCst);
+        assert!(meter.settle_due().await.is_empty());
+        assert!(
+            store
+                .compute_usage_records(None, None)
+                .await
+                .unwrap()
+                .is_empty(),
+            "an unknown rate must never become an immutable Free row"
+        );
+
+        delegated.policy_ok.store(true, Ordering::SeqCst);
+        assert!(meter.settle_due().await.is_empty());
+        let rows = store.compute_usage_records(None, None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_seconds, 90);
+        assert_eq!(rows[0].rate_micro_usd_per_hour, 60_000);
+        assert_eq!(rows[0].cost_micro_usd, 1_500);
+    }
+
+    #[tokio::test]
+    async fn a_paused_connection_is_refused_before_its_first_slice() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter: Arc<dyn DelegatedModels> = delegated.clone();
+        let meter = ComputeMeter::new(
+            store.clone(),
+            state.clone(),
+            Some(space_id),
+            Some(meter),
+            ComputePolicy::free(),
+        );
+        let refused = meter
+            .on_connected(Id::new(), Id::new(), "Default Computer".to_owned(), true)
+            .await;
+        assert!(refused.is_none());
+
+        // A pause that arrives between connections is seen at the handshake.
+        let computer = Id::new();
+        let paused = Arc::new(StubDelegated {
+            space_id,
+            rate: 60_000,
+            paused: true,
+            policy_ok: AtomicBool::new(true),
+            exhausted: AtomicBool::new(false),
+            debit_ok: AtomicBool::new(true),
+            debits: Mutex::new(Vec::new()),
+        });
+        let paused_meter = ComputeMeter::new(
+            store,
+            state,
+            Some(space_id),
+            Some(paused),
+            ComputePolicy::free(),
+        );
+        assert!(matches!(
+            paused_meter
+                .on_connected(computer, Id::new(), "Default Computer".to_owned(), true)
+                .await,
+            Some(ComputeRefusal::Paused)
+        ));
+    }
+
+    #[tokio::test]
+    async fn check_all_running_finds_a_computer_whose_credit_just_ran_out() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter: Arc<dyn DelegatedModels> = delegated.clone();
+        let meter = ComputeMeter::new(
+            store,
+            state,
+            Some(space_id),
+            Some(meter),
+            ComputePolicy::free(),
+        );
+        let owner = Id::new();
+        let computer = Id::new();
+        let _ = meter
+            .on_connected(computer, owner, "Default Computer".to_owned(), true)
+            .await;
+        assert!(meter.check_all_running().await.is_empty());
+
+        delegated.exhausted.store(true, Ordering::SeqCst);
+        let refusals = meter.check_all_running().await;
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(refusals[0].0, computer);
+        assert!(matches!(
+            refusals[0].1,
+            ComputeRefusal::SpaceCreditExhausted { .. }
+        ));
+        assert!(refusals[0].1.message().contains("credit is exhausted"));
     }
 }

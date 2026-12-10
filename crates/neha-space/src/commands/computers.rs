@@ -1108,6 +1108,9 @@ pub(crate) async fn computer_wake(
     {
         return Err(ApiError::invalid_argument(refusal.message()));
     }
+    // A User who wakes a Computer the Operator has funded again lifts the
+    // drain immediately instead of waiting for the periodic re-check.
+    worker.clear_draining(computer);
     worker
         .wake(computer)
         .await
