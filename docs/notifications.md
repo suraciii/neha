@@ -12,11 +12,13 @@ Neha can tell you when a Bot finishes or fails work, when it waits on a Question
 | A Bot posts a Question, Approval, or Credential request Card | The User the Bot acts for | The User the Bot acts for, while the window is not focused |
 | Someone addresses you with `@` | You | No notice |
 | Someone uses `@all` | Every User member, including the sender when the sender is a User | No notice |
-| A Bot posts ordinarily in a Group without addressing anyone | Nobody | Nobody |
+| A Bot posts ordinarily in a Group without addressing anyone | Nobody | The User the Run acts for, while the window is not focused (see below) |
 
-Progress, steps, stopped runs, and ordinary Group posts send no notification. A Group Run that addresses nobody notifies nobody when it completes. A waiting request also shows on the roster row and in the Chat header; its notification opens the request Card, including a Question Card in a Group.
+Progress, steps, stopped runs, and ordinary Group posts send no notification. Through Web Push, a Group Run that addresses nobody notifies nobody when it completes; the desktop app's own notice follows the Run's acting User instead, as described below. A waiting request also shows on the roster row and in the Chat header; its notification opens the request Card, including a Question Card in a Group.
 
 The desktop app's native path sends only the completion and waiting events. It never sends an `@` or `@all` notice, and it never reports progress, a stopped run, or an ordinary Group post.
+
+The native completion notice follows the Run's acting User rather than the Group address rule: an unaddressed Group reply your own Message started can still appear as a native notice, while Web Push sends none. The Group, Bot, and Space mutes still apply.
 
 ## When a client cannot receive notifications
 

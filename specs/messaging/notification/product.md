@@ -73,6 +73,8 @@ A Notification arrives as a desktop system notification, as Web Push from an ins
 
 The Electron desktop shell draws its own system notification from the completion and waiting events this client already receives, while its window is not focused. Its payload names the Bot and what happened, never work content, and the page applies the User's Bot, Group, and Space mutes first.
 
+This path chooses a completion notice by the Run's acting User rather than by the Group address rule: an unaddressed Group Run that this User's own Message started still shows a native notice, while Web Push sends none.
+
 This path sends no `@` address notification, keeps no Active lease, and opens the named Chat rather than a Card when the User chooses it. The shell asks for no Web Push permission.
 
 A browser receives Web Push only after the User enables notifications on that device. On iOS and iPadOS, Web Push is available only to an installed Home Screen app; the client shows that prerequisite instead of asking for permission.
@@ -93,4 +95,5 @@ The Space decides whether to suppress push delivery from the User's Active lease
 
 - A native Android push service is outside this delivery path.
 - The Electron desktop shell does not use Web Push; it shows a native notification only while the app is running.
+- The Electron desktop shell's native completion notice follows the Run's acting User rather than the Group address rule; an unaddressed Group Run the User started can show a native notice while Web Push sends none.
 - A departing Member's `Standing Work stopped` notice is push-only and opens `/`. It has no roster row or header state, and a deployment without Web Push does not show it.
