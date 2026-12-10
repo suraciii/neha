@@ -617,7 +617,7 @@ fn action_has_no_visible_effect(tool: &str) -> bool {
             | neha_loop::tools::ASK_USER
             | neha_loop::tools::REQUEST_TAKEOVER
             // A meta tool that only loads tool schemas from the Space.
-            | "load_mcp_tools"
+            | neha_loop::tools::LOAD_MCP_TOOLS
     )
 }
 
