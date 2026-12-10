@@ -1461,6 +1461,7 @@ mod tests {
             compacted: Some(false),
             compacted_summary: None,
             run_summary: None,
+            automation: None,
             app_context: Vec::new(),
         }
     }

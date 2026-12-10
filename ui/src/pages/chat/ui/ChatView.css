@@ -1436,6 +1436,18 @@
     font-family: var(--font-mono);
   }
 
+  /* The Automation a Bot Message came from: one quiet attribution above the
+     bubble, never a second title. */
+
+  .chat__automation {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 4px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
   @media (max-width: 900px) {
     .chat__run-summary-line {
       min-height: 40px;

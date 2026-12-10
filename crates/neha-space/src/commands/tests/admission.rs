@@ -101,7 +101,8 @@ fn the_spec_keeps_each_protocol_capability() {
     assert_eq!(
         spec(&CommandCall::StandingWorkList {
             bot: Some(Id::new()),
-        }).capability,
+        })
+        .capability,
         Some(STANDING_WORK_CAPABILITY)
     );
     assert_eq!(

@@ -9,8 +9,20 @@ import {
   urlBase64ToUint8Array,
 } from "@/shared/lib/push";
 
-// What the inline control has to say right now.
-type State = "loading" | "unsupported" | "ios" | "unavailable" | "off" | "on" | "denied";
+// What the inline control has to say right now. The unavailable kinds name
+// why this client cannot receive a Web Push notification, so the panel never
+// offers an enable control that would be refused.
+type State =
+  | "loading"
+  | "desktop-shell"
+  | "insecure-origin"
+  | "ios-install"
+  | "android-webview"
+  | "browser-unsupported"
+  | "unavailable"
+  | "off"
+  | "on"
+  | "denied";
 
 export interface DevicePushSettingController {
   state: Accessor<State>;
@@ -24,8 +36,11 @@ export interface DevicePushSettingController {
 
 const STATE_MESSAGE: Record<State, MessageKey> = {
   loading: "notify.loading",
-  unsupported: "settings.notifications.device.unsupported",
-  ios: "notify.ios",
+  "desktop-shell": "notify.desktopShell",
+  "insecure-origin": "notify.insecureOrigin",
+  "ios-install": "notify.ios",
+  "android-webview": "notify.androidWebview",
+  "browser-unsupported": "settings.notifications.device.unsupported",
   unavailable: "notify.unavailable",
   off: "notify.device.off",
   on: "notify.device.on",
@@ -44,12 +59,24 @@ export function createDevicePushSetting(): DevicePushSettingController {
 
   async function initialise() {
     const capability = support();
-    if (capability === "unsupported") {
-      setState("unsupported");
+    if (capability === "desktop-shell") {
+      setState("desktop-shell");
+      return;
+    }
+    if (capability === "browser-unsupported") {
+      setState("browser-unsupported");
       return;
     }
     if (capability === "ios-install") {
-      setState("ios");
+      setState("ios-install");
+      return;
+    }
+    if (capability === "android-webview") {
+      setState("android-webview");
+      return;
+    }
+    if (capability === "insecure-origin") {
+      setState("insecure-origin");
       return;
     }
     try {

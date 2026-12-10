@@ -206,6 +206,7 @@ fn a_partial_message_scope_refuses_a_cursor_read_even_with_an_overlay_hit() {
         compacted_summary: None,
         run_summary: None,
 
+        automation: None,
         app_context: Vec::new(),
     };
     let partial = State {

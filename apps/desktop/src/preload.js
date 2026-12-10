@@ -38,6 +38,8 @@ const CHANNELS = Object.freeze({
   localComputerId: "desktop:local-computer-id",
   localComputerCode: "desktop:local-computer-code",
   localComputerState: "desktop:local-computer-state",
+  spaceNotify: "desktop:space-notify",
+  notificationOpen: "desktop:notification-open",
   updaterState: "updater:state",
   updaterCheck: "updater:check",
   updaterDownload: "updater:download",
@@ -127,6 +129,23 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on(CHANNELS.localComputerState, listener);
       return () => ipcRenderer.removeListener(CHANNELS.localComputerState, listener);
+    },
+    // A native notification for work that finished or waits while the window
+    // is not focused. The payload names what happened, never its content; the
+    // main process decides whether the operating system may show it.
+    notify: (payload) => {
+      if (payload === null || typeof payload !== "object") return;
+      ipcRenderer.invoke(CHANNELS.spaceNotify, {
+        title: String(payload.title ?? ""),
+        body: String(payload.body ?? ""),
+        chat: String(payload.chat ?? ""),
+        message: payload.message === undefined ? null : String(payload.message),
+      });
+    },
+    onNotificationOpen: (callback) => {
+      const listener = (_event, target) => callback(target);
+      ipcRenderer.on(CHANNELS.notificationOpen, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.notificationOpen, listener);
     },
     hostedRoot: () => ipcRenderer.invoke(CHANNELS.hostedRoot),
     openYourSpaces: () => ipcRenderer.invoke(CHANNELS.openYourSpaces),

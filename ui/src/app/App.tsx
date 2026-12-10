@@ -22,6 +22,7 @@ import Roster from "@/app/shell/Roster";
 import UpdatePrompt from "@/app/shell/UpdatePrompt";
 import { type BoardSection, BoardsPage } from "@/pages/boards";
 import {
+  AutomationsPage,
   BotPanel,
   ChatPage,
   type ChatState,
@@ -402,6 +403,7 @@ export default function App() {
     view,
     libraryView,
     boardView,
+    automationsView: () => view() === "automations",
   });
 
   // The chat runtime: the stores, the route it records into and the shell's
@@ -534,6 +536,23 @@ export default function App() {
     waitingOf,
     waitingRunOf,
   } = chatRuntime;
+
+  // The desktop shell's native notification opens the Conversation it names,
+  // at the Message when the payload names one. A browser has no such bridge.
+  createEffect(
+    () => spacePageBridge()?.onNotificationOpen,
+    (subscribe) => {
+      if (subscribe === undefined) return;
+      const stop = subscribe((target) => {
+        const group = chatState.groups.find((known) => known.id === target.chat);
+        const chat = chatState.chats.find((known) => known.id === target.chat);
+        selectView("chats");
+        if (group) void selectGroup(group, null, target.message ?? null);
+        else if (chat) void selectChat(chat, null, target.message ?? null);
+      });
+      onCleanup(stop);
+    },
+  );
 
   // The session: the boot, the signed-in workspace and the leave path. It
   // clears the stores, the route and the runtime when the workspace ends.
@@ -1219,6 +1238,7 @@ export default function App() {
                           libraryOpen={libraryView()}
                           boardsOpen={view() === "boards"}
                           allTasksOpen={view() === "all-tasks"}
+                          automationsOpen={view() === "automations"}
                           computers={chatState.computers}
                           canCreateBot={canCreateBot()}
                           mobile={isMobile()}
@@ -1266,6 +1286,7 @@ export default function App() {
                           onPlugins={() => selectView("plugins")}
                           onBoards={() => selectView("boards")}
                           onAllTasks={() => selectView("all-tasks")}
+                          onAutomations={() => selectView("automations")}
                           onSettings={() => openSettings()}
                           onSpaceSettings={() => {
                             openSettings();
@@ -1290,6 +1311,13 @@ export default function App() {
                               openings={boardOpenings}
                               onNavigate={selectView}
                               onOpenTask={(task) => void openTask(task)}
+                            />
+                            <AutomationsPage
+                              open={view() === "automations"}
+                              commands={commands}
+                              bots={chatState.bots}
+                              onOpenBot={(bot) => void openBotDetails(bot)}
+                              onBack={() => selectView("chats")}
                             />
                             <LibraryPage
                               commands={commands}

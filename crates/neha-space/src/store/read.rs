@@ -1590,7 +1590,7 @@ impl ReadResponse {
     }
 }
 
-pub(crate) const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary";
+pub(crate) const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary, automation_json";
 pub(crate) const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 pub(crate) const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
@@ -1605,7 +1605,7 @@ pub(crate) const MESSAGE_CURSOR_COLUMNS: &str = "chat_id, message_id, seq, at, t
 // PostgreSQL stores the portable boolean/count columns as INTEGER. Decode them
 // through BIGINT so both backends can share the authoritative projection rows.
 #[cfg(feature = "postgres")]
-pub(crate) const PG_MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots::BIGINT AS all_bots, compacted::BIGINT AS compacted, compacted_summary";
+pub(crate) const PG_MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots::BIGINT AS all_bots, compacted::BIGINT AS compacted, compacted_summary, automation_json";
 #[cfg(feature = "postgres")]
 pub(crate) const PG_THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count::BIGINT AS reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 #[cfg(feature = "postgres")]
@@ -1731,6 +1731,9 @@ pub(crate) struct RunSnapshot {
 pub(crate) struct RunActionTool {
     pub(crate) tool: String,
     pub(crate) server: Option<Id>,
+    /// The path a file tool reached, read with the call so a finished Run's
+    /// folded line can name the File without a detail read.
+    pub(crate) path: Option<String>,
 }
 
 /// One SQL snapshot of Run rows. `watermark` fences the Hot active overlay so
@@ -2063,7 +2066,8 @@ impl_projection_row!(
     mentions_json,
     all_bots,
     compacted,
-    compacted_summary
+    compacted_summary,
+    automation_json
 );
 #[cfg(feature = "postgres")]
 impl_projection_row!(
@@ -2087,7 +2091,8 @@ impl_projection_row!(
     mentions_json,
     all_bots,
     compacted,
-    compacted_summary
+    compacted_summary,
+    automation_json
 );
 impl_projection_row!(
     ThreadRow,
@@ -2654,6 +2659,7 @@ impl MessageCursorReadRow {
             compacted: Some(false),
             compacted_summary: None,
             run_summary: None,
+            automation: None,
         })
     }
 }
@@ -2949,6 +2955,7 @@ impl MessageRow {
             compacted: Some(boolean(self.compacted)?),
             compacted_summary: self.compacted_summary,
             run_summary: None,
+            automation: optional_json(self.automation_json)?,
 
             app_context: Vec::new(),
         })

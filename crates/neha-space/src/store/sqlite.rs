@@ -2989,7 +2989,10 @@ async fn load_sqlite_run_actions(
             .collect::<Vec<_>>()
             .join(", ");
         let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT run_id, tool, server_id FROM proj_run_actions WHERE run_id IN ({placeholders})"
+            "SELECT run_id, tool, server_id, \
+             CASE WHEN tool IN ('read_file', 'write_file', 'list_files') \
+                  THEN json_extract(arguments_json, '$.path') ELSE NULL END AS action_path \
+             FROM proj_run_actions WHERE run_id IN ({placeholders})"
         )));
         for run in chunk {
             query = query.bind(run.to_string());
@@ -3002,6 +3005,7 @@ async fn load_sqlite_run_actions(
             actions.entry(run).or_default().push(RunActionTool {
                 tool: row.try_get("tool")?,
                 server: optional_id(row.try_get("server_id")?)?,
+                path: row.try_get("action_path")?,
             });
         }
     }

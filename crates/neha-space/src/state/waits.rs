@@ -1451,6 +1451,7 @@ mod tests {
                 compacted: None,
                 compacted_summary: None,
                 run_summary: None,
+                automation: None,
             });
         }
 

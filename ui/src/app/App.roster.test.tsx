@@ -156,6 +156,7 @@ describe("App roster", () => {
     expect([...foot.querySelectorAll("button")].map((known) => known.textContent?.trim())).toEqual([
       "Boards",
       "All Tasks",
+      "Automations",
       "Plugins",
     ]);
     expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
@@ -538,7 +539,7 @@ describe("App roster", () => {
     // the row names what waits.
     asksApproval("h2", "r2", "shell", "printf hi > a.txt");
     await waitFor(() =>
-      expect(rowState(view, "Quill")).toBe("Waiting on you: shell · printf hi > a.txt"),
+      expect(rowState(view, "Quill")).toBe("Waiting on you: Shell command · printf hi > a.txt"),
     );
     expect(rosterRow(view, "Quill").querySelector(".bav")?.className).toContain("bav--waiting");
 
@@ -585,7 +586,7 @@ describe("App roster", () => {
 
       await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
       await waitFor(() =>
-        expect(rowState(view, "Quill")).toBe("Waiting on you: shell · printf hi > a.txt"),
+        expect(rowState(view, "Quill")).toBe("Waiting on you: Shell command · printf hi > a.txt"),
       );
       const avatar = rosterRow(view, "Quill").querySelector(".bav");
       expect(avatar?.className).toContain("bav--waiting");
@@ -599,7 +600,7 @@ describe("App roster", () => {
     // An approval the record asks for in the Chat behind this one.
     asksApproval("h1", "r2", "shell", "printf hi > a.txt");
     await waitFor(() =>
-      expect(rowState(view, "Scout")).toBe("Waiting on you: shell · printf hi > a.txt"),
+      expect(rowState(view, "Scout")).toBe("Waiting on you: Shell command · printf hi > a.txt"),
     );
     // The waiting state stands on the picture too.
     expect(rosterRow(view, "Scout").querySelector(".bav")?.className).toContain("bav--waiting");
@@ -761,7 +762,7 @@ describe("App roster", () => {
     space.chats = [space.chat, space.otherChat];
     const view = await openChat();
     flush(() => setLocale("zh-CN"));
-    expect(rowState(view, "Quill")).toBe("在等你：shell · printf hi > a.txt");
+    expect(rowState(view, "Quill")).toBe("在等你：终端命令 · printf hi > a.txt");
     expect(rowPreview(view, "Scout")).toBe("和 Scout 打个招呼");
     flush(() => setLocale("en-US"));
     await drain();

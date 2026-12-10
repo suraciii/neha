@@ -84,6 +84,22 @@ export function actionSummary(tool: string, summary: string, external = false): 
 }
 
 /**
+ * A waiting line's name for one action: the Space's summary when it already
+ * names the tool, and the tool followed by that summary when it does not.
+ */
+export function actionDetail(tool: string, summary: string, external = false): string {
+  if (external || !isBuiltInTool(tool)) return escapeControls(summary);
+  const name = toolDisplayName(tool);
+  if (summary.startsWith(`${tool}:`)) {
+    return t("tool.summary", { tool: name, detail: summary.slice(tool.length + 1).trim() });
+  }
+  if (summary === `${tool} on this Computer`) {
+    return t("tool.summary.computer", { tool: name });
+  }
+  return summary === "" ? name : `${name} · ${escapeControls(summary)}`;
+}
+
+/**
  * The short name a folded activity line gives one action: a file tool goes by
  * the last segment of the path it reached, so a reply that wrote `docs/report.md`
  * reads as `report.md`.

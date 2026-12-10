@@ -70,6 +70,11 @@ import {
 import { t } from "@/shared/i18n";
 import { compareBotIds, orderBots } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
+import {
+  nativeNotificationsAvailable,
+  showNativeNotification,
+  windowIsWatched,
+} from "@/shared/lib/push";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
 import { appContextFor, appContextKey } from "./appContext";
@@ -171,7 +176,7 @@ function isLibraryEvent(kind: string): boolean {
 }
 
 // The shell views the chat's route callbacks name.
-export type ChatView = "chats" | "bots" | "plugins" | "boards" | "all-tasks";
+export type ChatView = "chats" | "bots" | "plugins" | "boards" | "all-tasks" | "automations";
 
 // A route step the chat asks the shell to record. The chat only opens a Chat or
 // a Bot page, so it names those fields and no others.
@@ -1803,8 +1808,79 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     taskChanged: () => setTaskEvents((count) => count + 1),
   };
 
+  // The desktop shell has no Web Push. Its page reports the events the Space
+  // would notify for, once the User has muted no scope and is not watching the
+  // window; the shell draws the native notification. The payload names the Bot
+  // and what happened, never work content.
+  const notified = new Set<string>();
+  function notifyDesktop(event: RecordEvent): void {
+    if (!nativeNotificationsAvailable() || windowIsWatched()) return;
+    const accountId = account()?.id ?? null;
+    if (accountId === null) return;
+    const data = event.data ?? {};
+    const chat = typeof data.chat === "string" ? data.chat : null;
+    const muted = (bot: string | null): boolean => {
+      if (notifications.muted({ kind: "space" })) return true;
+      if (chat !== null && chatState.groups.some((group) => group.id === chat)) {
+        return notifications.muted({ kind: "group", group: chat });
+      }
+      return bot !== null && notifications.muted({ kind: "bot", bot });
+    };
+    const botName = (bot: string): string =>
+      chatState.bots.find((known) => known.id === bot)?.name ?? t("group.member");
+    if (event.kind === "neha.run.finished") {
+      if (data.quiet === true || event.acting !== accountId) return;
+      const run = typeof data.run === "string" ? data.run : null;
+      const reply = typeof data.reply === "string" ? data.reply : null;
+      if (run === null || reply === null || notified.has(`run:${run}`)) return;
+      const owner = runChats.get(run);
+      if (owner === undefined) return;
+      const message = chatState.messages.find((known) => known.id === reply);
+      const bot = message?.author.kind === "bot" ? message.author.id : null;
+      if (muted(bot)) return;
+      notified.add(`run:${run}`);
+      const name = bot === null ? t("group.member") : botName(bot);
+      const failed = data.status === "failed";
+      showNativeNotification({
+        title: name,
+        body: t(failed ? "notify.native.failed" : "notify.native.finished", { name }),
+        chat: owner,
+        message: reply,
+      });
+      return;
+    }
+    const waiting =
+      event.kind === "neha.approval.requested"
+        ? typeof data.approval === "string"
+          ? data.approval
+          : null
+        : event.kind === "neha.question.requested"
+          ? typeof data.question === "string"
+            ? data.question
+            : null
+          : event.kind === "neha.vault.requested"
+            ? typeof data.request === "string"
+              ? data.request
+              : null
+            : null;
+    if (waiting === null || chat === null || data.acting !== accountId) return;
+    const bot = typeof data.bot === "string" ? data.bot : null;
+    if (muted(bot)) return;
+    const key = `wait:${waiting}`;
+    if (notified.has(key)) return;
+    notified.add(key);
+    const name = bot === null ? t("group.member") : botName(bot);
+    showNativeNotification({
+      title: name,
+      body: t("notify.native.waiting", { name }),
+      chat,
+      message: null,
+    });
+  }
+
   function handleRecordEvent(event: RecordEvent) {
     if (notifications.applyEvent(event)) return;
+    notifyDesktop(event);
     const data = event.data ?? {};
     // Another client changed this User's sending preference: the composer
     // reads the change without waiting for a Settings visit.

@@ -388,7 +388,7 @@ fn finished_actions(run: &ResolvedRun) -> Vec<neha::surface::RunSummaryAction> {
             .filter(|action| visible_tool(&action.tool, action.server))
             .map(|action| neha::surface::RunSummaryAction {
                 tool: action.tool.clone(),
-                path: None,
+                path: action.path.clone(),
             })
             .collect(),
     }
@@ -877,9 +877,7 @@ fn build_steps(
     // cursors speak only about Steps that have something to show.
     plans.retain(|plan| {
         !plan.filtered.is_empty()
-            || plan
-                .usage
-                .is_some_and(|usage| usage.reasoning > 0)
+            || plan.usage.is_some_and(|usage| usage.reasoning > 0)
             || summaries.contains_key(&plan.step)
     });
 

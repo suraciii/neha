@@ -543,6 +543,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       )}
                     </Show>
                     <div class="chat__body">
+                      <Show when={isBot() ? message.automation : null}>
+                        {(automation) => (
+                          <p class="chat__automation" role="note">
+                            <Icon name="repeat" size="sm" />
+                            <span>{t("chat.automation", { name: automation().name })}</span>
+                          </p>
+                        )}
+                      </Show>
                       <Show
                         when={
                           message.file ||

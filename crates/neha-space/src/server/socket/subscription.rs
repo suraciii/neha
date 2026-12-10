@@ -1638,6 +1638,7 @@ mod tests {
             compacted_summary: None,
             run_summary: None,
 
+            automation: None,
             app_context: Vec::new(),
         });
         let routing = fixture_routing(&fixture);

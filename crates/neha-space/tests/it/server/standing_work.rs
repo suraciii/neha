@@ -229,6 +229,39 @@ fn schedule_every(seconds: u64) -> Value {
     json!({"kind": "schedule", "every_seconds": seconds})
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_without_a_bot_returns_every_usable_bots_automation() {
+    let mut fixture = fixture(vec![
+        tool(
+            "standing_work_create",
+            json!({
+                "name": "every morning",
+                "when": schedule_every(300),
+                "prompt": "check in"
+            }),
+        ),
+        text("created"),
+    ])
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    let mut socket = open_socket_with(
+        &fixture.running,
+        &fixture.local.token,
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::StandingWorkList { bot: None },
+    )
+    .await;
+    socket.close(None).await.unwrap();
+    let rows = listed.as_array().expect("a list of Standing Work");
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["work"], json!(work));
+}
+
 pub(super) async fn answer_shell(
     device: &mut Socket,
     exit_code: i32,

@@ -17,8 +17,17 @@ const { CHANNELS } = require("./ipc-channels");
  * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
  */
 module.exports = function createIpc({ ctx, electron, lib }) {
-  const { ipcMain, protocol } = electron;
+  const { ipcMain, protocol, Notification } = electron;
   const { URL, localComputerId, selection } = lib;
+  // Notifications the User has not dismissed yet; the operating system may
+  // collect an object the main process no longer holds.
+  const liveNotifications = new Set();
+
+  /** One bounded line of payload text; a page cannot size or shape the shell. */
+  function payloadText(value, maximum) {
+    if (typeof value !== "string") return "";
+    return value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, maximum);
+  }
 function keyOf(sender) {
   for (const entry of ctx.spaces.values()) {
     if (entry.view.webContents === sender) return entry.key;
@@ -229,6 +238,34 @@ function registerIpc() {
     const key = ctx.keyOf(event.sender);
     if (key === null) return "";
     return ctx.labelFor(key);
+  });
+
+  // A Space page asks for a native notification about its own Space. The
+  // payload carries a name and what happened, never work content; the page
+  // already applied the User's mutes.
+  ipcMain.handle(CHANNELS.spaceNotify, (event, payload) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null || payload === null || typeof payload !== "object") return;
+    if (typeof Notification !== "function" || !Notification.isSupported()) return;
+    const title = payloadText(payload.title, 120);
+    const body = payloadText(payload.body, 240);
+    const chat = payloadText(payload.chat, 80);
+    if (title === "" || chat === "") return;
+    const message =
+      typeof payload.message === "string" ? payloadText(payload.message, 80) || null : null;
+    const notification = new Notification({ title, body });
+    liveNotifications.add(notification);
+    const forget = () => liveNotifications.delete(notification);
+    notification.on("close", forget);
+    notification.on("failed", forget);
+    notification.on("click", () => {
+      forget();
+      ctx.showMainWindow();
+      const entry = ctx.spaces.get(key);
+      if (entry === undefined || entry === null) return;
+      void ctx.showSpace(key).catch((error) => ctx.logLoadError("cannot open that Space", key, error));
+      entry.view.webContents.send(CHANNELS.notificationOpen, { chat, message });
+    });
   });
 
   // One-click pairing never takes a URL: the Space is the sender's own view.

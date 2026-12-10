@@ -318,6 +318,9 @@ The New menu offers **New Bot** and **New Group**. A Space with no Provider, or 
 | Row | What it opens |
 | --- | --- |
 | A Bot | The Bot's Chat |
+| Boards | The Boards surface |
+| All Tasks | Every readable Task across the Space's Boards |
+| Automations | Every Automation the User MAY manage, grouped by Bot |
 | Plugins | The unified Plugins view, with Discover selected by default |
 | The account menu | The User's name and role, Settings, and Sign out |
 
@@ -390,6 +393,14 @@ The roster offers **Boards** and **All Tasks**. A Board shows readable Tasks fro
 A Board view groups Tasks by state and filters by tags. A client-side assignee narrowing changes no Board. Selecting a Task opens its Group `ThreadView`.
 
 The Boards surface creates and manages Boards, their claimants, tags, and attached Groups. A User with Group `Manage` can attach or detach that Group's one Board.
+
+## Automations
+
+The roster offers **Automations**: one surface listing every Automation the signed-in User MAY manage across the Bots they can use, grouped by Bot. Each row names the Automation, its schedule or Watcher in words, its next run, and its state.
+
+Pause or Resume and Run now act in place; Open Bot opens that Bot's Chat, where its details panel holds the Automation's full controls and Firing history. The view follows the record: a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
+
+[Bot](../bot/product.md#automations) owns what an Automation is and who MAY change one.
 
 ## The installed client
 
@@ -742,6 +753,8 @@ While a Run works, the Chat shows one collapsible activity row for that Run. The
 
 A Run with a [Plan](../bot/product.md#plan) shows its state in the title row, with a progress bar and the count of done lines, such as `3 / 7`. A Run with no Plan shows the state, the step, and the tools in use in its title row, and no progress bar.
 
+When a Run ends, its reply keeps one folded activity line: how many external calls it made and their names or file paths, such as `3 actions · Shell command ×2, report.md`. The line is the resting view of the ended Run; choosing it lists the calls. The live Activity row and the Run details reader keep their own states.
+
 Expanding the row shows the Plan's entries with their states, then the tools the Run used. When any [Usage](../../CONTEXT.md) counter is nonzero, the expansion shows all five token counters and the recorded cost. The Usage section is absent when all five are zero.
 
 An action appears when it starts and updates with its result when it completes. A failed Run expands the row and shows its reason. The row never shows raw arguments.
@@ -1065,6 +1078,8 @@ Run details is off by default. The choice belongs to this browser for the Space'
 
 The subsection follows Sending. Its checkbox shows On or Off and explains that it adds conversation entries for inspecting a Bot's reasoning and tool calls.
 
+The choice does not hide the work a Run already reported. A finished Run that made at least one external call shows one folded line under its reply, such as `3 actions · Shell command ×2, report.md`, whether the choice is on or off; choosing the line lists the calls. Reasoning and each call's input and output stay behind the choice.
+
 While the choice is off, the client adds no Run details entry, Recent runs list, detail surface, or Run inspection request. The conversation, Bot details, and their requests keep the behavior they had before the choice existed.
 
 [Run details](#run-details) owns the enabled behavior.
@@ -1075,7 +1090,17 @@ The Notifications section controls the signed-in User's whole-Space mute. The Us
 
 A checked notification switch means On; an unchecked switch means Off.
 
-A browser that cannot receive notifications says so and offers no enable control. [The installed client](#the-installed-client) owns delivery, Active leases, and the per-scope mutes.
+A client that cannot receive Web Push says why and offers no enable control:
+
+| State | What the client says |
+| --- | --- |
+| Insecure origin, including a `*.localhost` development address | Notifications need the Space's public HTTPS address |
+| The Electron desktop shell | The desktop app shows native notifications; the operating system controls them |
+| iPhone or iPad outside an installed Home Screen app | Add the client to the Home Screen first |
+| The Android app's system WebView | The app cannot receive them; add the Space to the browser's Home Screen instead |
+| A browser without Web Push | This browser cannot receive notifications |
+
+[The installed client](#the-installed-client) owns delivery, Active leases, and the per-scope mutes.
 
 ### Vault
 

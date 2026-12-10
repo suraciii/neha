@@ -31,6 +31,9 @@ const CHANNELS = Object.freeze({
   localComputerId: "desktop:local-computer-id",
   localComputerCode: "desktop:local-computer-code",
   localComputerState: "desktop:local-computer-state",
+  // A Space page's native notification and the shell's open request back.
+  spaceNotify: "desktop:space-notify",
+  notificationOpen: "desktop:notification-open",
 
   // The shell's updater.
   updaterState: "updater:state",

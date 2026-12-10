@@ -91,6 +91,22 @@ export interface SpaceRect {
 // A Space page's half of the shell: the picker over its chip, its own label,
 // how many waits the other Spaces hold, and its deployment entry. The page
 // never learns which other Spaces they are.
+export interface DesktopNotification {
+  // The Bot or Space the notice names.
+  title: string;
+  // What happened, with no work content.
+  body: string;
+  // The Conversation the notice opens.
+  chat: string;
+  // The Message or Card to focus, when the shell knows one.
+  message?: string | null;
+}
+
+export interface NotificationTarget {
+  chat: string;
+  message?: string | null;
+}
+
 export interface SpacePageBridge {
   openSpaces(rect: SpaceRect): void;
   getSpaceLabel(): Promise<string>;
@@ -114,6 +130,10 @@ export interface SpacePageBridge {
   // The payload names how many waits the other Spaces hold; `label` rides along
   // when the shell changed the name this computer uses for the Space.
   onSpaceAttention(callback: (attention: { waiting: number; label?: string }) => void): () => void;
+  // Shows one native notification from the shell. An older shell has none.
+  notify?(notification: DesktopNotification): void;
+  // Calls back when the User opens a notification, naming where it lands.
+  onNotificationOpen?(callback: (target: NotificationTarget) => void): () => void;
 }
 
 export interface LocalComputerPairResult {

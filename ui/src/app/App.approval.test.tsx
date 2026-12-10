@@ -157,7 +157,7 @@ describe("App with approvals", () => {
     const view = await openChat();
 
     expect(headline(view)).toBe("Allow Scout to run a command on your computer?");
-    expect(element(view, ".approval__tool").textContent).toBe("shell");
+    expect(element(view, ".approval__tool").textContent).toBe("Shell command");
     expect(lines(view, ".approval__summary")).toEqual(["printf hi > a.txt"]);
     expect(view.container.querySelector(".approval__cwd")).toBeNull();
     expect(lines(view, ".approval__reason")).toEqual([
@@ -693,7 +693,7 @@ describe("App with approvals", () => {
       // One card at a time, and the named one is the card on screen.
       await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
       const named = element<HTMLElement>(view, '[data-approval="a2"]');
-      expect(named.querySelector(".approval__summary")?.textContent).toBe("write_file: notes.txt");
+      expect(named.querySelector(".approval__summary")?.textContent).toBe("Write file: notes.txt");
       // The page brings the named Card into view, not the earlier one.
       await waitFor(() => expect(scrolled).toContain("a2"));
       expect(scrolled).not.toContain("a1");
@@ -791,6 +791,7 @@ describe("App with approvals", () => {
     // The Space bounds a summary at 4 KiB and says how much it left out; the
     // raw arguments are not the card's text, and the directory it lands in is.
     const bounded = "shell: printf 42 in reports/2026\n… 812 bytes omitted";
+    const shown = "Shell command: printf 42 in reports/2026\n… 812 bytes omitted";
     space.approvals.push({
       ...firstUse,
       approval: "a1",
@@ -800,8 +801,8 @@ describe("App with approvals", () => {
     });
     const view = await openChat();
 
-    expect(element(view, ".approval__tool").textContent).toBe("shell");
-    expect(lines(view, ".approval__summary")).toEqual([bounded]);
+    expect(element(view, ".approval__tool").textContent).toBe("Shell command");
+    expect(lines(view, ".approval__summary")).toEqual([shown]);
     expect(element(view, ".approval__cwd").textContent).toBe("Runs in reports/2026");
     // The card never prints a raw argument in place of the Space's summary.
     expect(card(view)).not.toContain("printf 42\n");
@@ -810,6 +811,8 @@ describe("App with approvals", () => {
   it("shows the recorded directory on a live request, even when the summary is clipped", async () => {
     const view = await openChat();
     const clipped = "shell: printf 42 in /home/ada/work/reports/2026\n… 4096 bytes omitted";
+    const clippedShown =
+      "Shell command: printf 42 in /home/ada/work/reports/2026\n… 4096 bytes omitted";
     // The record itself carries the directory, so a live card shows it before
     // any listing arrives and however the summary was bounded.
     record("neha.approval.requested", {
@@ -832,7 +835,7 @@ describe("App with approvals", () => {
     });
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
     expect(element(view, ".approval__cwd").textContent).toBe("Runs in /home/ada/work/reports/2026");
-    expect(lines(view, ".approval__summary")).toEqual([clipped]);
+    expect(lines(view, ".approval__summary")).toEqual([clippedShown]);
   });
 
   it("treats a server's tool as the server's, whatever the tool is called", async () => {
@@ -946,14 +949,14 @@ describe("App with approvals", () => {
     expect(place(view)).toBe("1 of 3");
     move(view, "next");
     expect(place(view)).toBe("2 of 3");
-    expect(lines(view, ".approval__summary")).toEqual(["shell: two"]);
+    expect(lines(view, ".approval__summary")).toEqual(["Shell command: two"]);
 
     // Answering the middle card leaves the reader on the card that followed
     // it, not back at the first one.
     press(view, "Allow once");
     await waitFor(() =>
       expect(element(view, '[data-approval="a3"] .approval__summary').textContent).toBe(
-        "write_file: three",
+        "Write file: three",
       ),
     );
     expect(place(view)).toBe("2 of 2");

@@ -2747,7 +2747,10 @@ async fn load_postgres_run_actions(
     let mut actions: HashMap<Id, Vec<RunActionTool>> = HashMap::new();
     let rows = space_raw_query(
         space_id,
-        "SELECT run_id, tool, server_id FROM proj_run_actions \
+        "SELECT run_id, tool, server_id, \
+         CASE WHEN tool IN ('read_file', 'write_file', 'list_files') \
+              THEN arguments_json::jsonb->>'path' ELSE NULL END AS action_path \
+         FROM proj_run_actions \
          WHERE space_id = $1 AND run_id = ANY($2)",
     )
     .bind(*space_id.as_uuid())
@@ -2762,6 +2765,7 @@ async fn load_postgres_run_actions(
         actions.entry(run).or_default().push(RunActionTool {
             tool: row.try_get("tool")?,
             server: optional_id(row.try_get("server_id")?)?,
+            path: row.try_get("action_path")?,
         });
     }
     for snapshot in runs {

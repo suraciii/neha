@@ -129,7 +129,7 @@ describe("App live composer", () => {
     const view = await openChat();
     record("neha.action.started", { run: "r7", step: 1, action: "a0", tool: "read_file" });
     await waitFor(() =>
-      expect(element(view, ".activity__tools").textContent).toContain("read_file"),
+      expect(element(view, ".activity__tools").textContent).toContain("Read file"),
     );
 
     // Two Messages queue behind the working Run; the page follows the newest.
@@ -142,7 +142,7 @@ describe("App live composer", () => {
     expect(space.runs.r1?.status).toBe("queued");
     expect(space.runs.r2?.status).toBe("queued");
     // The working Run's card stays beside the queue.
-    expect(element(view, ".activity__tools").textContent).toContain("read_file");
+    expect(element(view, ".activity__tools").textContent).toContain("Read file");
 
     // The working Run ends and the next one starts; the newest stays queued.
     const queued = space.runs.r2;
@@ -162,7 +162,7 @@ describe("App live composer", () => {
     // The Run that now works owns the card and Stop, though the page still
     // follows the queued target.
     await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
-    expect(element(view, ".activity__tools").textContent).not.toContain("read_file");
+    expect(element(view, ".activity__tools").textContent).not.toContain("Read file");
     expect(stopControl(view)).toBeTruthy();
     await waitFor(() =>
       expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request"),
@@ -173,7 +173,7 @@ describe("App live composer", () => {
     // The Run that works does identifiable work before Stop.
     record("neha.action.started", { run: "r1", step: 1, action: "a1", tool: "write_file" });
     await waitFor(() =>
-      expect(element(view, ".activity__tools").textContent).toContain("write_file"),
+      expect(element(view, ".activity__tools").textContent).toContain("Write file"),
     );
 
     // Stop ends the Run that works, not the queued one that took the focus.
@@ -181,7 +181,7 @@ describe("App live composer", () => {
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r1"]));
     // The record's end reaches the page before the answer here, and the stopped
     // row still shows the work the Run did.
-    await waitFor(() => expect(stoppedRow(view)).toContain("write_file"));
+    await waitFor(() => expect(stoppedRow(view)).toContain("Write file"));
     flush(() => fireEvent.click(element(view, ".activity--stopped .activity__head")));
     await waitFor(() =>
       expect(element(view, ".activity--stopped .activity__status").textContent).toBe("Unknown"),
@@ -207,7 +207,7 @@ describe("App live composer", () => {
       run: "r7",
     });
     await waitFor(() =>
-      expect(element(view, ".activity__tools").textContent).toContain("read_file"),
+      expect(element(view, ".activity__tools").textContent).toContain("Read file"),
     );
 
     // A Message queues behind the working Run; the page follows the queue while
@@ -217,7 +217,7 @@ describe("App live composer", () => {
     await waitFor(() =>
       expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request"),
     );
-    expect(element(view, ".activity__tools").textContent).toContain("read_file");
+    expect(element(view, ".activity__tools").textContent).toContain("Read file");
 
     // The Space answers Stop before its end event for r7 reaches the page. The
     // stopped row must keep the work the Run did, and the queued Run must stay
@@ -225,7 +225,7 @@ describe("App live composer", () => {
     space.holdStopEvents();
     flush(() => fireEvent.click(stopControl(view) as HTMLButtonElement));
     const stopped = () => view.container.querySelector(".activity--stopped");
-    await waitFor(() => expect(stopped()?.textContent).toContain("read_file"));
+    await waitFor(() => expect(stopped()?.textContent).toContain("Read file"));
     flush(() => fireEvent.click(element(view, ".activity--stopped .activity__head")));
     // The Stop answer lands before the transaction's action end, so the row
     // still holds the status the action had when Stop was answered.
@@ -243,7 +243,7 @@ describe("App live composer", () => {
     await waitFor(() =>
       expect(element(view, ".activity--stopped .activity__status").textContent).toBe("Unknown"),
     );
-    expect(stopped()?.textContent).toContain("read_file");
+    expect(stopped()?.textContent).toContain("Read file");
     expect(view.container.querySelector(".activity--stopped .file-card")?.textContent).toContain(
       "report.txt",
     );
@@ -267,7 +267,9 @@ describe("App live composer", () => {
     // The predecessor's actions belong to the card the stream keeps, though
     // the page follows the queued Run.
     record("neha.action.started", { run: "r7", step: 1, action: "a1", tool: "shell" });
-    await waitFor(() => expect(element(view, ".activity__tools").textContent).toContain("shell"));
+    await waitFor(() =>
+      expect(element(view, ".activity__tools").textContent).toContain("Shell command"),
+    );
     record("neha.action.finished", {
       run: "r7",
       step: 1,

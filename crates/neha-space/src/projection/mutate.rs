@@ -309,6 +309,7 @@ fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializ
         all_bots: i64::from(message.all_bots),
         compacted: 0,
         compacted_summary: None,
+        automation_json: optional_text(&message.automation)?,
     })
 }
 

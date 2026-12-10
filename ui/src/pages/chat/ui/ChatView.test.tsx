@@ -922,7 +922,7 @@ describe("ChatView", () => {
     const next = screen.container.querySelectorAll<HTMLButtonElement>(".approval__stack button")[1];
     if (!next) throw new Error("no Next approval control in the view");
     flush(() => fireEvent.click(next));
-    expect(summary().textContent).toContain("write_file:");
+    expect(summary().textContent).toContain("Write file:");
     expect(summary().classList.contains("approval__summary--folded")).toBe(true);
   });
 
@@ -1092,7 +1092,9 @@ describe("ChatView", () => {
       onDeclineCredential,
     });
 
-    expect(element(screen.container, "[data-approval] .approval__tool").textContent).toBe("shell");
+    expect(element(screen.container, "[data-approval] .approval__tool").textContent).toBe(
+      "Shell command",
+    );
     expect(element(screen.container, "[data-question] h2").textContent).toBe("Pick one");
     expect(element(screen.container, "[data-request] .credential__purpose").textContent).toBe(
       "call the server",
@@ -1156,7 +1158,7 @@ describe("ChatView", () => {
     // repeating the Bot's identity.
     expect(row.textContent).not.toContain("Scout");
     expect(element(screen.container, ".activity__title").textContent).toBe("Working · Step 2");
-    expect(element(screen.container, ".activity__tools").textContent).toBe("shell");
+    expect(element(screen.container, ".activity__tools").textContent).toBe("Shell command");
     expect(element(screen.container, ".activity__head").getAttribute("aria-expanded")).toBe(
       "false",
     );

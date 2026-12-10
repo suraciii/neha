@@ -2163,8 +2163,10 @@ async fn fail_interrupted(
     let text = format!("I could not continue after the interruption: {reason}.");
     let error = format!("the Space stopped before the run finished: {reason}");
     let usage = known_usage(state, run.id);
+    let automation = state.read().ok().and_then(|state| state.automation_of(run));
     let mut drafts = vec![
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
+            .automation(automation)
             .into_draft(),
     ];
     drafts.extend(

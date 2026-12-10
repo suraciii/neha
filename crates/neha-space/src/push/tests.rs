@@ -122,6 +122,7 @@ fn state() -> (State, Id, Id, Id, Id) {
             compacted_summary: None,
             run_summary: None,
 
+            automation: None,
             app_context: Vec::new(),
         });
     }
@@ -1430,6 +1431,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
         compacted_summary: None,
         run_summary: None,
 
+        automation: None,
         app_context: Vec::new(),
     });
     let (_directory, push) = push().await;

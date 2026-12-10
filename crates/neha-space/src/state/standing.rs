@@ -427,6 +427,20 @@ where
 }
 
 impl State {
+    /// Returns the Automation attribution a Run's result Message carries.
+    ///
+    /// The name is read now and written into the Message's event, so a later
+    /// rename or deletion of the Automation changes no Message already
+    /// recorded. A Run that did not come from an Automation has none.
+    #[must_use]
+    pub fn automation_of(&self, run: &super::RunView) -> Option<neha::record::AutomationRef> {
+        let work = self.standing_work.get(&run.standing_work?)?;
+        Some(neha::record::AutomationRef {
+            id: work.work,
+            name: work.name.clone(),
+        })
+    }
+
     /// Returns the Standing Work that owns a run.
     #[must_use]
     pub fn standing_work_for_run(&self, run: Id) -> Option<&StandingWorkView> {

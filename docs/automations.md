@@ -25,7 +25,9 @@ The default Watcher interval is 15 minutes.
 
 ## Manage Automations
 
-Open the Bot's details panel and choose **Automations**. Each row shows:
+The roster's **Automations** entry lists every Automation you may manage across your Bots, grouped by Bot. A row names the Automation, when it runs, its next run, and its state, and offers Pause or Resume, Run now, and Open Bot.
+
+Open the Bot's details panel and choose **Automations** for the full controls and history. Each row shows:
 
 - the Automation's name;
 - **When to run**, written in words;

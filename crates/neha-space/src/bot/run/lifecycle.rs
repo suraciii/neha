@@ -581,10 +581,12 @@ pub async fn fail_queued_run(
         Some(reason.to_owned()),
     )
     .acting(run.acting);
+    let automation = state.read().ok().and_then(|state| state.automation_of(run));
     let mut drafts = Vec::new();
     if let (Some(reply), Some(text)) = (&reply, &text) {
         drafts.push(
             MessageDraft::bot_reply(run.bot, run.acting, run.chat, *reply, text.clone(), run.id)
+                .automation(automation)
                 .into_draft(),
         );
     }
@@ -745,6 +747,7 @@ pub(crate) async fn fail_run_locked(
         (Some(Id::new()), Some(text.to_owned()))
     };
     let usage = known_usage(state, run.id);
+    let automation = state.read().ok().and_then(|state| state.automation_of(run));
     let result = json!({
         "run": run.id,
         "message": run.message,
@@ -765,6 +768,7 @@ pub(crate) async fn fail_run_locked(
                 text.clone().expect("a non-quiet failure has text"),
                 run.id,
             )
+            .automation(automation)
             .into_draft(),
         );
     }

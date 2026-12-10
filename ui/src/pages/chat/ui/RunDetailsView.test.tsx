@@ -39,6 +39,14 @@ function step(overrides: Partial<TraceStep> = {}): TraceStep {
   return { step: 1, omitted_actions: 0, actions: [], ...overrides };
 }
 
+function reasonedStep(index: number): TraceStep {
+  return step({
+    step: index,
+    usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 1 },
+    reasoning: { provided: false, redacted: true, inlined: false, bytes: 0, omitted_bytes: 0 },
+  });
+}
+
 function runItem(overrides: Partial<RunListItem> = {}): RunListItem {
   return {
     run: "r1",
@@ -194,7 +202,7 @@ describe("RunDetailsView", () => {
     await waitFor(() => expect(h.view.container.querySelector('[data-action="a2"]')).toBeTruthy());
     expect(traceCalls(h.calls)).toEqual([{ run: "r1", direction: "backward", limit: 20 }]);
     expect(h.view.container.textContent).toContain("Step 2");
-    expect(h.view.container.textContent).toContain("shell");
+    expect(h.view.container.textContent).toContain("Shell command");
     expect(h.view.container.textContent).toContain("printf tail");
     expect(h.view.container.textContent).toContain("12,480 tokens");
     const row = element<HTMLElement>(h.view.container, '[data-action="a2"]');
@@ -300,14 +308,14 @@ describe("RunDetailsView", () => {
 
   it("loads earlier steps from the smallest Step and restores the viewport anchor", async () => {
     const initial = trace({
-      steps: [step({ step: 2 }), step({ step: 3 })],
+      steps: [reasonedStep(2), reasonedStep(3)],
       has_earlier: true,
     });
     const h = setup(initial, (name, args) => {
       if (name !== "run_trace") throw new Error(`unexpected ${name}`);
       const request = args as RunTrace;
       if (request.step_cursor === 1) {
-        return trace({ steps: [step({ step: 1 })], has_earlier: false, has_later: true });
+        return trace({ steps: [reasonedStep(1)], has_earlier: false, has_later: true });
       }
       return initial;
     });
@@ -473,9 +481,9 @@ describe("RunDetailsView", () => {
     fireEvent.click(reasoningToggle);
     fireEvent.click(reasoningToggle);
     expect(detailCalls(h.calls)).toHaveLength(1);
-    const quiet = element<HTMLElement>(h.view.container, '[data-step="3"]');
-    expect(quiet.querySelector(".run-details__missing")).toBeNull();
-    expect(quiet.querySelector("button")).toBeNull();
+    // A trailing Step with neither a call nor reasoning is the reply's own
+    // closing text: it draws no empty "Step 3" row.
+    expect(h.view.container.querySelector('[data-step="3"]')).toBeNull();
   });
 
   it("opens an action screenshot in the root's FileLightbox without a download", async () => {
@@ -541,7 +549,7 @@ describe("RunDetailsView", () => {
 
   it("stops offering an edge once the loaded range covers it", async () => {
     const initial = trace({
-      steps: [step({ step: 2 }), step({ step: 3 })],
+      steps: [reasonedStep(2), reasonedStep(3)],
       has_earlier: true,
       has_later: false,
     });
@@ -549,7 +557,7 @@ describe("RunDetailsView", () => {
       if (name !== "run_trace") throw new Error(`unexpected ${name}`);
       const request = args as RunTrace;
       if (request.step_cursor === 1) {
-        return trace({ steps: [step({ step: 1 })], has_earlier: false, has_later: true });
+        return trace({ steps: [reasonedStep(1)], has_earlier: false, has_later: true });
       }
       return initial;
     });
@@ -570,7 +578,7 @@ describe("RunDetailsView", () => {
 
   it("stops offering a later edge once the loaded range covers it", async () => {
     const initial = trace({
-      steps: [step({ step: 1 }), step({ step: 2 })],
+      steps: [reasonedStep(1), reasonedStep(2)],
       has_earlier: false,
       has_later: true,
     });
@@ -578,7 +586,7 @@ describe("RunDetailsView", () => {
       if (name !== "run_trace") throw new Error(`unexpected ${name}`);
       const request = args as RunTrace;
       if (request.step_cursor === 3) {
-        return trace({ steps: [step({ step: 3 })], has_earlier: true, has_later: false });
+        return trace({ steps: [reasonedStep(3)], has_earlier: true, has_later: false });
       }
       return initial;
     });

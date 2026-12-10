@@ -8,6 +8,7 @@ export { ended } from "./model/runs";
 export { createChatRuntime } from "./model/runtime";
 export type { ChatState } from "./model/store";
 export { emptyChatState } from "./model/store";
+export { default as AutomationsPage } from "./ui/AutomationsPage";
 export { default as BotPanel } from "./ui/BotPanel";
 export { default as ChatPage } from "./ui/ChatPage";
 export { COMPUTER_PANEL_MEDIA } from "./ui/ComputerPanel";
