@@ -18,7 +18,7 @@ This is the first public preview. It is a Beta: features can change, and a previ
 
 Tier 1 paths are exercised end to end for this preview. Experimental paths build in CI and are labeled honestly: expect gaps, and prefer a Tier 1 path for work you cannot lose.
 
-Screenshots of a Chat, a Bot at work, and a Group are added once the preview interface is frozen; this page links only images that ship with the release.
+Screenshots of a Chat, a Bot at work, and a Group are a maintainer follow-up; this page links only images that ship with the release.
 
 ## Download
 
