@@ -35,6 +35,7 @@ ROOT_DOCS = {
     "CONTRIBUTING.md",
     "LICENSE",
     "README.md",
+    "SECURITY.md",
 }
 
 DOC_ROOTS = {"docs", "specs"}

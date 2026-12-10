@@ -33,7 +33,7 @@ SENTENCE_WORDS = 40
 GOVERNED_ROOTS = {"specs", "docs", "eng"}
 GOVERNED_FILES = {
     "AGENTS.md", "CONTEXT.md", "CONTEXT-MAP.md", "CODING_STANDARDS.md",
-    "CONTRIBUTING.md", "README.md",
+    "CONTRIBUTING.md", "README.md", "SECURITY.md",
 }
 
 TRANSIENT = (
