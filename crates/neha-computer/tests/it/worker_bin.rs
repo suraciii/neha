@@ -185,6 +185,25 @@ fn file_summary() -> Value {
     })
 }
 
+/// Clears the Worker's environment while keeping the operating system's.
+///
+/// On Windows a cleared environment also drops `SystemRoot`; Winsock then
+/// fails with `WSAEPROVIDERFAILEDINIT` (10106) before the Worker can reach the
+/// stub Space. The clean-environment contract is about application settings,
+/// not the OS plumbing the loader and Winsock need.
+fn clean_environment(command: &mut tokio::process::Command) {
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    #[cfg(windows)]
+    for name in ["SystemRoot", "windir", "SystemDrive", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+}
+
 /// Runs the Worker binary with a clean environment plus one Bot shell's.
 async fn run_bot_command(
     home: &Path,
@@ -193,10 +212,9 @@ async fn run_bot_command(
     arguments: &[&str],
 ) -> std::process::Output {
     let mut command = tokio::process::Command::new(BIN);
+    clean_environment(&mut command);
     command
-        .env_clear()
         .env("HOME", home)
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("NEHA_BOT_TOKEN", "run-token")
         .env("NEHA_SPACE_URL", space_url)
         .env("NEHA_CHAT", chat.to_string())
@@ -207,10 +225,8 @@ async fn run_bot_command(
 /// Runs one Worker-binary spelling with a clean environment.
 async fn run_binary(binary: &Path, arguments: &[&str]) -> std::process::Output {
     let mut command = tokio::process::Command::new(binary);
-    command
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(arguments);
+    clean_environment(&mut command);
+    command.args(arguments);
     output_of(command).await
 }
 
@@ -527,9 +543,8 @@ async fn the_worker_binary_defaults_to_the_daemon_and_needs_its_container_enviro
 
     // A malformed Space URL is refused as unusable, still before connecting.
     let mut command = tokio::process::Command::new(BIN);
+    clean_environment(&mut command);
     command
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("NEHA_WORKER_SPACE_URL", "not-a-url")
         .env("NEHA_WORKER_COMPUTER", Id::new().to_string())
         .env("NEHA_WORKER_TOKEN", "worker-token")
