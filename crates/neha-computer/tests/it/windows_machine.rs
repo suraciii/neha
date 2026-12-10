@@ -326,6 +326,12 @@ async fn a_windows_machine_path_does_not_cross_an_ancestor_junction() {
 async fn a_windows_granted_bot_reads_its_folder_but_not_the_user_profile() {
     let directory = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(directory.path()).unwrap();
+    // `canonicalize` returns the verbatim `\\?\` form; the file tools and the
+    // Space speak DOS paths.
+    let base = base
+        .strip_prefix(r"\\?\")
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or(base);
     let home = base.join("home");
     let bot = home.join("Neha").join("bot");
     let config = base.join("config");

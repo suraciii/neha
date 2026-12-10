@@ -43,7 +43,8 @@ use windows_sys::Win32::Security::{
     SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetTokenInformation,
     TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenDefaultDacl, TokenGroups, TokenIntegrityLevel,
-    WinBuiltinUsersSid, WinLowLabelSid, WinMediumLabelSid, WinWorldSid,
+    WinAuthenticatedUserSid, WinBuiltinUsersSid, WinLowLabelSid, WinMediumLabelSid,
+    WinRestrictedCodeSid, WinWorldSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -242,6 +243,13 @@ impl WindowsSandbox {
         // user profile grants it nothing, so the machine user's home stays
         // unreadable even though the daemon user is a member.
         let users = well_known_sid(WinBuiltinUsersSid)?;
+        // The restricting check applies to reads as well. The restricted
+        // token's own SID list must still reach the registry a normal program
+        // reads: `RESTRICTED` is the SID the default HKCU and HKLM ACLs grant
+        // for restricted tokens, and Authenticated Users is what policy keys
+        // grant. Neither is granted read on the user profile.
+        let authenticated = well_known_sid(WinAuthenticatedUserSid)?;
+        let restricted_code = well_known_sid(WinRestrictedCodeSid)?;
         let ambient = if extra.is_empty() {
             None
         } else {
@@ -322,7 +330,16 @@ impl WindowsSandbox {
                 "forced token failure for the integration suite",
             ));
         }
-        match RestrictedToken::new(&root_sid, &temporary_sid, &extras, &low, &world, &users) {
+        match RestrictedToken::new(
+            &root_sid,
+            &temporary_sid,
+            &extras,
+            &low,
+            &world,
+            &users,
+            &authenticated,
+            &restricted_code,
+        ) {
             Ok(token) => Ok(Self {
                 token,
                 warnings,
@@ -745,6 +762,7 @@ impl RestrictedToken {
     /// restricting SIDs are the logon SID, `Everyone`, `BUILTIN\Users` (which
     /// is what system directories grant), and one capability SID per folder the
     /// Bot may reach.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         root_sid: &OwnedSid,
         temporary_sid: &OwnedSid,
@@ -752,6 +770,8 @@ impl RestrictedToken {
         low: &SidBuffer,
         world: &SidBuffer,
         users: &SidBuffer,
+        authenticated: &SidBuffer,
+        restricted_code: &SidBuffer,
     ) -> Result<Self, Win32Error> {
         let mut current = std::ptr::null_mut();
         // SAFETY: `GetCurrentProcess` is a pseudo-handle and `current` is a
@@ -780,6 +800,14 @@ impl RestrictedToken {
                 },
                 SID_AND_ATTRIBUTES {
                     Sid: users.as_ptr(),
+                    Attributes: 0,
+                },
+                SID_AND_ATTRIBUTES {
+                    Sid: authenticated.as_ptr(),
+                    Attributes: 0,
+                },
+                SID_AND_ATTRIBUTES {
+                    Sid: restricted_code.as_ptr(),
                     Attributes: 0,
                 },
                 SID_AND_ATTRIBUTES {

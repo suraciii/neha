@@ -3138,17 +3138,13 @@ async fn a_clean_inner_root_survives_a_refused_outer_root() {
 
     // The refused outer root is not a shell write root: the sandbox has no
     // writable mount for it, so a write through its hard link lands nowhere
-    // the machine can see. The command may still succeed inside the sandbox's
-    // own empty view of that path; the host file is what must not change.
+    // the machine can see.
     let refused = runtime
         .execute(Action::Shell {
             command: format!("printf changed > {}/linked.txt", outer.display()),
         })
         .await;
-    assert!(
-        refused.output.text.contains("changed") || refused.status == ActionStatus::Succeeded,
-        "the sandbox reported an unexpected failure: {refused:?}"
-    );
+    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "safe");
     assert_eq!(
         std::fs::read_to_string(outer.join("linked.txt")).unwrap(),
