@@ -132,7 +132,7 @@ The runtime enforces these limits, and an action that breaks one returns an erro
 - A path outside the allowed range is refused with `the path escapes the workspace` and the rejected path.
 - A run has no fixed step cap. It continues until the Model answers, the User stops it, or a failure ends it.
 
-## What the milestone does not do
+## What the tools do not do
 
 - A process-local Hosted Computer's sandbox is not an independent machine image: it has no Screen or browser and shares the Space machine's network.
 - A worker container has a minimal operating system. It has the shell and the tools the worker image installs, not the Space host's system directories; a package the Bot needs must be in the worker image or installed in its Workspace.

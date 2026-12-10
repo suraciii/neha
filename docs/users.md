@@ -16,15 +16,15 @@ The first User of a Space becomes its Space Owner.
 
 ## See who is in the Space
 
-Every signed-in User can read the Members list in Settings, or run `neha user list`, and see each User's role.
+Every signed-in User can read the Members list in Settings → Space → Members, or run `neha user list`, and see each User's role.
 
 ## Invite someone
 
-An Admin creates a Space invitation in Settings → Invitations. The browser shows the link and its QR code once, when the Space invitation is made. Share the link or the QR code with the person you invite.
+An Admin creates a Space invitation in Settings → Space → Invitations. The browser shows the link and its QR code once, when the Space invitation is made. Share the link or the QR code with the person you invite.
 
 Each Space invitation defaults to one use, or an Admin can set a higher use limit (including unlimited until revoked or expired) to onboard a team with one link. Every invitation expires after seven days. Pending Space invitations stay until they reach their use limit, are revoked, or expire, so you can invite several people at once.
 
-To remember which link was for whom, give the Space invitation a label when you make it. Settings → Invitations lists each Space invitation with its label, usage count, and expiry, and you can revoke one on its own. In a single-Space Deployment, the Space Owner can also switch Registration between **Invite only** and **Open registration** in Settings → Invitations (or with `neha operator admission --mode open|invite-only`).
+To remember which link was for whom, give the Space invitation a label when you make it. Settings → Space → Invitations lists each Space invitation with its label, usage count, and expiry, and you can revoke one on its own. In a single-Space Deployment, the Space Owner can also switch Registration between **Invite only** and **Open registration** in Settings → Space → Invitations (or with `neha operator admission --mode open|invite-only`).
 
 You can also create the Space invitation from the CLI, with a label and optional `--max-uses` (`0` means unlimited):
 
@@ -46,7 +46,7 @@ A Local Space's link works only from a device that can reach the machine that ru
 
 ## Make someone an Admin
 
-Only the Space Owner changes a role, on Local, Standalone, and Hosted Spaces. In Settings → Members, the Space Owner sets another User's role, or runs:
+Only the Space Owner changes a role, on Local, Standalone, and Hosted Spaces. In Settings → Space → Members, the Space Owner sets another User's role, or runs:
 
 ```bash
 target/debug/neha user list
@@ -57,7 +57,7 @@ The same command with `member` makes that User a Member again. The command takes
 
 ## Transfer the Space
 
-Only the Space Owner transfers the Space, including on a Hosted Space. The Space has one Space Owner at a time; the previous Owner becomes an Admin. In Settings → Members, the Space Owner names the new Space Owner, or runs:
+Only the Space Owner transfers the Space, including on a Hosted Space. The Space has one Space Owner at a time; the previous Owner becomes an Admin. In Settings → Space → Members, the Space Owner names the new Space Owner, or runs:
 
 ```bash
 target/debug/neha user transfer <name>
@@ -111,11 +111,13 @@ target/debug/neha group create "Project room" --user Grace --bot "$BOT_ID"
 
 Every member sees an ordinary Group Approval, but only the Acting User can answer it. A Space management Approval is visible to the Group's readers, and only the Acting User or the Bot's owner can answer it. Removing a member stops that member's queued and working Runs in the Group and ends their waiting requests; other members' Runs continue.
 
+A Page a Bot saves in a Group starts with Group access: every member of that Group can read it. The Page viewer offers Private, People, and Space, not Group, so changing a Group Page's sharing moves it off Group access and the owner cannot choose or restore Group access from the client. [Pages](pages.md#share-a-page) covers sharing and the Group default.
+
 [Chat in a Group](groups.md) covers member management, full history, `@Bot`, `@User`, `@all`, Replies, parallel Bots, and the Group limits.
 
 ## Signing in with a passkey
 
-On a Space that answers on a domain over HTTPS, or on the browser address of a Space on the same machine, you can sign in without the password. Open Settings, then Account, choose Add a passkey, and let your fingerprint, face, or security key make one. The Space never receives the private key.
+On a Space that answers on a domain over HTTPS, or on the browser address of a Space on the same machine, you can sign in without the password. Open Settings → Personal → Account, choose Add a passkey, and let your fingerprint, face, or security key make one. The Space never receives the private key.
 
 To sign in, type your username in a Local Deployment or email in a Hosted Deployment and choose Use a passkey, then confirm with the same authenticator. Settings lists your passkeys, and Remove ends one and the sessions it signed in.
 
@@ -125,7 +127,7 @@ Your password still works if the passkey is lost. If the same device also held y
 
 ## Sessions and passwords
 
-Open Settings, then Account, to see every client signed in as you: its kind, its name, when it signed in, and when it last acted. The client you are using is marked.
+Open Settings → Personal → Account to see every client signed in as you: its kind, its name, when it signed in, and when it last acted. The client you are using is marked.
 
 A client that goes thirty days without acting signs in again, and so does one that signed in a hundred and eighty days ago or more. Nothing else ends a session on its own.
 
@@ -152,15 +154,15 @@ Both commands end every session, Space sign-in, and pending handoff of that Acco
 
 An Authenticator is an app such as Google Authenticator that shows a six-digit code. Once you add one, signing in asks for a code after your password.
 
-To add one, open Settings → Account and choose Add an Authenticator. Scan the QR code with the app, or type the key it shows into the app, then enter the code the app shows to confirm. The key appears only once.
+To add one, open Settings → Personal → Account and choose Add an Authenticator. Scan the QR code with the app, or type the key it shows into the app, then enter the code the app shows to confirm. The key appears only once.
 
 Each code works once. The code that turned the Authenticator on is spent, so when you sign in right after, wait for the next code the app shows.
 
-To remove yours, choose Remove in Settings → Account and enter a code. If another User loses their app, only an Operator can reset it in Settings → Members; in a single-Space Deployment the Space Owner is the Operator. That User then signs in with the password alone and adds a new Authenticator. Changing your password also ends any sign-in that was waiting for a code.
+To remove yours, choose Remove in Settings → Personal → Account and enter a code. If another User loses their app, only an Operator can reset it: on a single-Space Deployment the Space Owner resets it in Settings → Space → Members, and on a multi-Space Deployment an Operator resets it in `/admin`. That User then signs in with the password alone and adds a new Authenticator. Changing your password also ends any sign-in that was waiting for a code.
 
 From a terminal, `neha authenticator setup` prints the key, `neha authenticator confirm <code>` turns it on, and `neha authenticator remove <code>` removes it. An Operator runs `neha operator account reset-authenticator <account>` for another User. `neha login --name` asks for the code when the Account has one.
 
-## What this does not do yet
+## Limits
 
-- Sharing a Page with a Group.
-- Deleting the Space.
+- Choosing Group access for a Page in the viewer or the CLI. A Page created in a Group starts with Group access; [Pages](pages.md#share-a-page) covers the three choices the viewer offers.
+- Deleting the default Space of a single-Space Deployment. A multi-Space Deployment deletes an owned Space from Your Spaces; [Host many Spaces on one deployment](multi-space.md#deleting-a-space) covers it.

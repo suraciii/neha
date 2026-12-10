@@ -653,7 +653,7 @@ The lifecycle manager can then create a fresh worker for each recorded Computer.
 - A Local Computer paired to the Space belongs to its Owner and is invisible to other members, including Admins; the Space and Worker containers never mount a host work directory, and the Local Computer reaches the Space only through its outbound channel.
 - Caddy's internal root CA is a deployment credential: keep the `caddy_data` volume private, and distribute only the root certificate to clients, never its private key.
 
-## What this release does not do
+## What this deployment does not do
 
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root while another Bot uses them; deleting the Computer asks the Supervisor to remove both after its Bots move off.
 - A worker has no Vault credential yet; its User can watch and take control of its screen ([screen](screen.md)).
