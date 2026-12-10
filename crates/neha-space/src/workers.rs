@@ -3234,7 +3234,7 @@ mod tests {
         // background reconciliation; it releases the lifecycle lock with the
         // mark still in place.
         let error = runtime
-            .reset(computer)
+            .reset(computer, Arc::new(std::sync::atomic::AtomicBool::new(true)))
             .await
             .expect_err("the lost reset answer is unknown");
         assert!(error.is_unknown(), "{error:?}");
