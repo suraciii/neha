@@ -28,16 +28,17 @@ it are compile-time dispatch over a closed set, not runtime extension: an
 exhaustive `match` over a Rust enum or a fixed table in Neha's own source. A
 case the enum does not name fails to compile until every arm handles it.
 
-The record folds the same way in replay, so no Plugin and no configuration adds
-a provider, tool, or event without a change to the Kernel. Two points stay open
-by data rather than by code: an unknown Card kind stays opaque, and the set of
-sign-in methods is what the Deployment's configuration enables.
+A Plugin adds behavior as data, not code: its MCP servers contribute tools to
+the Bots that enable them, and its Skills are records, so neither needs a
+Kernel change. The record folds the same way in replay, so no configuration
+adds a provider or an event without a change to the Kernel, and an unknown Card
+kind stays opaque.
 
 | Extension point | Closed set | The topic that owns it |
 | --- | --- | --- |
 | Model protocol adapter | `ProviderProtocol`: Chat Completions, Responses, Anthropic Messages | [Model](../model/product.md) |
-| Bot tool | the built-in tool table (shell, file, skill, subagent, task, and so on) | [Bot](../bot/product.md) |
-| Sign-in method | the methods the Deployment's configuration enables (password, passkey, Authenticator) | [Identity](../identity/product.md) |
+| Bot tool | the built-in tool table (shell, file, skill, subagent, task, and so on); the MCP tools an installed Plugin contributes are data | [Bot](../bot/product.md) |
+| Sign-in method | the methods the Deployment offers: a passkey, a password, an email code, an external provider an Admin added as a Plugin, and an Authenticator | [Identity](../identity/product.md) |
 | Record event | `EventData`, matched exhaustively by the state reducer | [Space](../space/design.md#storage) |
 | Card kind | the kinds this build renders; an unknown kind stays opaque, so a reader shows a placeholder and still replays the record | [Message](../messaging/message/product.md) |
 

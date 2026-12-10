@@ -122,7 +122,7 @@ Stateless Cluster Control Plane replicas keep sign-in budgets, email codes, WebA
 
 ## Plugin kernel
 
-The [Kernel](../CONTEXT.md) and Neha's built-in components stay fixed; internal extension points ("seams") are static, exhaustive dispatch over a closed enum or a fixed table inside Neha's own source, not traits or dynamic registries. A new case is a compile-time change to the Kernel and its record replay, never something a Plugin adds at runtime. A Plugin is an installable Agent Plugins archive (from the built-in official index, an external index, a pinned repository, or a local directory) that adds MCP servers and Skills to Bots without executing code on install; an Admin or User may also connect an MCP server directly. [Plugin](../specs/plugin/design.md#extension-points) states the extension points, the Plugin archive format, and what an installed Plugin can contribute.
+The [Kernel](../CONTEXT.md) and Neha's built-in components stay fixed; internal extension points ("seams") are static, exhaustive dispatch over a closed enum or a fixed table inside Neha's own source, not traits or dynamic registries. A new built-in case is a compile-time change to the Kernel and its record replay. A Plugin is an installable Agent Plugins archive (from the built-in official index, an external index, a pinned repository, or a local directory) that adds MCP servers and Skills to Bots as data, without executing code on install and without a Kernel case of its own; an Admin or User may also connect an MCP server directly. [Plugin](../specs/plugin/design.md#extension-points) states the extension points, the Plugin archive format, and what an installed Plugin can contribute.
 
 ## Where authority is enforced
 
