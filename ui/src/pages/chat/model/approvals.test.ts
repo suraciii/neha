@@ -47,7 +47,7 @@ describe("approvals", () => {
         reason: "first_app_control",
         lasting_scope: { app_control: { computer: "p1" } },
       },
-    };
+    } as unknown as RecordEvent;
     expect(approvalRequested(event)).toMatchObject({
       reason: "first_app_control",
       lasting_scope: { app_control: { computer: "p1" } },
@@ -164,10 +164,13 @@ describe("approvals", () => {
     // A projection that names no Subagent shows no title rather than an
     // identifier, and one that names no Thread leaves placement to the Card.
     expect(
-      approvalAudience({ ...event, data: { ...event.data, subagent_title: null, thread: null } }),
+      approvalAudience({
+        ...event,
+        data: { ...event.data, subagent_title: undefined, thread: undefined },
+      }),
     ).not.toHaveProperty("subagent_title");
     expect(
-      approvalAudience({ ...event, data: { ...event.data, review_reason: null } }),
+      approvalAudience({ ...event, data: { ...event.data, review_reason: undefined } }),
     ).not.toHaveProperty("review_reason");
   });
 

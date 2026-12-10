@@ -8,6 +8,7 @@ use neha::surface::{ModelFieldSources, ModelSource, ProviderDiscoveryMode, Provi
 use neha::time::Timestamp;
 use neha::usage::{ModelPricing, ProviderScope};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::model::{discover_models, discover_models_with_timeout};
 use crate::net::destination_is_allowed;
@@ -30,97 +31,104 @@ fn provider_key_aad(provider_id: Id) -> Vec<u8> {
 }
 
 /// Request payload for adding a Deployment hosted Provider.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminAddProviderRequest {
     /// Human-readable Provider label.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Catalog vendor id (e.g. `openai`, `anthropic`), if using the catalog.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
     /// Protocol (`chat_completions`, `openai_responses`, `anthropic_messages`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<ProviderProtocol>,
     /// Endpoint base URL (required for custom providers; optional override for catalog).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// Upstream API key (sealed at rest in Control Plane DB, never returned).
     pub api_key: String,
     /// Discover Models from the endpoint instead of declaring them manually.
-    #[serde(default)]
-    pub discover: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discover: Option<bool>,
     /// Explicitly declared Models for custom endpoints.
-    #[serde(default)]
-    pub models: Vec<AdminModelDeclaration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<AdminModelDeclaration>>,
     /// Discovered Model names to keep, when `discover` is set. An absent list
     /// keeps every Model the endpoint lists.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_models: Option<Vec<String>>,
     /// Model names to publish immediately (only allowed for Models with pricing).
-    #[serde(default)]
-    pub publish_models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_models: Option<Vec<String>>,
 }
 
 /// Request payload for previewing the Models an endpoint lists.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminPreviewProviderRequest {
     /// Endpoint base URL (required for custom providers; optional override for catalog).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// Protocol (`chat_completions`, `openai_responses`, `anthropic_messages`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<ProviderProtocol>,
     /// Upstream API key used only to list Models; never stored or returned.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
     /// Catalog vendor id to resolve the protocol and base URL from.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
 }
 
 /// One Model declared when adding a custom Deployment Provider.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminModelDeclaration {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_limit: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_images: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ModelPricing>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<bool>,
 }
 
 /// Request payload for updating one Deployment hosted Model.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminUpdateModelRequest {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub display_name: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub pricing: Option<Option<ModelPricing>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_default: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_images: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_limit: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output: Option<u32>,
 }
 
 /// Public Operator-facing view of a Deployment Provider (never exposes API keys).
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminProviderView {
     pub id: Id,
     pub name: String,
@@ -135,7 +143,8 @@ pub struct AdminProviderView {
 }
 
 /// Public Operator-facing view of a Deployment Model.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminModelView {
     pub id: Id,
     pub provider_id: Id,
@@ -154,7 +163,8 @@ pub struct AdminModelView {
 }
 
 /// One Model an endpoint listed in a read-only preview (never persisted).
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminPreviewModelView {
     pub name: String,
     pub display_name: Option<String>,
@@ -166,7 +176,8 @@ pub struct AdminPreviewModelView {
 }
 
 /// Summary of one catalog vendor available when connecting a Deployment Provider.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminCatalogVendor {
     pub id: String,
     pub name: String,
@@ -342,7 +353,7 @@ impl Hosting {
     pub async fn admin_add_deployment_provider(
         &self,
         operator: &HostAccount,
-        request: AdminAddProviderRequest,
+        mut request: AdminAddProviderRequest,
     ) -> Result<(AdminProviderView, Vec<AdminModelView>), HostingError> {
         self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
             .await?;
@@ -352,7 +363,11 @@ impl Hosting {
                 "a Deployment Provider API key cannot be empty".to_owned(),
             ));
         }
-        if request.selected_models.is_some() && (!request.discover || request.vendor.is_some()) {
+        let selected_models = request.selected_models.take();
+        let discover = request.discover.unwrap_or(false);
+        let models = request.models.take().unwrap_or_default();
+        let publish_models = request.publish_models.take().unwrap_or_default();
+        if selected_models.is_some() && (!discover || request.vendor.is_some()) {
             return Err(HostingError::Message(
                 "selected_models only apply to a discovered custom Deployment Provider".to_owned(),
             ));
@@ -360,8 +375,7 @@ impl Hosting {
 
         let now = Timestamp::now().as_microseconds();
         let provider_id = Id::new();
-        let publish_set: HashSet<&str> =
-            request.publish_models.iter().map(String::as_str).collect();
+        let publish_set: HashSet<&str> = publish_models.iter().map(String::as_str).collect();
 
         let (name, protocol, base_url, vendor, models) = if let Some(vendor_id) =
             request.vendor.as_deref().filter(|v| !v.trim().is_empty())
@@ -467,12 +481,12 @@ impl Hosting {
                 .map(str::to_owned)
                 .unwrap_or_else(|| base_url.clone());
 
-            let models = if request.discover {
+            let models = if discover {
                 let mut discovered =
                     discover_models(&base_url, &request.api_key, protocol, self.policy.security)
                         .await
                         .map_err(|error| HostingError::Message(error.to_string()))?;
-                if let Some(selected) = request.selected_models.as_deref() {
+                if let Some(selected) = selected_models.as_deref() {
                     if selected.is_empty() {
                         return Err(HostingError::Message(
                             "selected_models must name at least one Model".to_owned(),
@@ -516,15 +530,15 @@ impl Hosting {
                     })
                     .collect()
             } else {
-                if request.models.is_empty() {
+                if models.is_empty() {
                     return Err(HostingError::Message(
                         "a custom Deployment Provider requires at least one Model or discover=true"
                             .to_owned(),
                     ));
                 }
                 let mut seen = HashSet::new();
-                let mut rows = Vec::with_capacity(request.models.len());
-                for decl in request.models {
+                let mut rows = Vec::with_capacity(models.len());
+                for decl in models {
                     let model_name = decl.name.trim().to_owned();
                     if model_name.is_empty() {
                         return Err(HostingError::Message("a Model needs a name".to_owned()));

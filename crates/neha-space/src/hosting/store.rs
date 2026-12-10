@@ -15,11 +15,12 @@ use futures_util::future::BoxFuture;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::id::Id;
 use neha::seq::Seq;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection as _, Row as _, SqliteConnection};
 use thiserror::Error;
+use ts_rs::TS;
 
 pub(crate) mod host_rows;
 #[cfg(feature = "postgres")]
@@ -283,7 +284,8 @@ pub enum HostError {
 }
 
 /// Global Deployment hosted-Model billing and admission configuration.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct HostDeploymentConfig {
     /// Global emergency pause for all Deployment hosted Models.
     pub managed_models_paused: bool,
@@ -359,7 +361,8 @@ pub struct HostSpaceCreditRecord {
 }
 
 /// One immutable audit entry in `host_space_credit_grants`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct HostSpaceCreditGrant {
     pub id: Id,
     pub space_id: Id,
@@ -481,7 +484,8 @@ pub struct DeviceApproval {
 }
 
 /// One account of the deployment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct HostAccount {
     /// The account identifier.
     pub id: Id,
@@ -504,7 +508,8 @@ pub struct HostAccount {
 }
 
 /// One Account invitation, without its bearer token.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct HostInvitation {
     /// The invitation identifier.
     pub id: Id,
@@ -544,7 +549,8 @@ pub struct HostSession {
 }
 
 /// One Space in the deployment directory.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct HostSpace {
     /// The immutable identifier.
     pub id: Id,
@@ -561,12 +567,14 @@ pub struct HostSpace {
     /// When it was deleted, or `None` while it is available.
     pub deleted_at: Option<i64>,
     /// Certified Space Record roster sequence last reconciled into this Host row.
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
+    #[ts(skip)]
     pub directory_synced_seq: Option<Seq>,
 }
 
 /// One active Member of a Space, with the Account facts its Owner may read.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct HostSpaceMember {
     /// The Member's host Account.
     pub account_id: Id,
@@ -585,12 +593,14 @@ pub struct HostSpaceMember {
     /// Whether this Member's host Account has a confirmed Authenticator.
     pub has_authenticator: bool,
     /// Pairwise delegated subject stored on `space_members`, when populated.
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
+    #[ts(skip)]
     pub subject: Option<String>,
 }
 
 /// One invitation to join a Space, without its token.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct HostSpaceInvitation {
     /// The invitation identifier.
     pub id: Id,
@@ -617,7 +627,8 @@ pub struct HostSpaceInvitation {
 }
 
 /// The lifecycle of one Space invitation.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum SpaceInvitationStatus {
     /// Unused, unrevoked, and unexpired.
@@ -631,7 +642,8 @@ pub enum SpaceInvitationStatus {
 }
 
 /// The Owner-facing metadata of one Space invitation, without its token.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct HostSpaceInvitationSummary {
     /// The invitation identifier.
     pub id: Id,

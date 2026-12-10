@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import type { Account, Bot, Group, GroupPrincipal, GroupRole, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { canManageGroup } from "@/shared/lib/domain";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -40,14 +41,7 @@ export default function GroupMembers(props: GroupMembersProps) {
   const availableUsers = () =>
     props.users.filter((known) => known.id !== props.account.id && !hasUser(known.id));
   const availableBots = () => props.bots.filter((known) => !hasBot(known.id));
-  const canManage = () =>
-    props.group.owner === props.account.id ||
-    props.group.members.some(
-      (known) =>
-        known.member.kind === "user" &&
-        known.member.id === props.account.id &&
-        known.role === "manage",
-    );
+  const canManage = () => canManageGroup(props.group, props.account);
   const roleOf = (known: Group["members"][number]): GroupRole | null => {
     if (known.member.kind === "user" && known.member.id === props.group.owner) return "manage";
     return known.role ?? (known.member.kind === "bot" ? "post" : null);

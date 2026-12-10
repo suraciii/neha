@@ -15,6 +15,7 @@ use std::time::Duration;
 use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use ts_rs::TS;
 
 use crate::home::Home;
 use crate::kek;
@@ -102,7 +103,8 @@ impl DeploymentMode {
 pub const DEFAULT_SPACE_ADDRESS: &str = "default";
 
 /// Who may register a new Account on a Deployment.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum RegistrationMode {
     /// Accounts are admitted only through invitations.

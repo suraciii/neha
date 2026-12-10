@@ -32,7 +32,7 @@ impl GroupMemberRef {
 }
 
 /// The data of `neha.group.created`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct GroupCreated {
@@ -45,7 +45,7 @@ pub struct GroupCreated {
 }
 
 /// The data of `neha.group.member_added`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct GroupMemberAdded {
@@ -58,7 +58,7 @@ pub struct GroupMemberAdded {
 }
 
 /// The data of `neha.group.member_removed`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct GroupMemberRemoved {
@@ -195,7 +195,7 @@ pub struct GroupBotSubscriptionSet {
 }
 
 /// The data of `neha.group.deleted`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct GroupDeleted {
@@ -265,7 +265,7 @@ impl GroupCanvasSaved {
 }
 
 /// The data of the wire-only `neha.group.state_changed` projection.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct GroupStateChanged {

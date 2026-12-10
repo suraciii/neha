@@ -153,7 +153,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
       }
       setAdminSpaces((current) =>
         current.map((entry) =>
-          entry.id === value.id ? { ...entry, status: "active", deleted_at: undefined } : entry,
+          entry.id === value.id ? { ...entry, status: "active", deleted_at: null } : entry,
         ),
       );
       deps.setSpaces((current) =>

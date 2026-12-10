@@ -14,6 +14,8 @@ const account: HostAccount = {
   display_name: "Ada",
   is_operator: false,
   space_quota: 1,
+  status: "active",
+  created_at: 0,
 };
 
 const config: DeploymentConfig = {
@@ -22,6 +24,9 @@ const config: DeploymentConfig = {
   address_mode: "subdomain",
   require_email: true,
   email_delivery: false,
+  email_otp_enabled: false,
+  registration_mode: "invite_only",
+  default_space_quota: 0,
   passkey_enabled: false,
   default_space_id: null,
   root_origin: "http://localhost:3000",

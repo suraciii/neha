@@ -42,124 +42,144 @@ function isTaskBoardEvent(kind: string): boolean {
 // Membership events are authority events. The owner is implicit in created;
 // every later member names whether it is a User or a Bot and who added it.
 function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
-  const data = event.data;
-  const id = typeof data.group === "string" ? data.group : null;
-  if (!id) return false;
-  if (
-    event.kind === "neha.group.grant_set" ||
-    event.kind === "neha.group.grant_revoked" ||
-    event.kind === "neha.group.bot_subscription_set"
-  ) {
-    // Grants and subscriptions are authority events: re-read the roster and
-    // the active Group so a lost Read closes it and a new Grant appears.
-    host.refreshGroups();
-    return true;
-  }
-  if (event.kind === "neha.group.deleted") {
-    host.forgetGroup(id);
-    if (host.read().activeGroup?.id === id) host.backToList();
-    return true;
-  }
-  if (event.kind === "neha.group.board_set") {
-    const current = host.read().groups.find((group) => group.id === id);
-    if (!current) {
+  switch (event.kind) {
+    case "neha.group.grant_set":
+    case "neha.group.grant_revoked":
+    case "neha.group.bot_subscription_set": {
+      // Grants and subscriptions are authority events: re-read the roster and
+      // the active Group so a lost Read closes it and a new Grant appears.
       host.refreshGroups();
       return true;
     }
-    const group = { ...current };
-    if (typeof data.board === "string") group.board_id = data.board;
-    else delete group.board_id;
-    host.write(
-      host.read().groups.map((known) => (known.id === id ? group : known)),
-      host.read().activeGroup?.id === id ? group : undefined,
-    );
-    return true;
-  }
-  if (event.kind === "neha.group.canvas_saved") {
-    // The event carries the whole Canvas: an open Canvas and the header's
-    // dot follow the save without another read.
-    const current = host.read().groups.find((group) => group.id === id);
-    if (!current || typeof data.revision !== "number" || typeof data.content !== "string") {
+    case "neha.group.deleted": {
+      const id = event.data.group;
+      host.forgetGroup(id);
+      if (host.read().activeGroup?.id === id) host.backToList();
+      return true;
+    }
+    case "neha.group.board_set": {
+      const data = event.data;
+      const id = data.group;
+      const current = host.read().groups.find((group) => group.id === id);
+      if (!current) {
+        host.refreshGroups();
+        return true;
+      }
+      const group = { ...current };
+      if (data.board !== undefined) group.board_id = data.board;
+      else delete group.board_id;
+      host.write(
+        host.read().groups.map((known) => (known.id === id ? group : known)),
+        host.read().activeGroup?.id === id ? group : undefined,
+      );
+      return true;
+    }
+    case "neha.group.canvas_saved": {
+      // The event carries the whole Canvas: an open Canvas and the header's
+      // dot follow the save without another read.
+      const data = event.data;
+      const id = data.group;
+      const current = host.read().groups.find((group) => group.id === id);
+      if (!current) {
+        host.refreshGroups();
+        return true;
+      }
+      const group = {
+        ...current,
+        canvas: {
+          revision: data.revision,
+          content: data.content,
+          updated_at: event.at,
+          updated_by: event.author,
+        },
+        // A list carries presence instead of the body, so a clear has to remove
+        // that mark here as soon as the event lands.
+        canvas_present: data.content.trim() !== "",
+      };
+      host.write(
+        host.read().groups.map((known) => (known.id === id ? group : known)),
+        host.read().activeGroup?.id === id ? group : undefined,
+      );
+      return true;
+    }
+    case "neha.group.created": {
+      const data = event.data;
+      const id = data.group;
+      const owner = data.owner;
+      const group: Group = {
+        id,
+        owner,
+        name: data.name,
+        created: event.at,
+        members: [{ member: { kind: "user", id: owner } }],
+        status: "idle",
+        active_runs: [],
+      };
+      host.write([...host.read().groups.filter((known) => known.id !== id), group]);
       host.refreshGroups();
       return true;
     }
-    const group = {
-      ...current,
-      canvas: {
-        revision: data.revision,
-        content: data.content,
-        updated_at: event.at,
-        updated_by: event.author,
-      },
-      // A list carries presence instead of the body, so a clear has to remove
-      // that mark here as soon as the event lands.
-      canvas_present: data.content.trim() !== "",
-    };
-    host.write(
-      host.read().groups.map((known) => (known.id === id ? group : known)),
-      host.read().activeGroup?.id === id ? group : undefined,
-    );
-    return true;
+    case "neha.group.member_added": {
+      const data = event.data;
+      const id = data.group;
+      const member = data.member;
+      const current = host.read().groups.find((group) => group.id === id);
+      if (!current) {
+        host.refreshGroups();
+        return true;
+      }
+      const members = current.members.filter(
+        (known) => !(known.member.kind === member.kind && known.member.id === member.id),
+      );
+      members.push({
+        member: { kind: member.kind, id: member.id },
+        ...(member.kind === "bot" ? { added_by: data.added_by } : {}),
+      });
+      const group = { ...current, members };
+      host.write(
+        host.read().groups.map((known) => (known.id === id ? group : known)),
+        host.read().activeGroup?.id === id ? group : undefined,
+      );
+      host.refreshGroups();
+      return true;
+    }
+    case "neha.group.member_removed": {
+      const data = event.data;
+      const id = data.group;
+      const member = data.member;
+      const current = host.read().groups.find((group) => group.id === id);
+      if (!current) {
+        host.refreshGroups();
+        return true;
+      }
+      const members = current.members.filter(
+        (known) => !(known.member.kind === member.kind && known.member.id === member.id),
+      );
+      const group = { ...current, members };
+      host.write(
+        host.read().groups.map((known) => (known.id === id ? group : known)),
+        host.read().activeGroup?.id === id ? group : undefined,
+      );
+      if (member.kind === "user" && member.id === host.accountId()) {
+        host.forgetGroup(id);
+        if (host.read().activeGroup?.id === id) host.backToList();
+      }
+      host.refreshGroups();
+      return true;
+    }
+    default:
+      return false;
   }
-  if (event.kind === "neha.group.created") {
-    const owner = typeof data.owner === "string" ? data.owner : null;
-    const group: Group = {
-      id,
-      owner: owner ?? "",
-      name: typeof data.name === "string" ? data.name : "",
-      created: event.at,
-      members: owner ? [{ member: { kind: "user", id: owner } }] : [],
-      status: "idle",
-      active_runs: [],
-    };
-    host.write([...host.read().groups.filter((known) => known.id !== id), group]);
-    host.refreshGroups();
-    return true;
-  }
-  const current = host.read().groups.find((group) => group.id === id);
-  if (!current) {
-    host.refreshGroups();
-    return true;
-  }
-  const raw = data.member;
-  const member =
-    typeof raw === "object" && raw !== null ? (raw as { kind?: unknown; id?: unknown }) : null;
-  if (!member || (member.kind !== "user" && member.kind !== "bot") || typeof member.id !== "string")
-    return true;
-  const added = event.kind === "neha.group.member_added";
-  const members = current.members.filter(
-    (known) => !(known.member.kind === member.kind && known.member.id === member.id),
-  );
-  if (added) {
-    members.push({
-      member: { kind: member.kind, id: member.id },
-      ...(member.kind === "bot" && typeof data.added_by === "string"
-        ? { added_by: data.added_by }
-        : {}),
-    });
-  }
-  const group = { ...current, members };
-  host.write(
-    host.read().groups.map((known) => (known.id === id ? group : known)),
-    host.read().activeGroup?.id === id ? group : undefined,
-  );
-  if (!added && member.kind === "user" && member.id === host.accountId()) {
-    host.forgetGroup(id);
-    if (host.read().activeGroup?.id === id) host.backToList();
-  }
-  host.refreshGroups();
-  return true;
 }
 
 function applyTaskBoardEvent(host: GroupEventHost, event: RecordEvent): void {
-  const data = event.data ?? {};
   host.taskChanged();
   if (event.kind === "neha.group.board_set") {
     applyGroupEvent(host, event);
     return;
   }
-  if (event.kind === "neha.board.deleted" && typeof data.board === "string") {
-    const board = data.board;
+  if (event.kind === "neha.board.deleted") {
+    const board = event.data.board;
     const nextGroups = host.read().groups.map((group) => {
       if (group.board_id !== board) return group;
       const next = { ...group };

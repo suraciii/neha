@@ -18,6 +18,10 @@ const baseConfig: DeploymentConfig = {
   registration_mode: "invite_only",
   default_space_quota: 1,
   email_otp_enabled: false,
+  domain: "neha.test",
+  origin: "https://neha.test",
+  email_verification: false,
+  account: null,
 };
 
 beforeEach(() => setLocale("en-US"));
@@ -52,6 +56,8 @@ describe("LoginView admission and Email OTP", () => {
       display_name: "ada",
       is_operator: false,
       space_quota: 1,
+      status: "active",
+      created_at: 0,
       created: true,
       url: "https://ada.neha.test/__auth#handoff",
     });
@@ -95,6 +101,8 @@ describe("LoginView admission and Email OTP", () => {
       display_name: "Grace",
       is_operator: false,
       space_quota: 0,
+      status: "active",
+      created_at: 0,
     });
     const onAuthed = vi.fn();
 

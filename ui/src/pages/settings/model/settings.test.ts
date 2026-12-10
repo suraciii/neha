@@ -20,9 +20,16 @@ const config: DeploymentConfig = {
   address_mode: "single_origin",
   require_email: false,
   email_delivery: false,
+  email_otp_enabled: false,
+  registration_mode: "invite_only",
+  default_space_quota: 0,
   passkey_enabled: false,
   default_space_id: "s1",
   root_origin: "https://neha.test",
+  domain: "neha.test",
+  origin: "https://neha.test",
+  email_verification: false,
+  account: null,
 };
 const owner: SpaceMember = {
   local_user_id: "u1",
@@ -54,6 +61,8 @@ const invitation: SpaceInvitation = {
   created_at: 1_700_000_000_000_000,
   expires_at: 1_700_086_400_000_000,
   status: "pending",
+  max_uses: 0,
+  use_count: 0,
 };
 
 const disposers: (() => void)[] = [];

@@ -42,7 +42,7 @@ function canvasEvent(data: Record<string, unknown>): RecordEvent {
     at: "2026-01-02T09:00:00.000Z",
     author: { kind: "user", id: "u2" },
     data,
-  };
+  } as unknown as RecordEvent;
 }
 
 describe("Group Canvas events", () => {

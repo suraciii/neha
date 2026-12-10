@@ -12,9 +12,15 @@ const config: DeploymentConfig = {
   address_mode: "single_origin",
   require_email: false,
   email_delivery: false,
+  email_otp_enabled: false,
+  registration_mode: "invite_only",
+  default_space_quota: 0,
   passkey_enabled: false,
   default_space_id: "s1",
   root_origin: "http://neha.test",
+  domain: "neha.test",
+  origin: "http://neha.test",
+  email_verification: false,
   account: null,
 };
 
@@ -223,6 +229,8 @@ describe("Space invitation", () => {
       display_name: "Ada",
       is_operator: false,
       space_quota: 1,
+      status: "active",
+      created_at: 0,
     };
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")

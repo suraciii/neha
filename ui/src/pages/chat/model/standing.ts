@@ -43,7 +43,9 @@ export function emptyStandingWork(): StandingWorkState {
   };
 }
 
-export function isStandingWorkEvent(kind: string): boolean {
+export type StandingWorkEventKind = Extract<RecordEvent["kind"], `neha.standing_work.${string}`>;
+
+export function isStandingWorkEvent(kind: string): kind is StandingWorkEventKind {
   return kind.startsWith("neha.standing_work.");
 }
 
@@ -71,23 +73,22 @@ export function applyStandingWorkEvent(
   rows: StandingWorkView[],
   event: RecordEvent,
 ): StandingWorkView[] {
-  const data = event.data ?? {};
-  const work = typeof data.work === "string" ? data.work : null;
-  if (work === null) return rows;
+  if (
+    event.kind !== "neha.standing_work.added" &&
+    event.kind !== "neha.standing_work.updated" &&
+    event.kind !== "neha.standing_work.removed" &&
+    event.kind !== "neha.standing_work.fired" &&
+    event.kind !== "neha.standing_work.fingerprint" &&
+    event.kind !== "neha.standing_work.auto_paused" &&
+    event.kind !== "neha.standing_work.stopped"
+  ) {
+    return rows;
+  }
+  const data = event.data;
+  const work = data.work;
   if (event.kind === "neha.standing_work.added") {
+    const data = event.data;
     if (rows.some((row) => row.work === work)) return rows;
-    if (
-      typeof data.bot !== "string" ||
-      typeof data.conversation !== "string" ||
-      typeof data.creator !== "string" ||
-      typeof data.name !== "string" ||
-      typeof data.prompt !== "string" ||
-      typeof data.time_zone !== "string" ||
-      typeof data.trigger !== "object" ||
-      data.trigger === null
-    ) {
-      return rows;
-    }
     return [
       ...rows,
       {
@@ -96,7 +97,7 @@ export function applyStandingWorkEvent(
         conversation: data.conversation,
         creator: data.creator,
         name: data.name,
-        trigger: data.trigger as StandingWorkView["trigger"],
+        trigger: data.trigger,
         prompt: data.prompt,
         time_zone: data.time_zone,
         paused: false,
@@ -111,11 +112,10 @@ export function applyStandingWorkEvent(
     return rows.filter((row) => row.work !== work);
   }
   if (event.kind === "neha.standing_work.updated") {
-    const update = data as StandingWorkUpdate;
-    return rows.map((row) => (row.work === work ? updatedRow(row, update, event.seq) : row));
+    return rows.map((row) => (row.work === work ? updatedRow(row, data, event.seq) : row));
   }
   if (event.kind === "neha.standing_work.auto_paused") {
-    const failures = typeof data.failures === "number" ? data.failures : 0;
+    const failures = event.data.failures;
     return rows.map((row) =>
       row.work === work ? { ...row, paused: true, failures, next_due: null, seq: event.seq } : row,
     );
@@ -138,14 +138,8 @@ export function firingFromEvent(
   event: RecordEvent,
   outcome: StandingOutcome,
 ): StandingWorkFireView | null {
-  const data = event.data ?? {};
-  if (
-    event.kind !== "neha.standing_work.fired" ||
-    typeof data.work !== "string" ||
-    typeof data.scheduled_at !== "string"
-  ) {
-    return null;
-  }
+  if (event.kind !== "neha.standing_work.fired") return null;
+  const data = event.data;
   return { scheduled_at: data.scheduled_at, fired_at: event.at, outcome };
 }
 

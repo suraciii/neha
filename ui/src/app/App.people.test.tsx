@@ -31,6 +31,8 @@ function pendingInvitation(id = "inv7", label = ""): SpaceInvitation {
     created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
     expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
     status: "pending",
+    max_uses: 0,
+    use_count: 0,
   };
 }
 

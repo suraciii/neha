@@ -13,6 +13,7 @@ import type {
   CatalogVendor,
   Chat,
   ChatOpenResult,
+  CommandArgs,
   Computer,
   Conversation,
   Decision,
@@ -312,6 +313,19 @@ export interface ChatRuntimeDeps {
   view: Accessor<ChatView>;
 }
 
+// An older record may carry a key on a kind whose current payload no longer
+// names it. The caller names the type it reads, so the value stays checked.
+function retiredField<T>(
+  data: object,
+  key: string,
+  guard: (value: unknown) => value is T,
+): T | null {
+  const value = (data as Record<string, unknown>)[key];
+  return guard(value) ? value : null;
+}
+
+const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
+
 export function createChatRuntime(deps: ChatRuntimeDeps) {
   const {
     account,
@@ -418,7 +432,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       },
       readMemories: (id) => commands.command<MemoryList>("memory_list", { bot: id }),
       readRules: (id) => commands.command<Rule[]>("rule_list", { bot: id }),
-      write: (name, args) => commands.command(name, args),
+      // The page model narrows both halves of its write from the same
+      // generated union; the transport's tuple overload cannot prove a generic
+      // pair, so the adapter re-enters the checked surface with that pair.
+      write: (name, args) => commands.command<unknown>(name as never, args as never),
     },
     pageBot: () => chatState.pageBot,
     viewer: () => account()?.id ?? null,
@@ -1825,9 +1842,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (!nativeNotificationsAvailable() || windowIsWatched()) return;
     const accountId = account()?.id ?? null;
     if (accountId === null) return;
-    const data = event.data ?? {};
-    const chat = typeof data.chat === "string" ? data.chat : null;
-    const muted = (bot: string | null): boolean => {
+    const muted = (chat: string | null, bot: string | null): boolean => {
       if (notifications.muted({ kind: "space" })) return true;
       const group =
         chat !== null && chatState.groups.some((known) => known.id === chat) ? chat : null;
@@ -1837,17 +1852,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const botName = (bot: string): string =>
       chatState.bots.find((known) => known.id === bot)?.name ?? t("group.member");
     if (event.kind === "neha.run.finished") {
-      if (data.quiet === true || event.acting !== accountId) return;
-      const run = typeof data.run === "string" ? data.run : null;
-      const reply = typeof data.reply === "string" ? data.reply : null;
-      if (run === null || reply === null || notified.has(`run:${run}`)) return;
-      const owner = runChats.get(run);
+      const data = event.data;
+      if (retiredField(data, "quiet", isBoolean) === true || event.acting !== accountId) return;
+      const reply = data.reply;
+      if (reply === null || notified.has(`run:${data.run}`)) return;
+      const owner = runChats.get(data.run);
       if (owner === undefined) return;
       // The Run names the Bot that worked, wherever its Chat is: the reply of
       // a background Chat is not in this page's Messages.
-      const bot = runBots.get(run) ?? null;
-      if (muted(bot)) return;
-      rememberNotice(`run:${run}`);
+      const bot = runBots.get(data.run) ?? null;
+      if (muted(owner, bot)) return;
+      rememberNotice(`run:${data.run}`);
       const name = bot === null ? t("group.member") : botName(bot);
       const failed = data.status === "failed";
       showNativeNotification({
@@ -1858,23 +1873,35 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       });
       return;
     }
-    const waiting =
-      event.kind === "neha.approval.requested"
-        ? typeof data.approval === "string"
-          ? data.approval
-          : null
-        : event.kind === "neha.question.requested"
-          ? typeof data.question === "string"
-            ? data.question
-            : null
-          : event.kind === "neha.vault.requested"
-            ? typeof data.request === "string"
-              ? data.request
-              : null
-            : null;
-    if (waiting === null || chat === null || data.acting !== accountId) return;
-    const bot = typeof data.bot === "string" ? data.bot : null;
-    if (muted(bot)) return;
+    let waiting: string | null;
+    let chat: string | null;
+    let acting: string | null;
+    let bot: string | null;
+    if (event.kind === "neha.approval.requested") {
+      // Only the full ask names the Chat and the Acting User; the Group
+      // projection leaves the notification to the Acting User's own page.
+      if (!("chat" in event.data)) return;
+      waiting = event.data.approval;
+      chat = event.data.chat;
+      acting = event.data.acting;
+      bot = event.data.bot;
+    } else if (event.kind === "neha.question.requested") {
+      const data = event.data;
+      waiting = data.question;
+      chat = data.chat;
+      acting = data.acting;
+      bot = data.bot;
+    } else if (event.kind === "neha.vault.requested") {
+      const data = event.data;
+      waiting = data.request;
+      chat = data.chat;
+      acting = data.acting;
+      bot = data.bot;
+    } else {
+      return;
+    }
+    if (chat === null || acting !== accountId) return;
+    if (muted(chat, bot)) return;
     const key = `wait:${waiting}`;
     if (notified.has(key)) return;
     rememberNotice(key);
@@ -1890,12 +1917,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function handleRecordEvent(event: RecordEvent) {
     if (notifications.applyEvent(event)) return;
     notifyDesktop(event);
-    const data = event.data ?? {};
     // Another client changed this User's sending preference: the composer
     // reads the change without waiting for a Settings visit.
     if (event.kind === "neha.user.in_flight_mode") {
-      const user = typeof data.user === "string" ? data.user : null;
-      const mode = data.in_flight_mode;
+      const user = typeof event.data.user === "string" ? event.data.user : null;
+      const mode = event.data.in_flight_mode;
       if (user === account()?.id && (mode === "steer" || mode === "queue")) {
         updateSettings({ inFlightMode: mode });
       }
@@ -1903,20 +1929,31 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     // Another client changed how often this User's Bots ask.
     if (event.kind === "neha.user.approval_mode") {
-      const user = typeof data.user === "string" ? data.user : null;
-      const mode = data.approval_mode;
+      const user = typeof event.data.user === "string" ? event.data.user : null;
+      const mode = event.data.approval_mode;
       if (user === account()?.id && (mode === "standard" || mode === "never_ask")) {
         updateSettings({ approvalMode: mode });
       }
       return;
     }
-    const chat = typeof data.chat === "string" ? data.chat : null;
+    // A key an older record wrote on a kind whose current payload no longer
+    // names it; the guard keeps every read typed.
+    function retiredField<T>(key: string, guard: (value: unknown) => value is T): T | null {
+      const value = (event.data as Record<string, unknown>)[key];
+      return guard(value) ? value : null;
+    }
+    const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
+    const isNumber = (value: unknown): value is number => typeof value === "number";
+    const isString = (value: unknown): value is string => typeof value === "string";
+
+    const chat =
+      "chat" in event.data && typeof event.data.chat === "string" ? event.data.chat : null;
     if (applyGroupBoardEvent(groupEvents, event)) return;
     if (event.kind === "neha.group.state_changed") {
-      if (typeof data.group === "string") {
+      if (typeof event.data.group === "string") {
         void refreshGroups();
-        void refreshGroupApprovals(data.group);
-        void refreshGroupQuestions(data.group);
+        void refreshGroupApprovals(event.data.group);
+        void refreshGroupQuestions(event.data.group);
       }
       return;
     }
@@ -1927,7 +1964,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.run.waiting" ||
       event.kind === "neha.run.resumed"
     ) {
-      const run = typeof data.run === "string" ? data.run : null;
+      const run = typeof event.data.run === "string" ? event.data.run : null;
       const owner = chat ?? (run ? runChats.get(run) : null);
       // An end names no Subagent, and the caller is about to take its background
       // line away: a Run the page knows only from that line is recognized here,
@@ -1935,7 +1972,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (event.kind === "neha.run.finished" && run && isBackgroundRun(run)) {
         subagentRuns.add(run);
       }
-      applyBackground(event, data, owner ?? null, run);
+      applyBackground(event, event.data, owner ?? null, run);
       if (owner && isGroupConversation(owner)) void refreshGroups();
     }
     if (
@@ -1961,7 +1998,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.user.primary_bot_set") {
-      if (data.user !== account()?.id) return;
+      if (event.data.user !== account()?.id) return;
       void refreshBots();
       const opened = pageBotId();
       if (opened) void botPage.reloadPageBot(opened);
@@ -1979,8 +2016,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.space.updated" ||
       event.kind === "neha.space.quotas_updated"
     ) {
-      if (typeof data.standing_work_paused === "boolean") {
-        standingWork.applySpacePaused(data.standing_work_paused);
+      if (
+        event.kind === "neha.space.updated" &&
+        typeof event.data.standing_work_paused === "boolean"
+      ) {
+        standingWork.applySpacePaused(event.data.standing_work_paused);
       }
       setPeopleEvents((count) => count + 1);
       return;
@@ -2019,12 +2059,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A rename renames the Chat on screen too: its header names the Bot, so
       // it shows the new name without waiting for a read. A picture updates
       // the header, empty state, open details, and roster the same way.
-      const name = typeof data.name === "string" ? data.name : null;
-      const bot = typeof data.bot === "string" ? data.bot : null;
+      const name = retiredField("name", isString);
+      const bot = retiredField("bot", isString);
       const patch: Partial<Bot> = {};
       if (name !== null) patch.name = name;
-      if (event.kind === "neha.bot.updated" && data.picture !== undefined) {
-        patch.picture = data.picture as BotPicture;
+      if (event.kind === "neha.bot.updated" && event.data.picture !== undefined) {
+        patch.picture = event.data.picture as BotPicture;
       }
       if (bot !== null && Object.keys(patch).length > 0) {
         updateChat({
@@ -2038,7 +2078,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.bot.deleted") {
-      const bot = typeof data.bot === "string" ? data.bot : null;
+      const bot = typeof event.data.bot === "string" ? event.data.bot : null;
       if (bot) void applyBotDeleted(bot);
       return;
     }
@@ -2066,7 +2106,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // belongs to the Bot whose page is open, so any open page reads again. A
       // page that is still opening reads once more after its first answer,
       // because that answer may predate the event.
-      const changed = typeof data.bot === "string" ? data.bot : null;
+      const changed = retiredField("bot", isString);
       botPage.memoryChanged(changed);
       return;
     }
@@ -2089,18 +2129,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // An event that changed what a library holds or who may use it: the views
     // read the lists it touched again. Every other event leaves them alone.
     if (isLibraryEvent(event.kind)) setLibraryEvents((count) => count + 1);
-    const run = typeof data.run === "string" ? data.run : null;
+    const run = retiredField("run", isString);
     if (event.kind === "neha.message.added" && chat) {
-      if (data.quiet === true || (run !== null && quietRuns.has(run))) return;
-      const text = typeof data.text === "string" ? data.text : "";
-      const carried = typeof data.file === "string" ? data.file : null;
+      if (retiredField("quiet", isBoolean) === true || (run !== null && quietRuns.has(run))) return;
+      const text = typeof event.data.text === "string" ? event.data.text : "";
+      const carried = typeof event.data.file === "string" ? event.data.file : null;
       // A tool's Card arrives with the Message that carries it; keep it for the
       // read that follows, which may answer with the record as it was before.
-      const card = readCard(data.card);
+      const card = readCard(event.data.card);
       // A silent RunFinished has no Message. If an older record still names an
       // empty reply, it must not create an empty row or an unread mark.
       if (text === "" && carried === null && card === null) return;
-      const id = typeof data.message === "string" ? data.message : null;
+      const id = typeof event.data.message === "string" ? event.data.message : null;
       if (card?.kind === "question" && card.question && id && event.author.kind === "bot" && run) {
         const input = card.input as { text?: unknown; options?: unknown; detail?: unknown } | null;
         if (input && typeof input.text === "string") {
@@ -2112,9 +2152,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             chat,
             bot: event.author.id,
             acting: event.acting ?? "",
-            step: typeof data.step === "number" ? data.step : 0,
-            index: typeof data.index === "number" ? data.index : 0,
-            call: typeof data.call === "string" ? data.call : "",
+            step: retiredField("step", isNumber) ?? 0,
+            index: retiredField("index", isNumber) ?? 0,
+            call: retiredField("call", isString) ?? "",
             input: {
               text: input.text,
               ...(Array.isArray(input.options)
@@ -2136,8 +2176,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           });
         }
       }
-      const runs = Array.isArray(data.runs)
-        ? data.runs.filter((value): value is string => typeof value === "string")
+      const runs = Array.isArray(event.data.runs)
+        ? event.data.runs.filter((value): value is string => typeof value === "string")
         : run
           ? [run]
           : [];
@@ -2147,8 +2187,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // the view already holds needs no copy either.
       const shown = chat === activeId();
       const known = shown ? chatState.messages.find((message) => message.id === id) : undefined;
-      const handoff = readHandoff(data.handoff);
-      const replyTo = typeof data.reply_to === "string" ? data.reply_to : null;
+      const handoff = readHandoff(event.data.handoff);
+      const replyTo = typeof event.data.reply_to === "string" ? event.data.reply_to : null;
       const replied = replyTo ? chatState.messages.find((message) => message.id === replyTo) : null;
       const runMessage = run
         ? chatState.messages.find(
@@ -2159,11 +2199,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ? (runThreads.get(run) ?? runMessage?.thread_id ?? runMessage?.id)
         : undefined;
       const threadId =
-        typeof data.thread_id === "string"
-          ? data.thread_id
-          : typeof data.thread === "string"
-            ? data.thread
-            : (replied?.thread_id ?? replied?.id ?? runThread);
+        retiredField("thread_id", isString) ??
+        retiredField("thread", isString) ??
+        replied?.thread_id ??
+        replied?.id ??
+        runThread;
       if (shown && card && id && !known?.card) keepLiveCard(id, chat, card);
       // The read that follows may predate the record's write of this Message,
       // so the live event keeps the whole Message, not only its Card.
@@ -2178,10 +2218,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           seq: event.seq,
           run,
           runs,
-          mentions: Array.isArray(data.mentions)
-            ? data.mentions.filter((value): value is string => typeof value === "string")
+          mentions: Array.isArray(event.data.mentions)
+            ? event.data.mentions.filter((value): value is string => typeof value === "string")
             : [],
-          all_bots: data.all_bots === true,
+          all_bots: event.data.all_bots === true,
           reply_to: replyTo,
           ...(threadId ? { thread_id: threadId } : {}),
           ...(handoff ? { handoff } : {}),
@@ -2228,18 +2268,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.run.queued") {
-      if (data.quiet === true) {
+      if (event.data.quiet === true) {
         if (run) quietRuns.add(run);
         return;
       }
       if (run && chat) {
-        const bot = typeof data.bot === "string" ? data.bot : null;
-        noteRun(run, chat, bot, data.subagent_title);
+        const bot = typeof event.data.bot === "string" ? event.data.bot : null;
+        noteRun(run, chat, bot, event.data.subagent_title);
         // A Subagent's turn is its parent's work in the background: it is
         // recorded here so every later event about the Run is recognized, but
         // it holds no place in the Chat's own projection.
-        if (typeof data.subagent === "string" || data.origin === "subagent") {
-          noteSubagentRun(run, chat, data.subagent_title, bot);
+        if (typeof event.data.subagent === "string" || event.data.origin === "subagent") {
+          noteSubagentRun(run, chat, event.data.subagent_title, bot);
         }
         holdChatRun(chat, run, "queued");
         // The command result may hold an older place than the record does.
@@ -2248,11 +2288,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.run.started") {
-      if (data.quiet === true || (run !== null && quietRuns.has(run))) return;
+      if (retiredField("quiet", isBoolean) === true || (run !== null && quietRuns.has(run))) return;
       if (!run || !chat) return;
-      const bot = typeof data.bot === "string" ? data.bot : null;
-      noteRun(run, chat, bot, data.subagent_title);
-      if (typeof data.subagent === "string") noteSubagentRun(run, chat, data.subagent_title, bot);
+      const bot = typeof event.data.bot === "string" ? event.data.bot : null;
+      const subagentTitle = retiredField("subagent_title", isString);
+      noteRun(run, chat, bot, subagentTitle);
+      if (typeof event.data.subagent === "string") noteSubagentRun(run, chat, subagentTitle, bot);
       // A started Subagent Run updates its background line (the caller already
       // did) and nothing else: no wait, no Activity card, no follow.
       if (isSubagentRun(run)) return;
@@ -2288,11 +2329,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       settleRacedWait(run);
     }
     if (event.kind === "neha.run.step" && run && keepsRun(run)) {
-      noteStep(run, stepOf(data));
-      if (data.usage != null) queueRunUsage(run);
+      noteStep(run, stepOf(event.data));
+      if (event.data.usage != null) queueRunUsage(run);
     }
     if (event.kind === "neha.run.reply" && run && keepsRun(run)) {
-      if (data.usage != null) queueRunUsage(run);
+      if (event.data.usage != null) queueRunUsage(run);
     }
     if (event.kind === "neha.run.planned") {
       // The event names no Chat: the page keys the plan by Run, and a Chat's row
@@ -2300,24 +2341,30 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (!run) return;
       if (isSubagentRun(run)) return;
       if (quietRuns.has(run)) return;
-      const entries = planEntriesOf(data);
+      const entries = planEntriesOf(event.data);
       if (!entries) return;
       notePlan(run, entries);
       return;
     }
     if (event.kind === "neha.action.started" && run && keepsRun(run)) {
-      startAction(run, stepOf(data), actionOf(data), toolOf(data), serverOf(data));
+      startAction(
+        run,
+        stepOf(event.data),
+        actionOf(event.data),
+        toolOf(event.data),
+        serverOf(event.data),
+      );
     }
     if (event.kind === "neha.action.finished" && run) {
-      const error = typeof data.error === "string" ? data.error : null;
-      const image = typeof data.image === "string" ? data.image : null;
-      const status = actionStatusOf(data.status);
+      const error = typeof event.data.error === "string" ? event.data.error : null;
+      const image = typeof event.data.image === "string" ? event.data.image : null;
+      const status = actionStatusOf(event.data.status);
       // A Run a stop settled is no longer active, so its interrupted action's
       // end belongs to the stopped row that already holds the tool.
       if (keepsRun(run)) {
-        finishAction(run, stepOf(data), actionOf(data), status, error, image);
+        finishAction(run, stepOf(event.data), actionOf(event.data), status, error, image);
       } else {
-        finishStoppedAction(run, stepOf(data), actionOf(data), status, error, image);
+        finishStoppedAction(run, stepOf(event.data), actionOf(event.data), status, error, image);
       }
     }
     if (event.kind === "neha.run.finished") {
@@ -2346,16 +2393,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           void standingWork.loadHistory(work, true);
         }
       }
-      if (data.quiet === true || quietRuns.has(run)) {
+      if (retiredField("quiet", isBoolean) === true || quietRuns.has(run)) {
         quietRuns.delete(run);
         forgetPlan(run);
         return;
       }
-      const outcome = outcomeFrom(data);
+      const outcome = outcomeFrom(event.data);
       // Newer records carry the Usage sequence on the finished event. Older
       // records do not, and the finish event itself is the authoritative write.
-      const usageSeq = typeof data.usage_seq === "string" ? data.usage_seq : event.seq;
-      const adopted = usageLedger.adopt(run, usageSeq, usageFrom(data.usage));
+      const usageSeq = retiredField("usage_seq", isString) ?? event.seq;
+      const adopted = usageLedger.adopt(run, usageSeq, usageFrom(event.data.usage));
       const usage = adopted.usage;
       if (isFollowing(run)) {
         finishFollowing(run, outcome, usage);
@@ -2402,8 +2449,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.question.decided") {
-      const id = typeof data.question === "string" ? data.question : null;
-      const decision = questionDecision(data.decision);
+      const id = typeof event.data.question === "string" ? event.data.question : null;
+      const decision = questionDecision(event.data.decision);
       if (!id || !decision || !run) return;
       questionEvents.set(id, { seq: event.seq, decision });
       recordQuestion(setChatState, id, decision, event.seq);
@@ -2414,7 +2461,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.question.expired") {
-      const id = typeof data.question === "string" ? data.question : null;
+      const id = typeof event.data.question === "string" ? event.data.question : null;
       if (!id || !run) return;
       questionEvents.set(id, { seq: event.seq, expired: true });
       expireQuestion(setChatState, id, event.seq);
@@ -2424,8 +2471,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.approval.expired") {
-      const id = typeof data.approval === "string" ? data.approval : null;
-      const conversation = typeof data.conversation === "string" ? data.conversation : null;
+      const id = typeof event.data.approval === "string" ? event.data.approval : null;
+      const conversation =
+        "conversation" in event.data && typeof event.data.conversation === "string"
+          ? event.data.conversation
+          : null;
       if (!id) return;
       approvalEvents.set(id, { seq: event.seq, expired: true });
       expireApproval(setChatState, id, event.seq);
@@ -2446,7 +2496,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.credential.expired") {
-      const id = typeof data.request === "string" ? data.request : null;
+      const id = typeof event.data.request === "string" ? event.data.request : null;
       if (!id) return;
       requestEvents.set(id, { seq: event.seq, expired: true });
       expireRequest(setChatState, id, event.seq);
@@ -2501,19 +2551,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
     }
     if (event.kind === "neha.approval.decided") {
-      const approval = typeof data.approval === "string" ? data.approval : null;
-      const conversation = typeof data.conversation === "string" ? data.conversation : null;
-      if (approval && typeof data.decided === "boolean") {
-        approvalEvents.set(approval, { seq: event.seq, decided: data.decided });
+      const approval = typeof event.data.approval === "string" ? event.data.approval : null;
+      const audience = "conversation" in event.data ? event.data : null;
+      const conversation =
+        audience && typeof audience.conversation === "string" ? audience.conversation : null;
+      if (approval && audience && typeof audience.decided === "boolean") {
+        approvalEvents.set(approval, { seq: event.seq, decided: audience.decided });
         applyApprovalEvents();
       }
-      if (approval && conversation && typeof data.decided === "boolean") {
-        answerGroupApproval(approval, data.decided);
+      if (approval && conversation && typeof audience?.decided === "boolean") {
+        answerGroupApproval(approval, audience.decided);
         void refreshGroups();
         if (activeId() === conversation) queueRefresh();
         return;
       }
-      if (approval && run) applyDecision(approval, run, data.allow === true, event.seq);
+      const allow = "allow" in event.data ? event.data.allow : null;
+      if (approval && run) applyDecision(approval, run, allow === true, event.seq);
       if (run) setBackgroundStatus(run, "running");
       // An answer, allowed or denied, lets its Run work again: a deny rejects
       // this one action and the Run continues without the User's consent. The
@@ -2550,16 +2603,20 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (owner === null) return;
       noteRun(run, owner);
       const reason =
-        data.reason === "control" ? "control" : data.reason === "takeover" ? "takeover" : null;
+        event.data.reason === "control"
+          ? "control"
+          : event.data.reason === "takeover"
+            ? "takeover"
+            : null;
       if (reason === null) return;
-      if (data.answer === "not_now") {
+      if (event.data.answer === "not_now") {
         // The User declined: the Run continues without them.
         resumeScreenWait(run);
         return;
       }
-      const text = typeof data.text === "string" ? data.text : null;
-      const request = typeof data.request === "string" ? data.request : null;
-      const answer = data.answer === "take_control" ? "take_control" : null;
+      const text = typeof event.data.text === "string" ? event.data.text : null;
+      const request = typeof event.data.request === "string" ? event.data.request : null;
+      const answer = event.data.answer === "take_control" ? "take_control" : null;
       // A wait for control that an accepted takeover became carries its
       // answer; a takeover request stays shown until its claim succeeds.
       const wait: RunWait =
@@ -2585,8 +2642,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // that stood aside for the screen works again; a wait for an Approval
     // names no screen and keeps its Card.
     if (event.kind === "neha.computer.control") {
-      const action = typeof data.action === "string" ? data.action : "";
-      const bot = typeof data.bot === "string" ? data.bot : null;
+      const action = typeof event.data.action === "string" ? event.data.action : "";
+      const bot = typeof event.data.bot === "string" ? event.data.bot : null;
       if (action === "released" || action === "expired" || action === "moved") {
         for (const [waitingRun, wait] of Object.entries(chatState.waits)) {
           if (wait.reason !== "control") continue;
@@ -2631,7 +2688,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.vault.saved") {
-      const request = typeof data.request === "string" ? data.request : null;
+      const request = typeof event.data.request === "string" ? event.data.request : null;
       if (request === null) {
         // An entry saved from the CLI answers no Card; the Settings list reads
         // the entry it added.
@@ -2645,13 +2702,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.vault.declined") {
-      const request = typeof data.request === "string" ? data.request : null;
+      const request = typeof event.data.request === "string" ? event.data.request : null;
       if (request === null) return;
       requestEvents.set(request, { seq: event.seq, answer: "declined" });
       applyCredentialAnswer(
         request,
         "declined",
-        typeof data.run === "string" ? data.run : null,
+        typeof event.data.run === "string" ? event.data.run : null,
         event.seq,
       );
       applyRequestEvents();
@@ -3303,10 +3360,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const previews: Record<string, Preview> = {};
     for (const chat of conversations) {
       try {
-        const messages = await commands.command<Message[]>(
-          isGroup(chat) ? "conversation_read" : "chat_read",
-          isGroup(chat) ? { conversation: chat.id } : { chat: chat.id },
-        );
+        const messages = isGroup(chat)
+          ? await commands.command<Message[]>("conversation_read", { conversation: chat.id })
+          : await commands.command<Message[]>("chat_read", { chat: chat.id });
         const last = messages.at(-1);
         previews[chat.id] = last ? previewOf(last) : null;
       } catch {
@@ -3982,7 +4038,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setProviderWriting(true);
     updateShell({ error: null });
     try {
-      const args: Record<string, unknown> = { vendor: input.vendor, api_key: input.apiKey };
+      const args: CommandArgs<"provider_connect"> = {
+        vendor: input.vendor,
+        api_key: input.apiKey,
+      };
       if (input.baseUrl) args.base_url = input.baseUrl;
       if (input.protocol) args.protocol = input.protocol;
       if (input.thinking) args.thinking = input.thinking;
@@ -4124,11 +4183,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       principal.id === account()?.id &&
       group.everyone === undefined;
     try {
-      await commands.command(role === null ? "group_grant_revoke" : "group_grant_set", {
-        group: group.id,
-        principal,
-        ...(role === null ? {} : { role }),
-      });
+      if (role === null) {
+        await commands.command("group_grant_revoke", { group: group.id, principal });
+      } else {
+        await commands.command("group_grant_set", { group: group.id, principal, role });
+      }
       let shown: Group;
       try {
         shown = await commands.command<Group>("group_show", { group: group.id });

@@ -24,6 +24,7 @@ import type {
   Caution,
   ComputerSharing,
   EventKind,
+  RecordEvent as GeneratedRecordEvent,
   GroupPrincipal,
   GroupRole,
   Handoff,
@@ -49,7 +50,6 @@ import type {
   VaultBots,
   VaultKind,
   ApprovalReason as WireApprovalReason,
-  Event as WireEvent,
 } from "@/generated/record";
 import type {
   ActionView,
@@ -376,15 +376,10 @@ export interface SpaceSettings {
 // files are rebuilt from the Rust definitions with `just wire-types`, and until
 // then the client states the additions here, beside the shapes they extend.
 
-// The one-time answer of `authenticator_start`. Neither value can be read back
-// from the Space, so the Account section keeps them only while it confirms one.
-export interface AuthenticatorSetup {
-  uri: string;
-  secret: string;
-  algorithm: "SHA1";
-  digits: 6;
-  period: 30;
-}
+// The one-time answer of `authenticator_start`, generated from the Control
+// Plane's DTO. Neither value can be read back from the Space, so the Account
+// section keeps them only while it confirms one.
+export type { AuthenticatorSetup } from "@/generated/host";
 
 // What `takeover_decide` answers. The pressed answer may have been stale, so
 // the client follows the state this carries instead of the button it pressed.
@@ -641,9 +636,25 @@ export function computerComputeSupported(
 export type GroupApproval = Approval | (ApprovalAudienceView & { expired?: boolean });
 export type GroupSendResult = WireMessageSendResult;
 
-// One recorded event, with the kinds above. Its `data` is the kind's own
-// record, which the page reads by field rather than by one fixed shape.
-export type RecordEvent = Omit<WireEvent, "kind"> & { kind: EventKind };
+// The audience projection re-shapes a few kinds before a reader sees them: an
+// Approval reaches a Group member as `ApprovalAudienceView`, a deleted Board
+// drops its owner and groups, and a shared Bot update keeps only its picture.
+// The generated union describes the recorded payload; this adapter describes
+// the projected payload a reader receives for those kinds.
+type ProjectedRecordEvent<E extends { kind: string; data: unknown }> = E extends {
+  kind: "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired";
+}
+  ? Omit<E, "data"> & { data: E["data"] | ApprovalAudienceView }
+  : E extends { kind: "neha.board.deleted" }
+    ? Omit<E, "data"> & { data: Omit<E["data"], "owner" | "groups"> }
+    : E extends { kind: "neha.bot.updated" }
+      ? Omit<E, "data"> & { data: E["data"] | { bot: string; picture?: string | null } }
+      : E;
+
+// One recorded event, generated from the Rust `Event` envelope and the tagged
+// `EventData` union: narrowing `event.kind` narrows `event.data` to that
+// kind's payload (or the audience-projected payload above).
+export type RecordEvent = ProjectedRecordEvent<GeneratedRecordEvent>;
 
 // Why a Bot asked before an action: the first use of the User's own Computer,
 // the first run of a skill's script, the first call of an MCP server, or a rule

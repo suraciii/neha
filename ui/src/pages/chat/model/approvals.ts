@@ -103,8 +103,11 @@ export function mergeApprovals(listed: Approval[], shown: Approval[]): Approval[
 // The approval a `neha.approval.requested` event carries, when it is whole.
 // The event's optional fields keep their three states: a string, null, or absent.
 export function approvalRequested(event: RecordEvent): Approval | null {
+  if (event.kind !== "neha.approval.requested") return null;
   const data = event.data;
-  const text = (key: string): string | null => {
+  // A Group member reads the audience projection instead of the full ask.
+  if (!("run" in data)) return null;
+  const text = (key: keyof typeof data): string | null => {
     const value = data[key];
     return typeof value === "string" ? value : null;
   };
@@ -151,7 +154,10 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   // old `no` is the not-undoable caution and `unknown` names none. A caution
   // this client does not know is dropped.
   const cautions = knownCautions(data.cautions);
-  card.cautions = cautions.length > 0 ? cautions : legacyCautions(data.undoable);
+  // A record written before the cautions list carries `undoable` instead; the
+  // generated full payload does not name that retired key.
+  const legacy = data as { undoable?: unknown };
+  card.cautions = cautions.length > 0 ? cautions : legacyCautions(legacy.undoable);
   card.cwd = text("cwd");
   if (data.path_style === "posix" || data.path_style === "windows") {
     card.path_style = data.path_style;
@@ -176,7 +182,7 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   card.call = text("call");
   card.index = typeof data.index === "number" ? data.index : null;
   if ("expires_at" in data) card.expires_at = text("expires_at");
-  card.expired = data.expired === true;
+  card.expired = false;
   // The request cursor. A later decision overwrites the card's own seq for
   // stale-event arbitration; approvalSeqs keeps this first value for placement.
   card.seq = event.seq;
@@ -189,8 +195,17 @@ export function approvalRequested(event: RecordEvent): Approval | null {
 // The bounded Approval event a Group member other than the Acting User reads.
 // It deliberately carries no action, arguments, summary, directory, or scope.
 export function approvalAudience(event: RecordEvent): ApprovalAudienceView | null {
+  if (
+    event.kind !== "neha.approval.requested" &&
+    event.kind !== "neha.approval.decided" &&
+    event.kind !== "neha.approval.expired"
+  ) {
+    return null;
+  }
   const data = event.data;
-  const text = (key: string): string | null => {
+  // Only the projection names the Conversation; the full payload has none.
+  if (!("conversation" in data)) return null;
+  const text = (key: keyof typeof data): string | null => {
     const value = data[key];
     return typeof value === "string" ? value : null;
   };

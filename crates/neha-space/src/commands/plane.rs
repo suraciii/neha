@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use neha::id::Id;
 use tokio::sync::broadcast;
+use ts_rs::TS;
 
 use crate::blobs::Blobs;
 use crate::bot::automation::StandingControl;
@@ -60,7 +61,8 @@ pub(crate) async fn member_active(
 ///
 /// The preview names no Bot, Page, Group, or Standing Work: the caller only
 /// learns how much will change.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct DepartureImpact {
     /// Bots the Member owns.
     pub owned_bots: usize,
