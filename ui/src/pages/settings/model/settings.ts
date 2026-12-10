@@ -12,6 +12,7 @@ import type {
   CatalogRefreshResult,
   CatalogStatus,
   CatalogVendor,
+  CommandArgs,
   Computer,
   CreatedSpaceInvitation,
   DepartureImpact,
@@ -320,7 +321,7 @@ export function createSettings(deps: SettingsDeps) {
     const users: User[] = members.map((member) => ({
       id: member.local_user_id,
       display_name: member.display_name,
-      role: member.role,
+      role: member.role === "owner" || member.role === "admin" ? member.role : ("member" as const),
       authenticator: member.has_authenticator,
     }));
     const me = account();
@@ -479,7 +480,10 @@ export function createSettings(deps: SettingsDeps) {
   }): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const args: Record<string, unknown> = { vendor: input.vendor, api_key: input.apiKey };
+      const args: CommandArgs<"provider_connect"> = {
+        vendor: input.vendor,
+        api_key: input.apiKey,
+      };
       if (input.baseUrl) args.base_url = input.baseUrl;
       if (input.protocol) args.protocol = input.protocol;
       if (input.thinking) args.thinking = input.thinking;
@@ -995,6 +999,7 @@ export function createSettings(deps: SettingsDeps) {
       const summary = await commands.command<UsageSummaryResult>("usage_summary", {
         scope: "space",
         period: activePeriod,
+        kind: "all",
       });
       if (request !== spaceUsageRequest) return;
       patch({ spaceUsage: summary, spaceUsageStatus: "ready" });
@@ -1023,7 +1028,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       const quota = await commands.command<SpaceQuotaGetResult>("space_quota_default_set", {
-        monthly_limit_micro_usd: limitMicroUsd,
+        monthly_limit_micro_usd: limitMicroUsd ?? undefined,
       });
       patch({ spaceQuota: quota, spaceQuotaStatus: "ready", managing: false });
       void refreshSpaceUsage();

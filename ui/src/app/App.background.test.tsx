@@ -1,7 +1,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { EventKind } from "@/shared/api";
+import type { EventKind, RecordEvent } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import { element, openChat, renderApp, useView, type View } from "@/test/view";
 
@@ -22,7 +22,7 @@ function emit(kind: EventKind, seq: number, data: Record<string, unknown>) {
     author: { kind: "bot", id: "b1" },
     acting: "u1",
     data,
-  });
+  } as unknown as RecordEvent);
 }
 
 // What a Chat at rest shows. A background Subagent must leave all of it alone.

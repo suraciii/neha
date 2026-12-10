@@ -216,7 +216,15 @@ export default function InvitationsSection(
                     <span class="row__name">
                       {invitation.label || t("settings.people.pending")}
                     </span>
-                    <span class="row__meta">{t(statusKeys[invitation.status])}</span>
+                    <span class="row__meta">
+                      {t(
+                        invitation.status === "used" ||
+                          invitation.status === "expired" ||
+                          invitation.status === "revoked"
+                          ? statusKeys[invitation.status]
+                          : statusKeys.pending,
+                      )}
+                    </span>
                     <Show when={usesLabel(invitation)}>
                       {(usage) => <span class="row__meta">{usage()}</span>}
                     </Show>

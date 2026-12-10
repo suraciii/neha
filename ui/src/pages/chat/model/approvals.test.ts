@@ -47,7 +47,7 @@ describe("approvals", () => {
         reason: "first_app_control",
         lasting_scope: { app_control: { computer: "p1" } },
       },
-    };
+    } as unknown as RecordEvent;
     expect(approvalRequested(event)).toMatchObject({
       reason: "first_app_control",
       lasting_scope: { app_control: { computer: "p1" } },
@@ -164,11 +164,53 @@ describe("approvals", () => {
     // A projection that names no Subagent shows no title rather than an
     // identifier, and one that names no Thread leaves placement to the Card.
     expect(
-      approvalAudience({ ...event, data: { ...event.data, subagent_title: null, thread: null } }),
+      approvalAudience({
+        ...event,
+        data: { ...event.data, subagent_title: undefined, thread: undefined },
+      }),
     ).not.toHaveProperty("subagent_title");
     expect(
-      approvalAudience({ ...event, data: { ...event.data, review_reason: null } }),
+      approvalAudience({ ...event, data: { ...event.data, review_reason: undefined } }),
     ).not.toHaveProperty("review_reason");
+  });
+
+  it("leaves decided and expired audience projections to their own subset", () => {
+    // A decision or an expiry projects its own smaller subset; the ask's
+    // identity fields are absent, so neither becomes a full audience Card.
+    const decided: RecordEvent = {
+      seq: "3",
+      kind: "neha.approval.decided",
+      version: 1,
+      at: "2026-01-01T00:00:03.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u2",
+      data: {
+        approval: "a3",
+        conversation: "g1",
+        subagent_title: null,
+        thread: null,
+        decided: true,
+        can_answer: false,
+      },
+    };
+    const expired: RecordEvent = {
+      seq: "4",
+      kind: "neha.approval.expired",
+      version: 1,
+      at: "2026-01-01T00:00:04.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u2",
+      data: {
+        approval: "a3",
+        conversation: "g1",
+        subagent_title: null,
+        thread: null,
+        expired: true,
+        can_answer: false,
+      },
+    };
+    expect(approvalAudience(decided)).toBeNull();
+    expect(approvalAudience(expired)).toBeNull();
   });
 
   it("keeps the Subagent title a Group read adds to a waiting Card", () => {

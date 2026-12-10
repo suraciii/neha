@@ -5,43 +5,24 @@ import type { QuestionDecision, QuestionInput, QuestionView, RecordEvent } from 
 import { compareSeq } from "./seq";
 
 export function questionRequested(event: RecordEvent): QuestionView | null {
+  if (event.kind !== "neha.question.requested") return null;
   const data = event.data;
-  const text = (key: string): string | null => {
-    const value = data[key];
-    return typeof value === "string" ? value : null;
-  };
-  const question = text("question");
-  const message = text("message");
-  const run = text("run");
-  const chat = text("chat");
-  const bot = text("bot");
-  const acting = text("acting");
-  const call = text("call");
-  const input = data.input;
-  if (!question || !message || !run || !chat || !bot || !acting || !call) return null;
-  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const value = input as Record<string, unknown>;
-  if (typeof value.text !== "string") return null;
-  const parsed: QuestionInput = { text: value.text };
-  if (Array.isArray(value.options))
-    parsed.options = value.options.filter((option): option is string => typeof option === "string");
-  if (typeof value.detail === "string") parsed.detail = value.detail;
   return {
-    question,
+    question: data.question,
     answer: null,
-    message,
-    run,
-    chat,
-    bot,
-    acting,
-    step: typeof data.step === "number" ? data.step : 0,
-    index: typeof data.index === "number" ? data.index : 0,
-    call,
-    input: parsed,
+    message: data.message,
+    run: data.run,
+    chat: data.chat,
+    bot: data.bot,
+    acting: data.acting,
+    step: data.step,
+    index: data.index,
+    call: data.call,
+    input: data.input,
     decision: null,
     expired: false,
-    closed: data.closed === true,
-    expires_at: text("expires_at"),
+    closed: false,
+    expires_at: data.expires_at,
     seq: event.seq,
   };
 }

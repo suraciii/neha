@@ -51,44 +51,23 @@ export function mergeCredentials(listed: VaultRequest[], shown: VaultRequest[]):
 // whole. The kind is passed through: only the Space decides which kind it asks
 // for, and a kind the record does not hold is no request at all.
 export function vaultRequested(event: RecordEvent): VaultRequest | null {
+  if (event.kind !== "neha.vault.requested") return null;
   const data = event.data;
-  const text = (key: string): string | null => {
-    const value = data[key];
-    return typeof value === "string" ? value : null;
-  };
-  const request = text("request");
-  const run = text("run");
-  const chat = text("chat");
-  const bot = text("bot");
-  const name = text("name");
-  const label = text("label");
-  const purpose = text("purpose");
-  const kind = data.kind;
-  if (!request || !run || !chat || !bot || !name || !label || !purpose) return null;
-  if (
-    kind !== "key" &&
-    kind !== "login" &&
-    kind !== "card" &&
-    kind !== "contact" &&
-    kind !== "secret"
-  )
-    return null;
   const card: VaultRequest = {
-    request,
-    run,
-    chat,
-    bot,
-    kind,
-    name,
-    label,
-    purpose,
+    request: data.request,
+    run: data.run,
+    chat: data.chat,
+    bot: data.bot,
+    kind: data.kind,
+    name: data.name,
+    label: data.label,
+    purpose: data.purpose,
     saved: false,
     declined: false,
   };
   // A null here is the Space saying that no entry is replaced, which is not the
   // same as saying nothing.
-  if ("replace" in data) card.replace = text("replace");
-  if ("expires_at" in data) card.expires_at = text("expires_at");
-  card.expired = data.expired === true;
+  if ("replace" in data) card.replace = data.replace;
+  if ("expires_at" in data) card.expires_at = data.expires_at;
   return card;
 }

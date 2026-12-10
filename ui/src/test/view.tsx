@@ -4,7 +4,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 
 import App from "@/app/App";
-import type { Account, Author, Commands, EventKind, User } from "@/shared/api";
+import type { Account, Author, Commands, EventKind, RecordEvent, User } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/theme";
@@ -65,9 +65,15 @@ export function renderApp(): View {
     address_mode: subdomain ? "subdomain" : "single_origin",
     require_email: hosted,
     email_delivery: false,
+    email_otp_enabled: false,
+    registration_mode: "invite_only",
+    default_space_quota: 0,
     passkey_enabled: false,
     default_space_id: subdomain ? null : "s1",
     root_origin: subdomain ? (space.yourSpacesUrl ?? "https://neha.test") : window.location.origin,
+    domain: "neha.test",
+    origin: window.location.origin,
+    email_verification: false,
     account: {
       id: space.account.id,
       email: null,
@@ -76,6 +82,8 @@ export function renderApp(): View {
       display_name: space.account.display_name,
       is_operator: true,
       space_quota: 1,
+      status: "active",
+      created_at: 0,
     },
   });
   vi.spyOn(api, "spaceMembers").mockImplementation(async () => {
@@ -116,6 +124,8 @@ export function renderApp(): View {
       created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
       expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
       status: "pending" as const,
+      max_uses: 0,
+      use_count: 0,
     };
     space.invitations = [invitation, ...space.invitations];
     space.invitationCreates.push({ label, secret });
@@ -235,6 +245,8 @@ function hostAccountFor(account: Account) {
     display_name: account.display_name,
     is_operator: account.role === "owner",
     space_quota: 1,
+    status: "active",
+    created_at: 0,
   };
 }
 
@@ -358,7 +370,7 @@ export function record(kind: EventKind, data: Record<string, unknown>, author?: 
     author: author ?? { kind: "bot", id: "b1" },
     acting: "u1",
     data,
-  });
+  } as unknown as RecordEvent);
 }
 
 // Lets the microtask chains a settled answer starts run before a test reads the view.

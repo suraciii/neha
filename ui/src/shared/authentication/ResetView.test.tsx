@@ -11,9 +11,16 @@ const config: DeploymentConfig = {
   address_mode: "single_origin",
   require_email: true,
   email_delivery: true,
+  email_otp_enabled: true,
+  registration_mode: "invite_only",
+  default_space_quota: 0,
   passkey_enabled: false,
   default_space_id: "s1",
   root_origin: "http://neha.test",
+  domain: "neha.test",
+  origin: "http://neha.test",
+  email_verification: true,
+  account: null,
 };
 
 beforeEach(() => setLocale("en-US"));

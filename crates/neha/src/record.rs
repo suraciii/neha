@@ -104,7 +104,7 @@ pub use page::{
 };
 
 mod kinds;
-pub use kinds::EventKind;
+pub use kinds::{EventData, EventKind};
 
 /// Who wrote an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -346,226 +346,6 @@ pub struct Event {
 
 #[cfg(test)]
 mod tests;
-
-/// The data each event kind carries.
-#[derive(Clone, Debug, PartialEq)]
-pub enum EventData {
-    /// A User joined the Space.
-    UserJoined(UserJoined),
-    /// A User left the Space.
-    UserRemoved(UserRemoved),
-    /// A User's role changed.
-    UserUpdated(UserUpdated),
-    /// The Owner transferred the Space.
-    UserTransferred(UserTransferred),
-    /// An Admin changed the pending invitation.
-    InvitationChanged(InvitationChanged),
-    /// An Admin changed the Space's settings.
-    SpaceUpdated(SpaceUpdated),
-    /// An Admin changed the Space's Desktop quotas.
-    SpaceQuotasUpdated(SpaceQuotasUpdated),
-    /// A Provider was connected.
-    ProviderAdded(ProviderAdded),
-    /// A Provider's own fields changed.
-    ProviderUpdated(ProviderUpdated),
-    /// A Provider's Models were refreshed.
-    ProviderModelsUpdated(ProviderModelsUpdated),
-    /// A Provider's API key was replaced.
-    ProviderKeyReplaced(ProviderKeyReplaced),
-    /// A Provider and its Models were removed.
-    ProviderRemoved(ProviderRemoved),
-    /// A Bot was created.
-    BotCreated(BotCreated),
-    /// A Bot moved to another Computer.
-    BotMoved(BotMoved),
-    /// A Bot's owner changed its file access.
-    BotUpdated(BotUpdated),
-    /// A Bot's owner renamed it.
-    BotRenamed(BotRenamed),
-    /// A Bot's owner changed who else may use it.
-    BotAccessChanged(BotAccessChanged),
-    /// A Bot was deleted.
-    BotDeleted(BotDeleted),
-    /// A Computer was created.
-    ComputerCreated(ComputerCreated),
-    /// A Computer's owner changed its sharing.
-    ComputerUpdated(ComputerUpdated),
-    /// A Desktop's owner renamed it.
-    ComputerRenamed(ComputerRenamed),
-    /// A Desktop was deleted.
-    ComputerDeleted(ComputerDeleted),
-    /// A Chat was created.
-    ChatCreated(ChatCreated),
-    /// A Group was created.
-    GroupCreated(GroupCreated),
-    /// A User or Bot joined a Group.
-    GroupMemberAdded(GroupMemberAdded),
-    /// A User or Bot left a Group.
-    GroupMemberRemoved(GroupMemberRemoved),
-    /// A Group was deleted.
-    GroupDeleted(GroupDeleted),
-    /// A Group's role for a principal was set.
-    GroupGrantSet(GroupGrantSet),
-    /// A Group's role for a principal was revoked.
-    GroupGrantRevoked(GroupGrantRevoked),
-    /// A Bot's subscription in a Group changed.
-    GroupBotSubscriptionSet(GroupBotSubscriptionSet),
-    /// A Group's aggregate state changed.
-    GroupStateChanged(GroupStateChanged),
-    /// A Group chose its Board.
-    GroupBoardSet(GroupBoardSet),
-    /// A Group saved its shared Canvas.
-    GroupCanvasSaved(GroupCanvasSaved),
-    /// A Task was created.
-    TaskCreated(TaskCreated),
-    /// A Task's attributes changed.
-    TaskUpdated(TaskUpdated),
-    /// A Task changed state.
-    TaskStateChanged(TaskStateChanged),
-    /// A Board was created.
-    BoardCreated(BoardCreated),
-    /// A Board's attributes changed.
-    BoardUpdated(BoardUpdated),
-    /// A Board was deleted.
-    BoardDeleted(BoardDeleted),
-    /// A Message was added.
-    MessageAdded(MessageAdded),
-    /// A File was added.
-    FileAdded(FileAdded),
-    /// A Bot created a Page.
-    PageCreated(PageCreated),
-    /// A Bot saved a Page.
-    PageSaved(PageSaved),
-    /// A Page's owner renamed it.
-    PageRenamed(PageRenamed),
-    /// A Page's owner changed who may read it.
-    PageAccessChanged(PageAccessChanged),
-    /// A Page's owner deleted it.
-    PageDeleted(PageDeleted),
-    /// A Page became the Space Owner's read-only archive.
-    PageTransferred(PageTransferred),
-    /// A Page became a read-only archive after its author Bot left.
-    PageArchived(PageArchived),
-    /// A run entered its Bot's queue.
-    RunQueued(RunQueued),
-    /// A run started.
-    RunStarted(RunStarted),
-    /// The directory a run works in.
-    RunContext(RunContext),
-    /// The file access a run's actions carry.
-    RunAccess(RunAccess),
-    /// A run finished.
-    RunFinished(RunFinished),
-    /// A run completed a step.
-    RunStep(RunStep),
-    /// A run started an action.
-    ActionStarted(ActionStarted),
-    /// A run finished an action.
-    ActionFinished(ActionFinished),
-    /// The Model's reply for one step.
-    RunReply(RunReply),
-    /// A User Message joined a working Run.
-    RunSteered(RunSteered),
-    /// One Subagent tool call's exact answer.
-    SubagentAnswered(SubagentAnswered),
-    /// A run waits for an approval.
-    ApprovalRequested(Box<ApprovalRequested>),
-    /// The acting User answered an approval.
-    ApprovalDecided(ApprovalDecided),
-    /// An unattended run's approval expired.
-    ApprovalExpired(ApprovalExpired),
-    /// A lasting rule was added.
-    RuleAdded(RuleAdded),
-    /// A lasting rule was removed.
-    RuleRemoved(RuleRemoved),
-    SkillAdded(SkillAdded),
-    SkillUpdated(SkillUpdated),
-    SkillRemoved(SkillRemoved),
-    BotSkillEnabled(BotSkillEnabled),
-    BotSkillDisabled(BotSkillDisabled),
-    /// An MCP server was connected.
-    McpServerAdded(McpServerAdded),
-    /// An MCP server changed.
-    McpServerUpdated(McpServerUpdated),
-    /// An MCP server was disconnected.
-    McpServerRemoved(McpServerRemoved),
-    /// A Bot may use an MCP server.
-    BotMcpEnabled(BotMcpEnabled),
-    /// A Bot may no longer use an MCP server.
-    BotMcpDisabled(BotMcpDisabled),
-    /// A package was installed, with what it brought.
-    PluginInstalled(PluginInstalled),
-    /// A package was updated in place, with what it brings now.
-    PluginUpdated(PluginUpdated),
-    /// A package was removed.
-    PluginRemoved(PluginRemoved),
-    /// The Space offers a package.
-    PluginEnabled(PluginEnabled),
-    /// The Space no longer offers a package.
-    PluginDisabled(PluginDisabled),
-    /// What a package's install skipped, one line each.
-    PluginReported(PluginReported),
-    /// A memory entry was added.
-    MemoryAdded(MemoryAdded),
-    /// A memory entry was removed.
-    MemoryRemoved(MemoryRemoved),
-    /// A memory tool call answered its Bot.
-    MemoryAnswered(MemoryAnswered),
-    /// A Bot compacted a span of a Chat's Messages into a summary.
-    ChatCompacted(Compacted),
-    /// A Bot replaced the plan of one run.
-    RunPlanned(RunPlanned),
-    /// A Bot asked the acting User for a Vault entry.
-    VaultRequested(VaultRequested),
-    /// The acting User saved a Vault entry.
-    VaultSaved(VaultSaved),
-    /// A Vault tool call answered its Bot.
-    VaultAnswered(VaultAnswered),
-    /// The acting User declined a Vault request.
-    VaultDeclined(VaultDeclined),
-    /// An unattended run's credential request expired.
-    CredentialExpired(CredentialExpired),
-    /// A Vault entry was removed.
-    VaultRemoved(VaultRemoved),
-    /// A Bot used a Vault entry in a Computer action.
-    VaultUsed(VaultUsed),
-    /// The acting User changed a Vault entry's metadata.
-    VaultUpdated(VaultUpdated),
-    /// A User's control of a screen changed.
-    ScreenControl(ScreenControl),
-    /// A run stood aside for a User's screen control or takeover request.
-    RunWaiting(RunWaiting),
-    /// A run that stood aside resumed its work.
-    RunResumed(RunResumed),
-    /// A Bot asked the acting User a Question.
-    QuestionRequested(QuestionRequested),
-    /// The acting User answered or skipped a Question.
-    QuestionDecided(QuestionDecided),
-    /// An unattended run's Question expired.
-    QuestionExpired(QuestionExpired),
-    /// A User created Standing Work.
-    StandingWorkAdded(StandingWorkAdded),
-    /// A User changed Standing Work.
-    StandingWorkUpdated(StandingWorkUpdate),
-    /// A User removed Standing Work.
-    StandingWorkRemoved(StandingWorkRemoved),
-    /// A Standing Work reached one of its scheduled times.
-    StandingWorkFired(StandingWorkFired),
-    /// A Watcher recorded an output fingerprint.
-    StandingWorkFingerprint(StandingWorkFingerprint),
-    /// Standing Work paused itself after consecutive failed runs.
-    StandingWorkAutoPaused(StandingWorkAutoPaused),
-    /// A Standing Work stopped because its Bot owner left.
-    StandingWorkStopped(StandingWorkStopped),
-    /// A User changed a notification mute.
-    NotificationMuted(NotificationMuted),
-    /// A User changed how a Message behaves while a Run works.
-    UserInFlightMode(UserInFlightMode),
-    /// A User changed how often a Bot asks before acting.
-    UserApprovalMode(UserApprovalMode),
-    /// A User changed the Bot they open first.
-    UserPrimaryBotSet(UserPrimaryBotSet),
-}
 
 /// The first version of every event kind.
 pub const KIND_VERSION: u16 = 1;
@@ -1282,7 +1062,7 @@ pub enum EventDataError {
 }
 
 /// The data of `neha.user.joined`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct UserJoined {
@@ -1320,7 +1100,7 @@ impl UserJoined {
 }
 
 /// The data of `neha.user.updated`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct UserUpdated {
@@ -1347,7 +1127,7 @@ impl UserUpdated {
 }
 
 /// The data of `neha.user.transferred`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct UserTransferred {
@@ -1359,13 +1139,13 @@ pub struct UserTransferred {
 ///
 /// The event says the pending invitation moved; the invitation itself stays
 /// out of the record, so no secret or digest reaches an event.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct InvitationChanged {}
 
 /// The data of `neha.space.updated`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct SpaceUpdated {
@@ -1383,7 +1163,7 @@ pub struct SpaceUpdated {
 }
 
 /// The data of `neha.space.quotas_updated`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct SpaceQuotasUpdated {
@@ -1394,7 +1174,7 @@ pub struct SpaceQuotasUpdated {
 }
 
 /// The data of `neha.provider.added`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ProviderAdded {
@@ -1429,7 +1209,7 @@ pub struct ProviderAdded {
 }
 
 /// One Model a Provider offers.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ModelData {
@@ -1497,7 +1277,7 @@ const fn model_tools_default() -> bool {
 /// A refresh replaces the Models the Provider offers. Choosing the Space's
 /// default Model also names the Provider's whole current list, so every Model
 /// keeps its identity and the projection holds one default.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ProviderModelsUpdated {
@@ -1517,7 +1297,7 @@ pub struct ProviderModelsUpdated {
 ///
 /// Each absent field stays as it was. An empty name or metadata vendor clears
 /// it; `none` is not a state a Provider's own fields can hold.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ProviderUpdated {
@@ -1544,7 +1324,7 @@ pub struct ProviderUpdated {
 }
 
 /// The data of `neha.provider.key_replaced`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ProviderKeyReplaced {
@@ -1556,7 +1336,7 @@ pub struct ProviderKeyReplaced {
 }
 
 /// The data of `neha.provider.removed`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ProviderRemoved {
@@ -1571,7 +1351,7 @@ pub struct ProviderRemoved {
 pub const MAX_INSTRUCTIONS_BYTES: usize = 4 * 1024;
 
 /// The data of `neha.bot.created`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct BotCreated {
@@ -1805,7 +1585,7 @@ impl BotAccessChanged {
 }
 
 /// The data of `neha.bot.deleted`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct BotDeleted {
@@ -1878,7 +1658,7 @@ pub enum ComputerSharing {
 }
 
 /// The data of `neha.computer.created`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ComputerCreated {
@@ -1905,7 +1685,7 @@ pub struct ComputerCreated {
 }
 
 /// The data of `neha.computer.updated`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ComputerUpdated {
@@ -1916,7 +1696,7 @@ pub struct ComputerUpdated {
 }
 
 /// The data of `neha.computer.renamed`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ComputerRenamed {
@@ -1927,7 +1707,7 @@ pub struct ComputerRenamed {
 }
 
 /// The data of `neha.computer.deleted`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ComputerDeleted {
@@ -1995,7 +1775,7 @@ pub struct NotificationMuted {
 }
 
 /// The data of `neha.user.in_flight_mode`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct UserInFlightMode {
@@ -2006,7 +1786,7 @@ pub struct UserInFlightMode {
 }
 
 /// The data of `neha.user.approval_mode`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct UserApprovalMode {
@@ -2021,7 +1801,7 @@ pub struct UserApprovalMode {
 /// The pointer is the User's own: it can name only a Bot the User owns, and a
 /// Space that already ran its first-Bot offer keeps the event even after the
 /// Bot is gone. That is what stops a deleted Bot from coming back.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct UserPrimaryBotSet {
@@ -2032,7 +1812,7 @@ pub struct UserPrimaryBotSet {
 }
 
 /// The data of `neha.chat.created`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ChatCreated {
@@ -2078,7 +1858,7 @@ pub struct AutomationRef {
 }
 
 /// The data of `neha.message.added`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct MessageAdded {
@@ -2632,7 +2412,7 @@ pub enum RuleEffect {
 }
 
 /// The data of `neha.rule.added`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RuleAdded {
@@ -2674,7 +2454,7 @@ pub struct RuleAdded {
 }
 
 /// The data of `neha.rule.removed`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RuleRemoved {
@@ -2927,7 +2707,7 @@ pub fn valid_script_name(name: &str) -> bool {
 }
 
 /// The data of `neha.skill.removed`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct SkillRemoved {
@@ -2944,7 +2724,7 @@ pub struct SkillRemoved {
 }
 
 /// The data of `neha.bot.skill.enabled`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct BotSkillEnabled {
@@ -2955,7 +2735,7 @@ pub struct BotSkillEnabled {
 }
 
 /// The data of `neha.bot.skill.disabled`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct BotSkillDisabled {
@@ -2977,7 +2757,7 @@ pub const MAX_PLUGIN_SKIPPED_LINE_BYTES: usize = 512;
 pub const MAX_PLUGIN_SKIPPED_BYTES: usize = 16 * 1024;
 
 /// The data of `neha.plugin.installed`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct PluginInstalled {
@@ -3068,7 +2848,7 @@ fn validate_plugin_metadata(
 }
 
 /// The data of `neha.plugin.updated`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct PluginUpdated {
@@ -3118,7 +2898,7 @@ impl PluginUpdated {
 /// kind of its own rather than a field of `neha.plugin.installed`, so a record
 /// written by a build that knows only the first version of that event still
 /// reads: the report is an added event, not a changed one.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct PluginReported {
@@ -3159,7 +2939,7 @@ impl PluginReported {
 }
 
 /// The data of `neha.plugin.removed`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct PluginRemoved {
@@ -3168,7 +2948,7 @@ pub struct PluginRemoved {
 }
 
 /// The data of `neha.plugin.enabled`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct PluginEnabled {
@@ -3177,7 +2957,7 @@ pub struct PluginEnabled {
 }
 
 /// The data of `neha.plugin.disabled`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct PluginDisabled {

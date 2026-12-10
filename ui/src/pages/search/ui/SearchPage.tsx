@@ -7,6 +7,7 @@ import { Show } from "solid-js";
 import type {
   Account,
   Bot,
+  CommandArgs,
   Commands,
   Group,
   SearchKind,
@@ -34,7 +35,7 @@ export default function SearchPage(props: SearchPageProps) {
   // Runs one search for the surface. The Space groups the matches by kind and
   // reads only what this account can read.
   async function runSearch(query: string, filters: SearchFilters): Promise<SearchResults> {
-    const arguments_: Record<string, unknown> = { query };
+    const arguments_: CommandArgs<"search"> = { query };
     if (filters.bot !== null) arguments_.bot = filters.bot;
     if (filters.group !== null) arguments_.chat = filters.group;
     if (filters.file) arguments_.file = true;

@@ -17,12 +17,15 @@ use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
+use ts_rs::TS;
 
 use crate::identity::SessionClient;
 
 use super::{
-    DEFAULT_SPACE_INVITATION_MAX_USES, EmailOtpOutcome, HostAccount, HostSession, Hosting,
-    HostingError, SpaceInvitationRegistration,
+    AdminCatalogVendor, AdminCreditsOverview, AdminModelView, AdminPreviewModelView,
+    AdminProviderView, AdminSpaceCreditDetail, DEFAULT_SPACE_INVITATION_MAX_USES, EmailOtpOutcome,
+    HostAccount, HostDeploymentConfig, HostInvitation, HostSession, HostSpace,
+    HostSpaceInvitationSummary, Hosting, HostingError, SpaceInvitationRegistration,
 };
 
 /// Keeps account, invitation, and Member data out of shared HTTP caches.
@@ -922,30 +925,268 @@ async fn verify_invitation(
     })))
 }
 
-fn account_json(account: &HostAccount) -> Value {
-    json!({
-        "id": account.id,
-        "email": account.email,
-        "username": account.username,
-        "email_verified": account.email_verified,
-        "display_name": account.display_name,
-        "is_operator": account.is_operator,
-        "space_quota": account.space_quota,
-        "status": account.status,
-        "created_at": account.created_at,
-    })
+/// The Deployment's public configuration, and the signed-in Account when one exists.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct DeploymentConfig {
+    pub initialized: bool,
+    pub ux_mode: String,
+    pub address_mode: String,
+    pub require_email: bool,
+    pub email_delivery: bool,
+    pub email_otp_enabled: bool,
+    pub registration_mode: crate::config::RegistrationMode,
+    pub default_space_quota: u32,
+    pub passkey_enabled: bool,
+    pub default_space_id: Option<Id>,
+    pub root_origin: String,
+    pub domain: String,
+    pub origin: String,
+    pub email_verification: bool,
+    pub account: Option<HostAccount>,
 }
 
-fn admin_space_json(space: &super::HostSpace, owner_email: &str) -> Value {
-    json!({
-        "id": space.id,
-        "address": space.address,
-        "name": space.name,
-        "owner_email": owner_email,
-        "status": space.status,
-        "created_at": space.created_at,
-        "deleted_at": space.deleted_at,
-    })
+/// The signed-in Account plus the security facts its account page reads.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct HostMe {
+    #[serde(flatten)]
+    pub account: HostAccount,
+    pub has_authenticator: bool,
+    pub has_password: bool,
+}
+
+/// The one-time Authenticator enrollment a client scans or types.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AuthenticatorSetup {
+    pub uri: String,
+    pub secret: String,
+    pub algorithm: String,
+    pub digits: u32,
+    pub period: u32,
+}
+
+/// The Account a terminal device code was approved for.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct DeviceApprovalResponse {
+    pub account: HostAccount,
+    pub already_bound: bool,
+}
+
+/// One Account row in the Operator's account list.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminAccountView {
+    #[serde(flatten)]
+    pub account: HostAccount,
+    pub has_authenticator: bool,
+}
+
+/// One Space Member as the Space Owner's member listing reports it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct HostSpaceMemberView {
+    pub account_id: Id,
+    pub email: Option<String>,
+    pub username: Option<String>,
+    pub display_name: String,
+    pub role: String,
+    pub joined_at: i64,
+    pub has_authenticator: bool,
+}
+
+/// The Space Owner's member listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct HostSpaceMembersResponse {
+    pub members: Vec<HostSpaceMemberView>,
+}
+
+/// The Operator's account listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminAccountsResponse {
+    pub accounts: Vec<AdminAccountView>,
+}
+
+/// One Space in the signed-in Account's Space list.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct SpaceView {
+    #[serde(flatten)]
+    pub space: HostSpace,
+    pub role: Option<String>,
+    pub url: String,
+}
+
+/// The signed-in Account's Space listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct SpacesResponse {
+    pub spaces: Vec<SpaceView>,
+}
+
+/// The answer that creates one Space.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct CreatedSpaceResponse {
+    pub space: HostSpace,
+}
+
+/// One Space row in the Operator's Space list.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminSpaceView {
+    pub id: Id,
+    pub address: String,
+    pub name: String,
+    pub owner_email: String,
+    pub status: String,
+    pub created_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+/// The Operator's Space listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminSpacesResponse {
+    pub spaces: Vec<AdminSpaceView>,
+}
+
+/// One signed-in client as the Account security page lists it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SessionView {
+    pub id: Id,
+    pub kind: String,
+    pub name: String,
+    pub created_at: i64,
+    pub last_seen: i64,
+    pub current: bool,
+}
+
+/// One Account invitation and its one-time link.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct CreatedInvitation {
+    pub url: String,
+    pub invitation: HostInvitation,
+}
+
+/// The Operator's Account invitation listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct InvitationsResponse {
+    pub invitations: Vec<HostInvitation>,
+}
+
+/// One Space invitation and its one-time link, when the answer creates it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct CreatedSpaceInvitation {
+    pub url: String,
+    pub invitation: super::HostSpaceInvitation,
+}
+
+/// The Owner's Space invitation listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct SpaceInvitationsResponse {
+    pub invitations: Vec<HostSpaceInvitationSummary>,
+}
+
+/// The Deployment hosted Provider listing and its billing configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminProvidersResponse {
+    pub config: HostDeploymentConfig,
+    pub providers: Vec<AdminProviderView>,
+}
+
+/// The Deployment hosted Model listing and its billing configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminModelsResponse {
+    pub config: HostDeploymentConfig,
+    pub models: Vec<AdminModelView>,
+}
+
+/// The catalog vendors a Deployment Provider can connect.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminCatalogResponse {
+    pub vendors: Vec<AdminCatalogVendor>,
+}
+
+/// The answer that connects one Deployment hosted Provider.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminProviderCreatedResponse {
+    pub provider: AdminProviderView,
+    pub models: Vec<AdminModelView>,
+}
+
+/// The Models one endpoint listed in a read-only preview.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminPreviewModelsResponse {
+    pub models: Vec<AdminPreviewModelView>,
+}
+
+/// The answer that updates one Deployment hosted Model.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminModelUpdatedResponse {
+    pub model: AdminModelView,
+}
+
+/// The Deployment billing configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct BillingConfigResponse {
+    pub config: HostDeploymentConfig,
+}
+
+/// The answer that accepts an Account invitation.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AcceptInvitationResponse {
+    pub account: HostAccount,
+    pub consumed: bool,
+}
+
+/// One registration that completed a Space invitation.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct SpaceInvitationComplete {
+    pub account: HostAccount,
+    pub url: String,
+}
+
+/// A handoff URL the Space page follows.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct UrlResponse {
+    pub url: String,
+}
+
+fn account_json(account: &HostAccount) -> Value {
+    json!(account)
+}
+
+fn admin_space_json(space: &HostSpace, owner_email: &str) -> AdminSpaceView {
+    AdminSpaceView {
+        id: space.id,
+        address: space.address.clone(),
+        name: space.name.clone(),
+        owner_email: owner_email.to_owned(),
+        status: space.status.clone(),
+        created_at: space.created_at,
+        deleted_at: space.deleted_at,
+    }
 }
 
 fn set_cookie(response: &mut Response, cookie: String) {
@@ -984,13 +1225,13 @@ fn require_origin(headers: &HeaderMap, hosting: &Hosting) -> Result<(), HostApiE
 async fn config(
     State(hosting): State<Arc<Hosting>>,
     headers: HeaderMap,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<DeploymentConfig>, HostApiError> {
     let initialized = hosting.initialized().await?;
     let account = if initialized {
         hosting
             .session_from_cookie(&headers)
             .await
-            .map(|(account, _)| account_json(&account))
+            .map(|(account, _)| account)
     } else {
         None
     };
@@ -1005,23 +1246,23 @@ async fn config(
         crate::config::AddressMode::Subdomain { .. } => "subdomain",
     };
     let email_delivery = hosting.mailer().is_some();
-    Ok(Json(json!({
-        "initialized": initialized,
-        "ux_mode": ux_mode,
-        "address_mode": address_mode,
-        "require_email": hosting.policy.security.require_email,
-        "email_delivery": email_delivery,
-        "email_otp_enabled": hosting.policy.security.require_email && email_delivery,
-        "registration_mode": admission.registration_mode.as_str(),
-        "default_space_quota": admission.default_space_quota,
-        "passkey_enabled": passkey_enabled(&hosting.public_origin()),
-        "default_space_id": default_space_id,
-        "root_origin": hosting.public_origin(),
-        "domain": hosting.domain(),
-        "origin": hosting.public_origin(),
-        "email_verification": hosting.verification_required(),
-        "account": account,
-    })))
+    Ok(Json(DeploymentConfig {
+        initialized,
+        ux_mode: ux_mode.to_owned(),
+        address_mode: address_mode.to_owned(),
+        require_email: hosting.policy.security.require_email,
+        email_delivery,
+        email_otp_enabled: hosting.policy.security.require_email && email_delivery,
+        registration_mode: admission.registration_mode,
+        default_space_quota: admission.default_space_quota,
+        passkey_enabled: passkey_enabled(&hosting.public_origin()),
+        default_space_id,
+        root_origin: hosting.public_origin(),
+        domain: hosting.domain().to_owned(),
+        origin: hosting.public_origin(),
+        email_verification: hosting.verification_required(),
+        account,
+    }))
 }
 
 fn passkey_enabled(origin: &str) -> bool {
@@ -1169,11 +1410,11 @@ async fn login_totp(
 async fn list_passkeys(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<Vec<crate::passkey::PasskeyView>>, HostApiError> {
     let passkeys = hosting
         .list_passkeys(authed.account.id, authed.session.id)
         .await?;
-    Ok(Json(json!(passkeys)))
+    Ok(Json(passkeys))
 }
 
 async fn start_passkey_registration(
@@ -1288,16 +1529,16 @@ async fn start_authenticator(
     State(hosting): State<Arc<Hosting>>,
     headers: HeaderMap,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AuthenticatorSetup>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let started = hosting.start_authenticator(&authed.account).await?;
-    Ok(Json(json!({
-        "uri": started.uri,
-        "secret": started.secret,
-        "algorithm": "SHA1",
-        "digits": 6,
-        "period": 30,
-    })))
+    Ok(Json(AuthenticatorSetup {
+        uri: started.uri,
+        secret: started.secret,
+        algorithm: "SHA1".to_owned(),
+        digits: 6,
+        period: 30,
+    }))
 }
 
 async fn confirm_authenticator(
@@ -1435,15 +1676,15 @@ async fn approve_device_login(
     headers: HeaderMap,
     authed: HostAuthed,
     Json(request): Json<DeviceCode>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<DeviceApprovalResponse>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let approval = hosting
         .approve_device_login(authed.account.id, &request.code)
         .await?;
-    Ok(Json(json!({
-        "account": account_json(&approval.account),
-        "already_bound": approval.already_bound,
-    })))
+    Ok(Json(DeviceApprovalResponse {
+        account: approval.account,
+        already_bound: approval.already_bound,
+    }))
 }
 
 async fn deny_device_login(
@@ -1600,22 +1841,20 @@ async fn logout(
 async fn list_sessions(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<Vec<SessionView>>, HostApiError> {
     let sessions = hosting.store().sessions_for(authed.account.id).await?;
-    let sessions: Vec<Value> = sessions
+    let sessions = sessions
         .into_iter()
-        .map(|session| {
-            json!({
-                "id": session.id,
-                "kind": session.kind,
-                "name": session.name,
-                "createdAt": session.created_at,
-                "lastSeen": session.last_seen,
-                "current": session.id == authed.session.id,
-            })
+        .map(|session| SessionView {
+            id: session.id,
+            kind: session.kind,
+            name: session.name,
+            created_at: session.created_at,
+            last_seen: session.last_seen,
+            current: session.id == authed.session.id,
         })
         .collect();
-    Ok(Json(json!(sessions)))
+    Ok(Json(sessions))
 }
 
 async fn revoke_session(
@@ -1649,13 +1888,14 @@ fn committed_no_content(result: Result<(), super::HostingError>) -> Result<Respo
 async fn me(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<HostMe>, HostApiError> {
     let has_authenticator = hosting.has_authenticator(authed.account.id).await?;
     let has_password = hosting.has_password(authed.account.id).await?;
-    let mut account = account_json(&authed.account);
-    account["has_authenticator"] = json!(has_authenticator);
-    account["has_password"] = json!(has_password);
-    Ok(Json(account))
+    Ok(Json(HostMe {
+        account: authed.account,
+        has_authenticator,
+        has_password,
+    }))
 }
 
 async fn request_email_otp(
@@ -1748,7 +1988,7 @@ async fn register_open(
 async fn admin_get_admission(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<super::AdmissionSettings>, HostApiError> {
     hosting
         .require_fresh_operator(
             &authed.account,
@@ -1756,7 +1996,7 @@ async fn admin_get_admission(
         )
         .await?;
     let settings = hosting.admission_settings().await?;
-    Ok(Json(json!(settings)))
+    Ok(Json(settings))
 }
 
 async fn admin_update_admission(
@@ -1764,7 +2004,7 @@ async fn admin_update_admission(
     headers: HeaderMap,
     authed: HostAuthed,
     Json(request): Json<AdminAdmissionPatch>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<super::AdmissionSettings>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let settings = hosting
         .update_admission_settings(
@@ -1773,13 +2013,13 @@ async fn admin_update_admission(
             request.default_space_quota,
         )
         .await?;
-    Ok(Json(json!(settings)))
+    Ok(Json(settings))
 }
 
 async fn admin_accounts(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminAccountsResponse>, HostApiError> {
     let accounts = hosting.admin_accounts(&authed.account).await?;
     let confirmed: HashSet<Id> = hosting
         .store()
@@ -1787,15 +2027,14 @@ async fn admin_accounts(
         .await?
         .into_iter()
         .collect();
-    let accounts: Vec<Value> = accounts
+    let accounts = accounts
         .iter()
-        .map(|account| {
-            let mut value = account_json(account);
-            value["has_authenticator"] = json!(confirmed.contains(&account.id));
-            value
+        .map(|account| AdminAccountView {
+            account: account.clone(),
+            has_authenticator: confirmed.contains(&account.id),
         })
         .collect();
-    Ok(Json(json!({"accounts": accounts})))
+    Ok(Json(AdminAccountsResponse { accounts }))
 }
 
 async fn set_account_disabled(
@@ -1804,7 +2043,7 @@ async fn set_account_disabled(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
     Json(request): Json<SetDisabledRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminAccountView>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -1813,21 +2052,22 @@ async fn set_account_disabled(
         .set_account_disabled(&authed.account, id, request.disabled)
         .await?;
     let has_authenticator = hosting.has_authenticator(account.id).await?;
-    let mut value = account_json(&account);
-    value["has_authenticator"] = json!(has_authenticator);
-    Ok(Json(value))
+    Ok(Json(AdminAccountView {
+        account,
+        has_authenticator,
+    }))
 }
 
 async fn admin_spaces(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminSpacesResponse>, HostApiError> {
     let spaces = hosting.admin_spaces(&authed.account).await?;
-    let spaces: Vec<Value> = spaces
+    let spaces = spaces
         .iter()
         .map(|(space, owner_email)| admin_space_json(space, owner_email))
         .collect();
-    Ok(Json(json!({"spaces": spaces})))
+    Ok(Json(AdminSpacesResponse { spaces }))
 }
 
 async fn set_space_disabled(
@@ -1836,7 +2076,7 @@ async fn set_space_disabled(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
     Json(request): Json<SetDisabledRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminSpaceView>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
     hosting.reject_single_origin_mutation()?;
     let id: Id = id
@@ -1928,19 +2168,19 @@ struct AdminUsageQuery {
 async fn admin_billing_catalog(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminCatalogResponse>, HostApiError> {
     let vendors = hosting.admin_list_catalog_vendors(&authed.account).await?;
-    Ok(Json(json!({"vendors": vendors})))
+    Ok(Json(AdminCatalogResponse { vendors }))
 }
 
 async fn admin_list_deployment_providers(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminProvidersResponse>, HostApiError> {
     let (config, providers) = hosting
         .admin_list_deployment_providers(&authed.account)
         .await?;
-    Ok(Json(json!({"config": config, "providers": providers})))
+    Ok(Json(AdminProvidersResponse { config, providers }))
 }
 
 async fn admin_add_deployment_provider(
@@ -1948,12 +2188,12 @@ async fn admin_add_deployment_provider(
     headers: HeaderMap,
     authed: HostAuthed,
     Json(request): Json<super::AdminAddProviderRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminProviderCreatedResponse>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
     let (provider, models) = hosting
         .admin_add_deployment_provider(&authed.account, request)
         .await?;
-    Ok(Json(json!({"provider": provider, "models": models})))
+    Ok(Json(AdminProviderCreatedResponse { provider, models }))
 }
 
 async fn admin_preview_deployment_provider_models(
@@ -1961,12 +2201,12 @@ async fn admin_preview_deployment_provider_models(
     headers: HeaderMap,
     authed: HostAuthed,
     Json(request): Json<super::AdminPreviewProviderRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminPreviewModelsResponse>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
     let models = hosting
         .admin_preview_deployment_models(&authed.account, request)
         .await?;
-    Ok(Json(json!({"models": models})))
+    Ok(Json(AdminPreviewModelsResponse { models }))
 }
 
 async fn admin_delete_deployment_provider(
@@ -1991,11 +2231,11 @@ async fn admin_delete_deployment_provider(
 async fn admin_list_deployment_models(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminModelsResponse>, HostApiError> {
     let (config, models) = hosting
         .admin_list_deployment_models(&authed.account)
         .await?;
-    Ok(Json(json!({"config": config, "models": models})))
+    Ok(Json(AdminModelsResponse { config, models }))
 }
 
 async fn admin_update_deployment_model(
@@ -2004,7 +2244,7 @@ async fn admin_update_deployment_model(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
     Json(patch): Json<super::AdminUpdateModelRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminModelUpdatedResponse>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2012,7 +2252,7 @@ async fn admin_update_deployment_model(
     let model = hosting
         .admin_update_deployment_model(&authed.account, id, patch)
         .await?;
-    Ok(Json(json!({"model": model})))
+    Ok(Json(AdminModelUpdatedResponse { model }))
 }
 
 async fn admin_update_billing_config(
@@ -2020,34 +2260,34 @@ async fn admin_update_billing_config(
     headers: HeaderMap,
     authed: HostAuthed,
     Json(patch): Json<super::AdminBillingConfigPatch>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<BillingConfigResponse>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
     let config = hosting
         .admin_update_billing_config(&authed.account, patch)
         .await?;
-    Ok(Json(json!({"config": config})))
+    Ok(Json(BillingConfigResponse { config }))
 }
 
 async fn admin_list_space_credits(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminCreditsOverview>, HostApiError> {
     let overview = hosting.admin_list_space_credits(&authed.account).await?;
-    Ok(Json(json!(overview)))
+    Ok(Json(overview))
 }
 
 async fn admin_space_credit_detail(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminSpaceCreditDetail>, HostApiError> {
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     let detail = hosting
         .admin_space_credit_detail(&authed.account, id)
         .await?;
-    Ok(Json(json!(detail)))
+    Ok(Json(detail))
 }
 
 async fn admin_grant_space_credit(
@@ -2136,9 +2376,9 @@ async fn admin_deployment_usage(
 async fn list_invitations(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<InvitationsResponse>, HostApiError> {
     let invitations = hosting.list_invitations(&authed.account).await?;
-    Ok(Json(json!({"invitations": invitations})))
+    Ok(Json(InvitationsResponse { invitations }))
 }
 
 async fn create_invitation(
@@ -2146,12 +2386,12 @@ async fn create_invitation(
     headers: HeaderMap,
     authed: HostAuthed,
     Json(request): Json<CreateInvitationRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<CreatedInvitation>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let (url, invitation) = hosting
         .create_invitation(&authed.account, request.quota)
         .await?;
-    Ok(Json(json!({"url": url, "invitation": invitation})))
+    Ok(Json(CreatedInvitation { url, invitation }))
 }
 
 async fn revoke_invitation(
@@ -2196,20 +2436,18 @@ async fn accept_invitation(
     headers: HeaderMap,
     authed: HostAuthed,
     Json(request): Json<AcceptInvitationRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AcceptInvitationResponse>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let (account, consumed) = hosting
         .accept_invitation(&authed.account, &request.token)
         .await?;
-    Ok(Json(
-        json!({"account": account_json(&account), "consumed": consumed}),
-    ))
+    Ok(Json(AcceptInvitationResponse { account, consumed }))
 }
 
 async fn spaces(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<SpacesResponse>, HostApiError> {
     let mut spaces = hosting
         .store()
         .spaces_for_account(authed.account.id)
@@ -2221,17 +2459,13 @@ async fn spaces(
             .store()
             .space_role(space.id, authed.account.id)
             .await?;
-        let mut value = json!(space);
-        if let Some(object) = value.as_object_mut() {
-            object.insert("role".to_owned(), json!(role));
-            object.insert(
-                "url".to_owned(),
-                json!(hosting.space_origin(&space.address)),
-            );
-        }
-        views.push(value);
+        views.push(SpaceView {
+            url: hosting.space_origin(&space.address),
+            role,
+            space,
+        });
     }
-    Ok(Json(json!({"spaces": views})))
+    Ok(Json(SpacesResponse { spaces: views }))
 }
 
 async fn create_space(
@@ -2239,12 +2473,12 @@ async fn create_space(
     headers: HeaderMap,
     authed: HostAuthed,
     Json(request): Json<CreateSpaceRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<CreatedSpaceResponse>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let space = hosting
         .create_space(&authed.account, &request.name, request.address.as_deref())
         .await?;
-    Ok(Json(json!({"space": space})))
+    Ok(Json(CreatedSpaceResponse { space }))
 }
 
 async fn rename_space(
@@ -2269,7 +2503,7 @@ async fn enter(
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<UrlResponse>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2277,7 +2511,7 @@ async fn enter(
     let url = hosting
         .enter_space(&authed.account, &authed.session, id)
         .await?;
-    Ok(Json(json!({"url": url})))
+    Ok(Json(UrlResponse { url }))
 }
 
 async fn leave_impact(
@@ -2285,13 +2519,13 @@ async fn leave_impact(
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<crate::commands::plane::DepartureImpact>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     let impact = hosting.leave_impact(&authed.account, id).await?;
-    Ok(Json(json!(impact)))
+    Ok(Json(impact))
 }
 
 async fn remove_impact(
@@ -2299,7 +2533,7 @@ async fn remove_impact(
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath((id, account_id)): AxumPath<(String, String)>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<crate::commands::plane::DepartureImpact>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2308,7 +2542,7 @@ async fn remove_impact(
         .parse()
         .map_err(|_| HostApiError::not_found("no such Member"))?;
     let impact = hosting.remove_impact(&authed.account, id, target).await?;
-    Ok(Json(json!(impact)))
+    Ok(Json(impact))
 }
 
 async fn leave(
@@ -2329,26 +2563,24 @@ async fn list_space_members(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<HostSpaceMembersResponse>, HostApiError> {
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     let members = hosting.space_members(&authed.account, id).await?;
-    let members: Vec<Value> = members
+    let members = members
         .into_iter()
-        .map(|member| {
-            json!({
-                "account_id": member.account_id,
-                "email": member.email,
-                "username": member.username,
-                "display_name": member.display_name,
-                "role": member.role,
-                "joined_at": member.joined_at,
-                "has_authenticator": member.has_authenticator,
-            })
+        .map(|member| HostSpaceMemberView {
+            account_id: member.account_id,
+            email: member.email,
+            username: member.username,
+            display_name: member.display_name,
+            role: member.role,
+            joined_at: member.joined_at,
+            has_authenticator: member.has_authenticator,
         })
         .collect();
-    Ok(Json(json!({"members": members})))
+    Ok(Json(HostSpaceMembersResponse { members }))
 }
 
 async fn remove_space_member(
@@ -2393,7 +2625,7 @@ async fn create_space_invitation(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
     body: axum::body::Bytes,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<CreatedSpaceInvitation>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2412,7 +2644,7 @@ async fn create_space_invitation(
     let (url, invitation) = hosting
         .create_space_invitation(&authed.account, id, label.as_deref(), max_uses)
         .await?;
-    Ok(Json(json!({"url": url, "invitation": invitation})))
+    Ok(Json(CreatedSpaceInvitation { url, invitation }))
 }
 
 async fn list_space_invitations(
@@ -2420,14 +2652,14 @@ async fn list_space_invitations(
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<SpaceInvitationsResponse>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     hosting.sync_space_id(id).await?;
     let invitations = hosting.list_space_invitations(&authed.account, id).await?;
-    Ok(Json(json!({"invitations": invitations})))
+    Ok(Json(SpaceInvitationsResponse { invitations }))
 }
 
 async fn revoke_space_invitation(
@@ -2454,7 +2686,7 @@ async fn lookup_space_invitation(
     State(hosting): State<Arc<Hosting>>,
     headers: HeaderMap,
     Json(request): Json<LookupInvitation>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<super::SpaceInvitationInfo>, HostApiError> {
     let viewer = hosting
         .session_from_cookie(&headers)
         .await
@@ -2462,7 +2694,7 @@ async fn lookup_space_invitation(
     let invitation = hosting
         .lookup_space_invitation(&request.token, viewer)
         .await?;
-    Ok(Json(json!(invitation)))
+    Ok(Json(invitation))
 }
 
 async fn verify_space_invitation(
@@ -2519,8 +2751,7 @@ async fn register_space_invitation(
             url,
             session_token,
         } => {
-            let mut response =
-                Json(json!({"account": account_json(&account), "url": url})).into_response();
+            let mut response = Json(SpaceInvitationComplete { account, url }).into_response();
             set_cookie(&mut response, hosting.session_cookie(&session_token));
             Ok(response)
         }
@@ -2569,7 +2800,7 @@ async fn accept_space_invitation(
     headers: HeaderMap,
     authed: HostAuthed,
     Json(request): Json<AcceptSpaceInvitationRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<UrlResponse>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let url = hosting
         .accept_space_invitation(
@@ -2579,7 +2810,7 @@ async fn accept_space_invitation(
             request.display_name.as_deref(),
         )
         .await?;
-    Ok(Json(json!({"url": url})))
+    Ok(Json(UrlResponse { url }))
 }
 
 async fn static_file(
@@ -2703,5 +2934,247 @@ fn content_type(path: &Path) -> &'static str {
         Some("ico") => "image/x-icon",
         Some("txt") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    //! Wire-shape guards for the Control Plane DTOs `neha-wire` exports.
+    //!
+    //! Each DTO replaced a hand-built `json!` body, so the test states the
+    //! JSON the client already reads and checks that serialization still
+    //! matches it byte for byte after a decode.
+
+    use super::*;
+    use crate::server::{
+        SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
+    };
+    use neha::seq::Seq;
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    fn id(tag: &[u8]) -> Id {
+        Id::from_deterministic(0, &[tag])
+    }
+
+    fn round_trip<T>(value: &T) -> serde_json::Value
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        let encoded = serde_json::to_value(value).expect("the DTO serializes");
+        let decoded: T = serde_json::from_value(encoded.clone()).expect("the DTO decodes");
+        let again = serde_json::to_value(decoded).expect("the decoded DTO serializes");
+        assert_eq!(again, encoded, "the round trip preserves the wire shape");
+        encoded
+    }
+
+    fn account() -> HostAccount {
+        HostAccount {
+            id: id(b"account"),
+            email: Some("ada@example.test".to_owned()),
+            username: None,
+            email_verified: true,
+            display_name: "Ada".to_owned(),
+            is_operator: true,
+            space_quota: 2,
+            status: "active".to_owned(),
+            created_at: 41,
+        }
+    }
+
+    fn space() -> HostSpace {
+        HostSpace {
+            id: id(b"space"),
+            address: "alpha".to_owned(),
+            name: "Alpha".to_owned(),
+            owner_account_id: id(b"account"),
+            status: "active".to_owned(),
+            created_at: 42,
+            deleted_at: None,
+            directory_synced_seq: Some(Seq::from_i64(7).expect("a positive seq")),
+        }
+    }
+
+    #[test]
+    fn deployment_config_keeps_its_public_shape() {
+        let config = DeploymentConfig {
+            initialized: true,
+            ux_mode: "multi".to_owned(),
+            address_mode: "subdomain".to_owned(),
+            require_email: true,
+            email_delivery: false,
+            email_otp_enabled: false,
+            registration_mode: crate::config::RegistrationMode::InviteOnly,
+            default_space_quota: 3,
+            passkey_enabled: true,
+            default_space_id: Some(id(b"space")),
+            root_origin: "https://neha.test".to_owned(),
+            domain: "neha.test".to_owned(),
+            origin: "https://neha.test".to_owned(),
+            email_verification: false,
+            account: Some(account()),
+        };
+        let value = round_trip(&config);
+        assert_eq!(value["ux_mode"], json!("multi"));
+        assert_eq!(value["address_mode"], json!("subdomain"));
+        assert_eq!(value["registration_mode"], json!("invite_only"));
+        assert_eq!(value["account"]["display_name"], json!("Ada"));
+        assert_eq!(value["default_space_id"], json!(id(b"space")));
+    }
+
+    #[test]
+    fn host_me_flattens_the_account_onto_the_body() {
+        let value = round_trip(&HostMe {
+            account: account(),
+            has_authenticator: true,
+            has_password: false,
+        });
+        assert_eq!(value["id"], json!(id(b"account")));
+        assert_eq!(value["status"], json!("active"));
+        assert_eq!(value["has_authenticator"], json!(true));
+        assert_eq!(value["has_password"], json!(false));
+        assert!(value.get("account").is_none());
+    }
+
+    #[test]
+    fn space_view_flattens_its_directory_row() {
+        let value = round_trip(&SpaceView {
+            space: space(),
+            role: Some("owner".to_owned()),
+            url: "https://alpha.neha.test".to_owned(),
+        });
+        assert_eq!(value["id"], json!(id(b"space")));
+        assert_eq!(value["owner_account_id"], json!(id(b"account")));
+        assert_eq!(value["role"], json!("owner"));
+        assert_eq!(value["url"], json!("https://alpha.neha.test"));
+        assert!(value.get("directory_synced_seq").is_none());
+    }
+
+    #[test]
+    fn admin_views_keep_the_operator_side_shapes() {
+        let account = round_trip(&AdminAccountView {
+            account: account(),
+            has_authenticator: true,
+        });
+        assert_eq!(account["has_authenticator"], json!(true));
+        assert_eq!(account["is_operator"], json!(true));
+        assert!(account.get("account").is_none());
+
+        let space = round_trip(&AdminSpaceView {
+            id: id(b"space"),
+            address: "alpha".to_owned(),
+            name: "Alpha".to_owned(),
+            owner_email: "ada@example.test".to_owned(),
+            status: "active".to_owned(),
+            created_at: 42,
+            deleted_at: Some(43),
+        });
+        assert_eq!(space["owner_email"], json!("ada@example.test"));
+        assert_eq!(space["deleted_at"], json!(43));
+        assert!(space.get("owner_account_id").is_none());
+    }
+
+    #[test]
+    fn session_view_keeps_its_camel_case_wire_names() {
+        let value = round_trip(&SessionView {
+            id: id(b"session"),
+            kind: "browser".to_owned(),
+            name: "Firefox".to_owned(),
+            created_at: 51,
+            last_seen: 52,
+            current: true,
+        });
+        assert_eq!(value["createdAt"], json!(51));
+        assert_eq!(value["lastSeen"], json!(52));
+        assert!(value.get("created_at").is_none());
+    }
+
+    #[test]
+    fn host_space_members_response_keeps_its_wire_shape() {
+        let value = round_trip(&HostSpaceMembersResponse {
+            members: vec![HostSpaceMemberView {
+                account_id: id(b"account"),
+                email: Some("ada@example.test".to_owned()),
+                username: None,
+                display_name: "Ada".to_owned(),
+                role: "owner".to_owned(),
+                joined_at: 81,
+                has_authenticator: true,
+            }],
+        });
+        assert_eq!(value["members"][0]["role"], json!("owner"));
+        assert_eq!(value["members"][0]["joined_at"], json!(81));
+        // `is_operator` is a stored fact, not part of this response.
+        assert!(value["members"][0].get("is_operator").is_none());
+    }
+
+    #[test]
+    fn directory_views_keep_their_wire_shapes() {
+        let member = round_trip(&SpaceDirectoryMember {
+            local_user_id: id(b"user"),
+            account_id: id(b"account"),
+            display_name: "Ada".to_owned(),
+            email: Some("ada@example.test".to_owned()),
+            username: None,
+            role: "owner".to_owned(),
+            joined_at: 61,
+            is_owner: true,
+            is_operator: false,
+            has_authenticator: true,
+        });
+        assert_eq!(member["role"], json!("owner"));
+        assert_eq!(member["has_authenticator"], json!(true));
+
+        let invitation = SpaceDirectoryInvitation {
+            id: id(b"invitation"),
+            created_at: 62,
+            expires_at: 63,
+            status: "pending".to_owned(),
+            label: Some("Ada".to_owned()),
+            max_uses: 2,
+            use_count: 0,
+        };
+        let value = round_trip(&invitation);
+        assert_eq!(value["max_uses"], json!(2));
+        assert_eq!(value["use_count"], json!(0));
+
+        let created = round_trip(&SpaceDirectoryInvitationCreated {
+            url: Some("https://neha.test/space-invite#secret".to_owned()),
+            invitation,
+        });
+        assert_eq!(created["invitation"]["id"], json!(id(b"invitation")));
+    }
+
+    #[test]
+    fn created_invitation_keeps_the_operator_payload() {
+        let value = round_trip(&CreatedInvitation {
+            url: "https://neha.test/invite#secret".to_owned(),
+            invitation: HostInvitation {
+                id: id(b"invitation"),
+                quota: 2,
+                created_by: id(b"operator"),
+                created_at: 71,
+                expires_at: 72,
+                used_at: None,
+                used_by: None,
+                expires: false,
+            },
+        });
+        assert_eq!(value["invitation"]["quota"], json!(2));
+        assert_eq!(value["invitation"]["created_by"], json!(id(b"operator")));
+        assert!(value["invitation"].get("used_at").is_some());
+    }
+
+    #[test]
+    fn departure_impact_round_trips() {
+        let value = round_trip(&crate::commands::plane::DepartureImpact {
+            owned_bots: 1,
+            shared_bots: 2,
+            affected_other_standing_work: 3,
+            shared_pages_to_archive: 4,
+            private_pages_deleted: 5,
+            groups_needing_successor: 6,
+        });
+        assert_eq!(value["groups_needing_successor"], json!(6));
     }
 }

@@ -35,12 +35,13 @@ use axum::response::{IntoResponse, Response};
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::Duration;
 use tower::ServiceExt as _;
+use ts_rs::TS;
 
 use crate::auth_state::{self, AuthStateBackend};
 use crate::blobs::Blobs;
@@ -67,6 +68,15 @@ pub use providers::{
 pub use recovery::{RecoveredAccount, RecoveryError, recover_authenticator, recover_password};
 #[cfg(feature = "postgres")]
 pub use recovery::{recover_authenticator_postgres, recover_password_postgres};
+pub use routes::{
+    AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
+    AdminModelUpdatedResponse, AdminModelsResponse, AdminPreviewModelsResponse,
+    AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
+    AuthenticatorSetup, BillingConfigResponse, CreatedInvitation, CreatedSpaceInvitation,
+    CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe, HostSpaceMemberView,
+    HostSpaceMembersResponse, InvitationsResponse, SessionView, SpaceInvitationComplete,
+    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+};
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
     DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAccount, HostDeploymentConfig,
@@ -298,7 +308,8 @@ pub struct Mailer {
 }
 
 /// The public facts a Space invitation reveals before it is accepted.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct SpaceInvitationInfo {
     /// The Space's readable name.
     pub space_name: String,
@@ -307,7 +318,7 @@ pub struct SpaceInvitationInfo {
     /// The inviting Owner's display name.
     pub inviter: String,
     /// The role the invitation grants.
-    pub role: &'static str,
+    pub role: String,
 }
 
 /// The result of registering and joining through a Space invitation.
@@ -343,7 +354,8 @@ pub enum SpaceInvitationRegistration {
 }
 
 /// Resolved Deployment admission settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdmissionSettings {
     /// Whether new Accounts require an invitation (`invite_only`) or may self-register (`open`).
     pub registration_mode: crate::config::RegistrationMode,
@@ -2531,7 +2543,7 @@ impl Hosting {
             space_name: space.name,
             space_address: space.address,
             inviter: inviter.display_name,
-            role: "member",
+            role: "member".to_owned(),
         })
     }
 

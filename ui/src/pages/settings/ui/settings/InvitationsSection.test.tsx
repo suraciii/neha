@@ -12,6 +12,8 @@ const invitation: SpaceInvitation = {
   created_at: 1_700_000_000_000_000,
   expires_at: 1_700_086_400_000_000,
   status: "pending",
+  max_uses: 0,
+  use_count: 0,
 };
 
 beforeEach(() => setLocale("en-US"));

@@ -1,6 +1,7 @@
 //! The dialogs that delete or leave one Space.
 
 import { createSignal, createUniqueId, For, onCleanup, onSettled, Show } from "solid-js";
+import type { DepartureImpact } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import Icon from "@/shared/ui/Icon";
@@ -12,15 +13,6 @@ interface SpaceDeleteDialogProps {
   restoreFocus: HTMLButtonElement | undefined;
   onClose: () => void;
   onDeleted: (space: Space) => void;
-}
-
-export interface DepartureImpact {
-  owned_bots: number;
-  shared_bots: number;
-  affected_other_standing_work: number;
-  shared_pages_to_archive: number;
-  private_pages_deleted: number;
-  groups_needing_successor: number;
 }
 
 const departureImpactFields = [
@@ -37,25 +29,6 @@ const departureImpactFields = [
   { key: "private_pages_deleted", label: "host.departure_impact.private_pages_deleted" },
   { key: "groups_needing_successor", label: "host.departure_impact.groups_needing_successor" },
 ] as const;
-
-export function parseDepartureImpact(value: unknown): DepartureImpact | null {
-  if (!value || typeof value !== "object") return null;
-  const candidate = value as Record<string, unknown>;
-  const impact: DepartureImpact = {
-    owned_bots: 0,
-    shared_bots: 0,
-    affected_other_standing_work: 0,
-    shared_pages_to_archive: 0,
-    private_pages_deleted: 0,
-    groups_needing_successor: 0,
-  };
-  for (const { key } of departureImpactFields) {
-    const count = candidate[key];
-    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return null;
-    impact[key] = count;
-  }
-  return impact;
-}
 
 interface DepartureImpactPreviewProps {
   id: string;
@@ -342,14 +315,12 @@ export function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
     setImpactLoading(true);
     setImpactFailed(false);
     try {
-      const answer = await call<unknown>(
+      const impact = await call<DepartureImpact>(
         "GET",
         `/api/host/spaces/${encodeURIComponent(props.space.id)}/leave-impact`,
       );
       if (!alive || request !== impactRequest) return;
-      const parsed = parseDepartureImpact(answer);
-      if (parsed) setImpact(parsed);
-      else setImpactFailed(true);
+      setImpact(impact);
     } catch {
       if (alive && request === impactRequest) setImpactFailed(true);
     } finally {
