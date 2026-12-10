@@ -36,6 +36,14 @@ pub struct StandingWorkView {
     pub trigger: StandingTrigger,
     /// The instruction a normal run receives.
     pub prompt: String,
+    /// The User who last wrote its prompt.
+    ///
+    /// Auto review reads it to prove the prompt that authorizes an Automation
+    /// write is still its creator's: a Bot owner's edit moves authority to that
+    /// owner and fails the review closed. A record written before the
+    /// projection kept the author reads as `None`.
+    #[serde(skip)]
+    pub prompt_author: Option<Id>,
     /// The creator's IANA time zone at creation.
     pub time_zone: String,
     /// Whether the work is paused.
@@ -117,6 +125,7 @@ where
             name: data.name,
             trigger: data.trigger,
             prompt: data.prompt,
+            prompt_author: Some(data.creator),
             time_zone: data.time_zone,
             paused: false,
             done: false,
@@ -134,7 +143,12 @@ where
 impl StandingWorkView {
     /// Applies an update to a cloned view; the projection and atomic command
     /// result share this one transition.
-    pub(crate) fn updated(&self, data: &StandingWorkUpdate, at: Timestamp) -> StandingWorkView {
+    pub(crate) fn updated(
+        &self,
+        data: &StandingWorkUpdate,
+        at: Timestamp,
+        acting: Id,
+    ) -> StandingWorkView {
         let mut next = self.clone();
         if next.done {
             if let Some(name) = &data.name {
@@ -142,6 +156,7 @@ impl StandingWorkView {
             }
             if let Some(prompt) = &data.prompt {
                 next.prompt = prompt.clone();
+                next.prompt_author = Some(acting);
             }
             next.paused = false;
             next.next_due = None;
@@ -153,6 +168,7 @@ impl StandingWorkView {
         }
         if let Some(prompt) = &data.prompt {
             next.prompt = prompt.clone();
+            next.prompt_author = Some(acting);
         }
         if let Some(trigger) = &data.trigger {
             next.trigger = trigger.clone();
@@ -189,14 +205,14 @@ where
         .standing_work_item(&data.work)
         .cloned()
         .ok_or("a Standing Work update names existing work")?;
-    if event.author != Author::Bot(work.bot)
-        || event
-            .acting
-            .is_none_or(|acting| state.user(&acting).is_none())
-    {
+    let acting = event
+        .acting
+        .filter(|acting| state.user(acting).is_some())
+        .ok_or("a Standing Work update is written by its Bot for a User")?;
+    if event.author != Author::Bot(work.bot) {
         return Err("a Standing Work update is written by its Bot for a User".to_owned());
     }
-    let mut next = work.updated(&data, event.at);
+    let mut next = work.updated(&data, event.at, acting);
     next.seq = event.seq;
     let work = state
         .standing_work_item_mut(&data.work)

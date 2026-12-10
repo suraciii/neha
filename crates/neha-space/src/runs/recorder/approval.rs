@@ -109,9 +109,17 @@ pub(super) fn plan_approval(
     }
     let explicit_ask = matching.iter().any(|rule| rule.effect == RuleEffect::Ask);
     // The User's global "minimal prompts" choice skips the routine first-use
-    // cards. A write-fence Grant, an explicit Ask rule, or an ambiguous form
-    // stays a card: those are boundaries the mode never removes.
-    let never_ask = state.approval_mode(log.acting) == neha::record::ApprovalMode::NeverAsk;
+    // cards only in an attended private Chat, where a person is watching the
+    // Run. A Group or unattended Run keeps them: nobody there chose the next
+    // action. A write-fence Grant, an explicit Ask rule, or an ambiguous form
+    // stays a card in every mode: those are boundaries the mode never removes.
+    // The first use of a Local Computer under full access keeps its card too:
+    // no sandbox fences what the Bot would run.
+    let attended = state.attended_for_management(&run);
+    let private_chat = state.chats.contains_key(&run.chat) && !state.groups.contains_key(&run.chat);
+    let never_ask = state.approval_mode(log.acting) == neha::record::ApprovalMode::NeverAsk
+        && attended
+        && private_chat;
     // A form a prefix cannot judge must not slip through the Hosted early
     // allow: a compound command can miss the prefix of an Ask rule it must
     // still respect. The ordinary rule logic below answers it.
@@ -213,12 +221,16 @@ pub(super) fn plan_approval(
         && !explicit_ask
         && !ambiguous_form
         && grant.is_none()
-        && matches!(
-            reason,
-            ApprovalReason::FirstUseLocal
-                | ApprovalReason::FirstScriptRun
-                | ApprovalReason::FirstAppControl
-        )
+        && match reason {
+            // Routine inside the file sandbox, unless the Bot may write
+            // anywhere: then nothing fences the first command or script.
+            ApprovalReason::FirstUseLocal | ApprovalReason::FirstScriptRun => {
+                !log.access.full_access
+            }
+            // App control drives a desktop app outside the file sandbox, so no
+            // mode skips its first confirmation.
+            _ => false,
+        }
     {
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,

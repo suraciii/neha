@@ -131,3 +131,62 @@ fn cold_wakeup_uses_the_database_clock_for_a_nearly_stale_run() {
     );
     assert_eq!(crate::standing::next_wakeup_at(&state, process_now), None);
 }
+
+#[test]
+fn a_standing_prompt_remembers_the_user_who_last_wrote_it() {
+    let creator = Id::new();
+    let owner = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let computer = Id::new();
+    let work = Id::new();
+    let mut state = State::default();
+    a_user(&mut state, creator, 1);
+    a_user(&mut state, owner, 2);
+    bot_chat(&mut state, creator, bot, chat, computer);
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            creator,
+            serde_json::json!({
+                "work": work,
+                "bot": bot,
+                "conversation": chat,
+                "creator": creator,
+                "name": "daily",
+                "trigger": {"kind": "schedule", "every_seconds": 300},
+                "prompt": "create the report",
+                "time_zone": "UTC"
+            }),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(state.standing_work[&work].prompt_author, Some(creator));
+
+    // ANOTHER User may edit the work; authority follows the writer, so the
+    // creator's older request no longer authorizes the new prompt.
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"work": work, "prompt": "owner edit"}),
+            5,
+        ))
+        .unwrap();
+    assert_eq!(state.standing_work[&work].prompt_author, Some(owner));
+
+    // The creator's own later edit restores their authority.
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(bot),
+            creator,
+            serde_json::json!({"work": work, "prompt": "creator reset"}),
+            6,
+        ))
+        .unwrap();
+    assert_eq!(state.standing_work[&work].prompt_author, Some(creator));
+    assert_eq!(state.standing_work[&work].prompt, "creator reset");
+}

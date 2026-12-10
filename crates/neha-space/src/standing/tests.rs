@@ -25,6 +25,7 @@ fn work(trigger: StandingTrigger, next_due: Option<Timestamp>) -> StandingWorkVi
         name: "test".to_owned(),
         trigger,
         prompt: "do the work".to_owned(),
+        prompt_author: Some(Id::new()),
         time_zone: "UTC".to_owned(),
         paused: false,
         done: false,

@@ -964,6 +964,10 @@ impl StoreReader {
     }
 
     /// Returns the current prompt and its author for one Standing Work.
+    ///
+    /// The Hot projection keeps both, so Auto review reads them there. This is
+    /// the fallback for a record written before the projection kept the author:
+    /// one bounded query that returns the latest creation or prompt-edit event.
     pub async fn standing_prompt_source(
         &self,
         work: Id,

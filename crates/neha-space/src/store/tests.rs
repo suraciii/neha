@@ -1925,9 +1925,9 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     let first = Id::new();
     let second = Id::new();
     let mut drafts = Vec::new();
-    // More events than one physical page, so a first-page read cannot prove
-    // the latest prompt edit.
-    for _ in 0..1100 {
+    // More events than the old 100,000-event read admitted, so a capped page
+    // read cannot prove the latest prompt edit.
+    for _ in 0..100_100 {
         drafts.push(EventDraft::new(
             EventKind::UserUpdated,
             Author::User(creator),
@@ -2004,7 +2004,8 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     );
     assert_eq!(
         store.reader().standing_prompt_source(second).await.unwrap(),
-        Some(("owner edit".to_owned(), owner))
+        Some(("owner edit".to_owned(), owner)),
+        "a later rename does not replace the prompt author"
     );
     assert_eq!(
         store.reader().standing_prompt_source(third).await.unwrap(),

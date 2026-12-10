@@ -735,7 +735,17 @@ async fn approve_mcp(
         script: None,
         mcp: Some(identity),
     };
-    let (bot, chat, server_name, matching, cross_allow, read_only, approval_mode) = {
+    let (
+        bot,
+        chat,
+        server_name,
+        matching,
+        cross_allow,
+        read_only,
+        approval_mode,
+        attended,
+        private_chat,
+    ) = {
         let state = recorder
             .log
             .state
@@ -807,6 +817,9 @@ async fn approve_mcp(
         let read_only =
             mcp_tool_is_read_only(&tool.tool, tool.read_only_hint, tool.destructive_hint);
         let approval_mode = state.approval_mode(recorder.log.acting);
+        let attended = state.attended_for_management(run);
+        let private_chat =
+            state.chats.contains_key(&run.chat) && !state.groups.contains_key(&run.chat);
         (
             run.bot,
             run.chat,
@@ -815,6 +828,8 @@ async fn approve_mcp(
             cross_allow,
             read_only,
             approval_mode,
+            attended,
+            private_chat,
         )
     };
     let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk;
@@ -833,7 +848,14 @@ async fn approve_mcp(
     };
     recorder.ensure_trusted_mcp_servers();
     let server_trusted = read_only && recorder.trusted_mcp_servers.contains(&tool.server);
-    let mut allowed = if never_ask && ask_rule.is_none() {
+    // Minimal prompts skips a routine call only in an attended private Chat
+    // where a person is watching. A Group or unattended Run keeps its first
+    // call card. A tainted Run keeps every first write that no lasting answer
+    // covers, whatever the mode: injected text must not reach a new Server
+    // silently.
+    let mode_skips = never_ask && ask_rule.is_none() && attended && private_chat;
+    let tainted_write = recorder.tainted && !read_only && !trusted && ask_rule.is_none();
+    let mut allowed = if mode_skips && !tainted_write {
         true
     } else if read_only {
         // A read-only call asks nothing unless the User tightened its tool.
@@ -848,22 +870,36 @@ async fn approve_mcp(
     };
     let mut review_reason = None;
     let mut review_card = false;
+    let would_ask = !allowed;
+    let tainted_untrusted = recorder.tainted && !trusted;
     // An Ask rule the User wrote stays their decision: neither a routine
     // review nor a tainted Run's review may answer it.
-    if approval_mode == neha::record::ApprovalMode::Auto && ask_rule.is_none() && !server_trusted {
-        let would_ask = !allowed;
-        let tainted_untrusted = recorder.tainted && !trusted;
-        if (would_ask || tainted_untrusted)
-            && let Some(deps) = recorder.log.deps.as_ref()
-            // Auto keeps the Standard rules until a review says one routine
-            // write serves the request; without a usable review Model it is
-            // Standard.
-            && let ApprovalGate::Auto(target) = crate::runs::auto_review::effective_gate(
+    let review_due = (approval_mode == neha::record::ApprovalMode::Auto
+        || (never_ask && tainted_write))
+        && ask_rule.is_none()
+        && !server_trusted
+        && (would_ask || tainted_untrusted);
+    if review_due && let Some(deps) = recorder.log.deps.as_ref() {
+        // Auto keeps the Standard rules until a review says one routine write
+        // serves the request; without a usable review Model it is Standard.
+        // Minimal prompts hands only a tainted first write to a configured
+        // reviewer: every other skip stays a skip.
+        let target = if approval_mode == neha::record::ApprovalMode::Auto {
+            match crate::runs::auto_review::effective_gate(
                 recorder.log.deps.as_ref(),
                 recorder.log.acting,
             )
             .await
-        {
+            {
+                ApprovalGate::Auto(target) => Some(target),
+                _ => None,
+            }
+        } else {
+            crate::runs::auto_review::review_target(recorder.log.deps.as_ref())
+                .await
+                .map(Box::new)
+        };
+        if let Some(target) = target {
             let decision = crate::runs::auto_review::review_call(
                 deps,
                 &recorder.log,
@@ -877,10 +913,10 @@ async fn approve_mcp(
             .await;
             if decision.allows() {
                 // The review ran off the state read before the call. A User
-                // who added an Ask rule or left Auto meanwhile wins over the
-                // stale answer, so recheck both before allowing.
+                // who added an Ask rule or changed the mode meanwhile wins
+                // over the stale answer, so recheck both before allowing.
                 let stale = recorder.log.state.read().map_or(true, |state| {
-                    state.approval_mode(recorder.log.acting) != neha::record::ApprovalMode::Auto
+                    state.approval_mode(recorder.log.acting) != approval_mode
                         || state.rules_of(bot).iter().any(|rule| {
                             rule.user == recorder.log.acting
                                 && rule.tool == tool.tool
@@ -906,7 +942,8 @@ async fn approve_mcp(
         }
     }
     if allowed {
-        recorder.trusted_mcp_servers.insert(tool.server);
+        // The Server joins the trusted set only once a call to it succeeds:
+        // a failed or timed-out call proves nothing about it.
         return Ok(neha_loop::Authorization::Allow(dispatched));
     }
     let (reason, rule) = match ask_rule {
@@ -1619,9 +1656,13 @@ impl Recorder for RunRecorder<'_> {
         if crate::runs::auto_review::action_taints(&tool, server) {
             self.tainted = true;
         }
-        if let Some(server) = server {
+        if let Some(server) = server
+            && matches!(status, RecordedActionStatus::Succeeded)
+        {
             // The Server answered this Run once; its read-only tools need no
-            // second Auto review.
+            // second Auto review. Only a successful call proves the Server is
+            // worth trusting: a failure or timeout must not silence the next
+            // review.
             self.ensure_trusted_mcp_servers();
             self.trusted_mcp_servers.insert(server);
         }
@@ -2305,12 +2346,55 @@ impl RunRecorder<'_> {
                 "The user denied this action. Do not retry it; continue without it.".to_owned(),
             )));
         }
+        let mode = self
+            .log
+            .state
+            .read()
+            .ok()
+            .map(|state| state.approval_mode(self.log.acting));
+        let create_or_update = matches!(
+            call.tool.as_str(),
+            neha_loop::tools::STANDING_WORK_CREATE | neha_loop::tools::STANDING_WORK_UPDATE
+        );
+        let ask_tainted_write =
+            mode == Some(neha::record::ApprovalMode::NeverAsk) && create_or_update;
         let Some(deps) = self.log.deps.as_ref() else {
+            if ask_tainted_write {
+                self.write_review_card(step, call, action, skipped, handoff, None)
+                    .await?;
+                return Ok(Some(neha_loop::Authorization::Wait(
+                    neha_loop::Dispatched::default(),
+                )));
+            }
             return Ok(None);
         };
-        let ApprovalGate::Auto(target) =
-            crate::runs::auto_review::effective_gate(Some(deps), self.log.acting).await
-        else {
+        // Auto review judges a tainted durable write. Minimal prompts has no
+        // reviewer of its own, but a tainted create or update still cannot run
+        // unasked: a configured reviewer may allow it, and otherwise the card
+        // below asks the User.
+        let target = match mode {
+            Some(neha::record::ApprovalMode::Auto) => {
+                match crate::runs::auto_review::effective_gate(Some(deps), self.log.acting).await {
+                    ApprovalGate::Auto(target) => Some(target),
+                    _ => None,
+                }
+            }
+            Some(neha::record::ApprovalMode::NeverAsk) if create_or_update => {
+                crate::runs::auto_review::review_target(Some(deps))
+                    .await
+                    .map(Box::new)
+            }
+            _ => None,
+        };
+        let Some(target) = target else {
+            if ask_tainted_write {
+                // No reviewer: the User answers the tainted write directly.
+                self.write_review_card(step, call, action, skipped, handoff, None)
+                    .await?;
+                return Ok(Some(neha_loop::Authorization::Wait(
+                    neha_loop::Dispatched::default(),
+                )));
+            }
             return Ok(None);
         };
         let decision = crate::runs::auto_review::review_call(

@@ -321,7 +321,7 @@ A Hosted Computer is the Space's own sandbox. A Bot runs shell, file, screen, an
 
 An MCP tool that declares itself read-only, or whose name the Space reads as a read, runs without asking. A destructive hint or a write verb in the name still makes it a write.
 
-A read-only call to a server this Run already reached needs no second Auto review, even after the Run becomes tainted.
+A read-only call needs no second Auto review once this Run has reached that server through a successful call, even after the Run becomes tainted. A failed or timed-out call leaves the server untrusted, so the next read-only call is reviewed again.
 
 Every other MCP tool asks until the User allows it for good. An Always allow covers that server's tool for every Bot the User owns that has the server enabled.
 
@@ -358,6 +358,8 @@ Auto review with no configured review Model MUST behave as Standard.
 A Run is tainted once it reads text it did not write: a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, a Canvas read, or another person's Message in a Group.
 
 A tainted Run MUST review a durable write before it runs: a memory write, a Standing Work write, and an MCP call no lasting Allow covers.
+
+Under Minimal prompts a tainted Standing Work creation or update, and an MCP write no lasting Allow covers, still reach review. An allow runs the write, and any other answer keeps a card.
 
 The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message.
 
@@ -435,7 +437,11 @@ These actions ask in the standard mode, and an Approval rule never covers them:
 - Paying or spending.
 - Typing a saved login or card into a page.
 
-Minimal prompts skips the first use of a Local Computer and of an app. A folder grant, an Ask rule the User wrote, the other boundaries, and every management write in a Run no User started still ask.
+Minimal prompts skips the first use of a Local Computer and of a skill's script only in a private Chat that a User's Message started. It skips neither while the Bot has full access: no file fence remains then.
+
+It never skips the first use of an app or app control, a folder grant, or an Ask rule the User wrote. It keeps the other boundaries and every management write in a Run no User started.
+
+A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its Standing Work write and first MCP write.
 
 ## Credentials
 
