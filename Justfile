@@ -28,6 +28,15 @@ test:
 test-chaos:
     ./eng/test-chaos.sh
 
+# Regenerate and validate the exact N-1 chaos baseline after a schema bump.
+chaos-baseline:
+    python3 eng/chaos_baseline.py update
+    python3 eng/chaos_baseline.py check
+
+# Check the N-1 generator's later-edit, stale-origin, and shallow cases.
+check-chaos-baseline:
+    PYTHONDONTWRITEBYTECODE=1 python3 eng/test_chaos_baseline.py -v
+
 # Regenerate the client's wire types from the Rust definitions and fail when
 # the committed files differ. The export runs in one process into a fresh
 # directory, so the comparison also catches a removed type's stale file and a
@@ -151,7 +160,7 @@ check-ci-changes:
     python3 scripts/test_ci_changes.py
 
 # Documentation, Python, and CI classifier hygiene; needs no Rust, Node, or Java.
-checks-docs: check-python-cache check-python check-specs check-ci-changes
+checks-docs: check-python-cache check-python check-specs check-ci-changes check-chaos-baseline
 
 # Rust static checks; fail-fast formatting and policy checks run before compiles.
 checks-rust: fmt deny check-postgres-build clippy wire-types doc

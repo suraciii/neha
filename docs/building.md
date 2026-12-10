@@ -7,8 +7,8 @@ The Command surface protocol is version 28. `just wire-types` regenerates the br
 - Rust, pinned by [`rust-toolchain.toml`](../rust-toolchain.toml); the MSRV is 1.94.
 - `just` for the recipes in [Justfile](../Justfile).
 - `cargo-deny` for the dependency policy check, installed with `cargo install cargo-deny --locked`.
-- Python 3 for the documentation and hygiene checks in `scripts/`.
-- Optional locally: `kubectl` or `kustomize`, plus Python 3 with PyYAML, for the
+- Python 3.11 or newer for the documentation and hygiene checks in `scripts/`.
+- Optional locally: `kubectl` or `kustomize`, plus Python 3.11 or newer with PyYAML, for the
   rendered Cluster manifest audit. `just test-deploy` prints an explicit skip
   when they are absent; CI installs them and enforces the audit.
 - Node 24 and pnpm 11 for the browser client under `ui/`.
