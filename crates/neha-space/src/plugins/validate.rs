@@ -104,15 +104,32 @@ pub struct Package {
 impl Package {
     /// Whether this package supports the named Neha version.
     ///
-    /// A package that declares no range supports every version. A range is
-    /// matched as SemVer 2.0 defines it, so a prerelease of the version a range
-    /// names is outside the range unless the range itself names one.
+    /// A package that declares no range supports every version. A release is
+    /// matched as SemVer 2.0 defines it. A prerelease is matched against its
+    /// release (`major.minor.patch`) unless the range names a prerelease of the
+    /// same release: Neha publishes Stable and Beta releases of one CalVer
+    /// version, so `>=2026.12.0` admits `2026.12.0-beta.1` while
+    /// `>=2026.12.0-beta.2` stays a strict prerelease comparison.
     #[must_use]
     pub fn supports(&self, version: &Version) -> bool {
-        self.engines
-            .as_ref()
-            .is_none_or(|engines| engines.matches(version))
+        let Some(engines) = self.engines.as_ref() else {
+            return true;
+        };
+        if version.pre.is_empty() || names_prerelease_of(engines, version) {
+            return engines.matches(version);
+        }
+        engines.matches(&Version::new(version.major, version.minor, version.patch))
     }
+}
+
+/// Whether the range names a prerelease of exactly this version.
+fn names_prerelease_of(engines: &VersionReq, version: &Version) -> bool {
+    engines.comparators.iter().any(|comparator| {
+        comparator.major == version.major
+            && comparator.minor == Some(version.minor)
+            && comparator.patch == Some(version.patch)
+            && !comparator.pre.is_empty()
+    })
 }
 
 /// One image a package declares for the client: its icon, or its preview.
