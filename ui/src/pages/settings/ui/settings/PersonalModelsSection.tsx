@@ -11,6 +11,7 @@ import type {
   ThinkingLevel,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { modelEnabled } from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsReadStatus } from "../../model/store";
@@ -29,6 +30,7 @@ export default function PersonalModelsSection(props: {
   providersStatus: SettingsReadStatus;
   allowPersonalProviders: boolean;
   busy: boolean;
+  failure?: string | null;
   onRefreshProviders: () => Promise<void>;
   onConnect: (input: {
     vendor: string;
@@ -148,6 +150,8 @@ export default function PersonalModelsSection(props: {
             onSet={props.onSet}
             onReset={props.onReset}
             modelsFor={(id) => modelsOf(id)}
+            totalFor={(id) => modelsOf(id).length}
+            enabledFor={(id) => modelsOf(id).filter((model) => modelEnabled(model)).length}
           />
         </Show>
 
@@ -174,6 +178,7 @@ export default function PersonalModelsSection(props: {
                 vendors={props.vendors}
                 busy={props.busy}
                 cancelInCustom
+                failure={props.failure}
                 onConnect={async (input) => {
                   setNote(null);
                   const done = await props.onConnect({ ...input, personal: true });

@@ -970,6 +970,24 @@ describe("SettingsDialog section boundaries", () => {
     );
   });
 
+  it("opens the legacy Personal Models anchor on the Personal scope", () => {
+    const view = renderDialog("personal-models", {
+      state: { users, allowPersonalProviders: true },
+    });
+    const personal = view.getByRole("button", { name: "My models" });
+    expect(personal.getAttribute("aria-pressed")).toBe("true");
+    // It is the one Models workbench, not a second navigation entry.
+    expect(view.container.querySelector('[data-section="personal-models"]')).toBeNull();
+  });
+
+  it("draws one Models section and keeps Add Provider beside the card head", () => {
+    const view = renderDialog("models", { state: { users, allowPersonalProviders: true } });
+    expect(view.container.querySelectorAll('section[aria-label="Models"]').length).toBe(1);
+    const head = view.container.querySelector<HTMLElement>(".model-list-head");
+    if (!head) throw new Error("no connected Models head");
+    expect(within(head).getByRole("button", { name: "Add Provider" })).toBeTruthy();
+  });
+
   it("drops an armed Provider removal when the scope changes", () => {
     const view = renderDialog("models", {
       state: {

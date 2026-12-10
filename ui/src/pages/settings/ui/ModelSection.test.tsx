@@ -192,10 +192,28 @@ describe("the default Model card", () => {
     const card = view.container.querySelector(".model-default-card");
     expect(card?.textContent).toContain("Space default");
     expect(card?.textContent).toContain("GPT-4o");
+    // The card names the vendor a reader recognizes, not only the Model id.
+    expect(card?.textContent).toContain("OpenAI");
     expect(card?.textContent).toContain("Default reasoning: Low.");
     const trigger = openPicker(view);
     await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("warns when no default Model is set and disables a chooser with nothing usable", () => {
+    const none = models.map((entry) => ({ ...entry, is_default: false }));
+    const view = renderSection({ models: none });
+    expect(view.container.querySelector(".model-default-card--empty")).not.toBeNull();
+    expect(view.getByText("No default Model")).toBeTruthy();
+
+    cleanup();
+    const unavailable = models.map((entry) => ({
+      ...entry,
+      overrides: { enabled: false },
+    }));
+    const disabled = renderSection({ models: unavailable });
+    const trigger = disabled.container.querySelector<HTMLButtonElement>(".model-default");
+    expect(trigger?.disabled).toBe(true);
   });
 
   it("opens on search and filters Model and Provider names without case or outer space", async () => {
@@ -342,15 +360,57 @@ describe("connected Providers", () => {
     expect(within(card).getByText("o3")).toBeTruthy();
   });
 
+  it("states how many of a Provider's Models are enabled", () => {
+    const paused = models.map((entry) =>
+      entry.id === "m3" ? { ...entry, overrides: { enabled: false } } : entry,
+    );
+    const view = renderSection({ models: paused });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    expect(card.textContent).toContain("2/3 Models enabled");
+    // A Provider with every Model enabled keeps the short form.
+    const all = view.container.querySelectorAll<HTMLElement>(".provider-card")[1];
+    expect(all?.textContent).toContain("1 Models");
+  });
+
+  it("says no Models are enabled rather than no Models exist", () => {
+    const paused = models.map((entry) =>
+      entry.id === "m4" ? { ...entry, overrides: { enabled: false } } : entry,
+    );
+    const view = renderSection({ models: paused });
+    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
+    const anthropic = cards[1];
+    if (!anthropic) throw new Error("no Anthropic card");
+    expect(anthropic.textContent).toContain("0/1 Models enabled");
+    fireEvent.click(within(anthropic).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(view.getByRole("button", { name: "Enabled" }));
+    flush();
+    expect(within(anthropic).getByText("No enabled Models.")).toBeTruthy();
+  });
+
   it("pauses a Provider from its actions", async () => {
     const onProviderEdit = vi.fn(async () => true);
     const view = renderSection({ onProviderEdit });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
+    const holdingDefault = cards[0];
+    const free = cards[1];
+    if (!holdingDefault || !free) throw new Error("no Provider cards");
+    // OpenAI holds the Space default m1, so its pause item is disabled and
+    // says why before the reader presses it.
+    fireEvent.click(within(holdingDefault).getByRole("button", { name: "Provider actions" }));
+    flush();
+    const blocked = within(document.body).getByRole("menuitem", {
+      name: "Pause (holds the default Model)",
+    });
+    expect((blocked as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    flush();
+
+    fireEvent.click(within(free).getByRole("button", { name: "Provider actions" }));
     flush();
     fireEvent.click(within(document.body).getByRole("menuitem", { name: "Pause" }));
-    await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith("p1", { enabled: false }));
+    await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith("p2", { enabled: false }));
   });
 
   it("renames a Provider from its actions", async () => {
@@ -371,6 +431,51 @@ describe("connected Providers", () => {
     );
   });
 
+  it("clears a custom Provider name with an empty save", async () => {
+    const onProviderEdit = vi.fn(async () => true);
+    const named = providers.map((provider) =>
+      provider.id === "p2" ? { ...provider, name: "Production Claude" } : provider,
+    );
+    const view = renderSection({ providers: named, onProviderEdit });
+    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
+    const card = cards[1];
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    flush();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Rename Provider" }));
+    flush();
+    const input = card.querySelector<HTMLInputElement>('input[name="provider_name"]');
+    if (!input) throw new Error("no name field");
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: "Save" })));
+    await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith("p2", { name: "" }));
+  });
+
+  it("closes Rename when Replace opens and the other way round", () => {
+    const view = renderSection();
+    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
+    const card = cards[1];
+    if (!card) throw new Error("no Provider card");
+    const menu = () => {
+      fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+      flush();
+    };
+    menu();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Rename Provider" }));
+    flush();
+    expect(card.querySelector('input[name="provider_name"]')).not.toBeNull();
+    menu();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Replace" }));
+    flush();
+    expect(card.querySelector('input[name="provider_name"]')).toBeNull();
+    expect(card.querySelector('input[name="replace_api_key"]')).not.toBeNull();
+    menu();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Rename Provider" }));
+    flush();
+    expect(card.querySelector('input[name="replace_api_key"]')).toBeNull();
+    expect(card.querySelector('input[name="provider_name"]')).not.toBeNull();
+  });
+
   it("states a paused Provider without dropping its Models", () => {
     const paused = providers.map((provider) =>
       provider.id === "p1" ? { ...provider, enabled: false } : provider,
@@ -381,6 +486,28 @@ describe("connected Providers", () => {
     expect(card).not.toBeNull();
   });
 
+  it("marks a paused Hosted Provider and hides its Set as default", () => {
+    const hosted: Provider = {
+      id: "d1",
+      protocol: "openai_responses",
+      base_url: "https://host.test/v1",
+      vendor: null,
+      scope: "deployment",
+      enabled: false,
+    };
+    const hostedModel: Model = model("dm", "Hosted One", "d1");
+    const view = renderSection({
+      providers: [...providers, hosted],
+      models: [...models, hostedModel],
+    });
+    const row = [...view.container.querySelectorAll<HTMLElement>(".model-row")].find((entry) =>
+      entry.textContent?.includes("Hosted One"),
+    );
+    if (!row) throw new Error("no Hosted Model row");
+    expect(row.textContent).toContain("Paused");
+    expect(within(row).queryByRole("button", { name: "Set as default" })).toBeNull();
+  });
+
   it("pauses a Model from its row but not the default Model", async () => {
     const onSet = vi.fn(async () => true);
     const view = renderSection({ onSet });
@@ -388,11 +515,11 @@ describe("connected Providers", () => {
     if (!card) throw new Error("no Provider card");
     fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
     flush();
-    const pause = within(card).getByRole("checkbox", { name: "Pause o3" });
+    const pause = within(card).getByRole("switch", { name: "Pause o3" });
     flush(() => fireEvent.click(pause));
     await waitFor(() => expect(onSet).toHaveBeenCalledWith("m3", { enabled: false }));
-    const defaultToggle = within(card).getByRole("checkbox", { name: "Pause GPT-4o" });
-    expect((defaultToggle as HTMLInputElement).disabled).toBe(true);
+    const defaultToggle = within(card).getByRole("switch", { name: "Pause GPT-4o" });
+    expect((defaultToggle as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("puts a Model switch back when the Space refuses", async () => {
@@ -402,11 +529,11 @@ describe("connected Providers", () => {
     if (!card) throw new Error("no Provider card");
     fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
     flush();
-    const toggle = within(card).getByRole("checkbox", { name: "Pause o3" }) as HTMLInputElement;
-    expect(toggle.checked).toBe(true);
+    const toggle = within(card).getByRole("switch", { name: "Pause o3" }) as HTMLButtonElement;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
     flush(() => fireEvent.click(toggle));
     await waitFor(() => expect(onSet).toHaveBeenCalledWith("m3", { enabled: false }));
-    await waitFor(() => expect(toggle.checked).toBe(true));
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
   });
 
   it("filters disabled Models out of the list", () => {
@@ -604,6 +731,52 @@ describe("quick add", () => {
     expect(within(grid).getByText("OpenAI")).toBeTruthy();
     expect(within(grid).getByText("Anthropic")).toBeTruthy();
     expect(within(grid).getByText("Custom endpoint")).toBeTruthy();
+  });
+
+  it("names the vendor and Model a connect made the default", async () => {
+    const acme: CatalogVendor = {
+      id: "acme",
+      name: "Acme",
+      npm: "@acme/ai",
+      protocol: "chat_completions",
+      selectable: true,
+      api: "https://api.acme.test/v1",
+      env: [],
+      doc: null,
+      model_count: 1,
+    };
+    const [currentProviders, setCurrentProviders] = createSignal(providers);
+    const [currentModels, setCurrentModels] = createSignal(models);
+    const onConnect = vi.fn(async () => {
+      setCurrentProviders((known) => [
+        ...known,
+        {
+          id: "p3",
+          protocol: "chat_completions",
+          base_url: "https://api.acme.test/v1",
+          vendor: "acme",
+        },
+      ]);
+      setCurrentModels((known) => [
+        ...known.map((entry) => ({ ...entry, is_default: false })),
+        model("m5", "Acme Chat", "p3", { isDefault: true }),
+      ]);
+      return true;
+    });
+    const props = defaults({ vendors: [...vendors, acme], onConnect });
+    const view = render(() => (
+      <ModelSection {...props} providers={currentProviders()} models={currentModels()} />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Acme/ })));
+    const key = view.container.querySelector<HTMLInputElement>('[name="api_key"]');
+    if (!key) throw new Error("no API key field");
+    flush(() => fireEvent.input(key, { target: { value: "sk-test" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Connect Provider" })));
+    await waitFor(() =>
+      expect(view.container.querySelector(".settings-models__note")?.textContent).toBe(
+        "Provider added. Default Model: Acme · Acme Chat",
+      ),
+    );
   });
 });
 

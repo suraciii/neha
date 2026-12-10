@@ -40,6 +40,10 @@ export default function ConnectedProviderCards(props: {
   onDefault?: (model: string) => Promise<boolean>;
   modelsFor: (provider: string) => Model[];
   totalFor?: (provider: string) => number;
+  enabledFor?: (provider: string) => number;
+  // Whether this Provider holds the Space's default Model.
+  defaultFor?: (provider: string) => boolean;
+  onlyEnabled?: boolean;
 }) {
   return (
     <div class="provider-cards">
@@ -49,6 +53,9 @@ export default function ConnectedProviderCards(props: {
             provider={provider}
             models={props.modelsFor(provider.id)}
             total={props.totalFor?.(provider.id)}
+            enabledCount={props.enabledFor?.(provider.id)}
+            holdsDefault={props.defaultFor?.(provider.id)}
+            onlyEnabled={props.onlyEnabled}
             vendors={props.vendors}
             admin={props.admin}
             busy={props.busy}

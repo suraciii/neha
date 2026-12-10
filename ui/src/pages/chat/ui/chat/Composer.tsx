@@ -1,11 +1,12 @@
-import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
+import type { ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { canPostGroup } from "../../model/groupAuthority";
+import ChatModelValue from "../ChatModelValue";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
@@ -13,15 +14,30 @@ import type { ComposerController } from "./useComposer";
 
 type ComposerProps = Pick<
   ChatViewProps,
-  "account" | "group" | "bot" | "submitting" | "draft" | "mobile" | "busy" | "activity"
+  | "account"
+  | "group"
+  | "bot"
+  | "models"
+  | "providers"
+  | "vendors"
+  | "groups"
+  | "submitting"
+  | "draft"
+  | "mobile"
+  | "busy"
+  | "activity"
+  | "onBotModel"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
   composer: ComposerController;
   placeholder?: string;
-  // A Chat's Model value sits under the composer's pill, beside the field it
-  // affects. A Group has no single Bot and passes nothing.
-  modelControl?: JSX.Element;
+  // The Space's resolved default thinking level, when the Chat's Bot follows
+  // the default Model.
+  defaultThinking?: ThinkingLevel | null;
+  // The Space's own thinking preference, which a fixed thinking Model resolves
+  // against its own levels.
+  defaultThinkingPreference?: ThinkingLevel | null;
 };
 
 // The Chat's one Message composer: draft field, File attachment, Group mention
@@ -30,6 +46,26 @@ type ComposerProps = Pick<
 export default function Composer(props: ComposerProps) {
   const canPost = () => !props.group || canPostGroup(props.group, props.account);
   const { composer, identity, status } = props;
+  // The Chat's Model value sits under the composer's pill, beside the field it
+  // affects. Its one stable pair of inputs lets the element below mount once:
+  // a Bot or Model read-back updates it in place and never remounts the
+  // chooser the reader has open. Only reacting with no Bot, no Models, or no
+  // write path at all (a Group, an unread Space) hides it.
+  const modelValue = createMemo(() => {
+    const bot = props.bot;
+    const models = props.models;
+    const onModel = props.onBotModel;
+    if (props.group || !bot || !models || models.length === 0 || !onModel) return undefined;
+    return { bot, models, onModel };
+  });
+  // A Personal Model is usable only from a Bot no Group can reach.
+  const privateBot = () =>
+    props.bot?.access.kind === "owner_only" &&
+    !(props.groups ?? []).some((group) =>
+      group.members.some(
+        (member) => member.member.kind === "bot" && member.member.id === props.bot?.id,
+      ),
+    );
   // The visible placeholder is the field's name too, stated explicitly so the
   // control never relies on a placeholder for its accessible name.
   const fieldLabel = () =>
@@ -245,8 +281,23 @@ export default function Composer(props: ComposerProps) {
           </button>
         </div>
       </div>
-      <Show when={props.modelControl}>
-        <div class="composer__meta">{props.modelControl}</div>
+      <Show when={modelValue()}>
+        {(value) => (
+          <div class="composer__meta">
+            <ChatModelValue
+              account={props.account}
+              bot={value().bot}
+              models={value().models}
+              providers={props.providers ?? []}
+              vendors={props.vendors ?? []}
+              privateBot={privateBot()}
+              defaultThinking={props.defaultThinking}
+              defaultThinkingPreference={props.defaultThinkingPreference}
+              busy={props.submitting}
+              onModel={value().onModel}
+            />
+          </div>
+        )}
       </Show>
       <Show when={props.group && composer.mentionOpen()}>
         <div

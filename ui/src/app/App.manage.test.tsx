@@ -1185,7 +1185,7 @@ describe("App management", () => {
     );
     await waitFor(() => expect(view.container.querySelector('[name="api_key"]')).toBeNull());
     await waitFor(() =>
-      expect(element(view, ".settings-models__note").textContent).toBe("Provider added."),
+      expect(element(view, ".settings-models__note").textContent).toContain("Provider added."),
     );
   });
 
@@ -1492,7 +1492,7 @@ describe("App management", () => {
     expect(space.models.find((model) => model.name === "Atlas")?.is_default).toBe(false);
     expect(space.models.find((model) => model.name === "manual-model")?.is_default).toBe(true);
     await waitFor(() =>
-      expect(element(view, ".settings-models__note").textContent).toBe("Provider added."),
+      expect(element(view, ".settings-models__note").textContent).toContain("Provider added."),
     );
     openProvider(view, "models.example");
     await waitFor(() => expect(element(view, ".model-row__name").textContent).toBe("manual-model"));

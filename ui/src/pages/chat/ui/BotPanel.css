@@ -611,6 +611,27 @@
     line-height: 1.45;
   }
 
+  /* The value the Bot holds names a paused Provider or a disabled Model: say
+     so at the top of the chooser, where the reader looks before searching. */
+
+  .bot-model__warn {
+    display: flex;
+    align-items: start;
+    gap: 6px;
+    margin: 8px 12px 0;
+    padding: 8px 10px;
+    border-radius: var(--r-sm);
+    background: var(--attention-soft);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .bot-model__warn .icon {
+    flex: none;
+    margin-top: 1px;
+  }
+
   /* The levels of the chosen Model: one row of capsules under the list, so a
      level is one press away rather than a second pane. */
 
@@ -834,6 +855,17 @@
     }
     .bot-model__trigger--capsule {
       max-width: 46vw;
+    }
+    /* A 320px phone cannot fit seven one-word levels on one line: let the
+       segments wrap instead of clipping the longest names. */
+    .bot-model__segmented {
+      flex-wrap: wrap;
+      height: auto;
+    }
+    .bot-model__segmented .segmented__item {
+      flex: 1 1 auto;
+      min-width: 44px;
+      min-height: 32px;
     }
   }
 

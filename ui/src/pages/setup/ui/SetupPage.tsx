@@ -131,6 +131,7 @@ export default function SetupPage(props: SetupPageProps) {
               // A failed reread leaves the draft mounted but stale: hide the
               // panel and disable the action until Retry reads the lists.
               busy={props.busy || props.readFailed}
+              failure={props.error}
               onConnect={props.onConnectVendor}
               onProvider={props.onProvider}
               onPreviewCatalog={props.onPreviewCatalog}

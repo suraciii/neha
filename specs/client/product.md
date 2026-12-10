@@ -848,6 +848,8 @@ Each row shows the abilities the Model has — its context window, image reading
 
 A Model whose capabilities are conservative defaults carries a quiet info mark. A Model that cannot call tools remains visible and cannot be chosen.
 
+A Model or Provider paused in Settings stays visible with a paused mark and cannot be chosen. A Bot already using one says it is paused and asks for another choice. Choosing a Model keeps the picker open, so the owner can set its level before closing.
+
 Without one of its own, the Bot uses the Space's default, which an Admin sets in Settings. [Model](../model/product.md#choosing) covers the choice.
 
 A Model the Space no longer offers stays on the row with its name and an unavailable mark, and the panel offers another choice. A Bot without its own Model says when the Space has none.

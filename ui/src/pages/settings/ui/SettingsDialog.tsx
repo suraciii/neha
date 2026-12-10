@@ -63,6 +63,7 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   preferences: "contrast",
   usage: "chart",
   models: "cpu",
+  "personal-models": "key",
   "space-usage": "chart",
   computers: "monitor",
   "space-computers": "monitor",
@@ -395,6 +396,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const allowPersonal = () => props.state.allowPersonalProviders ?? true;
 
   const reads = (section: SettingsSection) => {
+    // The legacy Personal Models entry is the same workbench, opened on its
+    // Personal scope.
+    if (section === "personal-models") return true;
     if (!SETTINGS_GROUPS.some(({ sections }) => sections.includes(section))) return false;
     if ((section === "space-computers" || section === "invitations") && !administers()) {
       return false;
@@ -431,9 +435,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     () => disarmSettingsConfirmations(sections),
   );
   // The section the list marks as the one open. A narrow viewport starts on the
-  // list, where no section is open yet.
+  // list, where no section is open yet. The legacy Personal Models anchor is
+  // the Models row, opened on its Personal scope.
   const active = (): SettingsSection | null =>
-    props.section === null ? (props.mobile ? null : "preferences") : shown();
+    props.section === null
+      ? props.mobile
+        ? null
+        : "preferences"
+      : shown() === "personal-models"
+        ? "models"
+        : shown();
 
   // The note above the panes belongs to the section that wrote it. Changing
   // sections drops it, so a save from one section never reads as another's.
@@ -463,7 +474,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   }
 
   function backToSections() {
-    const section = shown();
+    const section = active();
     disarmSettingsConfirmations(sections);
     props.onSection(null);
     queueMicrotask(() =>
@@ -604,10 +615,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   }}
                 />
 
-                <Show when={shown() === "models"}>
+                <Show when={shown() === "models" || shown() === "personal-models"}>
                   <ModelWorkbench
                     allowPersonalProviders={allowPersonal()}
                     memberCount={memberCount()}
+                    initialScope={shown() === "personal-models" ? "personal" : undefined}
                     model={{
                       state: sections.models,
                       providers: props.state.providers,
@@ -620,6 +632,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       catalog: props.state.catalog,
                       admin: props.state.account.is_admin,
                       busy: props.state.busy,
+                      failure: props.state.error,
                       onConnect: props.actions.onConnect,
                       onProvider: props.actions.onProvider,
                       onProviderEdit: props.actions.onProviderEdit,

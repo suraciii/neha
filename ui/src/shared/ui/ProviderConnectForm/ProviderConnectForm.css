@@ -14,6 +14,24 @@
     border-bottom: 1px solid var(--line);
   }
 
+  /* A secret stays one field: the eye control sits at its end and never
+     reveals the typed key until the reader asks. */
+
+  .provider-key-field {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .provider-key-field .input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .provider-key-field__toggle {
+    flex: none;
+  }
+
   .provider-preview__head {
     display: flex;
     flex-wrap: wrap;

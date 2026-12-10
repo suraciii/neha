@@ -93,6 +93,24 @@ fn resolve_selectable_model(
                 ));
             }
         }
+        // A paused Provider or Model stays readable and listable, but a Run
+        // would refuse it. Refuse the selection here with the Run's words, so
+        // a Bot does not end up unable to start.
+        if provider.enabled == Some(false) {
+            return Err(ApiError::invalid_argument(
+                "the Bot's Provider is disabled; enable it or choose another Model",
+            ));
+        }
+        if model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled)
+            == Some(false)
+        {
+            return Err(ApiError::invalid_argument(
+                "the Bot's Model is disabled; choose another Model",
+            ));
+        }
         if !model.tools {
             return Err(ApiError::invalid_argument(
                 "the Model cannot call tools, so a Bot cannot use it",
@@ -1892,7 +1910,309 @@ pub(super) async fn bot_show(
 mod tests {
     use super::super::fixtures::TestSpace;
     use super::*;
+    use neha::error::ErrorCode;
+    use neha::surface::{BotComputer, BotCreate, BotUpdate};
     use serde_json::json;
+
+    /// A Space with an active Model beside every disabled selection a Bot
+    /// could try to take.
+    struct DisabledSelections {
+        space: TestSpace,
+        owner: Account,
+        active: Id,
+        enabled_beside_paused: Id,
+        disabled_provider_model: Id,
+        disabled_model: Id,
+        foreign_personal_model: Id,
+    }
+
+    /// Seeds one active Provider, one paused Provider, one paused Model, and
+    /// another User's Personal Model.
+    async fn space_with_disabled_selections() -> DisabledSelections {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let active_provider = Id::new();
+        let active = Id::new();
+        let paused_provider = Id::new();
+        let disabled_provider_model = Id::new();
+        let mixed_provider = Id::new();
+        let enabled_beside_paused = Id::new();
+        let disabled_model = Id::new();
+        let foreign_owner = Id::new();
+        let foreign_provider = Id::new();
+        let foreign_personal_model = Id::new();
+        space
+            .record(
+                Id::new(),
+                "disabled-selections",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderAdded,
+                        Author::User(owner),
+                        json!({
+                            "provider": active_provider,
+                            "protocol": "chat_completions",
+                            "base_url": "http://127.0.0.1:9/v1",
+                            "models": [{
+                                "id": active,
+                                "name": "active",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "thinking_levels": [],
+                            }],
+                            "default_model": active,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderAdded,
+                        Author::User(owner),
+                        json!({
+                            "provider": paused_provider,
+                            "protocol": "chat_completions",
+                            "base_url": "http://127.0.0.1:10/v1",
+                            "models": [{
+                                "id": disabled_provider_model,
+                                "name": "paused-provider-model",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "thinking_levels": [],
+                            }],
+                            "default_model": null,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderUpdated,
+                        Author::User(owner),
+                        json!({"provider": paused_provider, "enabled": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderAdded,
+                        Author::User(owner),
+                        json!({
+                            "provider": mixed_provider,
+                            "protocol": "chat_completions",
+                            "base_url": "http://127.0.0.1:11/v1",
+                            "models": [
+                                {
+                                    "id": enabled_beside_paused,
+                                    "name": "enabled-beside-paused",
+                                    "context_limit": 1000,
+                                    "max_output": 100,
+                                    "reads_images": false,
+                                    "thinks": false,
+                                    "thinking_levels": [],
+                                },
+                                {
+                                    "id": disabled_model,
+                                    "name": "paused-model",
+                                    "context_limit": 1000,
+                                    "max_output": 100,
+                                    "reads_images": false,
+                                    "thinks": false,
+                                    "thinking_levels": [],
+                                    "overrides": {"enabled": false},
+                                }
+                            ],
+                            "default_model": null,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderAdded,
+                        Author::User(foreign_owner),
+                        json!({
+                            "provider": foreign_provider,
+                            "protocol": "chat_completions",
+                            "base_url": "http://127.0.0.1:12/v1",
+                            "owner": foreign_owner,
+                            "models": [{
+                                "id": foreign_personal_model,
+                                "name": "foreign-personal",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "thinking_levels": [],
+                            }],
+                            "default_model": null,
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+
+        DisabledSelections {
+            space,
+            owner: Account {
+                id: owner,
+                display_name: "Ada".to_owned(),
+                is_admin: true,
+                role: neha::role::Role::Owner,
+            },
+            active,
+            enabled_beside_paused,
+            disabled_provider_model,
+            disabled_model,
+            foreign_personal_model,
+        }
+    }
+
+    async fn create_bot(
+        space: &TestSpace,
+        account: &Account,
+        model: Option<Id>,
+        fingerprint: &str,
+    ) -> Result<Outcome, ApiError> {
+        bot_create(
+            &space.context(),
+            account,
+            Id::new(),
+            fingerprint.to_owned(),
+            BotCreate {
+                name: "Scout".to_owned(),
+                computer: Some(BotComputer::Hosted),
+                thinking: None,
+                model,
+                picture: None,
+                instructions: None,
+            },
+        )
+        .await
+    }
+
+    fn model_update(bot: Id, model: Id) -> BotUpdate {
+        BotUpdate {
+            bot,
+            name: None,
+            picture: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: Some(model),
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_create_refuses_a_disabled_provider_or_model() {
+        let selections = space_with_disabled_selections().await;
+
+        let error = create_bot(
+            &selections.space,
+            &selections.owner,
+            Some(selections.disabled_provider_model),
+            "create:paused-provider",
+        )
+        .await
+        .err()
+        .expect("a paused Provider cannot be selected");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("Provider is disabled"),
+            "the refusal names the paused Provider: {error}"
+        );
+
+        let error = create_bot(
+            &selections.space,
+            &selections.owner,
+            Some(selections.disabled_model),
+            "create:paused-model",
+        )
+        .await
+        .err()
+        .expect("a paused Model cannot be selected");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("Model is disabled"),
+            "the refusal names the paused Model: {error}"
+        );
+
+        // The owner check still hides another User's Personal Provider before
+        // its pause state is even read.
+        let error = create_bot(
+            &selections.space,
+            &selections.owner,
+            Some(selections.foreign_personal_model),
+            "create:foreign-personal",
+        )
+        .await
+        .err()
+        .expect("another User's Personal Model stays hidden");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert_eq!(error.message(), "the selected Model does not exist");
+    }
+
+    #[tokio::test]
+    async fn bot_update_refuses_a_disabled_provider_or_model() {
+        let selections = space_with_disabled_selections().await;
+        let created = create_bot(
+            &selections.space,
+            &selections.owner,
+            Some(selections.active),
+            "create:active",
+        )
+        .await
+        .unwrap();
+        let bot: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+
+        for (model, refused) in [
+            (selections.disabled_provider_model, "Provider is disabled"),
+            (selections.disabled_model, "Model is disabled"),
+        ] {
+            let error = bot_update(
+                &selections.space.context(),
+                &selections.owner,
+                Id::new(),
+                "update:disabled".to_owned(),
+                model_update(bot, model),
+            )
+            .await
+            .err()
+            .expect("a disabled selection is refused");
+            assert_eq!(error.code(), ErrorCode::InvalidArgument);
+            assert!(
+                error.message().contains(refused),
+                "the refusal is {refused:?}: {error}"
+            );
+            assert_eq!(
+                selections.space.state.read().unwrap().bots[&bot].model,
+                Some(selections.active),
+                "a refused update keeps the Bot's Model"
+            );
+        }
+
+        // An enabled Model beside the paused one stays selectable.
+        let updated = bot_update(
+            &selections.space.context(),
+            &selections.owner,
+            Id::new(),
+            "update:enabled".to_owned(),
+            model_update(bot, selections.enabled_beside_paused),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            updated.result["model"],
+            json!(selections.enabled_beside_paused)
+        );
+    }
 
     async fn primary_space(
         existing_computer: bool,

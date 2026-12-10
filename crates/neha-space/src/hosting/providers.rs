@@ -148,10 +148,7 @@ fn host_provider_to_view(provider: &HostProviderRecord) -> ProviderView {
         id: provider.id,
         protocol: provider.protocol.clone(),
         base_url: provider.base_url.clone(),
-        vendor: provider
-            .vendor
-            .clone()
-            .or_else(|| Some(provider.name.clone())),
+        vendor: provider.vendor.clone(),
         metadata_vendor: None,
         discovery_mode: Some(ProviderDiscoveryMode::Named),
         owner: None,
@@ -862,5 +859,36 @@ impl Hosting {
             model: host_model_to_view(&model, false),
             api_key,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider(name: &str, vendor: Option<&str>) -> HostProviderRecord {
+        HostProviderRecord {
+            id: Id::new(),
+            name: name.to_owned(),
+            protocol: "chat_completions".to_owned(),
+            base_url: "https://api.example.com/v1".to_owned(),
+            vendor: vendor.map(str::to_owned),
+            sealed_api_key: Vec::new(),
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_hosted_provider_keeps_its_name_out_of_its_vendor() {
+        let view = host_provider_to_view(&provider("Acme Gateway", None));
+        assert_eq!(view.name.as_deref(), Some("Acme Gateway"));
+        assert_eq!(view.vendor, None, "a custom Provider names no vendor");
+        assert_eq!(view.enabled, None, "an enabled Provider states no pause");
+
+        let view = host_provider_to_view(&provider("OpenAI", Some("openai")));
+        assert_eq!(view.name.as_deref(), Some("OpenAI"));
+        assert_eq!(view.vendor.as_deref(), Some("openai"));
     }
 }

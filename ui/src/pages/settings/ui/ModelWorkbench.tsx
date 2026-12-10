@@ -1,7 +1,7 @@
 // One Models destination for Space and Personal Providers. A Space with
 // personal access keeps the two lists apart with a scope switch; every other
 // Space sees the Space workbench alone.
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
@@ -11,16 +11,28 @@ export default function ModelWorkbench(props: {
   model: ModelSectionProps;
   allowPersonalProviders: boolean;
   memberCount: number;
+  // A legacy "Personal Models" anchor landed on this workbench with that scope
+  // already selected; a current route passes nothing.
+  initialScope?: "space" | "personal";
 }) {
   const hasPersonal = () => props.model.providers.some((provider) => provider.scope === "personal");
   const personalAvailable = () =>
     hasPersonal() || (props.allowPersonalProviders && props.memberCount > 1);
   const [scope, setScope] = createSignal<"space" | "personal">(
-    hasPersonal() && !props.model.providers.some((provider) => provider.scope !== "personal")
+    props.initialScope === "personal" &&
+      (hasPersonal() || (props.allowPersonalProviders && props.memberCount > 1))
       ? "personal"
-      : "space",
+      : hasPersonal() && !props.model.providers.some((provider) => provider.scope !== "personal")
+        ? "personal"
+        : "space",
   );
   const shownScope = () => (personalAvailable() ? scope() : "space");
+  createEffect(
+    () => props.initialScope,
+    (initialScope) => {
+      if (initialScope === "personal" && personalAvailable()) setScope("personal");
+    },
+  );
   // Leaving the Space list drops an armed removal, exactly as changing the
   // old navigation section did. The Personal list is remounted instead.
   const chooseScope = (next: "space" | "personal") => {
@@ -29,7 +41,9 @@ export default function ModelWorkbench(props: {
   };
 
   return (
-    <section class="settings-section settings-models" aria-label={t("settings.section.models")}>
+    // The Settings pane already names the section it shows; the workbench is
+    // its content, so it never nests a second "Models" section.
+    <div class="settings-section settings-models">
       <div class="model-head">
         <h2 class="settings-section__title">{t("settings.section.models")}</h2>
       </div>
@@ -58,6 +72,7 @@ export default function ModelWorkbench(props: {
           defaultThinking={props.model.defaultThinking}
           admin={props.model.admin}
           busy={props.model.busy}
+          failure={props.model.failure}
           onCatalog={props.model.onCatalog}
           onRefreshCatalog={props.model.onRefreshCatalog}
           onRefreshProviders={props.model.onRefreshProviders}
@@ -86,6 +101,7 @@ export default function ModelWorkbench(props: {
           providersStatus={props.model.providersStatus}
           allowPersonalProviders={props.allowPersonalProviders}
           busy={props.model.busy}
+          failure={props.model.failure}
           onRefreshProviders={props.model.onRefreshProviders}
           onConnect={props.model.onConnect}
           onProvider={props.model.onProvider}
@@ -99,6 +115,6 @@ export default function ModelWorkbench(props: {
           onPreviewProvider={props.model.onPreviewProvider}
         />
       </Show>
-    </section>
+    </div>
   );
 }

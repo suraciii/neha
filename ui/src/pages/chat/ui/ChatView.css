@@ -1736,7 +1736,7 @@
   /* The pill's border and ring carry the field's focus indicator without
    drawing a second rectangle inside the rounded capsule. */
 
-  .composer:focus-within .composer__pill {
+  .composer__pill:focus-within {
     border-color: var(--ink);
     outline: 2px solid var(--ink);
     outline-offset: -1px;
@@ -2334,7 +2334,7 @@
       background: transparent;
     }
 
-    .composer:focus-within .composer__pill {
+    .composer__pill:focus-within {
       outline: none;
     }
 
@@ -2355,7 +2355,7 @@
       background: var(--raised);
     }
 
-    .composer:focus-within .composer__field {
+    .composer__field:focus-within {
       border-color: var(--ink);
       outline: 2px solid var(--ink);
       outline-offset: -1px;
@@ -2571,7 +2571,7 @@
       background: var(--raised);
     }
 
-    .composer:focus-within .composer__pill {
+    .composer__pill:focus-within {
       border-color: var(--accent-2);
       outline: 2px solid var(--ink);
       outline-offset: -1px;
@@ -2582,7 +2582,7 @@
       background: var(--accent-wash);
     }
 
-    .composer:focus-within .composer__field {
+    .composer__field:focus-within {
       outline: none;
     }
 

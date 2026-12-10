@@ -5,6 +5,7 @@ import type {
   Account,
   Approval,
   Bot,
+  CatalogVendor,
   Chat,
   ChatStatus,
   Commands,
@@ -12,8 +13,11 @@ import type {
   Group,
   Message,
   MessageRoute,
+  Model,
+  Provider,
   QuestionView,
   RunActivity,
+  ThinkingLevel,
   User,
   VaultRequest,
 } from "@/shared/api";
@@ -116,13 +120,52 @@ const secondUse: Approval = {
   reason: "rule",
 };
 
+const modelProviders: Provider[] = [
+  {
+    id: "p1",
+    protocol: "openai_responses",
+    base_url: "https://api.openai.com/v1",
+    vendor: "openai",
+  },
+];
+
+function chatModel(id: string, display: string, isDefault = false): Model {
+  return {
+    id,
+    name: id,
+    display_name: display,
+    provider: "p1",
+    context_limit: 128_000,
+    max_output: 8_192,
+    reads_images: false,
+    thinks: true,
+    tools: true,
+    thinking: {
+      levels: [
+        { level: "off", api: null },
+        { level: "low", api: "low" },
+        { level: "medium", api: "medium" },
+        { level: "high", api: "high" },
+      ],
+    },
+    thinking_levels: [],
+    is_default: isDefault,
+  };
+}
+
+const modelChoices: Model[] = [chatModel("m1", "GPT-5", true), chatModel("m2", "GPT-4o")];
+
 interface Overrides {
   conversationId?: string;
   conversationLoaded?: boolean | Accessor<boolean>;
   focus?: string | null | Accessor<string | null>;
   onFocused?: () => void;
   account?: Account;
-  bot?: Bot;
+  bot?: Bot | Accessor<Bot | null>;
+  models?: Model[] | Accessor<Model[]>;
+  providers?: Provider[];
+  vendors?: CatalogVendor[];
+  onBotModel?: ChatViewProps["onBotModel"];
   chat?: Chat | null;
   group?: Group | Accessor<Group>;
   users?: User[];
@@ -169,9 +212,12 @@ function view(overrides: Overrides = {}) {
     conversationLoaded: true,
     account: overrides.account ?? account,
     users: overrides.users ?? [],
+    models: overrides.models,
+    providers: overrides.providers,
+    vendors: overrides.vendors,
+    onBotModel: overrides.onBotModel,
     commands: overrides.commands ?? commands,
     pageEvents: 0,
-    bot: overrides.bot ?? bot,
     chat: overrides.chat ?? null,
     bots: overrides.bots,
     computer: overrides.computer === undefined ? computer : overrides.computer,
@@ -220,6 +266,8 @@ function view(overrides: Overrides = {}) {
   const Harness = () => (
     <ChatView
       {...base}
+      bot={typeof overrides.bot === "function" ? overrides.bot() : (overrides.bot ?? bot)}
+      models={typeof overrides.models === "function" ? overrides.models() : overrides.models}
       group={typeof overrides.group === "function" ? overrides.group() : (overrides.group ?? null)}
       conversationLoaded={
         typeof overrides.conversationLoaded === "function"
@@ -471,6 +519,53 @@ describe("ChatView", () => {
     const attach = element<HTMLButtonElement>(screen.container, ".composer__attach");
     expect(attach.getAttribute("aria-label")).toBe("Attach a file");
     expect(attach.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-plus");
+  });
+
+  it("keeps an open Model chooser while a save replaces the Bot and its Models", async () => {
+    // The page answers a save by replacing both the Bot and the Model list.
+    // The chooser stays the same mounted surface, so the reader can pick a
+    // thinking level right after choosing the Model.
+    const [currentBot, setCurrentBot] = createSignal<Bot>({ ...bot, model: "m1" });
+    const [currentModels, setCurrentModels] = createSignal(modelChoices);
+    const onBotModel = vi.fn(async (model: string | null, thinking: ThinkingLevel | null) => {
+      setCurrentBot({ ...bot, model, thinking });
+      setCurrentModels((known) => known.map((entry) => ({ ...entry })));
+      return true;
+    });
+    const screen = view({
+      bot: currentBot,
+      models: currentModels,
+      providers: modelProviders,
+      onBotModel,
+    });
+    const trigger = screen.getByRole("button", { name: /Model GPT-5/ });
+    flush(() => fireEvent.click(trigger));
+
+    const picker = () => document.querySelector<HTMLElement>(".bot-model__picker");
+    const row = (name: string) => {
+      const found = [
+        ...(picker()?.querySelectorAll<HTMLLabelElement>(".bot-model__row") ?? []),
+      ].find((entry) => entry.querySelector(".bot-model__name")?.textContent === name);
+      if (!found) throw new Error(`no ${name} row`);
+      return found;
+    };
+    flush(() =>
+      fireEvent.click(row("GPT-4o").querySelector('input[type="radio"]') as HTMLInputElement),
+    );
+    await waitFor(() => expect(onBotModel).toHaveBeenCalledWith("m2", null));
+    expect(trigger.isConnected).toBe(true);
+    expect(document.querySelectorAll(".chat-model").length).toBe(1);
+    expect(picker()).not.toBeNull();
+    expect(trigger.textContent).toContain("GPT-4o");
+
+    const high = [
+      ...(picker()?.querySelectorAll<HTMLButtonElement>(".segmented__item") ?? []),
+    ].find((item) => item.textContent === "High");
+    if (!high) throw new Error("no High level");
+    // The write settles before the levels take another choice.
+    await waitFor(() => expect(high.disabled).toBe(false));
+    flush(() => fireEvent.click(high));
+    await waitFor(() => expect(onBotModel).toHaveBeenLastCalledWith("m2", "high"));
   });
 
   it("keeps the Message when the send fails", async () => {

@@ -51,13 +51,19 @@ export default function ChatModelValue(props: {
   // record agrees; a refused write puts the Bot's own value back.
   const [pending, setPending] = createSignal<{ model: string; thinking: string } | null>(null);
   const [refused, setRefused] = createSignal(false);
+  // The pair the record holds. One memo reads the Bot's compiled prop once per
+  // change: the tracked effect below must not be the first reader of a lazy
+  // prop getter, which Solid's dev runtime refuses inside a tracked effect.
+  const live = createMemo(() => ({
+    model: props.bot.model ?? "",
+    thinking: props.bot.thinking ?? "",
+  }));
 
   createTrackedEffect(() => {
     const held = pending();
     const accepted = acknowledged();
     if (!held) return;
-    const live = { model: props.bot.model ?? "", thinking: props.bot.thinking ?? "" };
-    const key = pairKey(live);
+    const key = pairKey(live());
     if (key === pairKey(held)) {
       // An unacknowledged write may still be looking at the value it began
       // from; only the Space's answer confirms it.
@@ -77,8 +83,7 @@ export default function ChatModelValue(props: {
     }
   });
 
-  const current = () =>
-    pending() ?? { model: props.bot.model ?? "", thinking: props.bot.thinking ?? "" };
+  const current = () => pending() ?? live();
 
   const chosen = createMemo(() => inUse(props.models, current().model));
   const levels = createMemo(() => accepted(chosen()));

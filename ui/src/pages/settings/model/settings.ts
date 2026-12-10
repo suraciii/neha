@@ -55,6 +55,10 @@ export type SettingsSection =
   | "preferences"
   | "usage"
   | "models"
+  // A legacy phone history entry opened the old Personal Models pane. The
+  // workbench now owns both scopes, so this name survives only to select the
+  // Personal scope on the way in; it is never a navigation row.
+  | "personal-models"
   | "space-usage"
   | "computers"
   | "space-computers"
@@ -69,7 +73,8 @@ export type SettingsSection =
 // means now rather than leaving the pane on a section this build removed.
 export function normalizeSettingsSection(value: unknown): SettingsSection | null {
   if (value === "appearance" || value === "sending") return "preferences";
-  if (value === "catalog" || value === "personal-models") return "models";
+  if (value === "catalog") return "models";
+  if (value === "personal-models") return "personal-models";
   if (value === "devices") return "account";
   return value === "preferences" ||
     value === "usage" ||

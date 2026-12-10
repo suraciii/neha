@@ -46,6 +46,10 @@ describe("Model metadata sources", () => {
     expect(badgeSource(model)).toBe("catalog");
     expect(badgeSource({ ...model, overrides: { tools: true } })).toBe("custom");
     expect(badgeSource({ ...model, overrides: { tools: null } })).toBe("catalog");
+    // Pausing a Model is the row's switch, not a metadata customization: it
+    // must not leave the "reset to defaults" action armed forever.
+    expect(badgeSource({ ...model, overrides: { enabled: false } })).toBe("catalog");
+    expect(badgeSource({ ...model, overrides: { enabled: true } })).toBe("catalog");
     expect(badgeSource({ ...model, source: { kind: "legacy" } })).toBe("custom");
   });
 

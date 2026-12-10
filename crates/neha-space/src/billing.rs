@@ -785,6 +785,9 @@ pub fn unpriced_space_models(state: &State) -> Vec<UnpricedModelHint> {
 /// Readable display label for a Space or Personal Provider.
 #[must_use]
 pub fn provider_label(provider: &crate::state::ProviderView) -> String {
+    if let Some(name) = provider.name.as_deref().filter(|name| !name.is_empty()) {
+        return name.to_owned();
+    }
     if let Some(vendor) = provider.vendor.as_deref().filter(|v| !v.is_empty()) {
         return vendor.to_owned();
     }

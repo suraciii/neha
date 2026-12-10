@@ -20,6 +20,12 @@ export default function ModelRow(props: {
   // A Deployment Model is read-only in Settings: its own fields stay explained
   // but only the Operator changes them.
   configurable?: boolean;
+  // Whether the Provider may serve its Models. A paused Provider cannot make
+  // one of them the Space default.
+  providerEnabled?: boolean;
+  // The Hosted list has no Provider card header, so its rows carry the paused
+  // mark themselves.
+  showPausedMark?: boolean;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onDefault?: (model: string) => Promise<boolean>;
@@ -41,6 +47,7 @@ export default function ModelRow(props: {
   const model = () => props.model;
   const name = () => model().display_name ?? model().name;
   const enabled = () => modelEnabled(model());
+  const canDefault = () => enabled() && props.providerEnabled !== false;
   const checked = () => toggling() ?? enabled();
   createEffect(
     () => model().overrides?.enabled,
@@ -59,6 +66,9 @@ export default function ModelRow(props: {
             </Show>
             <Show when={!enabled()}>
               <span class="badge">{t("model.disabled")}</span>
+            </Show>
+            <Show when={props.showPausedMark === true && props.providerEnabled === false}>
+              <span class="badge">{t("settings.providers.paused")}</span>
             </Show>
             <Show when={deprecated(model())}>
               <span class="badge badge--warning">{t("model.deprecated")}</span>
@@ -83,8 +93,11 @@ export default function ModelRow(props: {
         </div>
         <div class="model-row__actions">
           <Show when={props.admin && props.configurable !== false}>
-            <label
-              class="model-row__enable"
+            <button
+              class="model-row__switch"
+              type="button"
+              role="switch"
+              aria-checked={checked() ? "true" : "false"}
               title={
                 model().is_default
                   ? t("settings.models.disable.default")
@@ -92,31 +105,29 @@ export default function ModelRow(props: {
                     ? t("settings.models.disable")
                     : t("settings.models.enable")
               }
+              aria-label={
+                enabled()
+                  ? t("settings.models.disable.named", { name: name() })
+                  : t("settings.models.enable.named", { name: name() })
+              }
+              disabled={props.busy || savingState() || model().is_default}
+              onClick={async () => {
+                const next = !checked();
+                setToggling(next);
+                setSavingState(true);
+                const saved = await props.onSet(model().id, { enabled: next });
+                setSavingState(false);
+                if (!saved) setToggling(null);
+              }}
             >
-              <input
-                type="checkbox"
-                checked={checked()}
-                disabled={props.busy || savingState() || model().is_default}
-                aria-label={
-                  enabled()
-                    ? t("settings.models.disable.named", { name: name() })
-                    : t("settings.models.enable.named", { name: name() })
-                }
-                onChange={async (event) => {
-                  const next = event.currentTarget.checked;
-                  setToggling(next);
-                  setSavingState(true);
-                  const saved = await props.onSet(model().id, { enabled: next });
-                  setSavingState(false);
-                  if (!saved) setToggling(null);
-                }}
-              />
-              <span>{t("settings.models.filter.enabled")}</span>
-            </label>
+              <span class="model-row__switch-track" aria-hidden="true">
+                <span class="model-row__switch-thumb" />
+              </span>
+            </button>
           </Show>
           <Show
             when={
-              props.admin && props.onDefault && !model().is_default && model().tools && enabled()
+              props.admin && props.onDefault && !model().is_default && model().tools && canDefault()
             }
           >
             <button

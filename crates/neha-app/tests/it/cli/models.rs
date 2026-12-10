@@ -779,3 +779,100 @@ async fn provider_preview_and_discovery_need_no_write_and_old_flags_override() {
 
     drop(server);
 }
+
+#[test]
+fn provider_and_model_lists_mark_paused_and_disabled_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let (server, _url) = space_with_admin(directory.path(), None);
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            "http://127.0.0.1:1/v1",
+            "--model",
+            "alpha",
+            "--model",
+            "beta",
+        ],
+    );
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            "http://127.0.0.1:2/v1",
+            "--model",
+            "gamma",
+        ],
+    );
+
+    // A paused Model is marked disabled and claims no custom override.
+    run(&home, &credential, &["model", "disable", "beta"]);
+    let listed = run(&home, &credential, &["model", "list"]);
+    let beta = model_row(&listed, "beta");
+    assert!(beta.contains("disabled"), "{beta}");
+    assert!(
+        !beta.contains("custom"),
+        "a pause is not a custom override: {beta}"
+    );
+
+    // Resuming it clears the pause instead of keeping a redundant override.
+    run(&home, &credential, &["model", "enable", "beta"]);
+    let listed = run(&home, &credential, &["model", "list"]);
+    let beta = model_row(&listed, "beta");
+    assert!(!beta.contains("disabled"), "the Model resumes: {beta}");
+    assert!(
+        !beta.contains("custom"),
+        "resuming leaves no override: {beta}"
+    );
+
+    // The second Provider can be renamed and paused without moving the default.
+    let providers = run(&home, &credential, &["provider", "list"]);
+    let second = providers
+        .lines()
+        .find(|line| line.contains("http://127.0.0.1:2/v1"))
+        .map(first_word)
+        .unwrap_or_else(|| panic!("the second Provider is listed:\n{providers}"));
+    run(
+        &home,
+        &credential,
+        &["provider", "edit", &second, "--name", "Backup"],
+    );
+    run(&home, &credential, &["provider", "disable", &second]);
+    let providers = run(&home, &credential, &["provider", "list"]);
+    let backup = providers
+        .lines()
+        .find(|line| line.starts_with(&second))
+        .unwrap_or_else(|| panic!("the paused Provider is listed:\n{providers}"));
+    assert!(backup.contains("Backup"), "the name is printed: {backup}");
+    assert!(backup.contains("paused"), "the pause is printed: {backup}");
+    assert_eq!(
+        backup.split_whitespace().nth(2),
+        Some("Backup"),
+        "the name has its own column: {backup}"
+    );
+    assert_eq!(
+        backup.split_whitespace().nth(3),
+        Some("-"),
+        "a custom Provider names no vendor: {backup}"
+    );
+
+    // Enabling it clears the pause marker.
+    run(&home, &credential, &["provider", "enable", &second]);
+    let providers = run(&home, &credential, &["provider", "list"]);
+    let backup = providers
+        .lines()
+        .find(|line| line.starts_with(&second))
+        .unwrap_or_else(|| panic!("the enabled Provider is listed:\n{providers}"));
+    assert!(backup.contains("Backup"), "{backup}");
+    assert!(!backup.contains("paused"), "the Provider resumes: {backup}");
+
+    drop(server);
+}

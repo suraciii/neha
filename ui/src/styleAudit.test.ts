@@ -95,6 +95,25 @@ describe("the static style audit", () => {
     expect(phoneValue("pages/chat/ui/BotPanel.css", ".bot-panel__tabs", "overflow-x")).toBe("auto");
   });
 
+  it("wraps the Bot Model's thinking segments on a narrow phone", () => {
+    const wrap = findRules(".bot-model__segmented", {
+      path: "pages/chat/ui/BotPanel.css",
+      media: "(max-width: 560px)",
+    })[0];
+    if (!wrap) throw new Error("no narrow thinking-level rule");
+    expect(declValue(wrap, "flex-wrap")).toBe("wrap");
+  });
+
+  it("gives the Model enable switch a 40px phone target", () => {
+    const target = findRules(".model-row__switch", {
+      path: "pages/settings/ui/SettingsDialog.css",
+      media: "(max-width: 900px)",
+    })[0];
+    if (!target) throw new Error("no narrow Model switch rule");
+    expect(declValue(target, "min-height")).toBe("40px");
+    expect(declValue(target, "min-width")).toBe("40px");
+  });
+
   it("keeps every phone field at 16px text", () => {
     const fields: Array<[string, string]> = [
       ["pages/search/ui/SearchDialog.css", ".search__select"],
