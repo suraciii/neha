@@ -569,6 +569,17 @@ fn settle_completion(
     let may_end_silently = allow_silent
         && !state.run_addressed_by_steer(run)
         && !state.run_has_visible_side_effect(run);
+    // An empty reply has nothing to post: it stays silent only while the
+    // record still permits silence. The loop already fails an empty reply on a
+    // Run that must answer; this is the recovered final's own guard.
+    if text.trim().is_empty() {
+        if may_end_silently {
+            return Ok((String::new(), true));
+        }
+        return Err(ApiError::invalid_argument(
+            "the Model returned an empty reply",
+        ));
+    }
     Ok(
         match neha_loop::silent::classify_final_reply(&text, may_end_silently) {
             neha_loop::silent::FinalReply::Silent => (String::new(), true),
@@ -2045,5 +2056,82 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
             }
             finished => return Ok(finished),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+    use serde_json::json;
+
+    use super::settle_completion;
+    use crate::state::{RunView, SharedState, State};
+
+    fn run_view(run: Id) -> RunView {
+        let mut view: RunView = serde_json::from_value(json!({
+            "id": run,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": crate::state::RunStatus::Running,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        view.allow_silent = true;
+        view
+    }
+
+    #[test]
+    fn an_empty_reply_after_a_visible_action_is_not_silent() {
+        let run = Id::new();
+        let mut state = State::default();
+        let mut view = run_view(run);
+        view.actions.push(
+            serde_json::from_value(json!({
+                "id": Id::new(),
+                "step": 1,
+                "tool": "shell",
+                "arguments": {"command": "true"},
+                "status": "succeeded",
+                "output": "ok",
+                "truncated": false,
+                "omitted_bytes": 0,
+            }))
+            .unwrap(),
+        );
+        state.runs.insert(run, view);
+        let shared = SharedState::from_state(state);
+        let error = settle_completion(&shared, run, true, String::new(), true)
+            .expect_err("a run that acted cannot end silently on nothing");
+        assert!(
+            error.to_string().contains("empty reply"),
+            "the refusal names the empty answer: {error}"
+        );
+    }
+
+    #[test]
+    fn an_empty_reply_on_a_silent_run_with_nothing_visible_stays_silent() {
+        let run = Id::new();
+        let mut state = State::default();
+        state.runs.insert(run, run_view(run));
+        let shared = SharedState::from_state(state);
+        assert_eq!(
+            settle_completion(&shared, run, true, String::new(), true).unwrap(),
+            (String::new(), true)
+        );
     }
 }
