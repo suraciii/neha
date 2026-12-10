@@ -10,7 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::HeaderValue;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use neha::cluster::{CLUSTER_LEASE_TTL_SECS, GATEWAY_SIGNATURE_HEADER};
+use neha::cluster::GATEWAY_SIGNATURE_HEADER;
 use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -447,8 +447,9 @@ impl Hosting {
             space_id,
             &format!(
                 "SELECT sl.owner_pod_id, sl.fencing_token, cn.pod_addr, \
-                 (cn.last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds') AS live \
+                 (cn.last_heartbeat >= now() - interval '{} seconds') AS live \
                  FROM space_leases sl LEFT JOIN cluster_nodes cn ON cn.pod_id = sl.owner_pod_id",
+                neha::cluster::CLUSTER_LEASE_TTL_SECS,
             ),
         )
         .fetch_optional(pool)

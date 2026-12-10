@@ -2007,13 +2007,20 @@ impl SharedState {
         self.write_inner()
     }
 
-    /// Attempts a write without waiting, for the append-boundary test hook.
+    /// Returns whether a writer currently holds the Hot state.
+    ///
+    /// Contention is not a fatal condition: only a poisoned lock closes the
+    /// Space, and a live reader or writer leaves it untouched.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn try_write(&self) -> Result<RwLockWriteGuard<'_, HotControlState>, StatePoisoned> {
-        self.0.state.try_write().map_err(|_| {
-            self.0.fatal.trigger();
-            StatePoisoned
-        })
+    pub fn write_is_held(&self) -> bool {
+        match self.0.state.try_write() {
+            Ok(_) => false,
+            Err(std::sync::TryLockError::WouldBlock) => true,
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                self.0.fatal.trigger();
+                true
+            }
+        }
     }
 
     /// Returns whether two handles share one Hot state.
@@ -2026,10 +2033,13 @@ impl SharedState {
     #[cfg(any(test, feature = "test-support"))]
     pub fn into_inner(self) -> Result<HotControlState, StatePoisoned> {
         let inner = Arc::try_unwrap(self.0).map_err(|_| StatePoisoned)?;
-        Ok(inner
-            .state
-            .into_inner()
-            .unwrap_or_else(|error| error.into_inner()))
+        match inner.state.into_inner() {
+            Ok(state) => Ok(state),
+            Err(_) => {
+                inner.fatal.trigger();
+                Err(StatePoisoned)
+            }
+        }
     }
 }
 

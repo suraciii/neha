@@ -341,11 +341,12 @@ pub(super) fn spawn_forwarder(
                     // and a later kind only when it named the capability that
                     // admits it. A skipped event still advances the cursor, so
                     // a later reconnect neither repeats nor misses it.
-                    let view = server
-                        .state
-                        .read()
-                        .map(|state| sparse_visibility(&state, account, &event, routing.as_deref()))
-                        .unwrap_or_default();
+                    let view = match server.state.read() {
+                        Ok(state) => sparse_visibility(&state, account, &event, routing.as_deref()),
+                        // A poisoned Hot state is fatal and already closing the
+                        // Space; this connection must not keep judging events.
+                        Err(_) => break,
+                    };
                     let Some(event) =
                         event_for_account(account, (*event).clone(), &view, &capabilities)
                     else {
@@ -1008,7 +1009,7 @@ async fn catch_up_checked(
                     | neha::record::EventKind::PageArchived
                     | neha::record::EventKind::UserRemoved
             ) {
-                view = visibility.view(account, &page.events, routing.as_ref());
+                view = visibility.view(account, &page.events, routing.as_ref())?;
             }
             if let Some(event) = event_for_account(account, event.clone(), &view, capabilities) {
                 events.push(event);
@@ -1235,15 +1236,7 @@ impl VisibilitySource<'_> {
                 let before = if has_routing {
                     let state = match state.read() {
                         Ok(state) => state,
-                        Err(_) => {
-                            return Ok((
-                                None,
-                                Visibility {
-                                    readable_chats_known: false,
-                                    ..Visibility::default()
-                                },
-                            ));
-                        }
+                        Err(_) => return Err(StreamError::Closed),
                     };
                     hot_presence(&state, &ids)
                 } else {
@@ -1266,15 +1259,7 @@ impl VisibilitySource<'_> {
                 };
                 let state = match state.read() {
                     Ok(state) => state,
-                    Err(_) => {
-                        return Ok((
-                            None,
-                            Visibility {
-                                readable_chats_known: false,
-                                ..Visibility::default()
-                            },
-                        ));
-                    }
+                    Err(_) => return Err(StreamError::Closed),
                 };
                 let after = hot_presence(&state, &ids);
                 if let Some(routing) = &mut routing {
@@ -1295,11 +1280,11 @@ impl VisibilitySource<'_> {
         account: Id,
         events: &[neha::record::Event],
         authority: Option<&RoutingAuthority>,
-    ) -> Visibility {
+    ) -> Result<Visibility, StreamError> {
         match self {
             Self::Hot(state) => page_visibility(state, account, events, authority),
             #[cfg(any(test, feature = "test-support"))]
-            Self::Hook(visibility) => visibility(),
+            Self::Hook(visibility) => Ok(visibility()),
         }
     }
 }
@@ -1509,17 +1494,11 @@ fn page_visibility(
     account: Id,
     events: &[neha::record::Event],
     authority: Option<&RoutingAuthority>,
-) -> Visibility {
-    let state = match state.read() {
-        Ok(state) => state,
-        Err(_) => {
-            return Visibility {
-                readable_chats_known: false,
-                ..Visibility::default()
-            };
-        }
-    };
-    page_visibility_with_state(&state, account, events, authority)
+) -> Result<Visibility, StreamError> {
+    let state = state.read().map_err(|_| StreamError::Closed)?;
+    Ok(page_visibility_with_state(
+        &state, account, events, authority,
+    ))
 }
 
 fn page_visibility_with_state(
@@ -2494,6 +2473,26 @@ mod tests {
             command: None,
             data,
         }
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_state_closes_page_visibility() {
+        use crate::state::{FatalHandlers, SharedState, State};
+        use std::sync::Arc;
+
+        let state = SharedState::new(State::default(), Arc::new(FatalHandlers::default()));
+        let poisoner = state.clone();
+        std::thread::spawn(move || {
+            let _guard = poisoner.write().expect("an unpoisoned state");
+            panic!("poison the Hot state");
+        })
+        .join()
+        .expect_err("the writer panicked while holding the lock");
+
+        assert!(matches!(
+            page_visibility(&state, Id::new(), &[], None),
+            Err(StreamError::Closed)
+        ));
     }
 
     /// The account every test reads as.

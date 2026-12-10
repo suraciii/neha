@@ -518,10 +518,12 @@ impl Screens {
     /// happens after this one's effect.
     pub async fn lock_control(&self, computer: Id, bot: Id) -> tokio::sync::OwnedMutexGuard<()> {
         let key = self.state.as_ref().map_or((computer, Some(bot)), |state| {
-            state
-                .read()
-                .expect("screen projection")
-                .screen_key(computer, bot)
+            match state.read() {
+                Ok(state) => state.screen_key(computer, bot),
+                // A poisoned projection is already closing the Space; this
+                // guard only serializes later effects that will not run.
+                Err(_) => (computer, Some(bot)),
+            }
         });
         self.scope_guard(key).lock_owned().await
     }
@@ -1079,6 +1081,12 @@ pub(crate) async fn end_session(server: &Arc<SpaceServer>, session: &str) {
     let Some((computer, bot)) = server.screens.control_target(session) else {
         return;
     };
+    if server.state.read().is_err() {
+        // The Space is closing: drop the registration without reading the
+        // poisoned projection or starting a grace nobody can serve.
+        let _ = server.screens.close(session);
+        return;
+    }
     let ordering = server.screens.lock_control(computer, bot).await;
     let Some(closed) = server.screens.close(session) else {
         return;

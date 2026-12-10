@@ -254,6 +254,10 @@ impl ProjectedStore {
     }
 
     /// Publishes each newly committed sequence at most once.
+    ///
+    /// Production appends publish inside [`ProjectedStore::append`]; this seam
+    /// exists for raw fixture appends and tests that observe the fanout.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn publish_recorded(&self, events: &[Event]) {
         self.inner.publish_recorded(events, None);
     }
@@ -591,7 +595,7 @@ impl ProjectedStoreInner {
                 .clone();
             if let Some(before_state_write) = before_state_write {
                 assert!(
-                    self.state.try_write().is_err(),
+                    self.state.write_is_held(),
                     "Hot State readers must block the append writer"
                 );
                 let _ = before_state_write.reached.send(());
@@ -2295,7 +2299,7 @@ mod tests {
                 .unwrap();
         }
         assert!(
-            shared.try_write().is_err(),
+            shared.write_is_held(),
             "reader guards must block Hot State writes"
         );
 

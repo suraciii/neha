@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use neha::cluster::{CLUSTER_LEASE_TTL_SECS, GATEWAY_SIGNATURE_HEADER};
+use neha::cluster::GATEWAY_SIGNATURE_HEADER;
 use neha::id::Id;
 use neha::time::Timestamp;
 
@@ -808,8 +808,9 @@ impl Hosting {
         };
         let address: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT pod_addr FROM cluster_nodes \
-             WHERE pod_addr <> '' AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
+             WHERE pod_addr <> '' AND last_heartbeat >= now() - interval '{} seconds' \
              ORDER BY draining ASC, pod_addr ASC LIMIT 1",
+            neha::cluster::CLUSTER_LEASE_TTL_SECS,
         )))
         .fetch_optional(pool)
         .await

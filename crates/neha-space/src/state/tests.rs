@@ -2909,3 +2909,27 @@ fn a_poisoned_state_lock_closes_the_space_once() {
         "every observer sees the poison, but the fatal close runs once"
     );
 }
+
+#[test]
+fn a_contended_write_check_does_not_close_the_space() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{FatalHandlers, SharedState};
+
+    let fatal = Arc::new(FatalHandlers::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    fatal.add(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }));
+    let state = SharedState::new(State::default(), fatal);
+    let _reader = state.read().expect("an unpoisoned state");
+
+    assert!(state.write_is_held(), "a live reader holds the write lock");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "contention is not a fatal condition"
+    );
+}
