@@ -39,6 +39,7 @@ export interface ShellContext {
   desktopUpdateAvailableMenu?: () => any;
   desktopUpdateMenuItems?: () => any;
   discoverOrigin?: (loopback: any) => Promise<any>;
+  downloadUpdateFromMenu?: () => Promise<any>;
   dropCatalogSpace?: (key: any) => Promise<any>;
   emitComputerState?: (controller: any, phase: any, message?: any) => any;
   ensureLocalSpace?: (useLocalComputer: boolean, useIsolatedComputers?: boolean) => Promise<string>;

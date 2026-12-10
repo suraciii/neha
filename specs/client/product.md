@@ -231,6 +231,8 @@ account in.
 
 The native **Neha** menu shows the installed version and **Check for updates**. While a verified update is ready and not dismissed, a top-level **Update available** menu offers **Restart to update**, **Release notes**, and **Not now**.
 
+When a Beta is offered, the same menu offers **Download Update to vX**, **Release notes**, and **Not now**; a manual check says the Beta is available before it downloads.
+
 **Not now** hides that version's reminder; a newer version shows it again. The trusted Spaces and desktop launcher pages keep the installed version and **Check for updates** in a quiet footer.
 
 The footer shows download progress or offers **Download vX** with **Release notes** when a Beta is available, and **Restart to update** with **Release notes** when an update is ready. A remote Space page and a Deployment Root receive no shell update control.

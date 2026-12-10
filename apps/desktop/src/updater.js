@@ -75,6 +75,26 @@ function errorMessage(error) {
   return error?.message ? String(error.message) : String(error);
 }
 
+/**
+ * A Stable app before its first Stable release, or any app before its first
+ * release, sees a missing latest feed. That is "no update", not a failure.
+ */
+function isNoPublishedRelease(error) {
+  if (error === null || typeof error !== "object") return false;
+  if (error.statusCode === 404) return true;
+  const code = String(error.code ?? "");
+  if (
+    code === "ERR_UPDATER_LATEST_VERSION_NOT_FOUND" ||
+    code === "ERR_UPDATER_NO_PUBLISHED_VERSIONS"
+  ) {
+    return true;
+  }
+  const text = `${code} ${errorMessage(error)}`;
+  return /latest version not found|no published versions|http[^ ]* ?404|status(?:code)?[ =:]+404/i.test(
+    text,
+  );
+}
+
 function buildSupport(app, env) {
   if (app.isPackaged !== true) return { supported: false, reason: "development" };
   const version = String(app.getVersion?.() ?? "0.0.0");
@@ -459,6 +479,13 @@ function createUpdater(options) {
       if (task.superseded || installTookOver()) {
         log("the desktop update check ended during an install:", message);
         return { ok: false, status: state.status, message };
+      }
+      // A 404 from /releases/latest is the expected state before the first
+      // Stable release; a manual check says "up to date" and no dialog appears.
+      if (state.status !== STATUS.DOWNLOADING && isNoPublishedRelease(error)) {
+        log("the release feed has no published version yet:", message);
+        finishWithoutUpdate(task);
+        return { ok: true, status: state.status };
       }
       const visible = task.manual;
       const failureReason = state.status === STATUS.DOWNLOADING

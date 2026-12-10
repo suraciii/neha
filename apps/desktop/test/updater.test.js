@@ -295,6 +295,38 @@ test("a silent failure is logged without replacing the page with an error", asyn
   assert.equal(manualDownload.updater.getState().reason, "download-failed");
 });
 
+test("a missing latest feed is no update even for a manual check", async (t) => {
+  for (const error of [
+    Object.assign(new Error("latest.yml not found"), {
+      code: "ERR_UPDATER_LATEST_VERSION_NOT_FOUND",
+    }),
+    Object.assign(new Error("HttpError: 404"), { statusCode: 404 }),
+    Object.assign(new Error("No published versions on GitHub"), {
+      code: "ERR_UPDATER_NO_PUBLISHED_VERSIONS",
+    }),
+  ]) {
+    const h = harness(t);
+    const { updater } = h.make("0.2.1", { updaterOptions: { checkError: error } });
+    const answer = await updater.check({ manual: true });
+    assert.equal(answer.ok, true, error.code ?? error.message);
+    assert.equal(updater.getState().status, STATUS.UP_TO_DATE);
+    assert.equal(updater.getState().error, null);
+
+    const silent = h.make("0.2.1", { updaterOptions: { checkError: error } });
+    const silentAnswer = await silent.updater.check({ manual: false });
+    assert.equal(silentAnswer.ok, true);
+    assert.equal(silent.updater.getState().status, STATUS.IDLE);
+  }
+
+  // A real failure still surfaces on a manual check.
+  const h = harness(t);
+  const { updater } = h.make("0.2.1", {
+    updaterOptions: { checkError: new Error("offline") },
+  });
+  assert.equal((await updater.check({ manual: true })).ok, false);
+  assert.equal(updater.getState().status, STATUS.ERROR);
+});
+
 test("dismissal survives restart and a newer ready version clears it", async (t) => {
   const h = harness(t);
   const first = h.make("0.2.1");

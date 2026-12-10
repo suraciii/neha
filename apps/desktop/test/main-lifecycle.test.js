@@ -802,3 +802,56 @@ test("the native menu explicitly reports an up-to-date manual check", async (t) 
   assert.equal(main.dialogs.length, 1);
   assert.equal(main.dialogs[0].message, "Neha is up to date.");
 });
+
+test("a Beta offered by the shell has a menu download and a manual prompt", async (t) => {
+  const main = loadMain(t);
+  let downloads = 0;
+  let dismissed = 0;
+  const state = {
+    status: "available",
+    currentVersion: "2026.11.0",
+    availableVersion: "2026.12.0-beta.1",
+    progress: 0,
+    dismissedVersion: null,
+    receiveBeta: true,
+    manual: false,
+    error: null,
+    releaseUrl: "https://github.com/suraciii/neha/releases/tag/v2026.12.0-beta.1",
+    supported: true,
+    reason: null,
+  };
+  main.context.__updater = {
+    getState: () => state,
+    check: async () => ({ ok: true, status: "available" }),
+    download: async () => {
+      downloads += 1;
+      return { ok: true };
+    },
+    dismiss: () => {
+      dismissed += 1;
+    },
+    openReleaseNotes: async () => {},
+    install: async () => ({ ok: true }),
+    stop() {},
+    consumeLibraryQuit() {
+      return { fromLibrary: false, failed: false };
+    },
+  };
+  vm.runInContext("desktopUpdater = __updater; installMenu();", main.context);
+
+  const available = main.menu().find((item) => item.label === "Update Available");
+  assert.ok(available, "an available Beta gets a top-level menu");
+  assert.equal(available.submenu[0].label, "Download Update to v2026.12.0-beta.1");
+  available.submenu[0].click();
+  await flush();
+  assert.equal(downloads, 1);
+
+  // A manual check must offer the download instead of saying nothing.
+  main.setDialogResponse(1);
+  await vm.runInContext("checkForUpdateFromMenu()", main.context);
+  const dialog = main.dialogs.at(-1);
+  assert.equal(dialog.buttons[0], "Download Update");
+  assert.match(dialog.message, /Beta/);
+  assert.match(dialog.detail, /neha deployment backup/);
+  assert.equal(dismissed, 1);
+});

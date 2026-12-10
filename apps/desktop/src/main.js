@@ -810,6 +810,9 @@ function desktopUpdateMenuItems() {
   } else if (state.status === "downloading") {
     label = `Downloading v${state.availableVersion} (${Math.round(state.progress)}%)…`;
     enabled = false;
+  } else if (state.status === "available") {
+    label = `Download Update to v${state.availableVersion}…`;
+    click = () => void ctx.downloadUpdateFromMenu();
   } else if (state.status === "ready") {
     label = `Restart to Update to v${state.availableVersion}…`;
     click = () => void ctx.installUpdateFromMenu();
@@ -822,7 +825,22 @@ function desktopUpdateMenuItems() {
 
 function desktopUpdateAvailableMenu() {
   const state = ctx.desktopUpdater?.getState();
-  if (state?.status !== "ready" || state.availableVersion === state.dismissedVersion) return [];
+  if (!state) return [];
+  if (state.availableVersion === state.dismissedVersion) return [];
+  if (state?.status === "available") {
+    return [{
+      label: "Update Available",
+      submenu: [
+        {
+          label: `Download Update to v${state.availableVersion}`,
+          click: () => void ctx.downloadUpdateFromMenu(),
+        },
+        { label: "Release Notes", click: () => void ctx.openReleaseNotesFromMenu() },
+        { label: "Not now", click: () => ctx.desktopUpdater.dismiss() },
+      ],
+    }];
+  }
+  if (state?.status !== "ready") return [];
   return [{
     label: "Update Available",
     submenu: [
@@ -866,6 +884,19 @@ async function checkForUpdateFromMenu() {
       buttons: ["OK"],
       message: "Neha is up to date.",
     });
+  } else if (result.ok && result.status === "available") {
+    const state = ctx.desktopUpdater.getState();
+    const answer = await ctx.showMessageDialog({
+      type: "info",
+      buttons: ["Download Update", "Not now"],
+      defaultId: 0,
+      cancelId: 1,
+      message: `Neha v${state.availableVersion} is available (Beta).`,
+      detail:
+        "Beta builds download only after you choose. Back up the data first: neha deployment backup.",
+    });
+    if (answer.response === 0) await ctx.downloadUpdateFromMenu();
+    else ctx.desktopUpdater.dismiss();
   } else if (!result.ok && result.error) {
     dialog.showErrorBox("Neha update failed", result.error);
   }
@@ -905,6 +936,14 @@ async function installUpdateFromMenu() {
     if (!result.ok && result.error) dialog.showErrorBox("Neha update failed", result.error);
   } finally {
     ctx.confirmingInstall = false;
+  }
+}
+
+async function downloadUpdateFromMenu() {
+  if (!ctx.desktopUpdater) return;
+  const result = await ctx.desktopUpdater.download();
+  if (!result.ok && result.error) {
+    dialog.showErrorBox("Neha update failed", result.error);
   }
 }
 
@@ -1172,6 +1211,7 @@ const shellFunctions = {
   computerHome,
   desktopUpdateAvailableMenu,
   desktopUpdateMenuItems,
+  downloadUpdateFromMenu,
   dropCatalogSpace,
   fail,
   hasLocalServices,
