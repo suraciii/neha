@@ -61,7 +61,7 @@ An Approval card carries a short number that belongs to the Chat, such as `#A1`.
 | Control request | `0`, `暂不`, or `skip` declines |
 | Credential request | `0`, `拒绝`, or `decline` declines; enter the value in a Neha client |
 
-The numbers are lost when the Space restarts, and `/status` gives the waiting cards fresh numbers. An answer in WeChat is the same decision as an answer in the Chat; [Approvals](approvals.md) covers what each answer allows.
+Each tag stays bound to its own Approval, even when the Space restarts; an unknown or expired tag is refused instead of answering a newer card. `/status` repeats the waiting cards. An answer in WeChat is the same decision as an answer in the Chat; [Approvals](approvals.md) covers what each answer allows.
 
 A Credential request sends only a reminder to WeChat. Enter the value in a Neha client; a value typed in WeChat never reaches the Vault.
 

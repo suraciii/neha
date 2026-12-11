@@ -16,6 +16,7 @@ function botOf(id: string, name: string): Bot {
     chat: `h-${id}`,
     created: "2026-01-01T00:00:00.000Z",
     access: { kind: "owner_only" },
+    computer_access: {},
     manage_bots: false,
     full_access: false,
     grants: [],
