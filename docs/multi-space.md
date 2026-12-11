@@ -293,7 +293,8 @@ recipient address nor a token.
 When a code or invitation email fails, the deployment logs one structured
 `hosting.email.failed` event. `purpose` names the kind of message, `status` is
 the gateway's HTTP status (`0` when no answer arrived), `detail` is the
-gateway's own error name and message or the transport error, and
+gateway's own JSON error fields (`name`, `code`, `type`, `message`, and
+`error.code`/`error.type`/`error.message`) or the transport error, and
 `recipient_domain` is the part after the `@`, never the full address. An answer
 that is not JSON contributes no text, and the request's recipient, token, and
 code are removed from the detail. The deployment retries once after 300 ms on a transport

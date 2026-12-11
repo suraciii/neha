@@ -191,7 +191,7 @@ pub(crate) fn redact_secrets(
     token: Option<&str>,
 ) -> String {
     let mut secrets: Vec<(&str, &str)> = Vec::new();
-    if let Some(token) = token.filter(|token| token.len() >= 8) {
+    if let Some(token) = token.filter(|token| !token.is_empty()) {
         secrets.push((token, "[token]"));
     }
     if let Some(code) = code.filter(|code| code.len() >= 6) {
@@ -677,6 +677,16 @@ mod tests {
             redact_secrets("no secret here", "owner@example.com", None, None),
             "no secret here"
         );
+        // The gateway token is whatever the deployment configured; a short one
+        // is still a secret an echoed body must not carry.
+        let short = redact_secrets(
+            "refused Bearer short",
+            "owner@example.com",
+            Some("123456"),
+            Some("short"),
+        );
+        assert!(!short.contains("short"), "{short}");
+        assert!(short.contains("[token]"), "{short}");
     }
 
     #[test]
