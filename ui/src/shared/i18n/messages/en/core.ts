@@ -372,6 +372,23 @@ const core = {
   "settings.account.authenticator.setup":
     "Scan this QR code with your Authenticator app, or type the code below into it.",
   "settings.account.authenticator.title": "Authenticator",
+  "settings.account.email.action": "Change email",
+  "settings.account.email.authenticator": "Authenticator code",
+  "settings.account.email.code": "Verification code",
+  "settings.account.email.code_hint": "Enter the 6-digit code sent to the new address.",
+  "settings.account.email.confirm": "Confirm change",
+  "settings.account.email.done": "Email changed.",
+  "settings.account.email.failed": "The email could not be changed. Try again.",
+  "settings.account.email.hint":
+    "Use an address you control. Changing it ends your other sessions.",
+  "settings.account.email.invalid": "Enter an email address, such as you@example.com.",
+  "settings.account.email.new": "New email",
+  "settings.account.email.same": "That is already your email.",
+  "settings.account.email.send": "Send code",
+  "settings.account.email.taken": "Another Account already uses that email.",
+  "settings.account.email.title": "Change email",
+  "settings.account.email.unavailable":
+    "This deployment cannot send email, so a verified address cannot change.",
   "settings.account.kind.browser": "browser",
   "settings.account.kind.cli": "cli",
   "settings.account.passkeys": "Passkeys",

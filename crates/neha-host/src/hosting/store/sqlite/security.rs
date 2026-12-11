@@ -366,6 +366,29 @@ impl SqliteHostStore {
         Ok(removed.rows_affected() != 0)
     }
 
+    /// Advances the confirmed seed's accepted step when `step` is newer.
+    pub async fn consume_authenticator_step(
+        &self,
+        account: Id,
+        sealed_seed: &[u8],
+        step: u64,
+    ) -> Result<bool, HostError> {
+        let step = i64::try_from(step).unwrap_or(i64::MAX);
+        let consumed = sqlx::query(
+            "UPDATE authenticators SET last_step = ?, updated_at = ? \
+             WHERE account_id = ? AND confirmed = 1 AND sealed_seed = ? \
+               AND (last_step IS NULL OR last_step < ?)",
+        )
+        .bind(step)
+        .bind(Timestamp::now().as_microseconds())
+        .bind(account.to_string())
+        .bind(sealed_seed)
+        .bind(step)
+        .execute(&self.pool)
+        .await?;
+        Ok(consumed.rows_affected() == 1)
+    }
+
     /// Returns whether an Account has a confirmed Authenticator.
     pub async fn has_authenticator(&self, account: Id) -> Result<bool, HostError> {
         let confirmed: Option<i64> = sqlx::query_scalar(
@@ -393,7 +416,7 @@ impl SqliteHostStore {
     }
 
     /// Completes a password-plus-code sign-in while checking the password,
-    /// sealed seed, and unconsumed step under one write lock.
+    /// sealed seed, unconsumed step, and expected address under one write lock.
     #[allow(clippy::too_many_arguments)]
     pub async fn finish_authenticator_sign_in(
         &self,
@@ -401,6 +424,7 @@ impl SqliteHostStore {
         password_hash: &str,
         sealed_seed: &[u8],
         step: u64,
+        expected_email: Option<&str>,
         kind: &str,
         name: &str,
         token_hash: &[u8; 32],
@@ -410,15 +434,19 @@ impl SqliteHostStore {
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
-        let current: Option<(String, String)> =
-            sqlx::query_as("SELECT a.password_hash, a.status FROM accounts a WHERE a.id = ?")
-                .bind(account.to_string())
-                .fetch_optional(&mut *transaction)
-                .await?;
-        let Some((current, status)) = current else {
+        let current: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT a.password_hash, a.status, a.email FROM accounts a WHERE a.id = ?",
+        )
+        .bind(account.to_string())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((current, status, email)) = current else {
             return Err(HostError::SignInChanged);
         };
-        if status != "active" || current != password_hash {
+        if status != "active"
+            || current != password_hash
+            || expected_email.is_some_and(|expected| email.as_deref() != Some(expected))
+        {
             return Err(HostError::SignInChanged);
         }
         let seed: Option<(Vec<u8>, i64)> = sqlx::query_as(

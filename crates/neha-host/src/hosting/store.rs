@@ -68,6 +68,25 @@ pub(crate) fn pairwise_subject(key: &[u8; 32], space: Id, account: Id) -> String
     URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
 }
 
+/// Binds one Email code to the Account whose address it may change.
+///
+/// Kept here, rather than beside each backend's invitation purpose, so the
+/// Control Plane that issues the code and both stores that spend it share one
+/// authoritative spelling.
+pub(crate) fn email_change_code_purpose(account: Id) -> String {
+    format!("email-change:{account}")
+}
+
+/// Binds one password-reset code to the Account that requested it.
+pub(crate) fn reset_code_purpose(account: Id) -> String {
+    format!("reset:{account}")
+}
+
+/// Binds one existing-Account sign-in code to the Account it was issued for.
+pub(crate) fn email_otp_code_purpose(account: Id) -> String {
+    format!("email_otp:{account}")
+}
+
 /// The file the deployment database lives in.
 pub const DATABASE_FILE: &str = "host.db";
 
@@ -618,6 +637,17 @@ pub struct SessionRevocation {
     pub credentials: Vec<(Id, Id)>,
 }
 
+/// One committed address change: what the row was and what it became.
+#[derive(Clone, Debug)]
+pub struct EmailChange {
+    /// The Account after the change.
+    pub account: HostAccount,
+    /// The address the Account used before the change.
+    pub previous_email: String,
+    /// Whether the previous address was verified when it moved.
+    pub previous_verified: bool,
+}
+
 /// The credential changes one offline recovery command committed.
 ///
 /// The Deployment is stopped while the command runs, so the transaction
@@ -792,6 +822,7 @@ pub trait HostBackend: Send + Sync {
         &'a self,
         account: Id,
         password_hash: &'a str,
+        expected_email: Option<&'a str>,
         kind: &'a str,
         name: &'a str,
         token_hash: &'a [u8; 32],
@@ -871,7 +902,7 @@ pub trait HostBackend: Send + Sync {
     /// Returns every Account with a confirmed Authenticator.
     fn confirmed_authenticators(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
     /// Completes a password-plus-code sign-in while checking the password,
-    /// sealed seed, and unconsumed step under one write lock.
+    /// sealed seed, unconsumed step, and expected address under one write lock.
     #[allow(clippy::too_many_arguments)]
     fn finish_authenticator_sign_in<'a>(
         &'a self,
@@ -879,10 +910,19 @@ pub trait HostBackend: Send + Sync {
         password_hash: &'a str,
         sealed_seed: &'a [u8],
         step: u64,
+        expected_email: Option<&'a str>,
         kind: &'a str,
         name: &'a str,
         token_hash: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<HostSession, HostError>>;
+    /// Advances the confirmed Authenticator's last accepted step when the
+    /// code's step is greater, under the same monotonic rule as sign-in.
+    fn consume_authenticator_step<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: &'a [u8],
+        step: u64,
+    ) -> BoxFuture<'a, Result<bool, HostError>>;
     /// Starts a device login, retaining only the CLI's digests.
     #[allow(clippy::too_many_arguments)]
     fn begin_device_login<'a>(
@@ -1048,6 +1088,26 @@ pub trait HostBackend: Send + Sync {
         expected_old_hash: &'a str,
         new_password_hash: &'a str,
     ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>>;
+    /// Replaces an unverified Account's email without an Email code and ends
+    /// every other Session of it. `None` means the stored row was already
+    /// verified (or gone), so nothing changed.
+    fn change_email<'a>(
+        &'a self,
+        account: Id,
+        caller: Id,
+        email: &'a str,
+    ) -> BoxFuture<'a, Result<Option<(EmailChange, SessionRevocation)>, HostError>>;
+    /// Spends one `email-change:<account>` Email code and replaces the email in
+    /// the same transaction. `None` means the code, the Session, or the row no
+    /// longer matched, so nothing changed. One accepted code always verifies
+    /// the new address.
+    fn change_email_with_code<'a>(
+        &'a self,
+        account: Id,
+        caller: Id,
+        email: &'a str,
+        code: &'a str,
+    ) -> BoxFuture<'a, Result<Option<(EmailChange, SessionRevocation)>, HostError>>;
     fn spaces_for_account(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>>;
     fn leave_space(
         &self,
@@ -1194,6 +1254,14 @@ pub trait HostBackend: Send + Sync {
     ) -> BoxFuture<'_, Result<bool, HostError>>;
     /// Marks an existing Account's email address as verified.
     fn mark_email_verified(&self, account_id: Id) -> BoxFuture<'_, Result<(), HostError>>;
+    /// Marks one Account's address verified only while it still equals `email`,
+    /// returning whether the row carried that address. An Email code proves the
+    /// address it was sent to, so a concurrent change makes the proof stale.
+    fn mark_email_verified_for<'a>(
+        &'a self,
+        account_id: Id,
+        email: &'a str,
+    ) -> BoxFuture<'a, Result<bool, HostError>>;
     fn space_by_address<'a>(
         &'a self,
         address: &'a str,

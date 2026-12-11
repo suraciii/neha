@@ -39,11 +39,13 @@ An Operator MAY make an Account invitation with a Space quota. It admits one Acc
 
 Redeeming it creates the Account and its first Host Session together. An existing Account MAY accept an Account invitation to raise its Space quota; an Account invitation whose quota the Account already meets is not used. An Account invitation never makes its holder an Operator.
 
-When a Deployment sends email, an **Email code** is a six-digit code sent to prove control of an email address for an Account invitation, a Space invitation that creates an Account, or a password reset. Each Email code lasts five minutes, MAY be tried five times, and is used once.
+When a Deployment sends email, an **Email code** is a six-digit code sent to prove control of an email address for an Account invitation, a Space invitation that creates an Account, a password reset, or an email address change. Each Email code lasts five minutes, MAY be tried five times, and is used once.
 
 Redeeming an Account invitation MUST verify the chosen email with an Email code when the Deployment sends email.
 
 An Account MUST verify its email before it uses password reset. A signed-in Account MAY verify from its Account security page, and an email verified during an Account invitation or Space invitation is already verified.
+
+A password-reset code and a sign-in code for an existing Account belong to that Account. Changing the Account's email address invalidates every outstanding Email code for the address it leaves and the address it takes.
 
 An Account MAY request a password-reset Email code for its verified email. A correct Email code and a new password change the password and end every Host Session. A reset request has the same answer whether or not the email belongs to an Account.
 
@@ -142,7 +144,7 @@ From then on a password signs the User in only with a code the app shows now. Th
 
 A code passes once: the Control Plane refuses it again within its thirty seconds and refuses any code older than the last one it accepted.
 
-A wrong code ends the sign-in attempt as a wrong password does. A challenge admits no one after five wrong codes, five minutes, or a password change, and the User starts again with the password.
+A wrong code ends the sign-in attempt as a wrong password does. A challenge admits no one after five wrong codes, five minutes, a password change, or an email address change, and the User starts again with the password.
 
 Only an Operator MAY remove another User's Authenticator without a code, and an Operator MUST NOT remove their own. A User who lost the app can then sign in with the password alone and add a new Authenticator.
 
@@ -157,6 +159,20 @@ A User MAY revoke one Session or all Sessions from the Account security page. Re
 A signed-in client shows its Session in every Space it opens. Before each command, the Space checks that the Host Session and Membership are still live.
 
 Changing a password verifies the current password and ends the Account's other Sessions. The Session that changed the password stays signed in.
+
+## Changing the sign-in email
+
+A signed-in Account MAY change the email address it signs in with. The new address MUST pass the same email rules as registration, and an address another Account already owns MUST be refused.
+
+A request MUST prove the current password and any confirmed Authenticator before it answers whether an address is taken. Wrong factors count against a bounded budget and reveal nothing about the address.
+
+When the Deployment delivers email, a verified Account MUST prove the new address with an Email code sent there. A confirmed Email code always verifies the new address, whatever the current mailer configuration.
+
+A Deployment that cannot deliver email MUST refuse a verified address change, and MAY move an unverified one directly.
+
+A change ends every other Host Session of the Account and keeps the Session that made it. When the previous address was verified, the Control Plane also sends it a notice naming the Deployment; that notice carries no code and never fails the change.
+
+An Authenticator code authorizes one change: the Control Plane consumes its step exactly as it does for a sign-in. A sign-in or password reset authorized by an address fails once that address changes.
 
 ## Inviting
 
@@ -213,7 +229,3 @@ The computer's dialog names the phone's client and shows the same code; the User
 An approved phone receives an ordinary browser Session, which appears in the Account's Session list and can be revoked like any other. A denied, expired, or used request, an unknown code, and a disabled Account issue no Session.
 
 A leaked nonce at most surfaces an attacker's request in the computer's dialog, and grants nothing without the User's approval.
-
-## Gaps
-
-- An Account cannot change its email address.

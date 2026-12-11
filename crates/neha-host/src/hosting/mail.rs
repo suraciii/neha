@@ -1,5 +1,6 @@
-//! Account email: the one gateway client, the delivery path with diagnostics,
-//! and the localized text and HTML templates every Account message uses.
+//! Account email: the HTTP gateway client and native SMTP transport, the
+//! delivery path with diagnostics, and the localized text and HTML templates
+//! every Account message uses.
 //!
 //! Everything that can fail records the same `hosting.email.failed` event shape
 //! from [`log_failure`], and no diagnostic may carry a full recipient address, a
@@ -7,7 +8,14 @@
 
 use std::time::Duration;
 
+use lettre::message::{Mailbox, MultiPart, SinglePart};
+use lettre::transport::smtp::Error as SmtpError;
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Tls, TlsParameters};
+use lettre::{AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor};
 use serde_json::json;
+
+use super::{MailTransport, SmtpScheme, SmtpUrl};
 
 /// How long one send waits for the gateway.
 const MAIL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,11 +41,11 @@ pub(crate) fn build_http_client() -> reqwest::Result<reqwest::Client> {
 
 /// Why one delivery attempt sequence failed.
 pub(crate) enum MailFailure {
-    /// The request never reached an answer: DNS, connect, TLS, or timeout.
+    /// No answered reply arrived: DNS, connect, TLS, timeout, or local setup.
     Transport(String),
-    /// The gateway answered a non-2xx status.
+    /// The gateway answered a non-2xx status, or the relay a negative reply.
     Status {
-        /// The answered HTTP status.
+        /// The answered HTTP status or SMTP reply code.
         status: u16,
         /// A one-line diagnostic, with the status repeated for self-contained logs.
         detail: String,
@@ -45,7 +53,7 @@ pub(crate) enum MailFailure {
 }
 
 impl MailFailure {
-    /// The gateway's status, or `None` when no HTTP answer arrived.
+    /// The answered status or reply code, or `None` when none arrived.
     pub(crate) fn status(&self) -> Option<u16> {
         match self {
             Self::Transport(_) => None,
@@ -106,7 +114,7 @@ impl std::fmt::Display for MailTestError {
 
 impl std::error::Error for MailTestError {}
 
-/// Posts one rendered message and retries a transient failure once.
+/// Delivers one rendered message and retries a transient failure once.
 ///
 /// A transport failure or a 5xx answer is retried once after a short delay; a
 /// 3xx or 4xx answer is terminal. The caller owns logging, so the same failure
@@ -117,35 +125,16 @@ pub(crate) async fn deliver(
     to: &str,
     message: &MailMessage,
 ) -> Result<(), MailFailure> {
-    let payload = json!({
-        "from": mailer.from,
-        "to": to,
-        "subject": message.subject,
-        "text": message.text,
-        "html": message.html,
-    });
     let mut attempt = 0;
     loop {
-        let mut request = http.post(&mailer.url).json(&payload);
-        if let Some(token) = mailer.token.as_deref().filter(|token| !token.is_empty()) {
-            request = request.bearer_auth(token);
-        }
-        let failure = match request.send().await {
-            Ok(response) if response.status().is_success() => return Ok(()),
-            Ok(response) => {
-                let status = response.status().as_u16();
-                let summary = provider_summary(response).await;
-                let detail = if summary.is_empty() {
-                    format!("mail gateway returned HTTP {status}")
-                } else {
-                    format!("mail gateway returned HTTP {status}: {summary}")
-                };
-                MailFailure::Status {
-                    status,
-                    detail: truncate_detail(&detail),
-                }
+        let failure = match &mailer.transport {
+            MailTransport::Http { url, token } => {
+                deliver_http(http, url, token.as_deref(), &mailer.from, to, message).await
             }
-            Err(error) => MailFailure::Transport(clean_detail(&error.without_url().to_string())),
+            MailTransport::Smtp(relay) => deliver_smtp(relay, &mailer.from, to, message).await,
+        };
+        let Some(failure) = failure else {
+            return Ok(());
         };
         if attempt > 0 || !failure.is_transient() {
             return Err(failure);
@@ -155,10 +144,210 @@ pub(crate) async fn deliver(
     }
 }
 
+/// Posts one rendered message to the JSON gateway.
+async fn deliver_http(
+    http: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    from: &str,
+    to: &str,
+    message: &MailMessage,
+) -> Option<MailFailure> {
+    let payload = json!({
+        "from": from,
+        "to": to,
+        "subject": message.subject,
+        "text": message.text,
+        "html": message.html,
+    });
+    let mut request = http.post(url).json(&payload);
+    if let Some(token) = token.filter(|token| !token.is_empty()) {
+        request = request.bearer_auth(token);
+    }
+    match request.send().await {
+        Ok(response) if response.status().is_success() => None,
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let summary = provider_summary(response).await;
+            let detail = if summary.is_empty() {
+                format!("mail gateway returned HTTP {status}")
+            } else {
+                format!("mail gateway returned HTTP {status}: {summary}")
+            };
+            Some(MailFailure::Status {
+                status,
+                detail: truncate_detail(&detail),
+            })
+        }
+        Err(error) => Some(MailFailure::Transport(clean_detail(
+            &error.without_url().to_string(),
+        ))),
+    }
+}
+
+/// Sends one rendered message through the parsed relay.
+///
+/// A relay reply keeps the gateway's shape: a 5xx answer is retried once, a 4xx
+/// answer is terminal under the deployment's retry rule, and a connection,
+/// DNS, or TLS error is a transport failure. Building the transport and the
+/// message first keeps a configuration error out of the wire conversation.
+async fn deliver_smtp(
+    relay: &SmtpUrl,
+    from: &str,
+    to: &str,
+    message: &MailMessage,
+) -> Option<MailFailure> {
+    let envelope = match smtp_message(from, to, message) {
+        Ok(envelope) => envelope,
+        Err(detail) => return Some(MailFailure::Transport(detail)),
+    };
+    let transport = match smtp_transport(relay) {
+        Ok(transport) => transport,
+        Err(detail) => return Some(MailFailure::Transport(detail)),
+    };
+    let result = transport.send(envelope).await;
+    // One delivery owns its transport: close the pooled connection so the relay
+    // reads a completed conversation instead of a dropped socket.
+    transport.shutdown().await;
+    match result {
+        Ok(_) => None,
+        Err(error) => Some(smtp_failure(&error)),
+    }
+}
+
+/// Parses one configured From value the way the SMTP transport needs it.
+///
+/// The HTTP gateway accepts the raw string; SMTP needs one mailbox, so a
+/// display name, an address, and no CR/LF character are required.
+pub(crate) fn smtp_from(from: &str) -> Result<Mailbox, String> {
+    let from = from.trim();
+    if from.is_empty()
+        || from
+            .chars()
+            .any(|character| matches!(character, '\r' | '\n'))
+    {
+        return Err("the email From address is not valid".to_owned());
+    }
+    from.parse::<Mailbox>()
+        .map_err(|_| "the email From address is not valid".to_owned())
+}
+
+/// Renders the same subject and text and HTML parts the JSON gateway receives
+/// as one alternative MIME message with a generated Message-ID.
+fn smtp_message(from: &str, to: &str, message: &MailMessage) -> Result<Message, String> {
+    let from = smtp_from(from)?;
+    let to: Mailbox = to
+        .parse()
+        .map_err(|_| "the email recipient is not valid".to_owned())?;
+    let body = MultiPart::alternative()
+        .singlepart(SinglePart::plain(message.text.clone()))
+        .singlepart(SinglePart::html(message.html.clone()));
+    // lettre adds `Date`; the generated `Message-ID` names `localhost` because
+    // the `hostname` feature is off, which relays accept as informational.
+    Message::builder()
+        .from(from)
+        .to(to)
+        .subject(message.subject.clone())
+        .message_id(None)
+        .multipart(body)
+        .map_err(|_| "the email message is not valid".to_owned())
+}
+
+/// Builds the relay client for one delivery.
+fn smtp_transport(relay: &SmtpUrl) -> Result<AsyncSmtpTransport<Tokio1Executor>, String> {
+    let builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&relay.host)
+        .port(relay.port)
+        .timeout(Some(MAIL_TIMEOUT));
+    let builder = match relay.scheme {
+        SmtpScheme::ImplicitTls => builder.tls(Tls::Wrapper(smtp_tls_parameters(&relay.host)?)),
+        // Required, never opportunistic: a relay that cannot upgrade must fail
+        // before it sees any credential or message.
+        SmtpScheme::StartTls => builder.tls(Tls::Required(smtp_tls_parameters(&relay.host)?)),
+        SmtpScheme::Plaintext => builder.tls(Tls::None),
+    };
+    let builder = match (&relay.username, &relay.password) {
+        (Some(username), Some(password)) => {
+            builder.credentials(Credentials::new(username.clone(), password.clone()))
+        }
+        _ => builder,
+    };
+    Ok(builder.build())
+}
+
+/// Validates the relay host against the webpki roots the transport trusts.
+fn smtp_tls_parameters(host: &str) -> Result<TlsParameters, String> {
+    TlsParameters::new(host.to_owned()).map_err(|_| "the SMTP TLS setup is not valid".to_owned())
+}
+
+/// Maps one lettre failure onto the delivery failure shape.
+///
+/// A relay reply keeps only its numeric code and an outcome this module picks:
+/// the reply's own text may echo the recipient, the code, or a credential, so
+/// no part of it survives. A failure without a reply names a local class drawn
+/// from the error chain and never the upstream sentence, the relay URL, the
+/// credentials, or the recipient.
+fn smtp_failure(error: &SmtpError) -> MailFailure {
+    let Some(code) = error.status() else {
+        return MailFailure::Transport(format!(
+            "the mail relay could not be reached ({})",
+            smtp_failure_class(error)
+        ));
+    };
+    let status = u16::from(code);
+    let outcome = if error.is_transient() {
+        "deferred"
+    } else {
+        "rejected"
+    };
+    MailFailure::Status {
+        status,
+        detail: format!("mail relay {outcome} the message with SMTP {status}"),
+    }
+}
+
+/// The local class of an SMTP failure that arrived without a reply.
+///
+/// The class is the only thing a diagnostic may say about such a failure:
+/// `dns`, `connection`, `tls`, `timeout`, or `other`. A resolution failure has
+/// no stable `std::io::ErrorKind`, so it is recognized by the resolver's own
+/// wording; that wording is never kept.
+fn smtp_failure_class(error: &SmtpError) -> &'static str {
+    if error.is_timeout() {
+        return "timeout";
+    }
+    if error.is_tls() {
+        return "tls";
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                std::io::ErrorKind::TimedOut => return "timeout",
+                std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::NotConnected
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::HostUnreachable
+                | std::io::ErrorKind::NetworkUnreachable
+                | std::io::ErrorKind::AddrNotAvailable => return "connection",
+                _ => {}
+            }
+        }
+        let text = cause.to_string().to_ascii_lowercase();
+        if text.contains("lookup address") || text.contains("resolve") || text.contains("dns") {
+            return "dns";
+        }
+        source = cause.source();
+    }
+    "other"
+}
+
 /// Records one failed delivery in the one shape every purpose shares.
 ///
 /// `code` and `token` are the request's own secrets: a gateway that echoes the
-/// rejected request must not put them into a log line.
+/// rejected request must not put them into a log line. For SMTP, `token` is the
+/// relay password (`Mailer::secret`).
 pub(crate) fn log_failure(
     purpose: MailPurpose,
     to: &str,
@@ -335,8 +524,12 @@ pub(crate) enum MailPurpose {
     SpaceInvite,
     /// Account email verification code.
     Account,
+    /// The code that confirms a new Account email address.
+    EmailChange,
     /// Password reset code.
     Reset,
+    /// The notice an Account's previous address receives after a change.
+    EmailChangeNotice,
     /// The Operator connectivity test; only [`test_message`] renders it.
     Test,
 }
@@ -349,7 +542,9 @@ impl MailPurpose {
             Self::Invite => "invite",
             Self::SpaceInvite => "space_invite",
             Self::Account => "account",
+            Self::EmailChange => "email_change",
             Self::Reset => "reset",
+            Self::EmailChangeNotice => "email_change_notice",
             Self::Test => "test",
         }
     }
@@ -375,7 +570,8 @@ struct PurposeCopy {
 
 /// Renders one 6-digit-code message.
 ///
-/// [`MailPurpose::Test`] is not a code purpose; [`test_message`] renders it.
+/// [`MailPurpose::Test`] and [`MailPurpose::EmailChangeNotice`] are not code
+/// purposes; [`test_message`] and [`notice_message`] render them.
 pub(crate) fn code_message(
     purpose: MailPurpose,
     locale: MailLocale,
@@ -407,6 +603,12 @@ pub(crate) fn code_message(
             english_intent: "verify your Neha Account email address",
             chinese_intent: "验证你的 Neha 账户邮箱",
         },
+        MailPurpose::EmailChange => PurposeCopy {
+            english_subject: "Your Neha email change code",
+            chinese_subject: "你的 Neha 邮箱变更验证码",
+            english_intent: "confirm this new email address for your Neha Account",
+            chinese_intent: "确认这个 Neha 账户的新邮箱地址",
+        },
         MailPurpose::Reset => PurposeCopy {
             english_subject: "Your Neha password reset code",
             chinese_subject: "你的 Neha 密码重置验证码",
@@ -415,6 +617,10 @@ pub(crate) fn code_message(
         },
         // The connectivity test has no code; its only renderer is `test_message`.
         MailPurpose::Test => unreachable!("the Operator connectivity test has no code"),
+        // The old-address notice has no code either; `notice_message` renders it.
+        MailPurpose::EmailChangeNotice => {
+            unreachable!("the email address change notice has no code")
+        }
     };
     let (subject, text, html) = match locale {
         MailLocale::En => (
@@ -434,6 +640,91 @@ pub(crate) fn code_message(
             code_html(&copy, locale, domain, code),
         ),
     };
+    MailMessage {
+        subject,
+        text,
+        html,
+    }
+}
+
+/// Renders the notice an Account's previous address receives after a change.
+///
+/// The message names the Deployment and the address it reached, and it carries
+/// no code and no link: it only tells a reader who did not make the change whom
+/// to contact. `address` is the previous address, omitted when the caller has
+/// none.
+pub(crate) fn notice_message(
+    locale: MailLocale,
+    domain: &str,
+    address: Option<&str>,
+) -> MailMessage {
+    let previous = address.filter(|address| !address.is_empty());
+    let (subject, lang, text, lead, previous_html, advice) = match locale {
+        MailLocale::En => {
+            let previous_text = previous
+                .map(|address| {
+                    format!(
+                        "\n\nThis message went to {address}, the address the Account used before the change."
+                    )
+                })
+                .unwrap_or_default();
+            (
+                "Your Neha email address changed".to_owned(),
+                "en",
+                format!(
+                    "The sign-in email address for your Neha Account on {domain} changed.{previous_text}\n\nIf you did not change this address, contact the Operator of {domain} now."
+                ),
+                format!(
+                    "The sign-in email address for your Neha Account on {} changed.",
+                    escape_html(domain)
+                ),
+                previous.map(|address| {
+                    format!(
+                        "This message went to {}, the address the Account used before the change.",
+                        escape_html(address)
+                    )
+                }),
+                format!(
+                    "If you did not change this address, contact the Operator of {} now.",
+                    escape_html(domain)
+                ),
+            )
+        }
+        MailLocale::Zh => {
+            let previous_text = previous
+                .map(|address| {
+                    format!("\n\n这封邮件发送到变更前的地址 {address}，该账户此前用它登录。")
+                })
+                .unwrap_or_default();
+            (
+                "你的 Neha 邮箱地址已变更".to_owned(),
+                "zh-CN",
+                format!(
+                    "你在 {domain} 上的 Neha 账户的登录邮箱地址已变更。{previous_text}\n\n如果这不是你发起的变更，请立即联系 {domain} 的 Operator。"
+                ),
+                format!(
+                    "你在 {} 上的 Neha 账户的登录邮箱地址已变更。",
+                    escape_html(domain)
+                ),
+                previous.map(|address| {
+                    format!(
+                        "这封邮件发送到变更前的地址 {}，该账户此前用它登录。",
+                        escape_html(address)
+                    )
+                }),
+                format!(
+                    "如果这不是你发起的变更，请立即联系 {} 的 Operator。",
+                    escape_html(domain)
+                ),
+            )
+        }
+    };
+    let mut paragraphs: Vec<(&str, &str)> = vec![(LEAD_STYLE, &lead)];
+    if let Some(previous_html) = previous_html.as_deref() {
+        paragraphs.push((NOTE_STYLE, previous_html));
+    }
+    paragraphs.push((MUTED_STYLE, &advice));
+    let html = html_page(lang, &escape_html(&subject), &paragraphs);
     MailMessage {
         subject,
         text,
@@ -567,11 +858,12 @@ fn escape_html(value: &str) -> String {
 mod tests {
     use super::*;
 
-    const CODE_PURPOSES: [MailPurpose; 5] = [
+    const CODE_PURPOSES: [MailPurpose; 6] = [
         MailPurpose::EmailOtp,
         MailPurpose::Invite,
         MailPurpose::SpaceInvite,
         MailPurpose::Account,
+        MailPurpose::EmailChange,
         MailPurpose::Reset,
     ];
 
@@ -582,6 +874,7 @@ mod tests {
             (MailPurpose::Invite, "Your Neha invitation code"),
             (MailPurpose::SpaceInvite, "Space invitation code"),
             (MailPurpose::Account, "Your Neha email verification code"),
+            (MailPurpose::EmailChange, "Your Neha email change code"),
             (MailPurpose::Reset, "Your Neha password reset code"),
         ];
         for (purpose, subject) in subjects {
@@ -700,5 +993,41 @@ mod tests {
         }
         let escaped = test_message(MailLocale::En, "neha&co.test");
         assert!(escaped.html.contains("neha&amp;co.test"));
+    }
+
+    #[test]
+    fn the_old_address_notice_names_the_deployment_and_carries_no_code_or_link() {
+        for locale in [MailLocale::En, MailLocale::Zh] {
+            let message = notice_message(locale, "neha.test", Some("old@example.com"));
+            assert!(message.text.contains("neha.test"), "{}", message.text);
+            assert!(message.text.contains("old@example.com"), "{}", message.text);
+            assert!(
+                !message.text.contains("http://") && !message.text.contains("https://"),
+                "{}",
+                message.text
+            );
+            assert!(
+                !message
+                    .text
+                    .split(|character: char| !character.is_ascii_digit())
+                    .any(|digits| digits.len() == 6),
+                "the notice must carry no code: {}",
+                message.text
+            );
+            assert!(message.html.contains("neha.test"));
+            assert!(message.html.contains("old@example.com"));
+        }
+        assert_eq!(
+            notice_message(MailLocale::En, "neha.test", Some("old@example.com")).subject,
+            "Your Neha email address changed"
+        );
+        // The renderer accepts a caller that knows no previous address, and it
+        // still names the deployment without inventing an address.
+        let without = notice_message(MailLocale::En, "neha.test", None);
+        assert!(without.text.contains("neha.test"));
+        assert!(!without.text.contains("This message went to"));
+        let escaped = notice_message(MailLocale::En, "neha&co.test", Some("a<b>@example.com"));
+        assert!(escaped.html.contains("neha&amp;co.test"));
+        assert!(escaped.html.contains("a&lt;b&gt;@example.com"));
     }
 }

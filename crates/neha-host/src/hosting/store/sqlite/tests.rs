@@ -3,6 +3,7 @@ use std::time::Duration;
 use super::SqliteHostStore;
 use crate::hosting::store::{
     HostDeploymentConfig, HostDeploymentConfigExt as _, HostError, SCHEMA_VERSION,
+    email_change_code_purpose, reset_code_purpose,
 };
 
 #[tokio::test]
@@ -1072,7 +1073,11 @@ async fn password_reset_requires_verification_and_commits_attempts_and_revocatio
         .await
         .expect("a Space Session");
     let code = store
-        .create_email_code("reset", "member@example.com", Duration::from_secs(60))
+        .create_email_code(
+            &reset_code_purpose(account.id),
+            "member@example.com",
+            Duration::from_secs(60),
+        )
         .await
         .expect("a reset code");
 
@@ -1082,7 +1087,8 @@ async fn password_reset_requires_verification_and_commits_attempts_and_revocatio
         .expect("an unverified reset");
     assert_eq!(unverified, None);
     let used_at: Option<i64> =
-        sqlx::query_scalar("SELECT used_at FROM email_codes WHERE purpose = 'reset' AND email = ?")
+        sqlx::query_scalar("SELECT used_at FROM email_codes WHERE purpose = ? AND email = ?")
+            .bind(reset_code_purpose(account.id))
             .bind("member@example.com")
             .fetch_one(&store.pool)
             .await
@@ -1105,13 +1111,13 @@ async fn password_reset_requires_verification_and_commits_attempts_and_revocatio
         .await
         .expect("a wrong reset code");
     assert_eq!(wrong, None);
-    let attempts: i64 = sqlx::query_scalar(
-        "SELECT attempts FROM email_codes WHERE purpose = 'reset' AND email = ?",
-    )
-    .bind("member@example.com")
-    .fetch_one(&store.pool)
-    .await
-    .expect("the reset attempts");
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT attempts FROM email_codes WHERE purpose = ? AND email = ?")
+            .bind(reset_code_purpose(account.id))
+            .bind("member@example.com")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the reset attempts");
     assert_eq!(attempts, 1);
     let (unchanged, hash) = store
         .account_by_email("member@example.com")
@@ -1154,6 +1160,101 @@ async fn password_reset_requires_verification_and_commits_attempts_and_revocatio
 }
 
 #[tokio::test]
+async fn a_reset_proof_does_not_cross_an_address_change() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("member@example.com", "Member", "old-hash", false, 1)
+        .await
+        .expect("an Account");
+    let caller = store
+        .create_session(account.id, "browser", "", &[11_u8; 32])
+        .await
+        .expect("the caller Session");
+    let verification = store
+        .create_email_code("account", "member@example.com", Duration::from_secs(60))
+        .await
+        .expect("a verification code");
+    store
+        .verify_account_email(account.id, "member@example.com", &verification)
+        .await
+        .expect("email verification")
+        .expect("the verified Account");
+    let reset_code = store
+        .create_email_code("reset", "member@example.com", Duration::from_secs(60))
+        .await
+        .expect("a reset code");
+    let change_code = store
+        .create_email_code(
+            &email_change_code_purpose(account.id),
+            "moved@example.com",
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("a change code");
+
+    store
+        .change_email_with_code(account.id, caller.id, "moved@example.com", &change_code)
+        .await
+        .expect("the address change")
+        .expect("the verified new address");
+
+    let refused = store
+        .reset_password(account.id, "member@example.com", &reset_code, "new-hash")
+        .await
+        .expect("a stale reset proof");
+    assert_eq!(
+        refused, None,
+        "a code proved to the old address no longer resets"
+    );
+    let (_, hash) = store
+        .account_by_email("moved@example.com")
+        .await
+        .expect("the moved Account")
+        .expect("the moved Account");
+    assert_eq!(hash, "old-hash");
+}
+
+#[tokio::test]
+async fn a_verification_only_marks_the_address_it_proved() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("proved@example.com", "Proved", "hash", false, 1)
+        .await
+        .expect("an Account");
+
+    assert!(
+        !store
+            .mark_email_verified_for(account.id, "elsewhere@example.com")
+            .await
+            .expect("a stale address proves nothing")
+    );
+    let (unchanged, _) = store
+        .account_by_email("proved@example.com")
+        .await
+        .expect("the Account")
+        .expect("the Account");
+    assert!(!unchanged.email_verified);
+    assert!(
+        store
+            .mark_email_verified_for(account.id, "Proved@Example.com")
+            .await
+            .expect("the proved address verifies")
+    );
+    let (verified, _) = store
+        .account_by_email("proved@example.com")
+        .await
+        .expect("the Account")
+        .expect("the Account");
+    assert!(verified.email_verified);
+}
+
+#[tokio::test]
 async fn checked_session_creation_rejects_a_changed_password_hash() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let store = SqliteHostStore::open(directory.path())
@@ -1170,17 +1271,84 @@ async fn checked_session_creation_rejects_a_changed_password_hash() {
             .expect("the password")
     );
     let refused = store
-        .create_session_checked(account.id, "old-hash", "browser", "", &[5_u8; 32])
+        .create_session_checked(account.id, "old-hash", None, "browser", "", &[5_u8; 32])
         .await;
     assert!(
         matches!(refused, Err(HostError::AccountDisabled)),
         "{refused:?}"
     );
     let session = store
-        .create_session_checked(account.id, "new-hash", "browser", "", &[6_u8; 32])
+        .create_session_checked(account.id, "new-hash", None, "browser", "", &[6_u8; 32])
         .await
         .expect("the current password hash");
     assert_eq!(session.account_id, account.id);
+}
+
+#[tokio::test]
+async fn checked_session_creation_rejects_a_moved_address() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("moved@example.com", "Moved", "hash", false, 1)
+        .await
+        .expect("an Account");
+    let caller = store
+        .create_session(account.id, "browser", "", &[7_u8; 32])
+        .await
+        .expect("the caller Session");
+    let created = store
+        .create_session_checked(
+            account.id,
+            "hash",
+            Some("moved@example.com"),
+            "browser",
+            "",
+            &[8_u8; 32],
+        )
+        .await
+        .expect("the proved address issues a Session");
+    assert_eq!(created.account_id, account.id);
+
+    store
+        .change_email(account.id, caller.id, "elsewhere@example.com")
+        .await
+        .expect("the direct change")
+        .expect("the unverified Account moved");
+
+    let refused = store
+        .create_session_checked(
+            account.id,
+            "hash",
+            Some("moved@example.com"),
+            "browser",
+            "",
+            &[9_u8; 32],
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(HostError::AccountDisabled)),
+        "{refused:?}"
+    );
+    assert!(
+        store
+            .authenticate(&[9_u8; 32])
+            .await
+            .expect("the refused Session")
+            .is_none()
+    );
+    store
+        .create_session_checked(
+            account.id,
+            "hash",
+            Some("elsewhere@example.com"),
+            "browser",
+            "",
+            &[10_u8; 32],
+        )
+        .await
+        .expect("the current address still issues a Session");
 }
 
 #[tokio::test]
@@ -2520,5 +2688,349 @@ async fn an_offline_recovery_refuses_a_newer_host_schema_without_writing() {
         std::fs::read(&database).expect("the database bytes"),
         before,
         "a refused recovery never writes the database"
+    );
+}
+
+#[tokio::test]
+async fn change_email_keeps_the_caller_and_revokes_other_root_and_space_sessions() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .expect("an Account");
+    let caller = store
+        .create_session(account.id, "browser", "", &[1_u8; 32])
+        .await
+        .expect("the calling Session");
+    let other = store
+        .create_session(account.id, "cli", "Workstation", &[2_u8; 32])
+        .await
+        .expect("another Session");
+    let space = neha::id::Id::new();
+    store
+        .insert_space(space, "change-email", "Change", account.id)
+        .await
+        .expect("a Space");
+    store.activate_space(space).await.expect("the active Space");
+    store
+        .issue_space_session(space, account.id, caller.id)
+        .await
+        .expect("the caller's Space credential");
+    store
+        .issue_space_session(space, account.id, other.id)
+        .await
+        .expect("the other Session's Space credential");
+    let bystander = store
+        .create_account("bystander@example.com", "Bystander", "hash", false, 1)
+        .await
+        .expect("another Account");
+    let bystander_session = store
+        .create_session(bystander.id, "browser", "", &[3_u8; 32])
+        .await
+        .expect("the bystander Session");
+
+    let (changed, revoked) = store
+        .change_email(account.id, caller.id, "New@Example.com")
+        .await
+        .expect("the email change")
+        .expect("the updated Account and revoked Sessions");
+    assert_eq!(changed.account.email.as_deref(), Some("new@example.com"));
+    assert!(
+        !changed.account.email_verified,
+        "a proof-free change leaves the address unverified"
+    );
+    assert_eq!(changed.previous_email, "member@example.com");
+    assert!(!changed.previous_verified);
+    assert_eq!(revoked.account_id, account.id);
+    assert_eq!(revoked.sessions, [other.id]);
+    assert_eq!(revoked.credentials, [(space, other.id)]);
+
+    assert!(
+        store
+            .authenticate(&[1_u8; 32])
+            .await
+            .expect("the calling Session")
+            .is_some(),
+        "the calling Session must survive"
+    );
+    assert!(
+        store
+            .authenticate(&[2_u8; 32])
+            .await
+            .expect("the other Session")
+            .is_none(),
+        "the other root Session must be gone"
+    );
+    assert_eq!(
+        store.session_ids(account.id).await.expect("sessions"),
+        [caller.id]
+    );
+    assert_eq!(
+        store.session_ids(bystander.id).await.expect("sessions"),
+        [bystander_session.id],
+        "another Account keeps every Session"
+    );
+    let space_sessions: Vec<String> =
+        sqlx::query_scalar("SELECT host_session_id FROM space_sessions WHERE account_id = ?")
+            .bind(account.id.to_string())
+            .fetch_all(&store.pool)
+            .await
+            .expect("the Space credentials");
+    assert_eq!(
+        space_sessions,
+        [caller.id.to_string()],
+        "only the caller's Space credential survives"
+    );
+    let (reloaded, _) = store
+        .account_by_email("new@example.com")
+        .await
+        .expect("the Account")
+        .expect("the Account");
+    assert_eq!(reloaded.id, account.id);
+    assert!(
+        store
+            .account_by_email("member@example.com")
+            .await
+            .expect("the old address")
+            .is_none(),
+        "the old address becomes free"
+    );
+
+    let returned = store
+        .change_email(account.id, other.id, "unused@example.com")
+        .await;
+    assert!(
+        matches!(
+            returned,
+            Err(HostError::Invalid(ref reason)) if reason == "the session is no longer active"
+        ),
+        "{returned:?}"
+    );
+}
+
+#[tokio::test]
+async fn change_email_to_an_address_owned_by_another_account_is_refused() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .expect("an Account");
+    let session = store
+        .create_session(account.id, "browser", "", &[4_u8; 32])
+        .await
+        .expect("a Session");
+    let owner = store
+        .create_account("taken@example.com", "Owner", "hash", false, 1)
+        .await
+        .expect("the Account that owns the address");
+
+    let refused = store
+        .change_email(account.id, session.id, "Taken@Example.COM")
+        .await;
+    assert!(matches!(refused, Err(HostError::EmailTaken)), "{refused:?}");
+
+    let (unchanged, _) = store
+        .account_by_email("member@example.com")
+        .await
+        .expect("the Account")
+        .expect("the unchanged Account");
+    assert_eq!(unchanged.email.as_deref(), Some("member@example.com"));
+    assert!(!unchanged.email_verified);
+    assert_eq!(
+        store.session_ids(account.id).await.expect("sessions"),
+        [session.id],
+        "a refused change revokes nothing"
+    );
+    let (unchanged_owner, _) = store
+        .account_by_email("taken@example.com")
+        .await
+        .expect("the owning Account")
+        .expect("the owning Account");
+    assert_eq!(unchanged_owner.id, owner.id);
+}
+
+#[tokio::test]
+async fn change_email_drops_live_proofs_for_both_addresses() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .expect("an Account");
+    store
+        .mark_email_verified(account.id)
+        .await
+        .expect("verified");
+    let caller = store
+        .create_session(account.id, "browser", "", &[9_u8; 32])
+        .await
+        .expect("the calling Session");
+    let old_code = store
+        .create_email_code("reset", "member@example.com", Duration::from_secs(300))
+        .await
+        .expect("a reset code for the old address");
+    let new_code = store
+        .create_email_code(
+            &email_change_code_purpose(account.id),
+            "new@example.com",
+            Duration::from_secs(300),
+        )
+        .await
+        .expect("a change code");
+
+    let (changed, _) = store
+        .change_email_with_code(account.id, caller.id, "new@example.com", &new_code)
+        .await
+        .expect("the change")
+        .expect("a committed change");
+    assert_eq!(changed.account.email.as_deref(), Some("new@example.com"));
+
+    // A proof issued for either side of the move no longer verifies.
+    assert!(
+        !store
+            .check_email_code("reset", "member@example.com", &old_code)
+            .await
+            .expect("a code check")
+    );
+    assert!(
+        !store
+            .check_email_code("reset", "new@example.com", &old_code)
+            .await
+            .expect("a code check")
+    );
+}
+
+#[tokio::test]
+async fn change_email_with_code_spends_the_code_and_verifies_the_new_address() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .expect("an Account");
+    let caller = store
+        .create_session(account.id, "browser", "", &[5_u8; 32])
+        .await
+        .expect("the calling Session");
+    let other = store
+        .create_session(account.id, "cli", "Workstation", &[6_u8; 32])
+        .await
+        .expect("another Session");
+    let code = store
+        .create_email_code(
+            &email_change_code_purpose(account.id),
+            "new@example.com",
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("a change code");
+    let wrong = format!(
+        "{:06}",
+        (code.parse::<u32>().expect("a six-digit code") + 1) % 1_000_000
+    );
+
+    let refused = store
+        .change_email_with_code(account.id, caller.id, "new@example.com", &wrong)
+        .await
+        .expect("a wrong code");
+    assert!(refused.is_none());
+    let (unchanged, _) = store
+        .account_by_email("member@example.com")
+        .await
+        .expect("the Account")
+        .expect("the unchanged Account");
+    assert_eq!(unchanged.email.as_deref(), Some("member@example.com"));
+    assert!(!unchanged.email_verified);
+    let mut live = store.session_ids(account.id).await.expect("sessions");
+    live.sort_unstable();
+    let mut expected = [caller.id, other.id];
+    expected.sort_unstable();
+    assert_eq!(live, expected, "a wrong code revokes nothing");
+
+    let (updated, revoked) = store
+        .change_email_with_code(account.id, caller.id, "New@Example.com", &code)
+        .await
+        .expect("the email change")
+        .expect("the updated Account and revoked Sessions");
+    assert_eq!(updated.account.email.as_deref(), Some("new@example.com"));
+    assert!(updated.account.email_verified);
+    assert_eq!(updated.previous_email, "member@example.com");
+    assert!(!updated.previous_verified);
+    assert_eq!(revoked.sessions, [other.id]);
+    assert_eq!(
+        store.session_ids(account.id).await.expect("sessions"),
+        [caller.id]
+    );
+    assert!(
+        store
+            .account_by_email("member@example.com")
+            .await
+            .expect("the old address")
+            .is_none()
+    );
+
+    let reused = store
+        .change_email_with_code(account.id, caller.id, "new@example.com", &code)
+        .await
+        .expect("a reused code");
+    assert!(reused.is_none(), "a spent code cannot change the address");
+}
+
+#[tokio::test]
+async fn a_verified_address_cannot_change_without_proof() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let verified = store
+        .create_account("verified@example.com", "Verified", "hash", false, 1)
+        .await
+        .expect("a verified Account");
+    let verified_session = store
+        .create_session(verified.id, "browser", "", &[10_u8; 32])
+        .await
+        .expect("the verified caller");
+    let code = store
+        .create_email_code("account", "verified@example.com", Duration::from_secs(60))
+        .await
+        .expect("a verification code");
+    assert!(
+        store
+            .verify_account_email(verified.id, "verified@example.com", &code)
+            .await
+            .expect("the verification")
+            .expect("the verified Account")
+            .email_verified
+    );
+
+    let refused = store
+        .change_email(verified.id, verified_session.id, "verified-new@example.com")
+        .await
+        .expect("the refusal");
+    assert!(
+        refused.is_none(),
+        "a verified address needs proof before it moves"
+    );
+    let (unchanged, _) = store
+        .account_by_email("verified@example.com")
+        .await
+        .expect("the Account")
+        .expect("the unchanged Account");
+    assert_eq!(unchanged.email.as_deref(), Some("verified@example.com"));
+    assert!(unchanged.email_verified);
+    assert_eq!(
+        store.session_ids(verified.id).await.expect("sessions"),
+        [verified_session.id],
+        "a refused change revokes nothing"
     );
 }

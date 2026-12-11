@@ -100,6 +100,10 @@ class DeploymentLayoutTests(unittest.TestCase):
         # patch would wrongly turn multi-Space off.
         for variable in ("NEHA_MAIL_URL", "NEHA_MAIL_TOKEN", "NEHA_MAIL_FROM"):
             self.assertIn(f'name: {variable}\n              value: ""', host)
+        # SMTP is the alternative transport to the HTTP gateway; both manifests
+        # carry the empty setting an overlay fills in.
+        for manifest in (host, base):
+            self.assertIn('name: NEHA_SMTP_URL\n              value: ""', manifest)
         self.assertIn('name: NEHA_MULTI_SPACE\n              value: "1"', host)
         self.assertNotIn('NEHA_MULTI_SPACE\n              value: "0"', host)
 

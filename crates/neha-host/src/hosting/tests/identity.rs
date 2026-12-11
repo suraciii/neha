@@ -158,11 +158,11 @@ async fn mail_gateway_errors_are_hidden_and_redirects_are_not_followed() {
         .expect("a mail gateway listener");
     let address = listener.local_addr().expect("a mail gateway address");
     let task = tokio::spawn(axum::serve(listener, router).into_future());
-    let fixture = Fixture::start_with_mailer(Mailer {
-        url: format!("http://{address}/mail"),
-        token: None,
-        from: "no-reply@neha.test".to_owned(),
-    })
+    let fixture = Fixture::start_with_mailer(Mailer::http(
+        format!("http://{address}/mail"),
+        None,
+        "no-reply@neha.test",
+    ))
     .await;
     let root_cookie = fixture.set_up().await;
     let created = fixture.create_invitation(&root_cookie, 2).await;
@@ -266,11 +266,11 @@ async fn mail_gateway_errors_are_hidden_and_redirects_are_not_followed() {
 #[tokio::test]
 async fn mail_delivery_records_the_gateway_headers_and_the_rendered_parts() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(Mailer {
-        url: mail.url().to_owned(),
-        token: Some("mail-token".to_owned()),
-        from: "Neha <no-reply@neha.test>".to_owned(),
-    })
+    let fixture = Fixture::start_with_mailer(Mailer::http(
+        mail.url(),
+        Some("mail-token".to_owned()),
+        "Neha <no-reply@neha.test>",
+    ))
     .await;
     let root_cookie = fixture.set_up().await;
     let requested = fixture
@@ -315,12 +315,8 @@ async fn mail_delivery_retries_one_transient_gateway_failure() {
         StatusCode::NO_CONTENT,
     ])
     .await;
-    let fixture = Fixture::start_with_mailer(Mailer {
-        url: mail.url().to_owned(),
-        token: None,
-        from: "no-reply@neha.test".to_owned(),
-    })
-    .await;
+    let fixture =
+        Fixture::start_with_mailer(Mailer::http(mail.url(), None, "no-reply@neha.test")).await;
     let root_cookie = fixture.set_up().await;
     let created = fixture.create_invitation(&root_cookie, 2).await;
     let verified = fixture
@@ -349,12 +345,8 @@ async fn mail_delivery_retries_one_transient_gateway_failure() {
 #[tokio::test]
 async fn mail_delivery_does_not_retry_a_permanent_gateway_failure() {
     let mail = MailServer::start_with(vec![StatusCode::FORBIDDEN]).await;
-    let fixture = Fixture::start_with_mailer(Mailer {
-        url: mail.url().to_owned(),
-        token: None,
-        from: "no-reply@neha.test".to_owned(),
-    })
-    .await;
+    let fixture =
+        Fixture::start_with_mailer(Mailer::http(mail.url(), None, "no-reply@neha.test")).await;
     let root_cookie = fixture.set_up().await;
     let created = fixture.create_invitation(&root_cookie, 2).await;
     let verified = fixture
@@ -386,12 +378,8 @@ async fn mail_delivery_does_not_retry_a_permanent_gateway_failure() {
 #[tokio::test]
 async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(Mailer {
-        url: mail.url().to_owned(),
-        token: None,
-        from: "no-reply@neha.test".to_owned(),
-    })
-    .await;
+    let fixture =
+        Fixture::start_with_mailer(Mailer::http(mail.url(), None, "no-reply@neha.test")).await;
     let root_cookie = fixture.set_up().await;
     let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Owner Work").await;
     let quiet_space = fixture
@@ -723,12 +711,8 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
 #[tokio::test]
 async fn email_code_requests_share_the_per_address_budget() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(Mailer {
-        url: mail.url().to_owned(),
-        token: None,
-        from: "no-reply@neha.test".to_owned(),
-    })
-    .await;
+    let fixture =
+        Fixture::start_with_mailer(Mailer::http(mail.url(), None, "no-reply@neha.test")).await;
     let root_cookie = fixture.set_up().await;
     let created = fixture.create_invitation(&root_cookie, 2).await;
     let token = invitation_token(&created);

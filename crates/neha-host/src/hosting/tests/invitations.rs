@@ -1335,12 +1335,8 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
 #[tokio::test]
 async fn space_invitation_codes_are_attempt_limited_and_bound_to_one_invitation() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(Mailer {
-        url: mail.url().to_owned(),
-        token: None,
-        from: "no-reply@neha.test".to_owned(),
-    })
-    .await;
+    let fixture =
+        Fixture::start_with_mailer(Mailer::http(mail.url(), None, "no-reply@neha.test")).await;
     let root_cookie = fixture.set_up().await;
     let space = fixture
         .create_space(&root_cookie, "Verified Invitation")
@@ -1925,11 +1921,11 @@ async fn concurrent_space_invitation_registrations_admit_only_one_account() {
 #[tokio::test]
 async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(Mailer {
-        url: mail.url().to_owned(),
-        token: Some("mail-token".to_owned()),
-        from: "Neha <no-reply@neha.test>".to_owned(),
-    })
+    let fixture = Fixture::start_with_mailer(Mailer::http(
+        mail.url(),
+        Some("mail-token".to_owned()),
+        "Neha <no-reply@neha.test>",
+    ))
     .await;
     let config = fixture
         .get("/api/host/config", DOMAIN, None)
