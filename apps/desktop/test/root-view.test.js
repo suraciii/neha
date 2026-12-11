@@ -43,6 +43,14 @@ function fakeContents(onLoad) {
     return onLoad?.(contents, url, options);
   };
   contents.send = (...args) => contents.sent.push(args);
+  contents.mainFrame = {
+    get url() {
+      return contents.url || "neha://ui/desktop.html";
+    },
+    processId: 1,
+    routingId: 1,
+    isDestroyed: () => contents.destroyed,
+  };
   contents.focus = () => {};
   contents.close = () => {
     contents.destroyed = true;
@@ -330,13 +338,16 @@ test("a Space sign-in moves through an independent root view and returns without
     view.webContents.loads.includes("neha://ui/desktop.html"),
   );
   assert.ok(launcherView, "the launcher is a trusted catalog reader");
-  const updateState = await ipc.get("updater:state")({ sender: launcherView.webContents });
+  const updateState = await ipc.get("updater:state")({
+    sender: launcherView.webContents,
+    senderFrame: launcherView.webContents.mainFrame,
+  });
   assert.equal(updateState.supported, false);
   assert.equal(updateState.reason, "development");
   assert.equal(
     await ipc.get("updater:state")({
       sender: launcherView.webContents,
-      senderFrame: { url: "https://untrusted.example/" },
+      senderFrame: { url: "https://untrusted.example/", processId: 1, routingId: 1 },
     }),
     null,
     "a trusted view still cannot use updater IPC from a non-neha frame",

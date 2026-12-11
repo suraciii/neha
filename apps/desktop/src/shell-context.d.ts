@@ -29,6 +29,7 @@ export interface ShellContext {
   computerEnv?: () => any;
   computerHome?: () => any;
   computerWorkspaceFor?: (controller: any) => any;
+  connectPhoneFromMenu?: () => any;
   connectLocalComputer?: (key: any) => Promise<any>;
   connectLocalComputerFromMenu?: () => any;
   controllerBusy?: (controller: any) => any;
@@ -94,6 +95,8 @@ export interface ShellContext {
   recoverLocalSpaceAfterAbortedInstall?: () => any;
   refreshPicker?: () => any;
   refreshSpaceLists?: () => any;
+  remoteAccessStatus?: () => any;
+  remoteAccessView?: () => any;
   registerIpc?: () => any;
   rememberRoot?: (value: any) => any;
   removeSpace?: (key: any) => Promise<any>;
@@ -103,6 +106,7 @@ export interface ShellContext {
   reportSupervisorUnavailable?: () => any;
   requestIsLive?: (request: any) => any;
   requestTicket?: (origin: string, cookie: { name: string; value: string }, signal: AbortSignal) => Promise<string>;
+  restartLocalSpace?: () => Promise<any>;
   restartControllerDaemon?: (controller: any) => any;
   resumeComputerControllers?: () => any;
   resumeLocalComputer?: () => any;
@@ -114,6 +118,7 @@ export interface ShellContext {
   selectionFile?: () => any;
   sessionCookieName?: (origin: any) => any;
   sessionIsLive?: (session: any) => any;
+  setRemoteAccess?: (config: any) => Promise<any>;
   setControllerStatus?: (controller: any, status: any) => any;
   setOnline?: (entry: any, online: any) => any;
   settleEntry?: (entry: any, url: any) => any;
@@ -122,7 +127,9 @@ export interface ShellContext {
   showLocalStartFailure?: (error: any) => any;
   showMainWindow?: () => any;
   showMessageDialog?: (options: object) => Promise<any>;
-  showSpace?: (key: any, handoffUrl?: any, fromRoot?: boolean) => Promise<any>;
+  showRemoteAccessSettings?: () => any;
+  showSpace?: (key: any, handoffUrl?: any, fromRoot?: boolean, options?: any) => Promise<any>;
+  sleepBlocker?: any;
   spaceEntries?: () => any;
   spaceEnv?: () => any;
   spaceHome?: () => any;
@@ -142,8 +149,11 @@ export interface ShellContext {
   stopSpace?: () => any;
   syncCatalog?: (force?: boolean) => any;
   syncCatalogNow?: () => Promise<any>;
+  testRemoteAccess?: (origin?: any) => Promise<any>;
   ticketFileFor?: (origin: any) => any;
+  turnOffRemoteAccess?: () => Promise<any>;
   uiDir?: () => any;
+  updateSleepPrevention?: () => any;
   updaterLocalState?: () => any;
   userDataDir?: () => any;
   wait?: (ms: any, signal: any) => any;

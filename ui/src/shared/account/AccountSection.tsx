@@ -77,6 +77,8 @@ export default function AccountSection(props: {
   onSignOut: () => void;
   onSessionExpired: () => void;
   onEnterDeviceCode: () => void;
+  // A shell request to open the Connect phone dialog when this pane is shown.
+  autoOpenPhoneConnect?: boolean;
   onSignOutEverywhere: () => Promise<boolean>;
   onChangePassword: (current: string, next: string) => Promise<boolean>;
 }) {
@@ -520,7 +522,10 @@ export default function AccountSection(props: {
             <div class="panel__foot panel__foot--end">{signOutControls()}</div>
           </div>
           <div class="settings-account__block">
-            <PhoneConnectSection deployment={props.deployment} />
+            <PhoneConnectSection
+              deployment={props.deployment}
+              autoOpen={props.autoOpenPhoneConnect}
+            />
             <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
           </div>
         </Show>

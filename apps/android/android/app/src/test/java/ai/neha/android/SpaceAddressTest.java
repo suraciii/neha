@@ -24,6 +24,29 @@ public class SpaceAddressTest {
     }
 
     @Test
+    public void connectLinkKeepsItsPairQueryAndDropsItFromTheOrigin() {
+        SpaceAddress address = SpaceAddress.parse("https://pc.ts.net/connect?pair=abc");
+        assertEquals("https://pc.ts.net/connect?pair=abc", address.page());
+        assertEquals("https://pc.ts.net", address.origin());
+    }
+
+    @Test
+    public void connectLinkFollowsTheSameAddressRulesAsTypedInput() {
+        try {
+            SpaceAddress.parse("http://pc.ts.net/connect?pair=abc");
+            fail("http on a public host must be refused");
+        } catch (IllegalArgumentException error) {
+            assertEquals(SpaceAddress.SCHEME, error.getMessage());
+        }
+        try {
+            SpaceAddress.parse("https://user:pass@pc.ts.net/connect?pair=abc");
+            fail("credentials must be refused");
+        } catch (IllegalArgumentException error) {
+            assertEquals(SpaceAddress.CREDENTIALS, error.getMessage());
+        }
+    }
+
+    @Test
     public void loopbackMayUseHttp() {
         assertEquals("http://127.0.0.1:7612", SpaceAddress.parse("http://127.0.0.1:7612/").origin());
         assertEquals("http://localhost:7612", SpaceAddress.parse("http://localhost:7612/").origin());

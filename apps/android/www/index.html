@@ -30,19 +30,22 @@
       <button class="quiet add-space" id="add" type="button" hidden>Add another</button>
       <form class="form" id="form" novalidate hidden>
         <label class="label" for="address">Space address</label>
-        <input
-          class="input"
-          id="address"
-          name="address"
-          type="url"
-          inputmode="url"
-          autocomplete="url"
-          autocapitalize="none"
-          spellcheck="false"
-          placeholder="https://space.example.com"
-          aria-describedby="hint error"
-          required
-        />
+        <div class="address-row">
+          <input
+            class="input"
+            id="address"
+            name="address"
+            type="url"
+            inputmode="url"
+            autocomplete="url"
+            autocapitalize="none"
+            spellcheck="false"
+            placeholder="https://space.example.com"
+            aria-describedby="hint error"
+            required
+          />
+          <button class="quiet scan" id="scan" type="button">Scan QR code</button>
+        </div>
         <p class="hint" id="hint">The invitation link or your browser's address bar holds it.</p>
         <button class="action" id="submit" type="submit">Continue</button>
         <button class="quiet form-cancel" id="cancel" type="button" hidden>Cancel</button>

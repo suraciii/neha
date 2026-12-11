@@ -4,6 +4,63 @@
 // isolated Hosted Computers, and the paths and environment both need. A caller
 // reaches this domain through the shared ctx.
 
+const selection = require("./selection");
+
+/** How much of the child's stderr a start keeps to recognize a bind refusal. */
+const STDERR_LIMIT = 16_384;
+/**
+ * What each platform prints for a taken TCP port. Other bind failures
+ * (permission denied, unavailable address) are not collisions, and the shell
+ * must not claim the port is in use for them.
+ */
+const PORT_CONFLICT_PATTERN =
+  /EADDRINUSE|address already in use|only one usage of each socket address|WSAEADDRINUSE|os error 98|\b10048\b/i;
+
+/**
+ * The command and environment one Local Space start needs.
+ *
+ * Remote Access pins the port the proxy fronts and names the canonical HTTPS
+ * origin and the proxies the Space may trust. Without it the Space keeps its
+ * random loopback port and neither variable reaches it. Never returns a
+ * random port while Remote Access is on: a taken port is a failure to report,
+ * not a reason to move.
+ *
+ * @param {{ enabled?: boolean, externalOrigin?: string, port?: number, trustedProxies?: string } | undefined} remoteAccess
+ * @param {string} uiDir
+ * @returns {{ args: string[], env: Record<string, string> }}
+ */
+function spaceLaunch(remoteAccess, uiDir) {
+  if (remoteAccess?.enabled !== true) {
+    return { args: ["serve", "--port", "0", "--ui", uiDir], env: {} };
+  }
+  const port = remoteAccess.port;
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    throw new Error("Remote Access needs a port between 1024 and 65535");
+  }
+  const origin = selection.normalizeExternalOrigin(remoteAccess.externalOrigin);
+  return {
+    args: ["serve", "--port", String(port), "--ui", uiDir],
+    env: {
+      NEHA_PUBLIC_URL: origin,
+      NEHA_TRUSTED_PROXIES: String(remoteAccess.trustedProxies ?? ""),
+    },
+  };
+}
+
+/**
+ * Whether the Space's stderr (or the error code that ended it) says the
+ * configured port is already in use. A test keeps this reusable without
+ * spawning anything.
+ *
+ * @param {unknown} stderr
+ * @param {unknown} code
+ * @returns {boolean}
+ */
+function portConflict(stderr, code) {
+  if (typeof code === "string" && /EADDRINUSE/i.test(code)) return true;
+  return PORT_CONFLICT_PATTERN.test(String(stderr ?? ""));
+}
+
 /**
  * The shared shell every domain module reads and writes: configuration, live
  * state, and the functions the modules call by name. The composition root
@@ -16,6 +73,51 @@
  */
 module.exports = function createLocalSpace({ ctx, electron, lib }) {
   const { URL, clearTimeout, cliInvocation, fetch, fs, parseStartupLine, path, process, readline, selection, setTimeout, spawn, spawnSync, startupUrl } = lib;
+  /** The one Local Space start in flight, shared by every caller. */
+  let startTask = null;
+  /** The Remote Access restart barrier; starts and stops run one at a time. */
+  let restartTask = null;
+  /** How many queued restarts are executing; an inner start must not wait on itself. */
+  let restarting = 0;
+
+/** Forgets the address of a Local Space that is no longer answering. */
+function forgetLocalSpaceAddress() {
+  ctx.localUrl = null;
+  ctx.localOrigin = null;
+  ctx.localListening = undefined;
+  const entry = ctx.spaces.get(selection.LOCAL_KEY);
+  if (entry) entry.online = false;
+}
+
+/**
+ * Points the saved Local Space view at the origin a start just printed.
+ *
+ * A view's navigation guard is closed over the origin it was created for, so
+ * a start on a new port must replace it. Called after every successful start,
+ * which also covers the retry path: a failed rebind on the new port leaves the
+ * old entry, and Try again must not keep showing the address that stopped
+ * answering.
+ */
+function reconcileLocalSpaceEntry() {
+  const entry = ctx.spaces.get(selection.LOCAL_KEY);
+  if (!entry) return;
+  const url = ctx.localUrl;
+  const origin = selection.originKey(url);
+  if (entry.url !== url || entry.origin !== origin) {
+    if (ctx.liveView(entry.view)) {
+      ctx.removeView?.(entry.view);
+      entry.view.webContents.close();
+    }
+    entry.url = url;
+    entry.origin = origin;
+    entry.view = ctx.createView(url, entry);
+    if (entry.view) ctx.watchTitle(entry);
+  }
+  // The child is new even when the address did not change; a page pointed at
+  // the old child must load again before the next show.
+  entry.online = false;
+}
+
 function computerEnv() {
   const env = { ...process.env, NEHA_COMPUTER_HOME: ctx.computerHome() };
   delete env.NEHA_PUBLIC_URL;
@@ -33,6 +135,15 @@ function spaceEnv() {
   // The bundled Space is private. A shell configured for a public proxy must
   // not change its origin or cookie host.
   delete env.NEHA_PUBLIC_URL;
+  // Remote Access decides both; a stale value in the shell's environment must
+  // not leak into a Space that started without it.
+  delete env.NEHA_TRUSTED_PROXIES;
+  // The CLI reads NEHA_DOMAIN as another way to ask for an external origin,
+  // and NEHA_MULTI_SPACE would make this Local Space multi-Space and disable
+  // its dual origin. A shell that exports either cannot turn Remote Access on
+  // behind the shell's back.
+  delete env.NEHA_DOMAIN;
+  delete env.NEHA_MULTI_SPACE;
   // A running local Supervisor backs the Space's Hosted Computers with
   // Workers. The Space reaches it on loopback, and a Worker's Bot CLI reaches
   // the Space through its bridge as `host.docker.internal`.
@@ -61,13 +172,25 @@ function startSpace(useLocalComputer) {
       }
     }
 
+    const remoteAccess = selection.remoteAccessConfig(ctx.model);
+    let launch;
+    try {
+      launch = spaceLaunch(remoteAccess, ui);
+    } catch (error) {
+      reject(error);
+      return;
+    }
     let listening;
     let setup;
     let browser;
     let settled = false;
-    const invocation = cliInvocation(binary, ["serve", "--port", "0", "--ui", ui]);
+    let ready = false;
+    let stderrText = "";
+    /** The exit status, once Node reports it; `close` carries the same pair. */
+    let exitStatus = null;
+    const invocation = cliInvocation(binary, launch.args);
     const child = spawn(invocation.command, invocation.args, {
-      env: { ...ctx.spaceEnv(), ...invocation.env },
+      env: { ...ctx.spaceEnv(), ...invocation.env, ...launch.env },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -77,10 +200,12 @@ function startSpace(useLocalComputer) {
     const finish = () => {
       if (settled) return;
       settled = true;
+      ready = true;
       clearTimeout(timer);
       resolve({ child, listening, setup, browser });
     };
-    const fail = (error) => {
+    /** Rejects a start whose child is gone, leaving classification to the caller. */
+    const rejectStart = (error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -88,7 +213,31 @@ function startSpace(useLocalComputer) {
       ctx.killTree(child);
       reject(error);
     };
-    const timer = setTimeout(() => fail(new Error("the Space did not start in time")), ctx.START_TIMEOUT_MS);
+    /**
+     * Rejects only once `close` proves stderr finished draining.
+     *
+     * Node may emit `exit` before the last stderr bytes are readable, so the
+     * complete diagnostic decides the class. Only a real port collision on a
+     * pinned Remote Access port gets the actionable settings dialog; a
+     * permission or unavailable-address failure stays a normal start failure.
+     */
+    const failWhenClosed = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (ctx.server === child) ctx.server = undefined;
+      ctx.killTree(child);
+      const code = exitStatus?.code ?? error?.code;
+      if (remoteAccess.enabled && portConflict(stderrText, code)) {
+        error.portConflict = true;
+        reportPortConflict(remoteAccess.port);
+      }
+      reject(error);
+    };
+    const timer = setTimeout(
+      () => rejectStart(new Error("the Space did not start in time")),
+      ctx.START_TIMEOUT_MS,
+    );
 
     readline.createInterface({ input: child.stdout }).on("line", (line) => {
       process.stdout.write(`[space] ${line}\n`);
@@ -104,13 +253,53 @@ function startSpace(useLocalComputer) {
     child.stderr.on("data", (chunk) => {
       process.stderr.write(`[space] ${chunk}`);
       ctx.desktopLog.scope("space").error(String(chunk).trimEnd());
+      stderrText = (stderrText + String(chunk)).slice(-STDERR_LIMIT);
     });
-    child.once("error", (error) => fail(error));
+    child.once("error", (error) => rejectStart(error));
     child.once("exit", (code, signal) => {
-      if (ctx.server === child) ctx.server = undefined;
-      fail(new Error(`the Space exited before it was ready (${code ?? signal})`));
+      // Do not fail here: stderr may still be draining into the shell.
+      exitStatus = { code, signal };
+    });
+    child.once("close", (code, signal) => {
+      if (!settled) {
+        const status = exitStatus ?? { code, signal };
+        failWhenClosed(
+          new Error(`the Space exited before it was ready (${status.code ?? status.signal})`),
+        );
+        return;
+      }
+      const owned = ctx.server === child;
+      if (owned) ctx.server = undefined;
+      // A child the shell did not stop took its address with it. Clearing the
+      // cache makes the next open (or Remote Access retry) start a process
+      // instead of returning a URL that no longer answers. A replacement child
+      // already owning `ctx.server` keeps its own address.
+      if (ready && ctx.spaceStopTask === null && ctx.server === undefined) {
+        forgetLocalSpaceAddress();
+        ctx.log(`the local Space exited unexpectedly (${code ?? signal})`);
+        ctx.installMenu?.();
+      }
+      ctx.updateSleepPrevention?.();
     });
   });
+}
+
+/** Tells the User why a pinned port failed and offers the settings that fix it. */
+function reportPortConflict(port) {
+  void ctx
+    .showMessageDialog({
+      type: "error",
+      buttons: ["Open Remote Access settings", "Not now"],
+      defaultId: 0,
+      cancelId: 1,
+      message: `Port ${port} is already in use. Remote Access needs this port.`,
+      detail:
+        "Another program is listening on this port. Stop it, choose a different port in Remote Access settings, or turn Remote Access off. Neha will not switch ports on its own.",
+    })
+    .then((answer) => {
+      if (answer.response === 0) ctx.showRemoteAccessSettings();
+    })
+    .catch(() => {});
 }
 
 async function discoverOrigin(loopback) {
@@ -162,11 +351,13 @@ function stopSpace() {
   const child = ctx.server;
   if (!child || child.exitCode !== null || child.signalCode !== null) {
     ctx.server = undefined;
+    ctx.updateSleepPrevention?.();
     return Promise.resolve();
   }
   const task = ctx.closeSpace(child).finally(() => {
     if (ctx.server === child) ctx.server = undefined;
     if (ctx.spaceStopTask === task) ctx.spaceStopTask = null;
+    ctx.updateSleepPrevention?.();
   });
   ctx.spaceStopTask = task;
   return task;
@@ -232,10 +423,34 @@ function reportSupervisorRegistrationFailed() {
   }).catch(() => {});
 }
 
-/** Starts the bundled Local Space once and remembers the page it serves. */
+/**
+ * Shares the one Local Space start in flight.
+ *
+ * Two callers that both find no address (a menu open and a Remote Access
+ * restart, say) must not each spawn a child: the second waits on the first's
+ * promise, and only that promise writes `ctx.server` and the cached origin.
+ */
 async function ensureLocalSpace(useLocalComputer, useIsolatedComputers = ctx.isolatedComputersWanted()) {
   if (ctx.localRecoveryTask !== null) await ctx.localRecoveryTask;
   if (ctx.localUrl) return ctx.localUrl;
+  if (startTask !== null) return startTask;
+  // A restart is about to replace whatever a new start would produce. Wait
+  // for it unless this call is the restart's own start.
+  if (restartTask !== null && restarting === 0) {
+    await restartTask;
+    if (ctx.localUrl) return ctx.localUrl;
+    if (startTask !== null) return startTask;
+  }
+  const start = startLocalSpaceOnce(useLocalComputer, useIsolatedComputers);
+  const guarded = start.finally(() => {
+    if (startTask === guarded) startTask = null;
+  });
+  startTask = guarded;
+  return guarded;
+}
+
+/** Starts the bundled Local Space once and remembers the page it serves. */
+async function startLocalSpaceOnce(useLocalComputer, useIsolatedComputers) {
   ctx.log("starting the local Space");
   // The Supervisor comes first, so the Space finds it listening when it
   // starts. One that could not start leaves the Space as it is without one.
@@ -260,9 +475,74 @@ async function ensureLocalSpace(useLocalComputer, useIsolatedComputers = ctx.iso
   ctx.localOrigin = origin;
   ctx.localListening = started.listening;
   ctx.localUrl = startupUrl(started, origin);
+  // A start on a new port must replace a view whose guard still names the old
+  // one; this also reconciles the entry after a failed rebind is retried.
+  reconcileLocalSpaceEntry();
   if (useLocalComputer) ctx.watchForLocalLogin(origin);
   ctx.markLocalServiceStarted();
+  ctx.updateSleepPrevention?.();
   return ctx.localUrl;
+}
+
+/**
+ * Applies changed Remote Access settings to a running Local Space, one at a
+ * time.
+ *
+ * The port and the injected environment are fixed when the child starts, so a
+ * saved change means one stop and one start, in that order. Nothing is
+ * restarted when the Space is stopped: the next ordinary start reads the
+ * saved settings. The Local Space page reloads at the address the new start
+ * prints, and the Local Computer consent resumes through `ensureLocalSpace`.
+ */
+function restartLocalSpace() {
+  // A save and the menu's Turn off may overlap; each queued restart runs
+  // after the previous one finishes, so only one child is ever started at a
+  // time and the last one is the child the shell owns.
+  const task = (restartTask ?? Promise.resolve()).then(runRestartLocalSpace, runRestartLocalSpace);
+  restartTask = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+async function runRestartLocalSpace() {
+  // Never stop a child another caller is still starting: wait for that
+  // caller's start to finish (or fail) first, then take ownership.
+  if (startTask !== null) await startTask.catch(() => {});
+  if (!ctx.server) {
+    ctx.updateSleepPrevention?.();
+    return false;
+  }
+  restarting += 1;
+  try {
+    ctx.log("restarting the local Space to apply Remote Access settings");
+    // The Local Computer daemon talks to the Space this restart ends. Its
+    // watcher would otherwise hold a cookie for an origin that no longer runs.
+    const controller = ctx.computerControllers.get(selection.LOCAL_KEY);
+    if (controller) await ctx.stopController(controller);
+    await ctx.stopSpace();
+    forgetLocalSpaceAddress();
+    try {
+      // The start reconciles the saved entry and its view with the origin it
+      // printed, so a retry on a new port never keeps the address it lost.
+      await ctx.ensureLocalSpace(ctx.localComputerWanted());
+    } catch (error) {
+      forgetLocalSpaceAddress();
+      if (ctx.activeKey === selection.LOCAL_KEY) {
+        ctx.activeKey = null;
+        await ctx.showLauncher();
+      }
+      throw error;
+    }
+    if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
+      // The replacement view loads its first page at the reconciled origin.
+      await ctx.showSpace(selection.LOCAL_KEY);
+    }
+    ctx.installMenu();
+    ctx.applyWindowTitle?.();
+    ctx.updateSleepPrevention?.();
+    return true;
+  } finally {
+    restarting -= 1;
+  }
 }
 
 /** A stopped Local Space must be started again after an aborted install. */
@@ -327,5 +607,9 @@ async function openLocalSpace(useLocalComputer, useIsolatedComputers = false) {
 }
 
 
-  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSpace, isolatedComputersWanted, killTree, localComputerWanted, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, reportSupervisorRegistrationFailed, reportSupervisorUnavailable, spaceEnv, startLocalSupervisor, startSpace, stopSpace, waitForChildClose };
+  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSpace, isolatedComputersWanted, killTree, localComputerWanted, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, reportSupervisorRegistrationFailed, reportSupervisorUnavailable, restartLocalSpace, spaceEnv, startLocalSupervisor, startSpace, stopSpace, waitForChildClose };
 };
+
+// The launch rules stay callable without an Electron shell: the tests exercise
+// the exact arguments and environment a pinned Remote Access start uses.
+module.exports = Object.assign(module.exports, { spaceLaunch, portConflict });

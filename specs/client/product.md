@@ -237,7 +237,15 @@ Closing the window MUST hide it and keep the Local Space and Local Computer runn
 
 **Quit when window closes** MUST quit the app when the User closes the window. The choice is off by default and persists across launches.
 
-The menu bar status item MUST show the Local Computer state and offer **Show Neha**, **Stop Local Computer**, and **Quit Neha**. **Quit Neha** and `Cmd+Q` MUST stop the Local Space and Local Computer before the app exits.
+The menu bar status item MUST show the Local Computer state and offer **Show Neha**, **Stop Local Computer**, and **Quit Neha**; **Quit Neha** and `Cmd+Q` MUST stop the Local Space and Local Computer before the app exits.
+
+The menu bar also holds one **Remote Access** menu. It MUST show `Remote access: Off` or `Remote access: On (127.0.0.1:<port>)` and offer **Remote access settings…**, **Connect phone…**, and **Turn off Remote Access**; the last two are enabled only while Remote Access is on.
+
+### Windows tray
+
+The Windows app keeps a tray icon while it runs. Closing the window MUST hide it and keep the Local Space and Local Computer running; the tray icon MUST show the window again.
+
+The tray menu MUST show the Local Computer state with its stop actions, the same Remote Access state and actions as the macOS menu, and **Quit Neha**. **Quit Neha** MUST stop the Local Space and Local Computer before the app exits.
 
 The shell archives data from an older desktop alpha whose Admin was created
 automatically with an unknown generated password; it never silently signs that
@@ -255,6 +263,18 @@ The footer shows download progress or offers **Download vX** with **Release note
 
 The footer also has a **Receive Beta previews** switch. A Beta package starts with it on and a Stable package starts with it off; turning it off never downgrades the app and returns it to the Stable track with the next Stable release.
 
+## Remote access
+
+The desktop app's trusted windows configure Remote access for the one Local Space. A Space page neither reads nor changes these settings.
+
+Remote access is off by default. Turning it on needs a canonical external HTTPS origin that names no loopback host, and a loopback port from 1024 to 65535.
+
+The settings window tests the external origin and reports the round-trip time. A failure names its cause: an invalid address, an invalid certificate, a proxy that did not pass the original `Host`, a timeout, or an address that does not answer.
+
+A start that cannot bind the chosen port says the port is in use and asks for another. The app MUST NOT fall back to a random port.
+
+While Remote access is on, the menu shows the state and offers **Remote access settings…**, **Connect phone…**, and **Turn off Remote Access**. Connect phone opens the Local Space's Account settings and its QR dialog. The app keeps the computer from suspending while the User leaves that choice on.
+
 ## The Android entry
 
 The Android app is a shell around the browser client. It loads the Space's own
@@ -270,6 +290,10 @@ jar but gets no native interface.
 On first launch the app asks for a Space address. It takes an `https://`
 address or a Space invitation link, and it opens that route so the Space's own join
 or sign-in view receives the Space invitation secret.
+
+The chooser also offers **Scan QR code** beside the address field. Tapping it asks for the camera and opens a full-screen scanner for a QR code.
+
+A scanned Space address, invitation, or connect link opens exactly as a typed one would, including its path and query. Refusing the camera leaves typed entry unchanged.
 
 A loopback `http://` address is accepted for development. The app remembers up
 to 20 Spaces in the order they were added, one entry per hostname because the

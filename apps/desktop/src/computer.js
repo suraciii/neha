@@ -1076,6 +1076,9 @@ function resumeComputerControllers() {
 /// Shows the same local-start failure in the window and the log tail, whether
 /// the start came from the chooser or from a saved local choice.
 function showLocalStartFailure(error) {
+  // A taken Remote Access port already showed its own actionable dialog,
+  // which points at the setting that fixes it.
+  if (error?.portConflict === true) return;
   const tail = logs.tail(app);
   dialog.showErrorBox(
     "Neha could not start",

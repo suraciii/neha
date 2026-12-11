@@ -209,6 +209,38 @@ body {
   cursor: pointer;
 }
 
+.address-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.address-row .input {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+
+.scan {
+  flex: 0 0 auto;
+  height: 52px;
+  margin: 0;
+  padding: 0 18px;
+  border: 1px solid var(--line);
+  border-radius: 26px;
+  background: var(--ground);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 550;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.scan:hover:not(:disabled) {
+  background: var(--sunken);
+}
+
 ::selection {
   background: var(--ink);
   color: var(--ground);

@@ -13,6 +13,7 @@ const {
   Menu,
   net,
   Notification,
+  powerSaveBlocker,
   protocol,
   session,
   shell,
@@ -62,6 +63,8 @@ const { buildMenuTemplate } = require("./menu");
 const { createTray } = require("./tray");
 const { createLocalSupervisor } = require("./local-supervisor");
 const { cliInvocation } = require("./cli-process");
+const { createSleepBlocker } = require("./power");
+const { probeRemoteAccess } = require("./remote-access");
 
 // The shell's public surface: domain state and the functions the domain modules
 // share. Symbol values and functions arrive below; the paths and maps are the
@@ -161,6 +164,12 @@ ctx.spaces = new Map();
 ctx.model = selection.emptyModel();
 
 ctx.desktopLog = logs.configure(app);
+// Remote Access keeps this computer awake only while its Local Space runs.
+// The manager is inert when Electron has no powerSaveBlocker (unit tests).
+ctx.sleepBlocker = createSleepBlocker({
+  powerSaveBlocker,
+  log: (message) => ctx.log?.(message),
+});
 
 // The Local Space's local Supervisor. It runs only while the saved choice asks
 // for isolated Hosted Computers, and stops through the same cleanup as the
@@ -1023,6 +1032,7 @@ function installMenu() {
     computerStops: stops,
     canStopAllComputers: stops.length > 1,
     showComputerSummary: ctx.computerControllers.size > 1,
+    remoteAccess: ctx.remoteAccessStatus(),
     updateItems: ctx.desktopUpdateMenuItems(),
     updateAvailableItems: ctx.desktopUpdateAvailableMenu(),
     onOpenSpaces: () => {
@@ -1038,6 +1048,12 @@ function installMenu() {
       void ctx.showLauncher();
     },
     onOpenLogsFolder: () => void shell.openPath(path.dirname(logs.logFile(app))),
+    onRemoteAccessSettings: () => {
+      ctx.showMainWindow();
+      ctx.showRemoteAccessSettings();
+    },
+    onConnectPhone: () => void ctx.connectPhoneFromMenu(),
+    onTurnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
     onConnectLocalComputer: ctx.connectLocalComputerFromMenu,
     onStartLocalComputer: () => {
       if (active) ctx.startLocalComputerFromMenu(active.key);
@@ -1058,6 +1074,7 @@ function installMenu() {
     canStopComputer: stops.length > 0,
     spaces: stops,
     stopAll: ctx.stopAllLocalComputersFromMenu,
+    remoteAccess: ctx.remoteAccessStatus(),
   });
 }
 
@@ -1079,19 +1096,227 @@ function installTray() {
     Menu,
     platform: process.platform,
     capture: process.env.NEHA_DESKTOP_CAPTURE,
-    iconPath: app.isPackaged
-      ? path.join(process.resourcesPath, "trayTemplate.png")
-      : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "trayTemplate.png"),
+    iconPath: trayIconPath(),
     status: ctx.aggregateComputerStatus(),
     canStopComputer: [...ctx.computerControllers.values()].some(ctx.controllerBusy),
+    remoteAccess: ctx.remoteAccessStatus(),
     show: ctx.showMainWindow,
     stop: () => {
       const active = ctx.activeComputerState();
       if (active) ctx.stopLocalComputerFromMenu(active.key);
     },
     stopAll: ctx.stopAllLocalComputersFromMenu,
+    openRemoteAccessSettings: () => {
+      ctx.showMainWindow();
+      ctx.showRemoteAccessSettings();
+    },
+    connectPhone: () => void ctx.connectPhoneFromMenu(),
+    turnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
     quit: () => app.quit(),
   });
+}
+
+/** The status-item icon each platform ships. */
+function trayIconPath() {
+  if (process.platform === "darwin") {
+    return app.isPackaged
+      ? path.join(process.resourcesPath, "trayTemplate.png")
+      : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "trayTemplate.png");
+  }
+  // Windows ships its application icon as a resource and uses the .ico in
+  // development. Linux has no status item.
+  return app.isPackaged
+    ? path.join(process.resourcesPath, "icon.png")
+    : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "icon.ico");
+}
+
+// ------------------------------------------------------------- remote access ---
+
+/** What the native menu and tray read to label Remote Access. */
+function remoteAccessStatus() {
+  const config = selection.remoteAccessConfig(ctx.model);
+  return { enabled: config.enabled, port: config.port };
+}
+
+/** The saved Remote Access settings plus what the running shell knows. */
+function remoteAccessView() {
+  const config = selection.remoteAccessConfig(ctx.model);
+  return {
+    ...config,
+    localOrigin:
+      typeof ctx.localOrigin === "string" && ctx.localOrigin !== "" ? ctx.localOrigin : null,
+    running: Boolean(ctx.server),
+  };
+}
+
+/** Starts or stops the sleep blocker from the three rules it owns. */
+function updateSleepPrevention() {
+  const config = selection.remoteAccessConfig(ctx.model);
+  ctx.sleepBlocker.apply({
+    remoteEnabled: config.enabled,
+    preventSleep: config.preventSleep,
+    spaceRunning: Boolean(ctx.server),
+  });
+}
+
+/**
+ * One Remote Access apply at a time.
+ *
+ * A launcher save and the menu's Turn off may overlap. Each waits for the
+ * previous apply to finish, so the second one reacts to the settings the
+ * first actually saved instead of a value it read before that write.
+ */
+let remoteAccessTask = Promise.resolve();
+
+function queueRemoteAccess(operation) {
+  const task = remoteAccessTask.then(operation, operation);
+  remoteAccessTask = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+/** Saves Remote Access settings the trusted launcher asked for. */
+function setRemoteAccess(input) {
+  return queueRemoteAccess(() => applyRemoteAccess(input));
+}
+
+/**
+ * Saves and applies one Remote Access record.
+ *
+ * The settings are validated here, never in the page alone, and a change to a
+ * running Local Space restarts it once so the fixed port and injected
+ * environment take effect. A refusal keeps the saved model untouched. A
+ * restart that fails still keeps the settings and returns a warning, so the
+ * trusted page can offer Try again instead of pretending the Space runs.
+ */
+async function applyRemoteAccess(input) {
+  const previous = selection.remoteAccessConfig(ctx.model);
+  const validated = selection.validateRemoteAccess(input, previous);
+  if ("message" in validated) return { ok: false, message: validated.message };
+  const next = validated.config;
+  const same = selection.sameRemoteAccess(previous, next);
+  // Re-saving an enabled setting whose Local Space is not running is a retry:
+  // the page's Try again must actually start a process. Any other unchanged
+  // save only updates what the next start will read.
+  const retryStopped = same && next.enabled && !ctx.server;
+  if (same && !retryStopped) {
+    ctx.updateSleepPrevention();
+    return { ok: true, view: ctx.remoteAccessView() };
+  }
+  ctx.writeModel(selection.withRemoteAccess(ctx.model, next));
+  ctx.log(
+    next.enabled
+      ? `Remote Access is on at 127.0.0.1:${next.port} for ${next.externalOrigin}`
+      : "Remote Access is off",
+  );
+  let warning;
+  try {
+    if (retryStopped) {
+      await ctx.ensureLocalSpace(ctx.localComputerWanted());
+      if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
+        // The retry reconciled the entry and left it offline; load the new
+        // origin in place instead of leaving a blank or stale page on screen.
+        await ctx.showSpace(selection.LOCAL_KEY);
+      }
+    } else {
+      await ctx.restartLocalSpace();
+    }
+  } catch (error) {
+    ctx.log("the Local Space did not start for Remote Access:", error?.message || String(error));
+    warning =
+      error?.portConflict === true
+        ? `Port ${next.port} is already in use. Choose another port or stop the program using it, then try again.`
+        : error?.message || "The Local Space could not start. Try again.";
+    // A taken port already showed its own, actionable dialog.
+    if (error?.portConflict !== true) ctx.showLocalStartFailure(error);
+    if (ctx.activeKey === selection.LOCAL_KEY) {
+      ctx.activeKey = null;
+      await ctx.showLauncher();
+    }
+  }
+  ctx.updateSleepPrevention();
+  ctx.installMenu();
+  const view = ctx.remoteAccessView();
+  return warning === undefined ? { ok: true, view } : { ok: true, view, warning };
+}
+
+/**
+ * Probes the proxy origin from the main process.
+ *
+ * With no origin the saved address is probed, so the page can offer "Test
+ * connection" without restating it. The result carries a latency or one
+ * reason class, never the configuration or the remote page's content.
+ */
+async function testRemoteAccess(origin) {
+  const config = selection.remoteAccessConfig(ctx.model);
+  // No argument asks the shell to probe the saved address; an empty string is
+  // the page's emptied field and must be refused instead of silently probing
+  // the address the User erased.
+  const target = origin === undefined ? config.externalOrigin : origin;
+  const result = await probeRemoteAccess(target, { fetch: lib.fetch });
+  if ("reason" in result) {
+    ctx.log(`the Remote Access address could not be reached: ${result.reason}`);
+  } else {
+    ctx.log(`the Remote Access address answered in ${result.latencyMs} ms`);
+  }
+  return result;
+}
+
+/** The menu's one-click emergency stop; the running Space drops its fixed port. */
+function turnOffRemoteAccess() {
+  return queueRemoteAccess(async () => {
+    const config = selection.remoteAccessConfig(ctx.model);
+    if (!config.enabled) return { ok: true, view: ctx.remoteAccessView() };
+    return applyRemoteAccess({ ...config, enabled: false });
+  });
+}
+
+/**
+ * Opens the Connect phone dialog in the Local Space.
+ *
+ * A page that is already open and listening receives one event. A page that
+ * is not open is loaded with the `#connect-phone` fragment on its first
+ * navigation, which the web client reads at mount. A fresh Space's `/setup`
+ * page keeps its own bootstrap token instead: setup comes first.
+ */
+async function connectPhoneFromMenu() {
+  if (!selection.remoteAccessConfig(ctx.model).enabled) return;
+  ctx.showMainWindow();
+  try {
+    const entry = ctx.spaces.get(selection.LOCAL_KEY);
+    const alreadyOpen =
+      Boolean(entry) &&
+      Boolean(ctx.liveView(entry.view)) &&
+      entry.online !== false &&
+      Boolean(ctx.server) &&
+      Boolean(ctx.localUrl);
+    if (alreadyOpen) {
+      await ctx.showSpace(selection.LOCAL_KEY);
+      const shown = ctx.spaces.get(selection.LOCAL_KEY);
+      if (!shown || shown.view.webContents.isDestroyed()) return;
+      // The cached startup URL keeps `/setup#token` for the child's lifetime;
+      // a client that finished setup shows `/` in the live view. Only a page
+      // still on setup must not receive the dialog request.
+      const liveUrl = shown.view.webContents.getURL?.() ?? "";
+      if (!isSetupPath(liveUrl)) {
+        shown.view.webContents.send(CHANNELS.spaceOpenPhoneConnect);
+      }
+      return;
+    }
+    await ctx.showSpace(selection.LOCAL_KEY, null, false, { fragment: "connect-phone" });
+  } catch (error) {
+    ctx.logLoadError("the Connect phone dialog could not open", selection.LOCAL_KEY, error);
+    ctx.showLocalStartFailure(error);
+    await ctx.showLauncher();
+  }
+}
+
+/** Whether a live page is still on the one-time `/setup` screen. */
+function isSetupPath(url) {
+  try {
+    return new URL(String(url)).pathname === "/setup";
+  } catch {
+    return false;
+  }
 }
 
 // ------------------------------------------------------------------------ ipc ---
@@ -1214,6 +1439,7 @@ const shellFunctions = {
   cliComputerConfigFile,
   computerConfigFile,
   computerHome,
+  connectPhoneFromMenu,
   desktopUpdateAvailableMenu,
   desktopUpdateMenuItems,
   downloadUpdateFromMenu,
@@ -1240,10 +1466,13 @@ const shellFunctions = {
   readLimited,
   readModel,
   rememberRoot,
+  remoteAccessStatus,
+  remoteAccessView,
   removeSpace,
   renameSpace,
   retryDriverInstallation,
   selectionFile,
+  setRemoteAccess,
   showAfterDrop,
   showMessageDialog,
   spaceHome,
@@ -1251,8 +1480,11 @@ const shellFunctions = {
   startCatalogSync,
   syncCatalog,
   syncCatalogNow,
+  testRemoteAccess,
   ticketFileFor,
+  turnOffRemoteAccess,
   uiDir,
+  updateSleepPrevention,
   updaterLocalState,
   userDataDir,
   writeModel,
@@ -1352,6 +1584,9 @@ if (!app.requestSingleInstanceLock()) {
     })();
   });
   app.on("will-quit", () => {
+    // The shutdown path always releases the sleep blocker, even when a start
+    // or stop already ended the Space unexpectedly.
+    ctx.sleepBlocker.release();
     ctx.tray?.destroy();
     ctx.tray = null;
   });

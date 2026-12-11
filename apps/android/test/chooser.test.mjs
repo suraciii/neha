@@ -55,9 +55,11 @@ function element(tag = "div") {
   };
 }
 
-function openChooser(initialUpdate) {
+function openChooser(initialUpdate, options = {}) {
   let update = initialUpdate;
+  let scan = options.scan || (async () => ({ cancelled: true }));
   const betaCalls = [];
+  const connectCalls = [];
   const elements = new Map();
   const listeners = new Map();
   const intervals = [];
@@ -75,6 +77,11 @@ function openChooser(initialUpdate) {
   };
   const plugin = {
     state: async () => ({ origin: null, spaces: [], active: null, limit: 20 }),
+    connect: async ({ address }) => {
+      connectCalls.push(address);
+      if (options.connectError) throw options.connectError;
+    },
+    scanQr: () => scan(),
     updateState: async () => update,
     addListener(event, listener) {
       listeners.set(event, listener);
@@ -120,6 +127,10 @@ function openChooser(initialUpdate) {
     },
     intervals,
     betaCalls,
+    connectCalls,
+    scan(handler) {
+      scan = handler;
+    },
   };
 }
 
@@ -194,4 +205,72 @@ test("the chooser persists the Beta preference and shows the build's default", a
   assert.deepEqual(chooser.betaCalls, [false]);
   assert.equal(toggle.checked, false);
   assert.match(chooser.element("update-beta-hint").textContent, /never downgrades/);
+});
+
+test("the chooser hands an exact scanned address to the connect flow", async () => {
+  const chooser = openChooser(undefined);
+  await settle();
+
+  const scan = chooser.element("scan");
+  assert.equal(scan.textContent, "Scan QR code");
+  chooser.scan(async () => ({ value: "https://pc.ts.net/connect?pair=abc" }));
+  scan.fire("click");
+  await settle();
+
+  // The /connect path and pair query must survive for the phone's ceremony.
+  assert.deepEqual(chooser.connectCalls, ["https://pc.ts.net/connect?pair=abc"]);
+  assert.equal(chooser.element("address").value, "https://pc.ts.net/connect?pair=abc");
+  assert.equal(chooser.element("error").hidden, true);
+});
+
+test("a cancelled scan keeps the typed address and explains the note", async () => {
+  const chooser = openChooser(undefined);
+  await settle();
+  const address = chooser.element("address");
+  address.value = "https://typed.example.com";
+
+  chooser.scan(async () => ({ cancelled: true }));
+  chooser.element("scan").fire("click");
+  await settle();
+
+  assert.deepEqual(chooser.connectCalls, []);
+  assert.equal(address.value, "https://typed.example.com");
+  assert.equal(chooser.element("error").hidden, true);
+  assert.equal(chooser.element("note").hidden, false);
+  assert.match(chooser.element("note").textContent, /still type the address/);
+});
+
+test("a denied camera permission keeps manual entry and shows the native note", async () => {
+  const chooser = openChooser(undefined);
+  await settle();
+
+  chooser.scan(async () => {
+    const refusal = new Error(
+      "Camera access is needed to scan a QR code. You can still type the address."
+    );
+    refusal.code = "CAMERA_PERMISSION_DENIED";
+    throw refusal;
+  });
+  chooser.element("scan").fire("click");
+  await settle();
+
+  assert.deepEqual(chooser.connectCalls, []);
+  assert.equal(chooser.element("error").hidden, true);
+  assert.match(chooser.element("note").textContent, /Camera access is needed/);
+});
+
+test("a refused scanned address stays editable and shows the native message", async () => {
+  const chooser = openChooser(undefined, {
+    connectError: new Error("A remote Space must use https; only a loopback Space may use http."),
+  });
+  await settle();
+
+  chooser.scan(async () => ({ value: "http://pc.ts.net/connect?pair=abc" }));
+  chooser.element("scan").fire("click");
+  await settle();
+
+  const address = chooser.element("address");
+  assert.equal(address.value, "http://pc.ts.net/connect?pair=abc");
+  assert.equal(chooser.element("error").hidden, false);
+  assert.match(chooser.element("error").textContent, /must use https/);
 });

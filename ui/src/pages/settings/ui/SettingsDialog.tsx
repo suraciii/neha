@@ -102,6 +102,8 @@ export interface SettingsDialogState {
   deployment: DeploymentConfig | null;
   /** From SettingsPage's Account accessor. */
   account: Account;
+  /** A shell request to open the Account pane's Connect phone dialog. */
+  autoOpenPhoneConnect?: boolean;
   /** From SettingsPage's shell Providers. */
   providers: Provider[];
   /** From SettingsPage's shell Models. */
@@ -928,6 +930,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onSignOut={props.actions.onSignOut}
                   onSessionExpired={props.actions.onSessionExpired}
                   onEnterDeviceCode={props.actions.onEnterDeviceCode}
+                  autoOpenPhoneConnect={props.state.autoOpenPhoneConnect}
                   onSignOutEverywhere={props.actions.onSignOutEverywhere}
                   onChangePassword={props.actions.onChangePassword}
                   onNote={showNote}

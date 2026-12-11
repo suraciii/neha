@@ -349,6 +349,29 @@ function showLauncher() {
   ctx.maybeCapture();
 }
 
+/**
+ * Shows the trusted launcher with the Remote Access section focused.
+ *
+ * The launcher page reads `?remote-access=1` after it loads and scrolls to
+ * its section. Only a trusted `neha:` page can receive this URL; a Space page
+ * keeps its own address and bridge.
+ */
+function showRemoteAccessSettings() {
+  // A window hidden in the Dock or behind another app comes forward before
+  // the page it shows changes.
+  ctx.showMainWindow();
+  if (!ctx.mainWindow || ctx.mainWindow.isDestroyed()) return;
+  if (!ctx.liveView(ctx.launcherView)) ctx.launcherView = ctx.createView(ctx.LAUNCHER_URL);
+  ctx.rootActive = false;
+  ctx.activeKey = ctx.LAUNCHER_KEY;
+  ctx.log("loading the Space chooser at Remote Access settings");
+  ctx.attach(ctx.launcherView);
+  void ctx.launcherView.webContents.loadURL(`${ctx.LAUNCHER_URL}?remote-access=1`);
+  ctx.mainWindow.setTitle("Neha");
+  ctx.installMenu();
+  ctx.maybeCapture();
+}
+
 // ---------------------------------------------------------------------- space ---
 
 async function openRoot(value, url = `${value}/`, returnKey = null) {
@@ -401,8 +424,31 @@ async function returnToRootSpace() {
   await ctx.showSpace(ctx.rootReturnKey, null, true);
 }
 
+/**
+ * The URL a Space view's first load uses, carrying at most one startup
+ * fragment.
+ *
+ * A fresh Local Space opens `/setup` with a one-time bootstrap token in its
+ * own fragment; replacing that fragment with `#connect-phone` would lose the
+ * token, so setup comes first. The fragment otherwise rides the first
+ * navigation, where the client reads it at mount, rather than a second
+ * same-document navigation Chromium may not treat as a load.
+ */
+function initialLoadUrl(url, fragment) {
+  if (typeof fragment !== "string" || fragment === "") return url;
+  let target;
+  try {
+    target = new URL(String(url));
+  } catch {
+    return url;
+  }
+  if (target.pathname === "/setup" || target.hash !== "") return url;
+  target.hash = fragment;
+  return target.href;
+}
+
 /** Shows the Space `key` names, loading it when no live view holds it. */
-async function showSpace(key, handoffUrl = null, fromRoot = false) {
+async function showSpace(key, handoffUrl = null, fromRoot = false, options = {}) {
   if (!ctx.mainWindow) throw new Error("the desktop window is not open");
   const returningFromRoot = fromRoot || ctx.rootActive;
   const handoff = handoffUrl === null ? null : selection.rememberedRemoteUrl(handoffUrl);
@@ -461,9 +507,12 @@ async function showSpace(key, handoffUrl = null, fromRoot = false) {
   // Space whose last load failed is the exception: coming back is the retry.
   if (fresh || !entry.online || handoff !== null) {
     entry.loading = true;
+    const fragment =
+      key === selection.LOCAL_KEY && handoffUrl === null ? options.fragment : null;
+    const target = handoffUrl ?? entry.url;
     try {
       await entry.view.webContents.loadURL(
-        handoffUrl ?? entry.url,
+        fragment === null ? target : initialLoadUrl(target, fragment),
         handoffUrl === null ? undefined : { httpReferrer: `${selection.hostedRootFor(key)}/` },
       );
     } catch (error) {
@@ -667,5 +716,5 @@ function closePicker() {
 // ----------------------------------------------------------------------- menu ---
 
 
-  return { activeView, allViews, applyWindowTitle, attach, clearSpaceCookies, closePicker, createView, createWindow, evictBeyondCap, isExternalHttp, layout, liveView, navigationAllowed, notePage, openPicker, openRoot, openRootHandoff, pickerBounds, pushAttention, refreshPicker, refreshSpaceLists, removeView, returnToRootSpace, setOnline, settleEntry, showLauncher, showMainWindow, showSpace, spaceEntries, watchTitle };
+  return { activeView, allViews, applyWindowTitle, attach, clearSpaceCookies, closePicker, createView, createWindow, evictBeyondCap, isExternalHttp, layout, liveView, navigationAllowed, notePage, openPicker, openRoot, openRootHandoff, pickerBounds, pushAttention, refreshPicker, refreshSpaceLists, removeView, returnToRootSpace, setOnline, settleEntry, showLauncher, showMainWindow, showRemoteAccessSettings, showSpace, spaceEntries, watchTitle };
 };

@@ -52,17 +52,43 @@ function isTrustedPage(sender) {
   return false;
 }
 
-/** Updater IPC is trusted-page-only and still checks the sender frame's scheme. */
-function isUpdaterSender(event) {
+/**
+ * Whether an event comes from the main frame of a trusted `neha:` page.
+ *
+ * The frame itself is required: no fallback to the webContents URL (a
+ * subframe's message must not borrow its page's identity), and its routing
+ * and process must be those of the webContents' main frame. The frame's own
+ * URL must be this shell's `neha:` scheme and `ui` host.
+ */
+function isTrustedUiSender(event) {
   if (!ctx.isTrustedPage(event.sender)) return false;
-  const url = event.senderFrame?.url ?? event.sender.getURL?.();
-  if (typeof url !== "string") return false;
+  const frame = event.senderFrame;
+  if (!frame || typeof frame.url !== "string") return false;
+  if (typeof frame.isDestroyed === "function" && frame.isDestroyed()) return false;
+  const mainFrame = event.sender.mainFrame;
+  if (!mainFrame) return false;
+  if (frame !== mainFrame) {
+    const sameProcess =
+      typeof frame.processId === "number" &&
+      typeof mainFrame.processId === "number" &&
+      frame.processId === mainFrame.processId;
+    const sameRouting =
+      typeof frame.routingId === "number" &&
+      typeof mainFrame.routingId === "number" &&
+      frame.routingId === mainFrame.routingId;
+    if (!sameProcess || !sameRouting) return false;
+  }
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(frame.url);
     return parsed.protocol === `${ctx.UI_SCHEME}:` && parsed.hostname === "ui";
   } catch {
     return false;
   }
+}
+
+/** Updater IPC is trusted-page-only and still checks the sender frame's scheme. */
+function isUpdaterSender(event) {
+  return isTrustedUiSender(event);
 }
 
 /** The deployment root the picker may open: its current Space first, then a recorded root. */
@@ -164,6 +190,29 @@ function registerIpc() {
       ctx.logLoadError("could not connect to the Space", selection.originKey(target), error);
       return { ok: false, message: error?.message || String(error) };
     }
+  });
+
+  // Remote Access belongs to the trusted launcher. Its probe runs here, in the
+  // main process, and its configuration never crosses into a Space page.
+  ipcMain.handle(CHANNELS.remoteAccess, (event) => {
+    if (!isTrustedUiSender(event)) return null;
+    return ctx.remoteAccessView();
+  });
+
+  ipcMain.handle(CHANNELS.remoteAccessSet, async (event, config) => {
+    if (!isTrustedUiSender(event)) {
+      return { ok: false, message: "this page cannot change Remote Access" };
+    }
+    try {
+      return await ctx.setRemoteAccess(config);
+    } catch (error) {
+      return { ok: false, message: error?.message || "Remote Access could not be saved" };
+    }
+  });
+
+  ipcMain.handle(CHANNELS.remoteAccessTest, async (event, origin) => {
+    if (!isTrustedUiSender(event)) return { ok: false, reason: "invalid" };
+    return ctx.testRemoteAccess(origin);
   });
 
   // The trusted pages' list. A Space page never reaches these.
@@ -357,5 +406,5 @@ function registerIpc() {
 
 /** What the updater must stop and what its consent dialog may warn about. */
 
-  return { isTrustedPage, isUpdaterSender, keyOf, pickerRoot, registerIpc, rootForSender };
+  return { isTrustedPage, isTrustedUiSender, isUpdaterSender, keyOf, pickerRoot, registerIpc, rootForSender };
 };

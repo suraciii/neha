@@ -48,6 +48,15 @@ test("the trusted bridges map each method to its own channel", async () => {
   await page.exposed.nehaDesktop.localSettings();
   await page.exposed.nehaDesktop.setIsolatedComputers(false);
   await page.exposed.nehaDesktop.connectRemote("https://acme.example.com");
+  await page.exposed.nehaDesktop.remoteAccess();
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+  });
+  await page.exposed.nehaDesktop.testRemoteAccess("https://my-pc.tailnet.ts.net");
   await page.exposed.nehaSpaces.list();
   await page.exposed.nehaSpaces.open("https://acme.example.com");
   await page.exposed.nehaSpaces.add("https://studio.example.com");
@@ -71,6 +80,9 @@ test("the trusted bridges map each method to its own channel", async () => {
       CHANNELS.localSettings,
       CHANNELS.localSettingsSet,
       CHANNELS.connectRemote,
+      CHANNELS.remoteAccess,
+      CHANNELS.remoteAccessSet,
+      CHANNELS.remoteAccessTest,
       CHANNELS.spacesList,
       CHANNELS.spacesOpen,
       CHANNELS.spacesAdd,
@@ -91,12 +103,22 @@ test("the trusted bridges map each method to its own channel", async () => {
   );
   // Both choices stay strict booleans, and the install flag travels as one.
   assert.deepEqual(Array.from(page.calls[0]), [CHANNELS.chooseLocal, false, true]);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[5])), [
+    CHANNELS.remoteAccessSet,
+    {
+      enabled: true,
+      externalOrigin: "https://my-pc.tailnet.ts.net",
+      port: 7337,
+      preventSleep: true,
+      trustedProxies: "127.0.0.1,::1",
+    },
+  ]);
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[16])),
+    JSON.parse(JSON.stringify(page.calls[19])),
     [CHANNELS.updaterSetReceiveBeta, true],
   );
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[17])),
+    JSON.parse(JSON.stringify(page.calls[20])),
     [CHANNELS.updaterInstall, { confirmed: true }],
   );
   page.exposed.nehaSpaces.onChanged(() => {});
@@ -129,9 +151,15 @@ test("the Space bridge maps each method to its own channel", async () => {
   );
   page.exposed.nehaDesktop.onLocalComputerCode(() => {});
   page.exposed.nehaDesktop.onLocalComputerState(() => {});
+  page.exposed.nehaDesktop.onOpenPhoneConnect(() => {});
   page.exposed.nehaDesktop.onSpaceAttention(() => {});
   assert.deepEqual(
     [...page.listeners.keys()],
-    [CHANNELS.localComputerCode, CHANNELS.localComputerState, CHANNELS.spaceAttention],
+    [
+      CHANNELS.localComputerCode,
+      CHANNELS.localComputerState,
+      CHANNELS.spaceOpenPhoneConnect,
+      CHANNELS.spaceAttention,
+    ],
   );
 });

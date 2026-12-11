@@ -19,6 +19,9 @@ const CHANNELS = Object.freeze({
   localSettings: "desktop:local-settings",
   localSettingsSet: "desktop:local-settings-set",
   connectRemote: "desktop:connect-remote",
+  remoteAccess: "desktop:remote-access",
+  remoteAccessSet: "desktop:remote-access-set",
+  remoteAccessTest: "desktop:remote-access-test",
   spacesRoot: "desktop:spaces-root",
   spacesOpenRoot: "desktop:spaces-open-root",
   spacesList: "desktop:spaces-list",
@@ -41,6 +44,7 @@ const CHANNELS = Object.freeze({
   localComputerState: "desktop:local-computer-state",
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",
+  spaceOpenPhoneConnect: "desktop:space-open-phone-connect",
   updaterState: "updater:state",
   updaterCheck: "updater:check",
   updaterDownload: "updater:download",
@@ -74,6 +78,23 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     setIsolatedComputers: (enabled) =>
       ipcRenderer.invoke(CHANNELS.localSettingsSet, enabled === true),
     connectRemote: (url) => ipcRenderer.invoke(CHANNELS.connectRemote, String(url)),
+    // Remote Access is a Local Space setting the trusted launcher owns. The
+    // probe runs in the main process; a Space page never receives these.
+    remoteAccess: () => ipcRenderer.invoke(CHANNELS.remoteAccess),
+    setRemoteAccess: (config) =>
+      ipcRenderer.invoke(CHANNELS.remoteAccessSet, {
+        enabled: config?.enabled === true,
+        externalOrigin: typeof config?.externalOrigin === "string" ? config.externalOrigin : "",
+        port: config?.port,
+        preventSleep: config?.preventSleep !== false,
+        trustedProxies:
+          typeof config?.trustedProxies === "string" ? config.trustedProxies : "",
+      }),
+    testRemoteAccess: (origin) =>
+      ipcRenderer.invoke(
+        CHANNELS.remoteAccessTest,
+        origin === undefined ? undefined : String(origin),
+      ),
     // The launcher reads the platform only to word what a Local Space's
     // Local Computer consent enables on macOS and Windows.
     platform: process.platform,
@@ -164,6 +185,13 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     },
     hostedRoot: () => ipcRenderer.invoke(CHANNELS.hostedRoot),
     openYourSpaces: () => ipcRenderer.invoke(CHANNELS.openYourSpaces),
+    // The shell's "Connect phone…" menu asks this page to open its own dialog.
+    // The event carries no data, and only this Space's page receives it.
+    onOpenPhoneConnect: (callback) => {
+      const listener = () => callback();
+      ipcRenderer.on(CHANNELS.spaceOpenPhoneConnect, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.spaceOpenPhoneConnect, listener);
+    },
     onSpaceAttention: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on(CHANNELS.spaceAttention, listener);
