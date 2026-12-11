@@ -56,6 +56,131 @@
     color: var(--ink);
   }
 
+  /* The selector above the Computer's card: one pill per Computer the Bot may
+   use. A pill names its machine and its online state; the Home Computer is
+   marked as such, and the machine the Run works on now keeps a pulsing mark. */
+
+  .computer__targets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    margin: -4px 0 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .computer__target {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink-2);
+    text-align: start;
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .computer__target:hover {
+    border-color: var(--control-line);
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
+
+  .computer__target:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  .computer__target--selected {
+    border-color: var(--ink);
+    background: var(--accent-wash);
+  }
+
+  .computer__target--acting {
+    border-color: var(--attention-line);
+  }
+
+  .computer__target-name {
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .computer__target-state {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.3;
+  }
+
+  .computer__target-tag {
+    color: var(--ink-3);
+  }
+
+  .computer__target-tag::before,
+  .computer__target-acting::before {
+    content: "·";
+    margin-right: 4px;
+  }
+
+  /* The machine the Run works on now: a dot that breathes beside its words, so
+   the pill reads as live even when the reader has pinned another machine. */
+
+  .computer__target-acting {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--ink-2);
+  }
+
+  .computer__target-pulse {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent-2);
+    animation: computer-target-pulse 1.4s ease-in-out infinite;
+  }
+
+  @keyframes computer-target-pulse {
+    0%,
+    100% {
+      opacity: 0.45;
+      transform: scale(0.8);
+    }
+
+    50% {
+      opacity: 1;
+      transform: scale(1.15);
+    }
+  }
+
+  /* The summary of a granted Computer, which is not the machine the Bot lives
+   on: its name and state, and the reason its Screen stays out of this Chat. */
+
+  .computer__target-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
   /* Grok Bot-style horizontal Computer card: computer name, state, and action
    on the left with a 16:10 mini screen thumbnail on the right. A Local Computer
    without a screen keeps the compact status row instead. */

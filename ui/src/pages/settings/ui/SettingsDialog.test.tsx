@@ -211,6 +211,8 @@ function defaults(): Props {
       onReset: async () => true,
       onAdd: async () => true,
       onRevoke: async () => true,
+      onGrantBot: async () => true,
+      onRevokeBotGrant: async () => true,
       onConnect: async () => true,
       onProvider: async () => true,
       onRefresh: async () => "endpoint" as const,

@@ -58,7 +58,7 @@ function buildMenuTemplate({
     computerItems.push({ label: "Connect this computer…", enabled: true, click: onConnectLocalComputer });
   } else if (active?.canStart) {
     computerItems.push({ label: `Start for ${active.label}`, enabled: true, click: onStartLocalComputer });
-  } else if (active?.canStop) {
+  } else if (active?.canStop || active?.inUse) {
     computerItems.push({ label: `Stop for ${active.label}`, enabled: true, click: onStopLocalComputer });
   }
   if (otherStops.length > 0) {
@@ -79,10 +79,11 @@ function buildMenuTemplate({
     });
   }
   if (computerStops.length === 1 && !active?.canStop) {
+    const stop = computerStops[0];
     computerItems.push({
-      label: "Stop Local Computer",
+      label: stop.inUse === true ? `Stop for ${stop.label}` : "Stop Local Computer",
       enabled: true,
-      click: computerStops[0].click,
+      click: stop.click,
     });
   } else if (computerStops.length === 0 && canStopComputer === true) {
     computerItems.push({

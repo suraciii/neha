@@ -535,6 +535,7 @@ export default function ChatPage(props: ChatPageProps) {
                 activities={activities()}
                 groupWaitingOn={groupWaitingOn()}
                 computer={computer()}
+                computers={chat.computers}
                 localComputerId={localComputerId()}
                 messages={messages()}
                 files={files()}
@@ -687,6 +688,7 @@ export default function ChatPage(props: ChatPageProps) {
         <ComputerPanel
           bot={chat.activeBot}
           computer={chat.activeComputer}
+          computers={chat.computers}
           accountId={account().id}
           commands={props.commands}
           conversationId={chat.activeChat?.id ?? null}

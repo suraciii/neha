@@ -133,6 +133,8 @@ export default function SettingsPage(props: SettingsPageProps) {
     onReset: settings.resetComputer,
     onAdd: settings.addComputer,
     onRevoke: settings.revokeComputer,
+    onGrantBot: settings.grantBot,
+    onRevokeBotGrant: settings.revokeBotGrant,
     onConnect: settings.connectVendor,
     onProvider: settings.connectProvider,
     onProviderTest: settings.testProvider,

@@ -244,6 +244,10 @@ export interface SettingsDialogActions {
   onAdd: (code: string) => Promise<boolean>;
   /** From createSettings().revokeComputer. */
   onRevoke: (computer: string) => Promise<boolean>;
+  /** From createSettings().grantBot. */
+  onGrantBot: (computer: string, bot: string) => Promise<boolean>;
+  /** From createSettings().revokeBotGrant. */
+  onRevokeBotGrant: (computer: string, bot: string) => Promise<boolean>;
   /** From createSettings().connectVendor. */
   onConnect: (input: ProviderConnectInput) => Promise<boolean>;
   /** From createSettings().connectProvider. */
@@ -833,6 +837,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onReset={props.actions.onReset}
                   onAdd={props.actions.onAdd}
                   onRevoke={props.actions.onRevoke}
+                  onGrantBot={props.actions.onGrantBot}
+                  onRevokeBotGrant={props.actions.onRevokeBotGrant}
                   onNote={showNote}
                 />
 

@@ -34,8 +34,11 @@ const { parseSpaceTitle } = require("./title");
 const { parseStartupLine, startupUrl } = require("./startup");
 const { archiveLegacyHome, hasLegacyLayout } = require("./data-layout");
 const {
+  ACTION_TARGET,
   applyPairing,
   findPairing,
+  isLocalComputerAction,
+  localComputerActionPhase,
   localComputerId,
   localComputerStatus,
   machineName,
@@ -86,6 +89,11 @@ ctx.DRIVER_LABEL = {
 ctx.START_TIMEOUT_MS = 20_000;
 ctx.SPACE_STOP_TIMEOUT_MS = 5_000;
 ctx.READY_GRACE_MS = 300;
+// How long a finished remote Action keeps its Space named as working here.
+// The daemon reports the end of an Action, not its start, so a Run's burst of
+// short Actions keeps this on continuously and the window lapses soon after
+// the work stops.
+ctx.REMOTE_ACTION_ACTIVE_MS = 5_000;
 ctx.UI_SCHEME = "neha";
 ctx.LAUNCHER_URL = `${ctx.UI_SCHEME}://ui/desktop.html`;
 ctx.SPACES_URL = `${ctx.UI_SCHEME}://ui/spaces.html`;
@@ -192,10 +200,12 @@ const lib = {
   spawn, spawnSync, randomBytes, fs, os, path, readline, pathToFileURL,
   selection, probe, sendSpaceRequest, send, parseSpaceTitle, parseStartupLine, startupUrl,
   archiveLegacyHome, hasLegacyLayout, applyPairing, findPairing, localComputerId,
-  localComputerStatus, machineName, migratePairing, migrationCandidate, prefetchPairings,
+  localComputerStatus, isLocalComputerAction, localComputerActionPhase, machineName, migratePairing, migrationCandidate,
+  prefetchPairings,
   pairingWorkspace, pathsOverlap, pollRemotePairing, randomSecret, readPairings,
   refreshPairing, removePairing, spaceKey, startRemotePairing, stopComputerDaemon,
-  workspaceSlug, STATUS_TARGET, ensureAgentDesktop, MANIFEST, logs, updater, hidesOnClose,
+  workspaceSlug, ACTION_TARGET, STATUS_TARGET, ensureAgentDesktop, MANIFEST, logs, updater,
+  hidesOnClose,
   quitsWhenAllWindowsClosed, buildMenuTemplate, createTray, createLocalSupervisor, cliInvocation,
   process, fetch: globalThis.fetch, setTimeout: globalThis.setTimeout,
   clearTimeout: globalThis.clearTimeout, setInterval: globalThis.setInterval,
@@ -1016,6 +1026,7 @@ function installMenu() {
     .map((controller) => ({
       key: controller.key,
       label: ctx.labelFor(controller.key),
+      inUse: ctx.controllerInUse(controller),
       enabled: true,
       click: () => ctx.stopLocalComputerFromMenu(controller.key),
     }));

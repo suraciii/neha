@@ -156,6 +156,33 @@ test("several Spaces get per-Space Stop actions and one Stop All", () => {
   assert.equal(native.menu[2].enabled, false);
 });
 
+test("an in-use Space names the single Stop action in the tray", () => {
+  const stopped = [];
+  const { options, instances } = fixture({
+    status: "In use by acme.example.com",
+    canStopComputer: true,
+    spaces: [{ label: "acme.example.com", inUse: true, click: () => stopped.push("acme") }],
+  });
+  const tray = createTray(options);
+  const native = instances[0];
+  assert.equal(native.tooltip, "Neha — Local Computer: In use by acme.example.com");
+  assert.equal(native.menu[1].label, "Local Computer: In use by acme.example.com");
+  const stop = native.menu[2];
+  assert.equal(stop.label, "Stop for acme.example.com");
+  assert.equal(stop.enabled, true);
+  stop.click();
+  assert.deepEqual(stopped, ["acme"]);
+
+  tray.update({
+    status: "Online",
+    canStopComputer: true,
+    spaces: [{ label: "acme.example.com", click: () => stopped.push("idle") }],
+  });
+  assert.equal(native.menu[1].label, "Local Computer: Online");
+  assert.equal(native.menu[2].label, "Stop Local Computer");
+  assert.equal(native.menu[2].enabled, true);
+});
+
 test("the tray shows Remote Access and its actions only when it is on", () => {
   const calls = { settings: 0, phone: 0, off: 0 };
   const { options, instances } = fixture({

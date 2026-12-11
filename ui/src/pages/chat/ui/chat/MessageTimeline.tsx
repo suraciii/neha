@@ -50,6 +50,7 @@ type MessageTimelineProps = Pick<
   ChatViewProps,
   | "account"
   | "computer"
+  | "computers"
   | "localComputerId"
   | "conversationLoaded"
   | "bot"
@@ -277,6 +278,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return (
       <ApprovalCard
         approval={approval}
+        computers={props.computers}
+        homeComputer={props.bot?.computer ?? null}
         botName={bot()?.name ?? status.botName()}
         botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
         group={!!props.group}
@@ -332,13 +335,20 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         fallback={
           <ApprovalCard
             approval={approval() as Approval}
+            computers={props.computers}
+            homeComputer={props.bot?.computer ?? null}
             botName={bot()?.name ?? status.botName()}
             botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
             canLasting={
               !props.group && (props.bot === null || props.bot.owner === props.account.id)
             }
             group={!!props.group}
-            allowAllOffered={!props.group}
+            allowAllOffered={
+              !props.group &&
+              status
+                .waiting()
+                .every((card) => !("reason" in card) || card.reason !== "cross_computer_pivot")
+            }
             pending={props.deciding === approval().approval}
             readOnly={unavailable()}
             stack={status.waiting()}
@@ -946,6 +956,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           {(stopped) => (
             <ActivityCard
               activity={stopped()}
+              computers={props.computers}
+              homeComputer={props.bot?.computer ?? null}
               botName={status.botName()}
               botPicture={props.bot?.picture ?? undefined}
               files={props.files}
@@ -966,6 +978,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           {(activity) => (
             <ActivityCard
               activity={activity()}
+              computers={props.computers}
+              homeComputer={props.bot?.computer ?? null}
               botName={status.botName()}
               botPicture={props.bot?.picture ?? undefined}
               files={props.files}
@@ -988,6 +1002,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               return (
                 <ActivityCard
                   activity={activity}
+                  computers={props.computers}
+                  homeComputer={identity.botOf(activity.bot ?? "")?.computer ?? null}
                   botName={bot()?.name ?? status.botName()}
                   botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
                   files={props.files}

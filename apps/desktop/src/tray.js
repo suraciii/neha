@@ -56,7 +56,9 @@ function createTray({
         { label: "Stop All Local Computers", enabled: currentCanStop, click: stopAll },
       ]
       : [{
-        label: "Stop Local Computer",
+        label: currentSpaces.length === 1 && currentSpaces[0].inUse === true
+          ? `Stop for ${currentSpaces[0].label}`
+          : "Stop Local Computer",
         enabled: currentCanStop || currentSpaces.length === 1,
         click: currentSpaces.length === 1 ? currentSpaces[0].click : stop,
       }];

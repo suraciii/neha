@@ -113,6 +113,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     action: string,
     tool: string,
     server: string | null,
+    computer: string | null = null,
   ) {
     setActivity((current) => {
       if (!current || current.run !== run) return current;
@@ -123,7 +124,7 @@ export function createRunActivity(deps: RunActivityDeps) {
         step: Math.max(current.step, step),
         actions: [
           ...current.actions,
-          { action, step, tool, server, status: "running", error: null, image: null },
+          { action, step, tool, server, computer, status: "running", error: null, image: null },
         ],
       };
     });
@@ -145,7 +146,7 @@ export function createRunActivity(deps: RunActivityDeps) {
         step: Math.max(base.step, step),
         actions: [
           ...base.actions,
-          { action, step, tool, server, status: "running", error: null, image: null },
+          { action, step, tool, server, computer, status: "running", error: null, image: null },
         ],
       };
     });
@@ -165,7 +166,16 @@ export function createRunActivity(deps: RunActivityDeps) {
       if (!current || current.run !== run) return current;
       const known = current.actions.find((entry) => entry.action === action);
       const done = {
-        ...(known ?? { action, step, tool: "", status: "running", error: null, image: null }),
+        ...(known ?? {
+          action,
+          step,
+          tool: "",
+          server: null,
+          computer: null,
+          status: "running",
+          error: null,
+          image: null,
+        }),
         status,
         error: status === "failed" ? error : null,
         image: image ?? known?.image ?? null,
@@ -183,6 +193,8 @@ export function createRunActivity(deps: RunActivityDeps) {
           action,
           step,
           tool: "",
+          server: null,
+          computer: null,
           status: "running" as const,
           error: null,
           image: null,

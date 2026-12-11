@@ -451,6 +451,30 @@ fn stop_end_events_with_task(
 const RUN_ACTION_ARGUMENT_BYTES: usize = 16 * 1024;
 const RUN_SHOW_BYTES: usize = 700 * 1024;
 
+/// One action of an oversized Run, with its target kept only when recorded.
+fn compact_action(action: &Value) -> Value {
+    let mut compact = json!({
+        "id": action["id"],
+        "step": action["step"],
+        "tool": action["tool"],
+        "status": action["status"],
+        "error": action["error"],
+        "image": action["image"],
+        "truncated": true,
+        "output": action["output"].as_str().map(|text| {
+            text.chars().take(512).collect::<String>()
+        }),
+    });
+    // Keep the omitted-field rule: a null target or server is absent, not an
+    // explicit null.
+    for key in ["computer", "server"] {
+        if !action[key].is_null() {
+            compact[key] = action[key].clone();
+        }
+    }
+    compact
+}
+
 fn bounded_run(run: &crate::state::RunView) -> Result<Value, ApiError> {
     let mut value = serde_json::to_value(run).map_err(json_error)?;
     if let Some(actions) = value.get_mut("actions").and_then(Value::as_array_mut) {
@@ -470,23 +494,7 @@ fn bounded_run(run: &crate::state::RunView) -> Result<Value, ApiError> {
 
     // A very large run still shows its steps and a summary of its actions.
     let actions = value["actions"].as_array().cloned().unwrap_or_default();
-    let compact: Vec<Value> = actions
-        .iter()
-        .map(|action| {
-            json!({
-                "id": action["id"],
-                "step": action["step"],
-                "tool": action["tool"],
-                "status": action["status"],
-                "error": action["error"],
-                "image": action["image"],
-                "truncated": true,
-                "output": action["output"].as_str().map(|text| {
-                    text.chars().take(512).collect::<String>()
-                }),
-            })
-        })
-        .collect();
+    let compact: Vec<Value> = actions.iter().map(compact_action).collect();
     value["actions"] = Value::Array(compact);
     value["truncated"] = json!(true);
     if serde_json::to_vec(&value).map_err(json_error)?.len() <= RUN_SHOW_BYTES {
@@ -590,6 +598,28 @@ mod tests {
 
     use super::*;
     use crate::state::{ActionView, BotView, ChatStatus, ChatView, RunView, StepView};
+
+    #[test]
+    fn a_compact_action_keeps_a_recorded_target_and_omits_a_missing_one() {
+        let kept = compact_action(&json!({
+            "id": "a1",
+            "step": 1,
+            "tool": "shell",
+            "computer": "c1",
+            "server": null,
+            "status": "succeeded",
+        }));
+        assert_eq!(kept["computer"], json!("c1"));
+        assert!(kept.get("server").is_none(), "{kept}");
+        let absent = compact_action(&json!({
+            "id": "a2",
+            "step": 1,
+            "tool": "shell",
+            "status": "succeeded",
+        }));
+        assert!(absent.get("computer").is_none(), "{absent}");
+        assert!(absent.get("server").is_none(), "{absent}");
+    }
 
     #[test]
     fn choose_run_prefers_the_newer_side_and_keeps_one_sided_runs() {

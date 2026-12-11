@@ -34,6 +34,7 @@ export interface ShellContext {
   connectLocalComputerFromMenu?: () => any;
   controllerBusy?: (controller: any) => any;
   controllerDaemonLive?: (controller: any) => any;
+  controllerInUse?: (controller: any, now?: any) => any;
   controllerOnline?: (controller: any) => any;
   createView?: (url: any, entry?: any, kind?: any) => any;
   createWindow?: () => any;
@@ -176,6 +177,7 @@ export interface ShellContext {
   PICKER_WIDTH?: any;
   QUIESCE_MAX_ROUNDS?: any;
   READY_GRACE_MS?: any;
+  REMOTE_ACTION_ACTIVE_MS?: any;
   REPO_ROOT?: any;
   SPACES_URL?: any;
   SPACE_STOP_TIMEOUT_MS?: any;

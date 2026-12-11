@@ -1689,6 +1689,7 @@ export default function App() {
                                 <RunDetailsView
                                   run={run}
                                   commands={commands}
+                                  computers={chatState.computers}
                                   onClose={runDetails.close}
                                   onOpenRun={runDetails.open}
                                   onOpenSettingsModels={openModelsSettings}
