@@ -463,19 +463,15 @@ connect_enabled?: boolean, email_verification: boolean, account: HostAccount | n
 export type DeviceApprovalResponse = { account: HostAccount, already_bound: boolean, };
 
 /**
- * The answer to an email-change request.
- *
- * A Deployment that delivers email answers `sent: true` and waits for the
- * code. One that cannot deliver email changes the address at once and returns
- * the updated Account instead.
+ * The answer to a request to change the Account's email address.
  */
 export type EmailChangeResponse = { 
 /**
- * Whether the Deployment sent a six-digit code to the new address.
+ * Whether a six-digit code was sent to the new address.
  */
 sent: boolean, 
 /**
- * The updated Account when the address changed directly.
+ * The updated Account when the address changed at once.
  */
 account: HostAccount | null, };
 
