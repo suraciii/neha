@@ -3701,11 +3701,6 @@ impl RunRecorder<'_> {
                     "A Subagent cannot spawn another Subagent.".to_owned(),
                 ));
             }
-            if run.origin == neha::record::RunOrigin::BoardTask {
-                return Ok(ToolOutput::full(
-                    "A Board Task Run cannot spawn a Subagent.".to_owned(),
-                ));
-            }
             if let Some(child) = state.runs.get(&child_run) {
                 return Ok(ToolOutput::full(
                     json!({"subagent": child.subagent, "status": child.status}).to_string(),
