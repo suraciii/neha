@@ -260,10 +260,12 @@ impl RedactingRuntime<'_> {
             runtime.set_env(Vec::new());
             runtime.set_secret_files(Vec::new());
         }
-        // A stop names the Computer cursors the Space stopped reading at, so
-        // the output still held behind the withheld tail reaches the Model.
+        // A read or a stop names the Computer cursors the Space stopped
+        // reading at: the Model counts the bytes it was answered, and the
+        // withheld tail moves that count. The window translates back.
         let cursors = match &call {
-            neha_computer::ProcessCall::Stop { session } => {
+            neha_computer::ProcessCall::Read { session, .. }
+            | neha_computer::ProcessCall::Stop { session } => {
                 let (stdout, stderr) = self.process_sessions().cursors(target, session);
                 neha_computer::local::ProcessCursors { stdout, stderr }
             }
@@ -312,7 +314,7 @@ impl RedactingRuntime<'_> {
                 | neha_computer::ProcessCall::Stop { .. }
         );
         let result = if result.status == neha_computer::ActionStatus::Succeeded && windowed {
-            self.window_process_result(computer, call, result, &values, &scrubber)
+            self.window_process_result(computer, call, result, &scrubber)
         } else {
             result
         };
@@ -325,7 +327,6 @@ impl RedactingRuntime<'_> {
         computer: Id,
         call: &neha_computer::ProcessCall,
         result: ActionResult,
-        values: &[String],
         scrubber: &Scrubbed,
     ) -> ActionResult {
         let Ok(reply) = serde_json::from_str::<neha_computer::ProcessReply>(&result.output.text)
@@ -340,7 +341,6 @@ impl RedactingRuntime<'_> {
         if reply.exited {
             sessions.ended(computer, &reply.session);
         }
-        let holdback = holdback_for(self.secret.as_deref(), values);
         // A read names the cursors the Model was last answered at; a start
         // reads from the beginning and a stop carries none.
         let expected = match call {
@@ -352,7 +352,7 @@ impl RedactingRuntime<'_> {
             } => Some((*stdout_cursor, *stderr_cursor)),
             _ => None,
         };
-        let reply = match sessions.windowed(computer, expected, reply, scrubber, holdback) {
+        let reply = match sessions.windowed(computer, expected, reply, scrubber) {
             Ok(reply) => reply,
             Err(message) => return ActionResult::failed(message),
         };
@@ -531,26 +531,6 @@ async fn selected_vault_values(
 ///
 /// `None` means the Space cannot name all values the Computer may hold, so the
 /// caller must withhold the text rather than persist a partial scrub.
-/// Returns how much raw output a session withholds before answering.
-///
-/// A byte may only be answered together with enough following output to scrub
-/// any secret that could start in it. The bound starts at 512 bytes and grows
-/// with the longest value in this Run's scrub set, six times over: the same
-/// scrubber also matches encoded forms, and a percent- or JSON-encoded value is
-/// several times its plain length.
-fn holdback_for(token: Option<&str>, values: &[String]) -> usize {
-    let longest = values
-        .iter()
-        .map(String::len)
-        .chain(token.map(str::len))
-        .max()
-        .unwrap_or(0);
-    if longest == 0 {
-        return 0;
-    }
-    (longest.saturating_mul(6) + 64).max(512)
-}
-
 async fn redaction_values(
     state: crate::state::StateRef<'_>,
     store: &Store,

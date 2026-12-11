@@ -35,6 +35,14 @@ pub(crate) enum Stream {
 pub(crate) trait PrefixScrubber {
     /// Returns the scrubbed prefix and how many raw bytes it covers.
     fn scrub_prefix(&self, raw: &str, limit: usize) -> (String, usize);
+
+    /// Returns how many trailing raw bytes could still become a match.
+    ///
+    /// A managed session answers output while it is still being written, so
+    /// the bytes that could start a secret must wait for its rest. Zero means
+    /// no suffix of the raw output is a prefix of any value this scrubber
+    /// matches.
+    fn partial_suffix_len(&self, raw: &str) -> usize;
 }
 
 /// How much raw output one session keeps before its withheld tail is answered.
@@ -197,7 +205,6 @@ impl ProcessSessions {
         expected: Option<(u64, u64)>,
         reply: ProcessReply,
         scrubber: &dyn PrefixScrubber,
-        holdback: usize,
     ) -> Result<ProcessReply, String> {
         let mut windows = self
             .windows
@@ -250,11 +257,15 @@ impl ProcessSessions {
                 window.raw.drain(..cut);
                 window.model += cut as u64;
             }
-            let limit = if reply.exited {
-                window.raw.len()
+            // A running session withholds only the suffix that could still
+            // grow into a match; a short prompt is answered at once. An ended
+            // session has no more output to wait for, so it answers the rest.
+            let withheld = if reply.exited {
+                0
             } else {
-                window.raw.len().saturating_sub(holdback)
+                scrubber.partial_suffix_len(&window.raw)
             };
+            let limit = window.raw.len().saturating_sub(withheld);
             let mut limit = limit.min(window.raw.len());
             while limit > 0 && !window.raw.is_char_boundary(limit) {
                 limit -= 1;

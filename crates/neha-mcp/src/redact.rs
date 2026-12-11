@@ -183,6 +183,7 @@ impl SecretSetBuilder {
             matches_redacted,
             long_matches_redacted,
             has_long_space,
+            prefixes: PatternPrefixes::new(&text_patterns),
         }
     }
 }
@@ -198,6 +199,89 @@ enum LongMatcher {
     /// an automaton containing only the long entries' forms to avoid false
     /// positives on short values in ordinary URLs.
     Dedicated(AhoCorasick),
+}
+
+/// The proper prefixes of every pattern one set matches.
+///
+/// A managed session's output is answered while it is still being written, so
+/// the Space must know whether the tail it is about to answer could still grow
+/// into a match. Every pattern's proper prefixes are kept as rolling hashes:
+/// a hash collision can only make the Space withhold more, never less.
+#[derive(Default)]
+struct PatternPrefixes {
+    /// One polynomial hash per proper prefix, across every pattern.
+    hashes: HashSet<u64>,
+    /// The longest proper prefix, in bytes.
+    longest: usize,
+}
+
+impl PatternPrefixes {
+    /// Builds the index for every pattern a set matches.
+    ///
+    /// Two indexes leave no case gap: one holds the patterns as written, and
+    /// one holds their ASCII-uppercased forms. The scrubber's percent-encoded
+    /// matches are case-insensitive, and anything else a wider index withholds
+    /// is only withheld longer, never answered half.
+    fn new(patterns: &[String]) -> Self {
+        let mut prefixes = Self::default();
+        for pattern in patterns {
+            let bytes = pattern.as_bytes();
+            prefixes.longest = prefixes.longest.max(bytes.len().saturating_sub(1));
+            let mut exact = 0u64;
+            let mut upper = 0u64;
+            for (index, byte) in bytes.iter().enumerate() {
+                if index + 1 == bytes.len() {
+                    break;
+                }
+                exact = exact
+                    .wrapping_mul(PREFIX_BASE)
+                    .wrapping_add(u64::from(*byte));
+                upper = upper
+                    .wrapping_mul(PREFIX_BASE)
+                    .wrapping_add(u64::from(byte.to_ascii_uppercase()));
+                prefixes.hashes.insert(exact);
+                prefixes.hashes.insert(upper);
+            }
+        }
+        prefixes
+    }
+
+    /// Returns the longest suffix of `text` that is a proper prefix of a
+    /// pattern, in bytes.
+    fn suffix_len(&self, text: &str) -> usize {
+        if self.longest == 0 || text.is_empty() {
+            return 0;
+        }
+        let bytes = text.as_bytes();
+        let start = bytes.len().saturating_sub(self.longest);
+        let tail = &bytes[start..];
+        let mut longest = scan_suffix(&self.hashes, tail);
+        if tail.iter().any(u8::is_ascii_lowercase) {
+            let upper: Vec<u8> = tail.to_ascii_uppercase();
+            longest = longest.max(scan_suffix(&self.hashes, &upper));
+        }
+        longest
+    }
+}
+
+/// The multiplier of the rolling prefix hash.
+const PREFIX_BASE: u64 = 0x0000_0100_0000_01b3;
+
+/// Returns the longest suffix of `bytes` whose hash is in `hashes`.
+fn scan_suffix(hashes: &HashSet<u64>, bytes: &[u8]) -> usize {
+    let mut hash = 0u64;
+    let mut power = 1u64;
+    let mut longest = 0;
+    for (index, byte) in bytes.iter().rev().enumerate() {
+        if index > 0 {
+            power = power.wrapping_mul(PREFIX_BASE);
+        }
+        hash = u64::from(*byte).wrapping_mul(power).wrapping_add(hash);
+        if hashes.contains(&hash) {
+            longest = index + 1;
+        }
+    }
+    longest
 }
 
 /// A precompiled set of secrets and their encoded forms.
@@ -221,6 +305,9 @@ pub struct SecretSet {
     /// Whether any long entry (`>= MIN_SCRUB_BYTES`) contains an ASCII space,
     /// enabling the `+`-as-space pass during percent-decoded checks.
     has_long_space: bool,
+    /// The proper prefixes of every pattern, for a tail that may still grow
+    /// into a match.
+    prefixes: PatternPrefixes,
 }
 
 impl Default for SecretSet {
@@ -239,6 +326,7 @@ impl SecretSet {
             matches_redacted: false,
             long_matches_redacted: false,
             has_long_space: false,
+            prefixes: PatternPrefixes::default(),
         }
     }
 
@@ -508,6 +596,17 @@ impl SecretSet {
             Value::Bool(flag) => self.contains_in_text(&flag.to_string()),
             Value::Null => self.contains_in_text("null"),
         }
+    }
+
+    /// Returns the longest suffix of `text` that could still become a match.
+    ///
+    /// A managed session answers output while it is still being written, so a
+    /// caller that withholds this many trailing bytes never answers the start
+    /// of a secret before the rest of it arrives. The answer covers every form
+    /// this set matches, and a case-insensitive comparison can only make the
+    /// answer longer, never shorter.
+    pub fn partial_suffix_len(&self, text: &str) -> usize {
+        self.prefixes.suffix_len(text)
     }
 
     /// Returns the merged, ordered, disjoint byte spans of every match in `text`.
@@ -999,6 +1098,51 @@ mod tests {
     use serde_json::json;
 
     use super::{REDACTED, SecretSet, percent_encoded};
+
+    #[test]
+    fn a_tail_is_measured_against_every_matched_form() {
+        use super::distinct_forms;
+
+        let set = SecretSet::single("supersecretvalue");
+        assert_eq!(set.partial_suffix_len("value is "), 0);
+        assert_eq!(
+            set.partial_suffix_len("value is super"),
+            5,
+            "a tail that could still become the secret is withheld"
+        );
+        assert_eq!(
+            set.partial_suffix_len("value is SUPERS"),
+            6,
+            "a case-insensitive comparison can only withhold more"
+        );
+        assert_eq!(
+            set.partial_suffix_len("supersecretvalue"),
+            0,
+            "a complete match is not a proper prefix"
+        );
+
+        // Every encoded form is recognised by its own prefix, and a lowercase
+        // percent form is recognised through the same case folding.
+        let value = "abcdefghijklmnop";
+        let set = SecretSet::single(value);
+        let forms = distinct_forms(&[value.to_owned()]);
+        assert!(forms.len() > 1, "the value has encoded forms");
+        for form in &forms {
+            let tail = &form[..form.len().saturating_sub(1)];
+            assert_eq!(
+                set.partial_suffix_len(tail),
+                tail.len(),
+                "the tail of {form:?} is withheld"
+            );
+        }
+        let percent = super::percent_encoded(value);
+        let lower = percent.to_ascii_lowercase();
+        assert_eq!(
+            set.partial_suffix_len(&lower[..lower.len() - 1]),
+            lower.len() - 1,
+            "a lowercase percent form is withheld too"
+        );
+    }
 
     #[test]
     fn three_phase_base64_catches_all_offsets_and_alphabets() {

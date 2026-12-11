@@ -64,6 +64,12 @@ impl crate::bot::run::ActionScrubber for Scrubbed {
 }
 
 impl crate::bot::process_sessions::PrefixScrubber for Scrubbed {
+    fn partial_suffix_len(&self, raw: &str) -> usize {
+        // The set knows every form it matches, encoded ones included, so the
+        // answer is the same judgement its scrubbing makes.
+        self.secrets.partial_suffix_len(raw)
+    }
+
     fn scrub_prefix(&self, raw: &str, limit: usize) -> (String, usize) {
         // Every match is replaced with the same marker `scrub_text` writes, so
         // a window and a whole-result scrub agree on the final text.
@@ -531,36 +537,33 @@ mod tests {
         let scrubber = Scrubbed::new(None, &[secret.to_owned()]);
         let sessions = crate::bot::process_sessions::ProcessSessions::default();
         let computer = Id::new();
-        // The first read ends inside the secret: the whole tail is withheld.
+        // The first read ends inside the secret: only the suffix that could
+        // still become the secret is withheld, and the rest is answered now.
         let first = sessions
             .windowed(
                 computer,
                 Some((0, 0)),
                 reply(0, 8, "hello su", false),
                 &scrubber,
-                16,
             )
             .expect("the window answers");
-        assert!(
-            first.stdout.text.is_empty(),
-            "a secret's start is never answered: {:?}",
-            first.stdout.text
+        assert_eq!(
+            first.stdout.text, "hello ",
+            "a prompt before the secret is answered at once"
         );
-        // The second read completes the secret and has room to answer what
-        // precedes it, but not the secret itself.
+        // The second read completes the secret, so it is answered whole.
         let second = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                Some((6, 0)),
                 reply(8, 22, "persecretvalue", false),
                 &scrubber,
-                16,
             )
             .expect("the window answers");
-        assert_eq!(second.stdout.text, "hello ");
-        // The exit flushes the rest, scrubbed whole.
+        assert_eq!(second.stdout.text, "[redacted]");
+        // The exit flushes what is left: nothing.
         let third = sessions
-            .windowed(computer, None, reply(22, 22, "", true), &scrubber, 16)
+            .windowed(computer, None, reply(22, 22, "", true), &scrubber)
             .expect("the window answers");
         let answered = format!(
             "{}{}{}",
@@ -573,6 +576,89 @@ mod tests {
             );
         }
         assert_eq!(answered, "hello [redacted]");
+    }
+
+    #[test]
+    fn a_short_output_is_answered_at_once() {
+        // A dev server that prints one short line and keeps running must not
+        // wait for more output: only a tail that could still become a secret
+        // is withheld.
+        let scrubber = Scrubbed::new(Some("token-value"), &[]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply(0, 6, "ready\n", false),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(first.stdout.text, "ready\n");
+        assert_eq!(first.stdout.next_cursor, 6);
+        let second = sessions
+            .windowed(
+                computer,
+                Some((6, 0)),
+                reply(6, 25, "Listening on :3000\n", false),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(second.stdout.text, "Listening on :3000\n");
+    }
+
+    #[test]
+    fn a_tail_that_could_start_a_secret_is_withheld_until_it_resolves() {
+        let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        // The tail `super` could still grow into the secret: only the part
+        // before it is answered.
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply(0, 14, "value is super", false),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(first.stdout.text, "value is ");
+        // The tail resolved into ordinary text, so the rest is answered whole.
+        let second = sessions
+            .windowed(
+                computer,
+                Some((9, 0)),
+                reply(14, 20, "ficial", false),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(second.stdout.text, "superficial");
+
+        // The other resolution: the tail completed the secret, so the whole
+        // match is answered scrubbed.
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply(0, 14, "value is super", false),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(first.stdout.text, "value is ");
+        let second = sessions
+            .windowed(
+                computer,
+                Some((9, 0)),
+                reply(14, 25, "secretvalue", false),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(second.stdout.text, "[redacted]");
+        assert!(
+            !format!("{}{}", first.stdout.text, second.stdout.text).contains("supersecretvalue")
+        );
     }
 
     #[test]
