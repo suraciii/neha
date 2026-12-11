@@ -870,6 +870,9 @@ pub enum HostingError {
     /// The requested email address belongs to another Account.
     #[error("that email is already registered")]
     EmailTaken,
+    /// The requested email address is already the Account's address.
+    #[error("that is already your email")]
+    EmailUnchanged,
     /// The configuration or request is unusable.
     #[error("{0}")]
     Message(String),

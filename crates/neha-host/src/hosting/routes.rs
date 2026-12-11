@@ -363,6 +363,11 @@ impl From<HostingError> for HostApiError {
                 code: "email_taken",
                 message: "that email is already registered".to_owned(),
             },
+            HostingError::EmailUnchanged => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "email_unchanged",
+                message: "that is already your email".to_owned(),
+            },
             HostingError::Host(super::HostError::UsernameTaken) => {
                 Self::forbidden("that username is already registered")
             }
