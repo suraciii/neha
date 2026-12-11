@@ -39,6 +39,27 @@ use super::screen::{
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// Applies the access-control entries a Local Windows Computer keeps for one
+/// frame's grants.
+///
+/// A managed process start opens the same fence an action does, so it
+/// reconciles the same entries before its runtime is built. A Worker's
+/// container is its fence and owns no ACLs; every other platform has none.
+pub(super) fn admit_access_grants(
+    workspace: &std::path::Path,
+    bot: &str,
+    access: &crate::channel::AccessFrame,
+    worker: bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    if !worker {
+        crate::resident::reconcile_action_grants(workspace, bot, access)?;
+    }
+    #[cfg(not(windows))]
+    let _ = (workspace, bot, access, worker);
+    Ok(())
+}
+
 /// What one channel's frames run against.
 #[derive(Clone, Copy)]
 pub(super) struct FrameContext<'a> {
@@ -1164,11 +1185,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             screen_generation,
         } => {
             let activity = ActionUse::start(&bot);
-            #[cfg(windows)]
-            if !worker
-                && let Err(message) =
-                    crate::resident::reconcile_action_grants(&config.workspace, &bot, &access)
-            {
+            if let Err(message) = admit_access_grants(&config.workspace, &bot, &access, worker) {
                 return DeviceFrame::Failed { id, message };
             }
             // A screen action belongs to the daemon, which owns the desktops:

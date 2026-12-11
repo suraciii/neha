@@ -2025,3 +2025,98 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
     local.socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// The access one Bot update carries, on one Computer.
+fn bot_access_update(
+    bot: Id,
+    grants: Option<Vec<String>>,
+    grant_remove: Option<String>,
+) -> CommandCall {
+    CommandCall::BotUpdate(neha::surface::BotUpdate {
+        picture: None,
+        bot,
+        name: None,
+        reset_model: false,
+        reset_thinking: false,
+        full_access: None,
+        full_access_consent: None,
+        grants,
+        grant_add: None,
+        read_grants: None,
+        read_grant_add: None,
+        read_grant_remove: None,
+        grant_remove,
+        model: None,
+        thinking: None,
+        response_mode: None,
+        manage_bots: None,
+        instructions: None,
+        clear_instructions: false,
+        computer: None,
+    })
+}
+
+/// A Run pins its access when it starts, but a process start must not send a
+/// folder revoked since then as a standing grant: the daemon would treat an
+/// absent current list as "every root is standing" and mount it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_start_carries_the_current_grants_not_the_runs_pinned_ones() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded, gates) = local_bot_recording_gated(
+        &running,
+        &invite,
+        vec![
+            hold_tool(
+                "process_start",
+                json!({"command": "npm run dev", "wait_ms": 0}),
+            ),
+            text("started"),
+        ],
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        bot_access_update(local.bot, Some(vec!["/data/shared".to_owned()]), None),
+    )
+    .await;
+
+    // The first Model request waits, so the Run is pinned with the grant and
+    // the owner can revoke it before the Run asks for the process start.
+    let run = run_of(&submit(&mut local.socket, local.chat, "start the dev server", None).await);
+    command(
+        &mut local.socket,
+        Id::new(),
+        bot_access_update(local.bot, None, Some("/data/shared".to_owned())),
+    )
+    .await;
+    gates[0].open();
+
+    let approval = approval_for_run(&mut local.socket, run).await;
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    let (id, access) = match next_host_frame(&mut local.device).await {
+        HostFrame::ProcessStart { id, access, .. } => (id, access),
+        other => panic!("expected a process start, got {other:?}"),
+    };
+    assert!(
+        access.write_roots.iter().any(|root| root == "/data/shared"),
+        "the Run still carries the access it pinned: {access:?}"
+    );
+    assert_eq!(
+        access.current_grants,
+        Some(Vec::new()),
+        "the start names the Bot's current grants, so the revoked root is not standing"
+    );
+    reply_process(
+        &mut local.device,
+        id,
+        &process_reply("process-1", 0, 0, "", false),
+    )
+    .await;
+    let _ = wait_run(&mut local.socket, run).await;
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
