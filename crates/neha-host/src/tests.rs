@@ -749,7 +749,7 @@ impl Fixture {
             .connect_with(options)
             .await
             .expect("the host database");
-        sqlx::query("UPDATE spaces SET deleted_at = ? WHERE id = ?")
+        sqlx::query("UPDATE host_spaces SET deleted_at = ? WHERE id = ?")
             .bind(deleted_at)
             .bind(id)
             .execute(&pool)

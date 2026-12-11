@@ -1206,12 +1206,12 @@ async fn ensure_v40_billing_tables(connection: &mut SqliteConnection) -> Result<
     Ok(())
 }
 
-/// Adds the schema 41 external channel tables idempotently.
+/// Adds the schema 42 external channel tables idempotently.
 ///
-/// The channel tables extend a database that already reached the schema 41
-/// action-column migration; a restored pre-40 backup is left for the normal
+/// The channel tables extend a database that already reached the schema 40
+/// Hosted Compute ledger; a restored pre-40 backup is left for the normal
 /// migration path. Re-running the statements repairs a database whose table or
-/// index was dropped after it reached 41.
+/// index was dropped after it reached 42.
 async fn ensure_v42_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let has_v40: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master \

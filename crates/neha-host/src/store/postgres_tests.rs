@@ -24,22 +24,12 @@ async fn sqlite_and_postgres_host_schemas_agree_on_tables_and_indexes() {
         sqlite_table_shape,
     };
     use std::collections::BTreeMap;
-    // Host tables use different names where a Space table took the plain
-    // name first. The six mappings below are the complete exception list.
     let directory = tempfile::tempdir().unwrap();
-    let host = crate::store::sqlite::schema_snapshot(directory.path()).await;
+    let host = crate::store::schema::schema_snapshot(directory.path()).await;
     let postgres_host_tables = postgres_tables(HOST_SCHEMA);
     let mut host_index_statements: Vec<&str> = HOST_SCHEMA.to_vec();
     host_index_statements.extend(HOST_V12_DIRECTORY_INDEXES);
     let postgres_host_indexes = postgres_indexes(&host_index_statements);
-    const HOST_TABLE_RENAMES: [(&str, &str); 6] = [
-        ("host_accounts", "accounts"),
-        ("host_sessions", "sessions"),
-        ("host_spaces", "spaces"),
-        ("host_passkeys", "passkeys"),
-        ("host_authenticators", "authenticators"),
-        ("host_device_logins", "device_logins"),
-    ];
     const PG_ONLY_HOST_TABLES: [&str; 3] = ["host_schema", "auth_state", "rate_limit_attempts"];
     for table in PG_ONLY_HOST_TABLES {
         assert!(
@@ -47,43 +37,35 @@ async fn sqlite_and_postgres_host_schemas_agree_on_tables_and_indexes() {
             "PostgreSQL must keep its server-local {table} table"
         );
     }
+    assert_eq!(
+        crate::store::schema::HOST_SHARED_TABLES.len(),
+        postgres_host_tables.len() - PG_ONLY_HOST_TABLES.len(),
+        "HOST_SHARED_TABLES must list every shared Host table"
+    );
     for (pg_name, pg) in &postgres_host_tables {
         if PG_ONLY_HOST_TABLES.contains(&pg_name.as_str()) {
             continue;
         }
-        let sqlite_name = HOST_TABLE_RENAMES
-            .iter()
-            .find(|(name, _)| name == pg_name)
-            .map(|(_, sqlite_name)| *sqlite_name)
-            .unwrap_or(pg_name.as_str());
+        assert!(
+            crate::store::schema::HOST_SHARED_TABLES.contains(&pg_name.as_str()),
+            "HOST_SHARED_TABLES is missing {pg_name}"
+        );
         let rows = host
             .tables
-            .get(sqlite_name)
-            .unwrap_or_else(|| panic!("SQLite is missing the Host table {sqlite_name}"));
-        let unique = host.unique.get(sqlite_name).cloned().unwrap_or_default();
+            .get(pg_name)
+            .unwrap_or_else(|| panic!("SQLite is missing the Host table {pg_name}"));
+        let unique = host.unique.get(pg_name).cloned().unwrap_or_default();
         let sqlite = sqlite_table_shape(rows, unique);
-        compare_tables(&format!("Host {sqlite_name}"), &sqlite, pg, false, &[]);
+        compare_tables(&format!("Host {pg_name}"), &sqlite, pg, false, &[]);
     }
     assert_eq!(
         host.tables.len(),
         postgres_host_tables.len() - PG_ONLY_HOST_TABLES.len(),
-        "every SQLite Host table is mapped from a PostgreSQL one"
+        "SQLite and PostgreSQL must have identical shared Host table sets"
     );
 
-    const HOST_INDEX_RENAMES: [(&str, &str); 3] = [
-        ("host_accounts_username", "accounts_username"),
-        ("host_spaces_owner", "spaces_owner"),
-        ("host_device_logins_code_hash", "device_logins_code_hash"),
-    ];
-    const HOST_PG_ONLY_INDEXES: [(&str, &str); 1] = [(
-        "host_passkeys_account",
-        "the SQLite Host table scans its small passkey set instead",
-    )];
-    const HOST_EXPRESSION_INDEXES: [(&str, &str, &str); 1] = [(
-        "host_accounts_username",
-        "accounts_username",
-        "lower(username)",
-    )];
+    const HOST_EXPRESSION_INDEXES: [(&str, &str); 1] =
+        [("host_accounts_username", "lower(username)")];
     let mut host_sqlite_indexes = BTreeMap::new();
     for (name, table, columns, predicate, sql, unique) in &host.indexes {
         host_sqlite_indexes.insert(
@@ -102,33 +84,17 @@ async fn sqlite_and_postgres_host_schemas_agree_on_tables_and_indexes() {
         if PG_ONLY_HOST_TABLES.contains(&pg.table.as_str()) {
             continue;
         }
-        let renamed = HOST_INDEX_RENAMES
-            .iter()
-            .find(|(name, _)| name == pg_name)
-            .map(|(_, sqlite_name)| *sqlite_name);
-        let sqlite_name = renamed.unwrap_or(pg_name.as_str());
-        let Some((table, columns, predicate, sql, unique)) = host_sqlite_indexes.get(sqlite_name)
+        let Some((table, columns, predicate, sql, unique)) = host_sqlite_indexes.get(pg_name)
         else {
-            assert!(
-                HOST_PG_ONLY_INDEXES
-                    .iter()
-                    .any(|(name, _)| *name == pg_name.as_str()),
-                "PostgreSQL Host index {pg_name} has no SQLite counterpart"
-            );
-            continue;
+            panic!("PostgreSQL Host index {pg_name} has no SQLite counterpart");
         };
-        matched_host_sqlite.insert(sqlite_name.to_owned());
-        let sqlite_table = HOST_TABLE_RENAMES
-            .iter()
-            .find(|(name, _)| *name == pg.table)
-            .map(|(_, sqlite_name)| *sqlite_name)
-            .unwrap_or(pg.table.as_str());
-        assert_eq!(sqlite_table, table, "{pg_name} table");
+        matched_host_sqlite.insert(pg_name.clone());
+        assert_eq!(&pg.table, table, "{pg_name} table");
         assert_eq!(&pg.predicate, predicate, "{pg_name} predicate");
         assert_eq!(&pg.unique, unique, "{pg_name} uniqueness");
-        if let Some((_, _, expression)) = HOST_EXPRESSION_INDEXES
+        if let Some((_, expression)) = HOST_EXPRESSION_INDEXES
             .iter()
-            .find(|(name, _, _)| *name == pg_name.as_str())
+            .find(|(name, _)| *name == pg_name.as_str())
         {
             assert_eq!(
                 pg.columns,
@@ -138,7 +104,7 @@ async fn sqlite_and_postgres_host_schemas_agree_on_tables_and_indexes() {
             assert_eq!(
                 index_expressions(sql),
                 vec![normalize_expression(expression)],
-                "{sqlite_name} must index the complete expression {expression}: {sql}"
+                "{pg_name} must index the complete expression {expression}: {sql}"
             );
         } else {
             let sqlite_columns: Vec<String> = columns

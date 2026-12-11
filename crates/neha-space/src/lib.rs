@@ -21,6 +21,8 @@ pub mod credentials;
 #[doc(hidden)]
 pub mod crypto;
 #[doc(hidden)]
+pub mod db;
+#[doc(hidden)]
 pub mod deployment;
 pub mod diagnostics;
 pub(crate) mod entities;

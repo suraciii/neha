@@ -2395,7 +2395,7 @@ async fn a_host_and_two_spaces_migrate_together() {
     {
         let mut host_db = open_sqlite(&root.join("host").join("host.db")).await;
         sqlx::query(
-            "INSERT INTO passkeys \
+            "INSERT INTO host_passkeys \
              (credential_id, account_id, passkey_json, name, created_at) \
              VALUES (?, ?, '{}', 'migrated key', ?)",
         )
@@ -2406,7 +2406,7 @@ async fn a_host_and_two_spaces_migrate_together() {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO authenticators \
+            "INSERT INTO host_authenticators \
              (account_id, sealed_seed, confirmed, last_step, updated_at) \
              VALUES (?, ?, 1, ?, ?)",
         )
@@ -2418,7 +2418,7 @@ async fn a_host_and_two_spaces_migrate_together() {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO device_logins \
+            "INSERT INTO host_device_logins \
              (device_id, code_hash, poll_hash, token_hash, client_name, status, account_id, \
               expires_at, created_at) \
              VALUES ('migrated-device', ?, ?, ?, 'migrated cli', 'pending', NULL, ?, ?)",
@@ -2567,7 +2567,7 @@ async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
     );
     let mut source = open_sqlite(&root.join("host").join("host.db")).await;
     sqlx::query(
-        "INSERT INTO authenticators \
+        "INSERT INTO host_authenticators \
          (account_id, sealed_seed, confirmed, last_step, updated_at) \
          VALUES (?, ?, 1, 0, 1)",
     )
@@ -2645,7 +2645,7 @@ async fn pre_watermark_v12_host_sqlite_migrates_and_backfills_subjects_on_postgr
         for stmt in [
             "DROP INDEX IF EXISTS space_members_space_subject",
             "DROP INDEX IF EXISTS space_members_subject",
-            "ALTER TABLE spaces DROP COLUMN directory_synced_seq",
+            "ALTER TABLE host_spaces DROP COLUMN directory_synced_seq",
             "ALTER TABLE space_members DROP COLUMN subject",
         ] {
             sqlx::query(stmt).execute(&mut source).await.unwrap();

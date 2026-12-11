@@ -22,25 +22,13 @@ const CONTROL_PLANE: &[(&str, &str)] = &[
     ("control_plane/mail.rs", include_str!("mail.rs")),
     ("control_plane/connect.rs", include_str!("connect.rs")),
     ("store/mod.rs", include_str!("../store/mod.rs")),
-    ("store/host_rows.rs", include_str!("../store/host_rows.rs")),
-    ("store/sqlite.rs", include_str!("../store/sqlite.rs")),
-    (
-        "store/sqlite/billing.rs",
-        include_str!("../store/sqlite/billing.rs"),
-    ),
-    (
-        "store/sqlite/security.rs",
-        include_str!("../store/sqlite/security.rs"),
-    ),
-    ("store/postgres.rs", include_str!("../store/postgres.rs")),
-    (
-        "store/postgres/billing.rs",
-        include_str!("../store/postgres/billing.rs"),
-    ),
-    (
-        "store/postgres/security.rs",
-        include_str!("../store/postgres/security.rs"),
-    ),
+    ("store/rows.rs", include_str!("../store/rows.rs")),
+    ("store/schema.rs", include_str!("../store/schema.rs")),
+    ("store/accounts.rs", include_str!("../store/accounts.rs")),
+    ("store/sessions.rs", include_str!("../store/sessions.rs")),
+    ("store/spaces.rs", include_str!("../store/spaces.rs")),
+    ("store/security.rs", include_str!("../store/security.rs")),
+    ("store/billing.rs", include_str!("../store/billing.rs")),
 ];
 
 /// The modules, and one type from them, that a Control Plane file may not name.

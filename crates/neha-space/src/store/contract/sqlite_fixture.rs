@@ -3,8 +3,7 @@ use std::sync::Arc;
 use tempfile::tempdir;
 
 use crate::home::Home;
-use crate::identity::sqlite::SqliteIdentity;
-use crate::identity::{Identity, IdentityBackendInternal};
+use crate::identity::Identity;
 use crate::store::sqlite::SqliteStore;
 use crate::store::{RecordBackend, Store};
 
@@ -18,9 +17,7 @@ impl ContractFixture for SqliteFixture {
         let home = Home::open(directory.path().join("space")).unwrap();
         let record: Arc<dyn RecordBackend> = Arc::new(SqliteStore::open(&home).await.unwrap());
         let store = Arc::new(Store::from_backend(record, Some(home.db_path())));
-        let identity_backend: Arc<dyn IdentityBackendInternal> =
-            Arc::new(SqliteIdentity::open(&home).await.unwrap());
-        let identity = Arc::new(Identity::from_backend(identity_backend));
+        let identity = Arc::new(Identity::open(&home).await.unwrap());
         ContractStores {
             _directory: directory,
             home,

@@ -19,7 +19,6 @@ use super::{
 };
 use crate::entities::{EntityKindName, EntityPayload};
 use crate::identity::Identity;
-use crate::identity::postgres::PostgresIdentity;
 use crate::postgres::cluster::ClusterNode;
 use crate::postgres::{space_query, space_query_scalar, space_raw_query, space_semaphore};
 use crate::projection::{ProjectionMetadata, StoredEntityRow};
@@ -562,7 +561,7 @@ impl SpaceBackend for PgSpaceBackend {
                     (roles, None)
                 }
             };
-            let identity = PostgresIdentity::open_read_only(pool, space_id);
+            let identity = Identity::open_postgres_read_only(pool, space_id);
             let accounts: HashMap<String, Id> = identity
                 .delegated_accounts(crate::seam::DELEGATED_ISSUER)
                 .await?;
@@ -600,7 +599,7 @@ impl SpaceBackend for PgSpaceBackend {
         let subject = subject.to_owned();
         let this = self.clone();
         Box::pin(async move {
-            let identity = PostgresIdentity::open_read_only(pool.clone(), space_id);
+            let identity = Identity::open_postgres_read_only(pool.clone(), space_id);
             let Some(account) = identity
                 .delegated_account(crate::seam::DELEGATED_ISSUER, &subject)
                 .await?
@@ -1237,7 +1236,7 @@ mod tests {
                 .unwrap(),
             DepartureImpact::default()
         );
-        let wrong_account = PostgresIdentity::open_read_only((*fixture.pool).clone(), wrong_space)
+        let wrong_account = Identity::open_postgres_read_only((*fixture.pool).clone(), wrong_space)
             .delegated_account(crate::seam::DELEGATED_ISSUER, "member-subject")
             .await
             .unwrap();

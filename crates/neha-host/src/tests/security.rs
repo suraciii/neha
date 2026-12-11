@@ -1804,7 +1804,7 @@ async fn sqlite_discovery_failure_returns_503_without_changing_the_password() {
         .connect(database.to_str().expect("the Host database path"))
         .await
         .expect("the Host database");
-    sqlx::query("DROP TABLE spaces")
+    sqlx::query("DROP TABLE host_spaces")
         .execute(&pool)
         .await
         .expect("the unavailable Space directory");

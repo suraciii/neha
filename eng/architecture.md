@@ -166,7 +166,7 @@ The Android shell keeps the Capacitor bridge on its bundled address and error pa
 
 Within `crates/neha-space`, modules follow a target five-tier Feature-Sliced Design layering (`shared` → `upstream` → `bot` → `board` → `app`) matching the unidirectional context map in [CONTEXT.md](../CONTEXT.md#relationships):
 
-- **`shared`**: Record storage (`store`, `commit`, `state`, `projection`, `entities`, `schema`), Control Plane seams (`seam`), lock ordering (`locks`), secrets/blobs/config, and observability (`diagnostics`, `metrics`).
+- **`shared`**: Unified database execution (`db`), Record storage (`store`, `commit`, `state`, `projection`, `entities`, `schema`), Control Plane seams (`seam`), lock ordering (`locks`), secrets/blobs/config, and observability (`diagnostics`, `metrics`).
 - **`upstream`**: Bounded contexts ordered below `bot`, `board`, and `app`: Messaging (`conversation`), Computer (`computer`, `computer_link`, `screens`, `remote`, `workers`), Model access (`model`), Billing (`billing`, `compute_meter`), Vault (`vault`), and Plugin/MCP re-exports from `neha-mcp`.
 - **`bot`**: Bot execution, Runs, Memory, Approvals, Questions, and Automations (`bot`).
 - **`board`**: Board access rules and the single commit-time policy reactor (`board::commit_reactor`) installed on `ProjectedStore`, which derives `TaskStateChanged` drafts atomically from Run lifecycle events inside the write lock so `bot`, `vault`, `dispatch`, and `screens` never depend on `board`.

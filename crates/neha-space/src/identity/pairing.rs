@@ -9,12 +9,11 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
-use sqlx::Row;
 use subtle::ConstantTimeEq;
 
-use super::{SqliteIdentity, begin_immediate, finish_immediate};
+use crate::db::{LockKey, is_unique_violation};
 use crate::identity::{
-    DEVICE_BYTES, IdentityError, digest, normalize_code, now, random_base64, random_code,
+    DEVICE_BYTES, Identity, IdentityError, digest, normalize_code, now, random_base64, random_code,
 };
 
 /// How long a pairing code stays valid, in seconds.
@@ -158,7 +157,7 @@ pub struct PairingClaim {
     pub finalized: bool,
 }
 
-impl SqliteIdentity {
+impl Identity {
     /// Starts pairing a real Computer.
     ///
     /// The machine generated `token` and `poll_secret` and keeps them; the
@@ -262,12 +261,19 @@ impl SqliteIdentity {
         owner: Id,
         computer: Id,
     ) -> Result<(), IdentityError> {
-        sqlx::query("UPDATE computer_codes SET expires_at = 0 WHERE owner = ? AND computer = ?")
-            .bind(owner.to_string())
-            .bind(computer.to_string())
-            .execute(&self.pool)
-            .await?;
-
+        let mut tx = self.begin_write().await?;
+        {
+            let mut exec = tx.exec();
+            let mut q = exec.sql();
+            q.push("UPDATE computer_codes SET expires_at = 0 WHERE ")
+                .where_space()
+                .push("owner = ")
+                .bind(owner)
+                .push(" AND computer = ")
+                .bind(computer);
+            exec.execute(q).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -278,33 +284,36 @@ impl SqliteIdentity {
     /// claim is not final is finished. That closes both crash windows between
     /// claiming a code, appending the record, and writing the token.
     pub async fn pairing_claims(&self) -> Result<Vec<PairingClaim>, IdentityError> {
-        let rows = sqlx::query(
-            "SELECT c.owner, c.computer, \
-             EXISTS(SELECT 1 FROM computer_tokens t \
-                    WHERE t.token_hash = c.token_hash AND t.computer_id = c.computer \
-                      AND t.finalized = 1) AS finalized \
-             FROM computer_codes c WHERE c.owner IS NOT NULL",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push("SELECT c.owner, c.computer, EXISTS(SELECT 1 FROM computer_tokens t WHERE ")
+            .where_space_of("t")
+            .push(
+                "t.token_hash = c.token_hash AND t.computer_id = c.computer \
+                 AND t.finalized = 1) AS finalized \
+                 FROM computer_codes c WHERE ",
+            )
+            .where_space_of("c")
+            .push("c.owner IS NOT NULL");
+        let rows = exec.fetch_all(q).await?;
         let mut claims = Vec::with_capacity(rows.len());
         for row in rows {
-            let owner: Option<String> = row.try_get("owner")?;
-            let computer: Option<String> = row.try_get("computer")?;
+            let owner = row.get_opt_str("owner")?;
+            let computer = row.get_opt_str("computer")?;
             let (Some(owner), Some(computer)) = (owner, computer) else {
                 return Err(IdentityError::Corrupt);
             };
             claims.push(PairingClaim {
                 owner: owner.parse().map_err(|_| IdentityError::Corrupt)?,
                 computer: computer.parse().map_err(|_| IdentityError::Corrupt)?,
-                finalized: row.try_get("finalized")?,
+                finalized: row.get_bool("finalized")?,
             });
         }
-
         Ok(claims)
     }
 
-    pub(super) async fn begin_pairing_at(
+    pub(crate) async fn begin_pairing_at(
         &self,
         now: i64,
         source: &str,
@@ -317,108 +326,106 @@ impl SqliteIdentity {
         let poll_hash = digest(poll_secret);
         let token_hash = digest(token);
         let expires_at = now.saturating_add(PAIRING_TTL_SECS.saturating_mul(1_000_000));
-        // One write transaction holds the quota check and the insert together:
-        // `BEGIN IMMEDIATE` takes the write lock up front, so two machines
-        // starting at once cannot both read a count under the cap and insert.
-        let mut connection = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *connection)
-            .await?;
-        let inserted = async {
-            // An expired pairing can never be approved again, so its row stops
-            // holding a place. Only an unclaimed row is cleaned up here: a
-            // claim belongs to a command or the start-up reconciliation, never
-            // to the expiry sweeper.
-            sqlx::query("DELETE FROM computer_codes WHERE expires_at <= ? AND owner IS NULL")
+
+        let mut tx = self.begin_write().await?;
+        let code = {
+            let mut exec = tx.exec();
+            if let Some(space_id) = self.space_id_string() {
+                exec.lock(LockKey::SpacePairing(&space_id)).await?;
+            }
+
+            let mut sweep = exec.sql();
+            sweep
+                .push("DELETE FROM computer_codes WHERE ")
+                .where_space()
+                .push("expires_at <= ")
                 .bind(now)
-                .execute(&mut *connection)
-                .await?;
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM computer_codes WHERE owner IS NULL AND expires_at > ?",
-            )
-            .bind(now)
-            .fetch_one(&mut *connection)
-            .await?;
+                .push(" AND owner IS NULL");
+            exec.execute(sweep).await?;
+
+            let mut waiting_q = exec.sql();
+            waiting_q
+                .push("SELECT COUNT(*) FROM computer_codes WHERE ")
+                .where_space()
+                .push("owner IS NULL AND expires_at > ")
+                .bind(now);
+            let waiting = exec.fetch_i64(waiting_q).await?;
             if waiting >= MAX_PENDING_PAIRINGS {
                 return Err(IdentityError::TooManyPending);
             }
-            let from_source: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM computer_codes \
-                 WHERE owner IS NULL AND expires_at > ? AND source = ?",
-            )
-            .bind(now)
-            .bind(source)
-            .fetch_one(&mut *connection)
-            .await?;
+
+            let mut source_q = exec.sql();
+            source_q
+                .push("SELECT COUNT(*) FROM computer_codes WHERE ")
+                .where_space()
+                .push("owner IS NULL AND expires_at > ")
+                .bind(now)
+                .push(" AND source = ")
+                .bind(source);
+            let from_source = exec.fetch_i64(source_q).await?;
             if from_source >= MAX_PENDING_PER_SOURCE {
                 return Err(IdentityError::TooManyPending);
             }
-            // A waiting code names one machine. Generate until the hash is
-            // free; BEGIN IMMEDIATE holds the write lock, so no other start
-            // can take the hash between this check and the insert.
+
             let (code, code_hash) = loop {
                 let code = random_code();
                 let code_hash = digest(&code);
-                let taken: Option<i64> =
-                    sqlx::query_scalar("SELECT 1 FROM computer_codes WHERE code_hash = ? LIMIT 1")
-                        .bind(code_hash.as_slice())
-                        .fetch_optional(&mut *connection)
-                        .await?;
-                if taken.is_none() {
+                let mut check = exec.sql();
+                check
+                    .push("SELECT EXISTS(SELECT 1 FROM computer_codes WHERE ")
+                    .where_space()
+                    .push("code_hash = ")
+                    .bind(&code_hash)
+                    .push(")");
+                if !exec.fetch_bool(check).await? {
                     break (code, code_hash);
                 }
             };
-            sqlx::query(
-                "INSERT INTO computer_codes (\
-                 device_id, code_hash, poll_hash, token_hash, machine, workspace, \
-                 owner, computer, created_at, expires_at, tries, source) \
-                 VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 0, ?)",
-            )
-            .bind(&device)
-            .bind(code_hash.as_slice())
-            .bind(poll_hash.as_slice())
-            .bind(token_hash.as_slice())
-            .bind(machine)
-            .bind(workspace)
-            .bind(now)
-            .bind(expires_at)
-            .bind(source)
-            .execute(&mut *connection)
-            .await?;
 
-            Ok(code)
-        }
-        .await;
-        match inserted {
-            Ok(code) => {
-                sqlx::query("COMMIT").execute(&mut *connection).await?;
-                Ok(PairingStart { device, code })
-            }
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-                Err(error)
-            }
-        }
+            let mut insert = exec.sql();
+            insert
+                .insert("computer_codes")
+                .col("device_id", device.as_str())
+                .col("code_hash", &code_hash)
+                .col("poll_hash", &poll_hash)
+                .col("token_hash", &token_hash)
+                .col("machine", machine)
+                .col("workspace", workspace)
+                .col("owner", None::<&str>)
+                .col("computer", None::<&str>)
+                .col("created_at", now)
+                .col("expires_at", expires_at)
+                .col("tries", 0_i64)
+                .col("source", source)
+                .finish();
+            exec.execute(insert).await?;
+
+            code
+        };
+        tx.commit().await?;
+        Ok(PairingStart { device, code })
     }
 
-    pub(super) async fn pairing_at(
+    pub(crate) async fn pairing_at(
         &self,
         now: i64,
         device: &str,
         poll_secret: &str,
     ) -> Result<Option<PairingState>, IdentityError> {
-        let row = sqlx::query(
-            "SELECT poll_hash, token_hash, owner, computer, expires_at FROM computer_codes \
-             WHERE device_id = ?",
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT poll_hash, token_hash, owner, computer, expires_at FROM computer_codes WHERE ",
         )
-        .bind(device)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else {
+        .where_space()
+        .push("device_id = ")
+        .bind(device);
+        let Some(row) = exec.fetch_optional(q).await? else {
             return Ok(None);
         };
 
-        let poll_hash: Vec<u8> = row.try_get("poll_hash")?;
+        let poll_hash = row.get_bytes("poll_hash")?;
         let matches: bool = digest(poll_secret)
             .as_slice()
             .ct_eq(poll_hash.as_slice())
@@ -427,30 +434,26 @@ impl SqliteIdentity {
             return Ok(None);
         }
 
-        // A pairing outlives its usefulness with its code: even an approved
-        // row stops answering once the pairing expired. The Computer and its
-        // token stay usable; only the poll answer goes away.
-        let expires_at: i64 = row.try_get("expires_at")?;
+        let expires_at = row.get_i64("expires_at")?;
         if now >= expires_at {
             return Ok(None);
         }
-        let token_hash: Vec<u8> = row.try_get("token_hash")?;
-        let owner: Option<String> = row.try_get("owner")?;
-        let computer: Option<String> = row.try_get("computer")?;
+        let token_hash = row.get_bytes("token_hash")?;
+        let owner = row.get_opt_str("owner")?;
+        let computer = row.get_opt_str("computer")?;
         match (owner, computer) {
             (Some(_), Some(computer)) => {
                 let computer: Id = computer.parse().map_err(|_| IdentityError::Corrupt)?;
-                // A claim that was not finished has no token row: the machine
-                // stays pending until the Space recorded its Computer and
-                // finalized the pairing.
-                let finalized: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM computer_tokens \
-                     WHERE token_hash = ? AND computer_id = ? AND finalized = 1)",
-                )
-                .bind(token_hash.as_slice())
-                .bind(computer.to_string())
-                .fetch_one(&self.pool)
-                .await?;
+                let mut finalized_q = exec.sql();
+                finalized_q
+                    .push("SELECT EXISTS(SELECT 1 FROM computer_tokens WHERE ")
+                    .where_space()
+                    .push("token_hash = ")
+                    .bind(&token_hash)
+                    .push(" AND computer_id = ")
+                    .bind(computer)
+                    .push(" AND finalized = 1)");
+                let finalized = exec.fetch_bool(finalized_q).await?;
                 if finalized {
                     Ok(Some(PairingState::Approved { computer }))
                 } else {
@@ -462,47 +465,47 @@ impl SqliteIdentity {
         }
     }
 
-    pub(super) async fn pairing_request_at(
+    pub(crate) async fn pairing_request_at(
         &self,
         now: i64,
         code: &str,
     ) -> Result<Option<PairingRequest>, IdentityError> {
         let code_hash = digest(&normalize_code(code));
-        // Reserve the write lock before reading, so another writer cannot make
-        // this snapshot stale between a check and its write.
-        let mut transaction = self
-            .pool
-            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
-            .await?;
-        let updated = sqlx::query(
-            "UPDATE computer_codes SET tries = tries + 1 \
-             WHERE code_hash = ? AND owner IS NULL AND expires_at > ? AND tries < ?",
-        )
-        .bind(code_hash.as_slice())
-        .bind(now)
-        .bind(MAX_CODE_TRIES)
-        .execute(&mut *transaction)
-        .await?;
-        if updated.rows_affected() != 1 {
-            transaction.rollback().await?;
-            return Ok(None);
-        }
-        let row = sqlx::query(
-            "SELECT device_id, machine, workspace FROM computer_codes WHERE code_hash = ?",
-        )
-        .bind(code_hash.as_slice())
-        .fetch_one(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-
-        Ok(Some(PairingRequest {
-            device: row.try_get("device_id")?,
-            machine: row.try_get("machine")?,
-            workspace: row.try_get("workspace")?,
-        }))
+        let mut tx = self.begin_write().await?;
+        let request = {
+            let mut exec = tx.exec();
+            let mut update = exec.sql();
+            update
+                .push("UPDATE computer_codes SET tries = tries + 1 WHERE ")
+                .where_space()
+                .push("code_hash = ")
+                .bind(&code_hash)
+                .push(" AND owner IS NULL AND expires_at > ")
+                .bind(now)
+                .push(" AND tries < ")
+                .bind(MAX_CODE_TRIES);
+            if exec.execute(update).await? != 1 {
+                tx.rollback().await?;
+                return Ok(None);
+            }
+            let mut select = exec.sql();
+            select
+                .push("SELECT device_id, machine, workspace FROM computer_codes WHERE ")
+                .where_space()
+                .push("code_hash = ")
+                .bind(&code_hash);
+            let row = exec.fetch_one(select).await?;
+            PairingRequest {
+                device: row.get_str("device_id")?,
+                machine: row.get_str("machine")?,
+                workspace: row.get_str("workspace")?,
+            }
+        };
+        tx.commit().await?;
+        Ok(Some(request))
     }
 
-    pub(super) async fn reserve_pairing_at(
+    pub(crate) async fn reserve_pairing_at(
         &self,
         now: i64,
         code: &str,
@@ -510,61 +513,59 @@ impl SqliteIdentity {
         computer: Id,
     ) -> Result<bool, IdentityError> {
         let code_hash = digest(&normalize_code(code));
-        let owner = owner.to_string();
-        let computer = computer.to_string();
-        let mut connection = self.pool.acquire().await?;
-        begin_immediate(&mut connection).await?;
-        let result = async {
-            // The compare-and-set is the claim: one update wins the row, and
-            // no other statement can run between the check and the write.
-            let updated = sqlx::query(
-                "UPDATE computer_codes SET owner = ?, computer = ? \
-                 WHERE code_hash = ? AND owner IS NULL AND expires_at > ? AND tries < ?",
-            )
-            .bind(&owner)
-            .bind(&computer)
-            .bind(code_hash.as_slice())
-            .bind(now)
-            .bind(MAX_CODE_TRIES)
-            .execute(&mut *connection)
-            .await?;
-            if updated.rows_affected() != 1 {
+        let owner_str = owner.to_string();
+        let computer_str = computer.to_string();
+        let mut tx = self.begin_write().await?;
+        let reserved = {
+            let mut exec = tx.exec();
+            let mut update = exec.sql();
+            update
+                .push("UPDATE computer_codes SET owner = ")
+                .bind(owner_str.as_str())
+                .push(", computer = ")
+                .bind(computer_str.as_str())
+                .push(" WHERE ")
+                .where_space()
+                .push("code_hash = ")
+                .bind(&code_hash)
+                .push(" AND owner IS NULL AND expires_at > ")
+                .bind(now)
+                .push(" AND tries < ")
+                .bind(MAX_CODE_TRIES);
+            if exec.execute(update).await? != 1 {
+                tx.commit().await?;
                 return Ok(false);
             }
-            let token_hash: Vec<u8> = sqlx::query_scalar(
-                "SELECT token_hash FROM computer_codes WHERE owner = ? AND computer = ?",
-            )
-            .bind(&owner)
-            .bind(&computer)
-            .fetch_one(&mut *connection)
-            .await?;
-            // Reserve the machine's token here, before the Computer is
-            // published. The primary key is the uniqueness constraint: if the
-            // token already belongs to another claim or Computer, the reserve
-            // fails and the whole claim rolls back, so no Computer can be
-            // recorded with a token it cannot own.
-            let inserted = sqlx::query(
-                "INSERT INTO computer_tokens (token_hash, computer_id, created_at, finalized) \
-                 VALUES (?, ?, ?, 0)",
-            )
-            .bind(token_hash.as_slice())
-            .bind(&computer)
-            .bind(now)
-            .execute(&mut *connection)
-            .await;
-            match inserted {
-                Ok(_) => {}
-                Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-                    return Err(IdentityError::TokenTaken);
+
+            let mut select = exec.sql();
+            select
+                .push("SELECT token_hash FROM computer_codes WHERE ")
+                .where_space()
+                .push("owner = ")
+                .bind(owner_str.as_str())
+                .push(" AND computer = ")
+                .bind(computer_str.as_str());
+            let token_hash = exec.fetch_bytes(select).await?;
+
+            let mut insert = exec.sql();
+            insert
+                .insert("computer_tokens")
+                .col("token_hash", &token_hash)
+                .col("computer_id", computer_str.as_str())
+                .col("created_at", now)
+                .col("finalized", 0_i64)
+                .finish();
+            exec.execute(insert).await.map_err(|error| {
+                if is_unique_violation(&error) {
+                    IdentityError::TokenTaken
+                } else {
+                    error.into()
                 }
-                Err(error) => return Err(error.into()),
-            }
-
-            Ok(true)
-        }
-        .await;
-
-        finish_immediate(&mut connection, result).await
+            })?;
+            true
+        };
+        tx.commit().await?;
+        Ok(reserved)
     }
 
     async fn finalize_pairing_at(
@@ -573,105 +574,106 @@ impl SqliteIdentity {
         owner: Id,
         computer: Id,
     ) -> Result<bool, IdentityError> {
-        let owner = owner.to_string();
-        let computer = computer.to_string();
-        let mut connection = self.pool.acquire().await?;
-        begin_immediate(&mut connection).await?;
-        let result = async {
-            let token_hash: Option<Vec<u8>> = sqlx::query_scalar(
-                "SELECT token_hash FROM computer_codes WHERE owner = ? AND computer = ?",
-            )
-            .bind(&owner)
-            .bind(&computer)
-            .fetch_optional(&mut *connection)
-            .await?;
-            let Some(token_hash) = token_hash else {
+        let owner_str = owner.to_string();
+        let computer_str = computer.to_string();
+        let mut tx = self.begin_write().await?;
+        let finalized = {
+            let mut exec = tx.exec();
+            let mut select = exec.sql();
+            select
+                .push("SELECT token_hash FROM computer_codes WHERE ")
+                .where_space()
+                .push("owner = ")
+                .bind(owner_str.as_str())
+                .push(" AND computer = ")
+                .bind(computer_str.as_str());
+            let Some(token_hash) = exec.fetch_opt_bytes(select).await? else {
+                tx.commit().await?;
                 return Ok(false);
             };
-            let updated = sqlx::query(
-                "UPDATE computer_tokens SET finalized = 1 WHERE token_hash = ? AND computer_id = ?",
-            )
-            .bind(token_hash.as_slice())
-            .bind(&computer)
-            .execute(&mut *connection)
-            .await?;
-            if updated.rows_affected() == 0 {
-                // No token row: either this claim predates the reserve (a
-                // version 2 database's crash window) or the token belongs to
-                // another Computer. The latter is refused without saying
-                // which.
-                let bound: Option<String> = sqlx::query_scalar(
-                    "SELECT computer_id FROM computer_tokens WHERE token_hash = ?",
-                )
-                .bind(token_hash.as_slice())
-                .fetch_optional(&mut *connection)
-                .await?;
+
+            let mut update = exec.sql();
+            update
+                .push("UPDATE computer_tokens SET finalized = 1 WHERE ")
+                .where_space()
+                .push("token_hash = ")
+                .bind(&token_hash)
+                .push(" AND computer_id = ")
+                .bind(computer_str.as_str());
+            if exec.execute(update).await? == 0 {
+                let mut bound_q = exec.sql();
+                bound_q
+                    .push("SELECT computer_id FROM computer_tokens WHERE ")
+                    .where_space()
+                    .push("token_hash = ")
+                    .bind(&token_hash);
+                let bound = exec.fetch_opt_str(bound_q).await?;
                 match bound.as_deref() {
                     None => {
-                        let recovered = sqlx::query(
-                            "INSERT INTO computer_tokens \
-                             (token_hash, computer_id, created_at, finalized) \
-                             VALUES (?, ?, ?, 1) ON CONFLICT(token_hash) DO NOTHING",
-                        )
-                        .bind(token_hash.as_slice())
-                        .bind(&computer)
-                        .bind(now)
-                        .execute(&mut *connection)
-                        .await?
-                        .rows_affected();
-                        if recovered != 1 {
+                        let mut recover = exec.sql();
+                        recover
+                            .insert("computer_tokens")
+                            .col("token_hash", &token_hash)
+                            .col("computer_id", computer_str.as_str())
+                            .col("created_at", now)
+                            .col("finalized", 1_i64)
+                            .finish()
+                            .on_conflict_do_nothing();
+                        if exec.execute(recover).await? != 1 {
                             return Err(IdentityError::ClaimNotFinishable);
                         }
                     }
-                    Some(bound) if bound == computer => {}
+                    Some(bound) if bound == computer_str => {}
                     Some(_) => return Err(IdentityError::ClaimNotFinishable),
                 }
             }
-
-            Ok(true)
-        }
-        .await;
-
-        finish_immediate(&mut connection, result).await
+            true
+        };
+        tx.commit().await?;
+        Ok(finalized)
     }
 
     async fn release_pairing_at(&self, owner: Id, computer: Id) -> Result<bool, IdentityError> {
-        let owner = owner.to_string();
-        let computer = computer.to_string();
-        let mut connection = self.pool.acquire().await?;
-        begin_immediate(&mut connection).await?;
-        let result = async {
-            let token_hash: Option<Vec<u8>> = sqlx::query_scalar(
-                "SELECT token_hash FROM computer_codes WHERE owner = ? AND computer = ?",
-            )
-            .bind(&owner)
-            .bind(&computer)
-            .fetch_optional(&mut *connection)
-            .await?;
-            let Some(token_hash) = token_hash else {
+        let owner_str = owner.to_string();
+        let computer_str = computer.to_string();
+        let mut tx = self.begin_write().await?;
+        let released = {
+            let mut exec = tx.exec();
+            let mut select = exec.sql();
+            select
+                .push("SELECT token_hash FROM computer_codes WHERE ")
+                .where_space()
+                .push("owner = ")
+                .bind(owner_str.as_str())
+                .push(" AND computer = ")
+                .bind(computer_str.as_str());
+            let Some(token_hash) = exec.fetch_opt_bytes(select).await? else {
+                tx.commit().await?;
                 return Ok(false);
             };
-            sqlx::query(
-                "UPDATE computer_codes SET owner = NULL, computer = NULL \
-                 WHERE owner = ? AND computer = ?",
-            )
-            .bind(&owner)
-            .bind(&computer)
-            .execute(&mut *connection)
-            .await?;
-            // A claim is only released when its Computer is not recorded, and
-            // a recorded Computer is never released, so a token row here is
-            // stale.
-            sqlx::query("DELETE FROM computer_tokens WHERE token_hash = ? AND computer_id = ?")
-                .bind(token_hash.as_slice())
-                .bind(&computer)
-                .execute(&mut *connection)
-                .await?;
 
-            Ok(true)
-        }
-        .await;
+            let mut clear_claim = exec.sql();
+            clear_claim
+                .push("UPDATE computer_codes SET owner = NULL, computer = NULL WHERE ")
+                .where_space()
+                .push("owner = ")
+                .bind(owner_str.as_str())
+                .push(" AND computer = ")
+                .bind(computer_str.as_str());
+            exec.execute(clear_claim).await?;
 
-        finish_immediate(&mut connection, result).await
+            let mut del_token = exec.sql();
+            del_token
+                .push("DELETE FROM computer_tokens WHERE ")
+                .where_space()
+                .push("token_hash = ")
+                .bind(&token_hash)
+                .push(" AND computer_id = ")
+                .bind(computer_str.as_str());
+            exec.execute(del_token).await?;
+            true
+        };
+        tx.commit().await?;
+        Ok(released)
     }
 }

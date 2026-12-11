@@ -1292,7 +1292,7 @@ pub async fn verify_target_space_version(
     Ok((space_version, space_minimum, space_supported))
 }
 
-/// Validates that target Space schema has v37, v38, and v40 objects present.
+/// Validates that target Space schema has v37, v38, v40, and v42 objects present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1301,9 +1301,10 @@ pub async fn verify_target_space_objects(
     if !postgres::v37_tables_present(connection).await?
         || !postgres::v38_tables_present(connection).await?
         || !postgres::v40_tables_present(connection).await?
+        || !postgres::v42_tables_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, or 40 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, or 42 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
