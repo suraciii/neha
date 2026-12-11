@@ -649,6 +649,7 @@ fn lasting_consequences(
                     json!({
                         "rule": rule,
                         "bot": view.bot,
+                        "computer": view.computer,
                         "user": view.acting,
                         "effect": RuleEffect::Allow,
                         "tool": tool,
@@ -709,6 +710,7 @@ fn lasting_consequences(
                 json!({
                     "rule": rule,
                     "bot": view.bot,
+                    "computer": view.computer,
                     "user": view.acting,
                     "effect": RuleEffect::Allow,
                     "tool": derived.tool,
