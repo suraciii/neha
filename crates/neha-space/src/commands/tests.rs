@@ -5,6 +5,7 @@ mod canvas;
 mod mcp;
 mod memory;
 mod oauth;
+mod oauth_client;
 mod page;
 mod plugins;
 mod provider_add;

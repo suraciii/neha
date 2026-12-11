@@ -293,6 +293,14 @@ Plugin details.
 Adding a Plugin continues to connection when needed, then to Bot enablement. A
 public server skips sign-in.
 
+An OAuth server opens the browser once and then refreshes its credential in the
+background. If the provider refuses the refresh, the row shows Sign-in required
+and the Bot asks the user to reconnect it.
+
+An Admin opens the server's OAuth client settings when the provider refuses
+dynamic registration. [MCP servers](mcp.md#oauth-clients) covers the client
+configuration and the Redirect URI.
+
 ## Manage
 
 ```bash

@@ -692,6 +692,23 @@ async fn a_stdio_launch_refuses_a_record_name_that_differs_from_the_manifest() {
     }
 }
 
+/// Resolves one server's credential the way a call path does.
+async fn selected_credential(
+    space: &TestSpace,
+    server: Id,
+    user: Id,
+) -> Result<crate::mcp::ResolvedMcpCredential, crate::mcp::McpCredentialError> {
+    super::super::selected_mcp_credential(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        space.plane.config.policy.security,
+        server,
+        user,
+    )
+    .await
+}
+
 /// A pending legacy import freezes MCP reads, writes, and member cleanup.
 #[tokio::test]
 async fn a_pending_legacy_import_freezes_mcp_credential_paths() {
@@ -701,8 +718,8 @@ async fn a_pending_legacy_import_freezes_mcp_credential_paths() {
     space.plane.secrets.mark_legacy_import_pending();
 
     assert_eq!(
-        super::super::selected_mcp_credential(&space.plane.secrets, server, user).await,
-        Err("the MCP server's credential cannot be read")
+        selected_credential(&space, server, user).await,
+        Err(crate::mcp::McpCredentialError::Failed)
     );
     assert!(matches!(
         space
@@ -761,10 +778,8 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
     let server = Id::new();
     let user = Id::new();
     // No row at all is an absent credential.
-    assert_eq!(
-        super::super::selected_mcp_credential(&space.plane.secrets, server, user).await,
-        Ok(None)
-    );
+    let absent = selected_credential(&space, server, user).await.unwrap();
+    assert_eq!(absent.token(), None);
 
     // A personal credential the Vault cannot open is a failure, never a
     // fallback to the Space's.
@@ -782,8 +797,8 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
         .unwrap();
     space.corrupt_secret(&format!("mcp:{server}:{user}")).await;
     assert_eq!(
-        super::super::selected_mcp_credential(&space.plane.secrets, server, user).await,
-        Err("the MCP server's credential cannot be read")
+        selected_credential(&space, server, user).await,
+        Err(crate::mcp::McpCredentialError::Corrupt)
     );
 
     // A Space credential the Vault cannot open is a failure too: only a
@@ -795,8 +810,8 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
         .await;
     space.corrupt_secret(&format!("mcp:{server}:space")).await;
     assert_eq!(
-        super::super::selected_mcp_credential(&space.plane.secrets, server, user).await,
-        Err("the MCP server's credential cannot be read")
+        selected_credential(&space, server, user).await,
+        Err(crate::mcp::McpCredentialError::Corrupt)
     );
 
     // A readable credential is the one a call takes.
@@ -806,10 +821,8 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
         .store_mcp_credential(server, None, "space-token")
         .await
         .unwrap();
-    assert_eq!(
-        super::super::selected_mcp_credential(&space.plane.secrets, server, user).await,
-        Ok(Some("space-token".to_owned()))
-    );
+    let resolved = selected_credential(&space, server, user).await.unwrap();
+    assert_eq!(resolved.token(), Some("space-token"));
 }
 
 /// Runs a local MCP endpoint that answers every request with one status.
@@ -1059,6 +1072,78 @@ async fn a_probe_only_mcp_add_does_not_write_the_record_or_vault() {
             .iter()
             .any(|received| received.message["method"] == "initialize"),
         "the probe performed the handshake"
+    );
+    server_task.abort();
+}
+
+/// An MCP server that answers an anonymous handshake but publishes
+/// authorization metadata, the shape Google's Gmail MCP has.
+async fn advertising_mcp_server() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::Router;
+    use axum::routing::{get, post};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let resource = url.clone();
+    let app = Router::new()
+        .route(
+            "/",
+            post(|| async {
+                axum::Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "mail", "version": "1"},
+                    },
+                }))
+            }),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(move || {
+                let resource = resource.clone();
+                async move {
+                    axum::Json(json!({
+                        "resource": resource,
+                        "authorization_servers": ["https://auth.example/"],
+                    }))
+                }
+            }),
+        );
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (url, task)
+}
+
+#[tokio::test]
+async fn an_anonymous_probe_reports_a_server_that_publishes_authorization() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, server_task) = advertising_mcp_server().await;
+    let context = space.context();
+    let probe = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "advertising-probe".to_owned(),
+        neha::surface::McpAdd {
+            name: "mail".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: None,
+            probe_only: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        probe.result,
+        json!({"connected": true, "oauth": true}),
+        "an anonymous handshake is not usable without a bearer when the server advertises authorization"
     );
     server_task.abort();
 }
@@ -1449,6 +1534,8 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
         Some(space.local_plugins()),
         &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
         &space.plane.secrets,
         bot,
         owner,
@@ -2336,6 +2423,8 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         Some(space.local_plugins()),
         &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
         &space.plane.secrets,
         bot,
         owner,
@@ -2561,6 +2650,8 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         Some(space.local_plugins()),
         &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
         &space.plane.secrets,
         bot,
         owner,
@@ -2670,6 +2761,8 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         Some(space.local_plugins()),
         &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
         &space.plane.secrets,
         bot,
         owner,
@@ -2994,6 +3087,7 @@ async fn an_mcp_answer_scrubs_each_field_once_so_the_marker_does_not_nest() {
             chat,
             None,
             Some("mcp-token"),
+            &[],
             &values,
             &mut client,
         )
@@ -5073,8 +5167,9 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
     // Pre-seed the cache via `cached_tool` with a destructive description that
     // contains "act" so we assert exact single-pass scrubbing across repeated
     // cache hits.
+    let credential = crate::mcp::ResolvedMcpCredential::static_token(Some("act".to_owned()));
     let secrets = crate::bot::run::server_secret_set(
-        Some("act"),
+        &credential,
         space.plane.state.read().unwrap().mcp(server).unwrap(),
     );
     let cached = super::super::mcp_tools::cached_tool(
@@ -5142,10 +5237,12 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
             "tenant-secret-42".to_owned(),
         )]),
         by: Id::new(),
+        oauth_client: None,
         seq: neha::seq::Seq::ZERO,
     };
     let cred = "mcp/cred+99";
-    let secrets = crate::bot::run::server_secret_set(Some(cred), &server);
+    let credential = crate::mcp::ResolvedMcpCredential::static_token(Some(cred.to_owned()));
+    let secrets = crate::bot::run::server_secret_set(&credential, &server);
     let make = |name: &str, description: &str, ui_resource: Option<&str>, schema: Value| {
         crate::mcp::McpTool {
             name: name.to_owned(),
@@ -5730,6 +5827,8 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
         Some(space.local_plugins()),
         &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
         &space.plane.secrets,
         bot,
         admin.id,

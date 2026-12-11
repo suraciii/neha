@@ -12,6 +12,7 @@ import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SkillDetailRead, SkillUpdateRead } from "../model/capabilities";
+import type { ServerOAuthInfo } from "../model/library";
 import {
   botsUsingPackage,
   ownedBots,
@@ -43,6 +44,14 @@ export interface AddedViewProps {
   onServerSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onServerRetry: (server: string) => Promise<void>;
   onServerRemove: (server: string) => Promise<boolean>;
+  onServerOAuthInfo: (server: string, refresh?: boolean) => Promise<ServerOAuthInfo | null>;
+  onServerOAuthClientSet: (
+    server: string,
+    clientId: string,
+    clientSecret: string | null,
+    scopes: string | null,
+  ) => Promise<boolean>;
+  onServerOAuthClientClear: (server: string) => Promise<boolean>;
   onBotServer: (bot: string, server: string, enabled: boolean) => Promise<boolean>;
   onSkillRemove: (skill: string) => Promise<boolean>;
   onBotSkill: (bot: string, skill: string, enabled: boolean) => Promise<boolean>;
@@ -241,6 +250,9 @@ export default function AddedView(props: AddedViewProps) {
               onSignIn={props.onServerSignIn}
               onConnect={props.onServerConnect}
               onRetry={props.onServerRetry}
+              onOAuthInfo={props.onServerOAuthInfo}
+              onOAuthClientSet={props.onServerOAuthClientSet}
+              onOAuthClientClear={props.onServerOAuthClientClear}
             />
             <PluginBotControls
               contents={{ servers: [{ server: server.server }], skills: [] }}

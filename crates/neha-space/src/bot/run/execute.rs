@@ -50,7 +50,12 @@ use super::prompt::{
 
 /// The object-safe asynchronous MCP credential read used by a Run.
 pub(crate) type McpCredentialFuture<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<Option<String>, &'static str>> + Send + 'a>,
+    Box<
+        dyn std::future::Future<
+                Output = Result<crate::mcp::ResolvedMcpCredential, crate::mcp::McpCredentialError>,
+            > + Send
+            + 'a,
+    >,
 >;
 
 /// The object-safe asynchronous stdio specification used by a Run.
@@ -62,6 +67,12 @@ pub(crate) type StdioSpecFuture<'a> = std::pin::Pin<
 pub(crate) trait RunMcpCapabilities: Send + Sync {
     /// Returns the deployment's sign-in and egress policy.
     fn security(&self) -> crate::config::SecurityPolicy;
+
+    /// Returns the OAuth client that refreshes and finishes sign-ins.
+    fn oauth(&self) -> &crate::oauth::OAuthClient;
+
+    /// Returns the Deployment Operator's preconfigured OAuth clients.
+    fn deployment_oauth_clients(&self) -> &[crate::config::OAuthClientConfig];
 
     /// Returns the credential a call by the acting User would find.
     fn selected_mcp_credential<'a>(
@@ -188,6 +199,7 @@ pub(crate) async fn compact_history(
         pending.acting,
         &offered.skills,
         &log.parts.prerequisite_previews,
+        &offered.unavailable_mcps,
     ));
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
         return (history, history_cursors);
@@ -1094,10 +1106,18 @@ pub(crate) fn mcp_declaration_fits(tool: &crate::mcp::McpTool) -> bool {
 /// Builds the compiled secret set covering one MCP server's credential,
 /// address, and configured headers.
 pub(crate) fn server_secret_set(
-    credential: Option<&str>,
+    credential: &crate::mcp::ResolvedMcpCredential,
     server: &crate::state::McpServerView,
 ) -> crate::vault::SecretSet {
-    crate::vault::mcp_connection(credential, server)
+    let mut builder = crate::vault::SecretSet::builder();
+    crate::vault::add_connection(
+        &mut builder,
+        credential.token(),
+        server.url.as_deref(),
+        server.headers.values().map(String::as_str),
+    );
+    builder.extend_secrets(credential.redactions());
+    builder.build()
 }
 
 /// Whether a tool declaration would carry a credential or connection secret
@@ -1180,6 +1200,21 @@ pub(crate) struct OfferedTools {
     pub(crate) tools: Vec<neha_loop::ToolSpec>,
     pub(crate) skills: String,
     pub(crate) mcp: McpCatalog,
+    /// Enabled servers whose tools discovery could not read.
+    ///
+    /// The Model reads their names and fixed reasons so a revoked mailbox
+    /// authorization becomes "reconnect it in Plugins", never "I have no such
+    /// tool". The list carries no address, header, token, or upstream text.
+    pub(crate) unavailable_mcps: Vec<UnavailableMcp>,
+}
+
+/// One enabled MCP server a Run could not use, and the fixed reason why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnavailableMcp {
+    /// The server's name, which holds letters, digits, and `-` only.
+    pub(crate) server_name: String,
+    /// `auth_required`, `unreachable`, `failed`, or a deployment refusal.
+    pub(crate) reason: &'static str,
 }
 
 /// One successful server discovery and the credential it used.
@@ -1188,7 +1223,7 @@ pub(crate) struct DiscoveredMcpTools {
     /// The tools the server made public to the Model.
     pub(crate) tools: Vec<crate::mcp::McpTool>,
     /// The acting User's credential, or the Space's when they have none.
-    pub(crate) credential: Option<String>,
+    pub(crate) credential: crate::mcp::ResolvedMcpCredential,
 }
 
 /// The fixed class of one failed server discovery.
@@ -1214,6 +1249,29 @@ impl McpDiscoveryFailure {
             Self::Refused(reason) => reason,
         }
     }
+}
+
+/// Maps one credential resolution failure to the closed discovery vocabulary.
+fn credential_discovery_failure(error: crate::mcp::McpCredentialError) -> McpDiscoveryFailure {
+    match error {
+        crate::mcp::McpCredentialError::AuthRequired => McpDiscoveryFailure::AuthRequired,
+        crate::mcp::McpCredentialError::Unreachable => McpDiscoveryFailure::Unreachable,
+        crate::mcp::McpCredentialError::Failed | crate::mcp::McpCredentialError::Corrupt => {
+            McpDiscoveryFailure::Failed
+        }
+    }
+}
+
+/// Opens one HTTP MCP server and lists its tools.
+async fn http_tools(
+    url: &str,
+    credential: Option<&str>,
+    headers: &std::collections::BTreeMap<String, String>,
+    security: crate::config::SecurityPolicy,
+) -> Result<Vec<crate::mcp::McpTool>, crate::mcp::McpError> {
+    let mut client = crate::mcp::McpClient::new(url, credential, security)?.with_headers(headers);
+    client.open().await?;
+    client.tools().await
 }
 
 /// Classifies one stdio process or protocol failure for tool discovery.
@@ -1256,35 +1314,63 @@ pub(crate) async fn discover_server_tools(
         McpTransport::StreamableHttp => {
             // The acting User's credential wins; the Space's answers otherwise.
             // A server with neither is still discovered anonymously.
-            let credential = capabilities
+            let mut credential = capabilities
                 .selected_mcp_credential(secrets, server.server, acting)
                 .await
-                .map_err(|_| McpDiscoveryFailure::Failed)?;
+                .map_err(credential_discovery_failure)?;
             let url = server.url.as_deref().ok_or(McpDiscoveryFailure::Failed)?;
-            let client =
-                crate::mcp::McpClient::new(url, credential.as_deref(), capabilities.security())
-                    .map_err(|_| McpDiscoveryFailure::Failed)?
-                    .with_headers(&server.headers);
-            let mut client = client;
-            let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
-                client.open().await?;
-                client.tools().await
-            })
+            let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
+            let classify = |error: crate::mcp::McpError| match error {
+                crate::mcp::McpError::NotConnected { .. } => McpDiscoveryFailure::AuthRequired,
+                crate::mcp::McpError::Unreachable(_) => McpDiscoveryFailure::Unreachable,
+                crate::mcp::McpError::Protocol(_) => McpDiscoveryFailure::Failed,
+            };
+            let listed = tokio::time::timeout_at(
+                deadline,
+                http_tools(
+                    url,
+                    credential.token(),
+                    &server.headers,
+                    capabilities.security(),
+                ),
+            )
             .await;
             let tools = match listed {
                 Ok(Ok(list)) => list,
-                Ok(Err(crate::mcp::McpError::NotConnected { .. })) => {
-                    return Err(McpDiscoveryFailure::AuthRequired);
+                // A token the server refused may be revoked before its recorded
+                // expiry: refresh once and retry the handshake once.
+                Ok(Err(crate::mcp::McpError::NotConnected { .. })) if credential.is_oauth() => {
+                    let refreshed = crate::mcp::refresh_after_rejection(
+                        secrets,
+                        capabilities.oauth(),
+                        server.server,
+                        acting,
+                        capabilities.security(),
+                        capabilities.deployment_oauth_clients(),
+                    )
+                    .await
+                    .map_err(credential_discovery_failure)?;
+                    let retried = tokio::time::timeout_at(
+                        deadline,
+                        http_tools(
+                            url,
+                            refreshed.token(),
+                            &server.headers,
+                            capabilities.security(),
+                        ),
+                    )
+                    .await;
+                    match retried {
+                        Ok(Ok(list)) => {
+                            credential = refreshed;
+                            list
+                        }
+                        Ok(Err(error)) => return Err(classify(error)),
+                        Err(_) => return Err(McpDiscoveryFailure::Unreachable),
+                    }
                 }
-                Ok(Err(crate::mcp::McpError::Unreachable(_))) => {
-                    return Err(McpDiscoveryFailure::Unreachable);
-                }
-                Ok(Err(crate::mcp::McpError::Protocol(_))) => {
-                    return Err(McpDiscoveryFailure::Failed);
-                }
-                Err(_) => {
-                    return Err(McpDiscoveryFailure::Unreachable);
-                }
+                Ok(Err(error)) => return Err(classify(error)),
+                Err(_) => return Err(McpDiscoveryFailure::Unreachable),
             };
             Ok(DiscoveredMcpTools { tools, credential })
         }
@@ -1302,7 +1388,8 @@ pub(crate) async fn discover_server_tools(
                             McpDiscoveryFailure::Failed
                         }
                     })?;
-                let credential = spec.credential.clone();
+                let credential =
+                    crate::mcp::ResolvedMcpCredential::static_token(spec.credential.clone());
                 let mut client = crate::stdio::StdioClient::start(spec)
                     .await
                     .map_err(stdio_discovery_failure)?;
@@ -1355,22 +1442,28 @@ pub(crate) async fn discover_tools(
     let discovered = futures_util::future::join_all(servers.into_iter().map(|server| async move {
         let found =
             discover_server_tools(state, local_plugins, secrets, bot, acting, &server, mcp).await;
-        match found {
-            Ok(found) => (server, found.tools, found.credential),
-            Err(_) => {
+        (server, found)
+    }))
+    .await;
+    let mut found = Vec::new();
+    let mut unavailable_mcps = Vec::new();
+    for (server, result) in discovered {
+        let discovered = match result {
+            Ok(discovered) => discovered,
+            Err(failure) => {
                 crate::metrics::install().mcp_discovery_failure(match server.transport() {
                     McpTransport::StreamableHttp => "http",
                     McpTransport::Stdio => "stdio",
                 });
-                (server, Vec::new(), None)
+                unavailable_mcps.push(UnavailableMcp {
+                    server_name: server.name.clone(),
+                    reason: failure.reason(),
+                });
+                continue;
             }
-        }
-    }))
-    .await;
-    let mut found = Vec::new();
-    for (server, list, credential) in discovered {
-        let secrets = server_secret_set(credential.as_deref(), &server);
-        for tool in list {
+        };
+        let secrets = server_secret_set(&discovered.credential, &server);
+        for tool in discovered.tools {
             // A server may hide a tool from the Model while an app still calls
             // it: only a tool the Model sees becomes part of the run's offer.
             if !tool.model_visible || !mcp_tool_fits_run(&tool, &secrets) {
@@ -1399,7 +1492,12 @@ pub(crate) async fn discover_tools(
         tools.extend(mcp.specs());
     }
 
-    OfferedTools { tools, skills, mcp }
+    OfferedTools {
+        tools,
+        skills,
+        mcp,
+        unavailable_mcps,
+    }
 }
 
 /// Appends the MCP tools a Run loaded before a wait or a restart.
@@ -1939,6 +2037,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         tainted,
     };
     let (tools, skills) = (offered.tools, offered.skills);
+    let unavailable_mcps = offered.unavailable_mcps;
     let mcp = &offered.mcp;
     // A run that resumes after a User held its screen observes the screen
     // before it acts: the coordinates of the reply it stood in changed while
@@ -1969,6 +2068,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 pending.acting,
                 &skills,
                 &recorder.log.parts.prerequisite_previews,
+                &unavailable_mcps,
             ),
             std::mem::take(&mut history),
             pending.model.max_output,

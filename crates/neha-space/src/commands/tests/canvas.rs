@@ -153,6 +153,7 @@ fn log(space: &CanvasSpace) -> crate::bot::run::RunLog<'_> {
             run: space.run,
             acting: space.owner,
             skills: String::new(),
+            unavailable_mcps: Vec::new(),
             prerequisite_previews: Default::default(),
             runtime: space.space.plane.runtime.clone(),
         },

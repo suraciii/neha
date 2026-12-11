@@ -296,7 +296,6 @@ impl PostgresStore {
     }
 
     /// Stores one sealed auxiliary secret, replacing its previous value.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn put_secret(
         &self,
         name: String,
@@ -6466,7 +6465,6 @@ impl RecordBackend for PostgresStore {
         Some(self.space_lease())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn put_secret(
         &self,
         name: String,

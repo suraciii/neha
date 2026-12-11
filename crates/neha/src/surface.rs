@@ -958,6 +958,41 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         iss: Option<String>,
     },
+    /// Configures the OAuth client a remote MCP server signs in with.
+    ///
+    /// Only the Admin configures a Space server's client; the owner of a
+    /// personal server configures its own. The secret travels to the Vault and
+    /// never enters the record or an answer.
+    #[serde(rename = "mcp_oauth_client_set")]
+    McpOAuthClientSet {
+        /// The HTTP server the client belongs to.
+        server: Id,
+        /// The client identifier the authorization server issued.
+        client_id: String,
+        /// The client secret, when the client is confidential.
+        ///
+        /// An empty value removes a stored secret, leaving a public client that
+        /// authenticates with its identifier alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "string | null")]
+        client_secret: Option<VaultSecret>,
+        /// The scope the client asks for; absent asks for what discovery names.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scopes: Option<String>,
+    },
+    /// Removes a server's preconfigured OAuth client and its secret.
+    #[serde(rename = "mcp_oauth_client_clear")]
+    McpOAuthClientClear {
+        /// The server.
+        server: Id,
+    },
+    /// Reports the OAuth client a server would sign in with, and the redirect
+    /// URI an Admin registers at the authorization server.
+    #[serde(rename = "mcp_oauth_info")]
+    McpOAuthInfo {
+        /// The server.
+        server: Id,
+    },
     /// Lets a Bot call an MCP server's tools.
     BotMcpEnable {
         /// The Bot.
@@ -1254,6 +1289,40 @@ pub struct McpAdd {
     /// Probe the server without registering it or storing a credential.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub probe_only: bool,
+}
+
+/// Where one MCP server's OAuth client configuration came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum McpOAuthClientSource {
+    /// The Space Admin configured it.
+    Space,
+    /// The Deployment Operator configured it in `config.toml`.
+    Deployment,
+}
+
+/// The public half of one MCP server's OAuth client.
+///
+/// The secret is never part of it: every member may read the identifier, the
+/// scope, and whether a secret exists. The same type travels in the projection,
+/// a command answer, and a `mcp_list` row so one value cannot disagree with
+/// itself across those surfaces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct McpOAuthClientView {
+    /// The client identifier the authorization server issued.
+    pub client_id: String,
+    /// Whether the Vault holds this client's secret.
+    pub has_secret: bool,
+    /// How the client authenticates at the token endpoint.
+    pub auth_method: crate::record::OAuthTokenAuthMethod,
+    /// The scope the client asks for; absent asks for what discovery names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scopes: Option<String>,
+    /// Where the configuration came from.
+    pub source: McpOAuthClientSource,
 }
 
 /// The parameters of `mcp_app_call`.

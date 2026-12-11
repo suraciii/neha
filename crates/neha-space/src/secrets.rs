@@ -53,9 +53,12 @@ pub struct Secrets {
     /// A gate is process-local: two callers in one process coalesce into one
     /// token request, and a second process (or Pod) simply performs its own
     /// refresh from the same Vault state.
-    mcp_refresh_gates:
-        std::sync::Mutex<std::collections::BTreeMap<(Id, Option<Id>), Arc<tokio::sync::Mutex<()>>>>,
+    mcp_refresh_gates: McpRefreshGates,
 }
+
+/// The process-local single-flight gates one credential slot may hold.
+type McpRefreshGates =
+    std::sync::Mutex<std::collections::BTreeMap<(Id, Option<Id>), Arc<tokio::sync::Mutex<()>>>>;
 
 impl Secrets {
     /// Loads the master key and binds this handle to one Space database.
@@ -475,9 +478,9 @@ impl Secrets {
 
     /// Returns every secret value one server's credential slots hold.
     ///
-    /// A caller compiles one [`crate::vault::SecretSet`] per scope; this reads
-    /// the access token, a refresh token, and the preconfigured client secret
-    /// so a rotation cannot leave one of them scrubbable.
+    /// A caller compiles one secret set per scope; this reads the access token,
+    /// a refresh token, and the preconfigured client secret so a rotation
+    /// cannot leave one of them scrubbable.
     pub async fn mcp_credential_secrets(
         &self,
         server: Id,
@@ -850,6 +853,13 @@ pub struct OAuthCredential {
     pub client_id: String,
     /// The RFC 8707 resource the token is bound to: the canonical MCP URL.
     pub resource: String,
+    /// Whether a request to the authorization server carries `resource`.
+    ///
+    /// A standard MCP authorization server requires it. A provider known to
+    /// reject the parameter keeps the flag false across refreshes, so a token
+    /// request repeats the exchange its sign-in used.
+    #[serde(default = "default_send_resource")]
+    pub send_resource: bool,
     /// The scope the authorization server granted, when it named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
@@ -916,11 +926,18 @@ impl std::fmt::Debug for OAuthCredential {
             .field("token_endpoint", &self.token_endpoint)
             .field("client_id", &self.client_id)
             .field("resource", &self.resource)
+            .field("send_resource", &self.send_resource)
             .field("scope", &self.scope)
             .field("auth_method", &self.auth_method)
             .field("refresh_failed", &self.refresh_failed)
             .finish()
     }
+}
+
+/// The default of [`OAuthCredential::send_resource`]: the RFC 8707 parameter
+/// travels unless a preconfigured client turns it off.
+const fn default_send_resource() -> bool {
+    true
 }
 
 fn worker_name(computer: Id) -> String {
@@ -1001,7 +1018,9 @@ mod tests {
 
     use neha::id::Id;
 
-    use super::{Secrets, SecretsError};
+    use neha::record::OAuthTokenAuthMethod;
+
+    use super::{OAuthCredential, Secrets, SecretsError, StoredMcpCredential};
     use crate::home::Home;
     use crate::kek::{EnvKek, open_master_key};
     use crate::store::Store;
@@ -1362,6 +1381,7 @@ mod tests {
             token_endpoint: "https://auth.example/token".to_owned(),
             client_id: "client".to_owned(),
             resource: "https://mcp.example/mcp".to_owned(),
+            send_resource: true,
             scope: Some("mail".to_owned()),
             auth_method: OAuthTokenAuthMethod::ClientSecretBasic,
             refresh_failed: false,

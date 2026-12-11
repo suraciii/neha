@@ -4,9 +4,9 @@ import type { BoardView, ChatListEntry, ConversationView, GroupView, MessageView
 import type { FileSummary, MessageSendResult, PackageBrowseView, PackageView, PageLibraryView, PageView, RunItemDetailResult, RunListResult, RunTraceResult, SearchResults } from "./surface";
 import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from "./usage";
 import type { PathStyle } from "./folder";
-import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind } from "./record";
+import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind } from "./record";
 import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
-import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
+import type { BotPicture, BotResponseMode, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
 /**
@@ -1270,7 +1270,15 @@ connected: boolean,
 /**
  * Why a call would not connect.
  */
-reason?: string, } | { 
+reason?: string, 
+/**
+ * Whether the server publishes authorization metadata.
+ *
+ * A server may answer an anonymous handshake and still require a
+ * bearer for its tools, so a client that sees this signs in before
+ * treating the connection as usable.
+ */
+oauth?: boolean, } | { 
 /**
  * Whether the address connects.
  */
@@ -1278,7 +1286,11 @@ connected: boolean,
 /**
  * Why it does not.
  */
-reason?: string, };
+reason?: string, 
+/**
+ * Whether the server publishes authorization metadata.
+ */
+oauth?: boolean, };
 
 /**
  * The status of an MCP app answer that needs a sign-in.
@@ -1412,6 +1424,94 @@ export type McpConnectionReason = "auth_required" | "unreachable" | "failed";
 export type McpCredentialKind = "none" | "space" | "user" | "space-and-user";
 
 /**
+ * The answer of one OAuth client change.
+ *
+ * A set fills the public half in; a clear leaves it out and says so with
+ * `cleared`. `user` names the command's owner so a retry replays only to
+ * them.
+ */
+export type McpOAuthClientResult = { 
+/**
+ * The server.
+ */
+server: string, 
+/**
+ * The configured client identifier; absent once the command cleared it.
+ */
+client_id?: string, 
+/**
+ * Whether the Vault holds the configured client's secret.
+ */
+has_secret: boolean, 
+/**
+ * How the configured client authenticates at the token endpoint.
+ */
+auth_method?: OAuthTokenAuthMethod, 
+/**
+ * The scope the configured client asks for.
+ */
+scopes?: string, 
+/**
+ * Where the configuration came from.
+ */
+source?: McpOAuthClientSource, 
+/**
+ * Whether the command removed the configuration instead of setting one.
+ */
+cleared?: boolean, 
+/**
+ * The User whose command it was.
+ */
+user: string, };
+
+/**
+ * Why an MCP server's sign-in cannot start.
+ */
+export type McpOAuthInfoReason = "client_required" | "auth_unavailable";
+
+/**
+ * The OAuth client a server would sign in with, and the redirect URI an Admin
+ * registers at its authorization server.
+ */
+export type McpOAuthInfoResult = { 
+/**
+ * The server.
+ */
+server: string, 
+/**
+ * The address the server answers at.
+ */
+url: string, 
+/**
+ * The issuer its authorization metadata names.
+ */
+issuer: string, 
+/**
+ * The redirect URI the authorization server must accept.
+ */
+redirect_uri: string, 
+/**
+ * Whether the server registers clients dynamically.
+ */
+registration_supported: boolean, 
+/**
+ * The scopes its authorization metadata advertises.
+ */
+scopes_supported: Array<string>, 
+/**
+ * The client a sign-in would use; absent when discovery must register one.
+ */
+oauth_client?: McpOAuthClientView, 
+/**
+ * Whether a sign-in can start now.
+ */
+sign_in_ready: boolean, 
+/**
+ * Why it cannot, when it cannot.
+ */
+reason?: McpOAuthInfoReason, };
+
+/**
  * The server an `mcp_remove` removed.
  */
 export type McpRemoveResult = { 
@@ -1516,7 +1616,12 @@ credential?: McpCredentialKind,
 /**
  * Why a call by the reader would not connect.
  */
-reason?: McpConnectionReason, };
+reason?: McpConnectionReason, 
+/**
+ * The OAuth client this server would sign in with, when one is
+ * configured for it; the secret is never part of it.
+ */
+oauth_client?: McpOAuthClientView, };
 
 /**
  * The sign-in a `mcp_sign_in_start` opened.
@@ -3714,6 +3819,9 @@ export type CommandResultMap = {
   mcp_sign_in_start: McpSignInStartResult;
   mcp_sign_in_status: McpSignInStatusResult;
   mcp_sign_in_finish: McpSignInStatusResult;
+  mcp_oauth_client_set: McpOAuthClientResult;
+  mcp_oauth_client_clear: McpOAuthClientResult;
+  mcp_oauth_info: McpOAuthInfoResult;
   bot_mcp_enable: BotMcpResult;
   bot_mcp_disable: BotMcpResult;
   plugin_install: PluginInstallResult;

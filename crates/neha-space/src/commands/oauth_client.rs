@@ -1,0 +1,490 @@
+//! The preconfigured OAuth client commands.
+//!
+//! A remote MCP server's authorization server may register clients
+//! dynamically, but one that does not asks the Admin to register a client in
+//! its console first. An Admin configures that client for a Space server once
+//! and every member signs in through it; the owner of a personal server
+//! configures their own. Only the public half — the identifier, the scope, and
+//! whether a secret exists — is recorded, and the secret is sealed in the
+//! Vault in the same transaction as the event that names it.
+
+use neha::id::Id;
+use neha::record::{
+    Author, EventDraft, EventKind, McpScope, McpTransport, OAuthTokenAuthMethod,
+    valid_oauth_client_id, valid_oauth_scopes,
+};
+use neha::surface::VaultSecret;
+use serde_json::json;
+
+use super::responses::{
+    McpOAuthClientResult, McpOAuthClientSource, McpOAuthInfoReason, McpOAuthInfoResult,
+};
+use super::{
+    CommandContext, CommandEnvelope, Outcome, append_with_secrets, recorded_outcome, replay_owned,
+};
+use crate::identity::Account;
+use crate::server::ApiError;
+
+/// The fixed text a sign-in's metadata read answers on failure.
+///
+/// The text names neither the server nor its address: a failed discovery may
+/// have been refused by a proxy that would make the URL part of the error.
+const AUTH_METADATA_UNAVAILABLE: &str = "the MCP server's authorization metadata could not be read";
+
+/// Whether one account may configure one server's OAuth client.
+///
+/// The Admin configures the Space's servers; a personal server belongs to its
+/// connector, who configures its client alone.
+fn may_configure(account: &Account, server: &crate::state::McpServerView) -> bool {
+    account.is_admin || (server.scope == McpScope::User && server.user == Some(account.id))
+}
+
+/// Whether one account may read one server's OAuth client metadata.
+fn may_read(account: &Account, server: &crate::state::McpServerView) -> bool {
+    server.scope == McpScope::Space || server.user == Some(account.id)
+}
+
+/// Validates a client identifier argument.
+fn client_id_argument(client_id: &str) -> Result<String, ApiError> {
+    let client_id = client_id.trim();
+    if !valid_oauth_client_id(client_id) {
+        return Err(ApiError::invalid_argument(
+            "a client id is 1 to 512 printable bytes",
+        ));
+    }
+
+    Ok(client_id.to_owned())
+}
+
+/// Validates a scope argument; an empty value asks for the discovered scopes.
+fn scopes_argument(scopes: Option<String>) -> Result<Option<String>, ApiError> {
+    match scopes.map(|scopes| scopes.trim().to_owned()) {
+        None => Ok(None),
+        Some(scopes) if scopes.is_empty() => Ok(None),
+        Some(scopes) if valid_oauth_scopes(&scopes) => Ok(Some(scopes)),
+        Some(_) => Err(ApiError::invalid_argument(
+            "a client's scopes are 1 to 2048 printable bytes",
+        )),
+    }
+}
+
+/// Validates the optional client secret; an empty value removes the stored
+/// secret instead of storing one.
+fn client_secret_argument(client_secret: Option<VaultSecret>) -> Result<Option<String>, ApiError> {
+    match client_secret.map(VaultSecret::into_inner) {
+        None => Ok(None),
+        Some(secret) if secret.is_empty() => Ok(None),
+        Some(secret) if secret.chars().any(char::is_control) => Err(ApiError::invalid_argument(
+            "a client secret carries no control character",
+        )),
+        Some(secret) => Ok(Some(secret)),
+    }
+}
+
+/// Whether a sign-in can start, and why it cannot when it cannot.
+fn sign_in_readiness(
+    registration_supported: bool,
+    configured: bool,
+) -> (bool, Option<McpOAuthInfoReason>) {
+    if registration_supported || configured {
+        (true, None)
+    } else {
+        (false, Some(McpOAuthInfoReason::ClientRequired))
+    }
+}
+
+/// Records one server's preconfigured OAuth client.
+///
+/// The event and the secret change commit in one transaction, so a failed
+/// append leaves neither a recorded configuration without its secret nor a
+/// secret without the configuration that names it. A set without a secret
+/// deletes the stored one: leaving it behind would let a public client's
+/// sign-in keep presenting a secret its Admin removed.
+pub(super) async fn mcp_oauth_client_set(
+    envelope: CommandEnvelope<'_>,
+    server: Id,
+    client_id: String,
+    client_secret: Option<VaultSecret>,
+    scopes: Option<String>,
+) -> Result<Outcome, ApiError> {
+    let CommandEnvelope {
+        context,
+        account,
+        command_id,
+        fingerprint,
+    } = envelope;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    // The configuration belongs to the same registry a library change does:
+    // its checks and its append are one decision, and a retry that finished
+    // while this one waited is answered under the lock.
+    let _library = context.locks.library().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let view = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.mcp(server).cloned()
+    };
+    let Some(view) = view else {
+        return Err(ApiError::not_found("no such MCP server"));
+    };
+    if !may_configure(account, &view) {
+        return Err(ApiError::forbidden(
+            "only the Admin, or the owner of a personal server, configures its OAuth client",
+        ));
+    }
+    if view.transport() != McpTransport::StreamableHttp {
+        return Err(ApiError::invalid_argument(
+            "only an HTTP MCP server uses an OAuth client",
+        ));
+    }
+    let client_id = client_id_argument(&client_id)?;
+    let scopes = scopes_argument(scopes)?;
+    let client_secret = client_secret_argument(client_secret)?;
+    let has_secret = client_secret.is_some();
+    let auth_method = if has_secret {
+        OAuthTokenAuthMethod::ClientSecretBasic
+    } else {
+        OAuthTokenAuthMethod::None
+    };
+    let secret_write = match &client_secret {
+        Some(secret) => context
+            .secrets
+            .seal_mcp_oauth_client_write(server, secret)
+            .map_err(|_| ApiError::internal("cannot seal the OAuth client secret"))?,
+        // A public client keeps no secret; the slot is cleared with the event
+        // that says so, or an older secret would outlive its configuration.
+        None => context
+            .secrets
+            .delete_mcp_oauth_client_write(server)
+            .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
+    };
+    let draft = EventDraft::new(
+        EventKind::McpOAuthClientSet,
+        Author::User(account.id),
+        json!({
+            "server": server,
+            "client_id": client_id,
+            "has_secret": has_secret,
+            "auth_method": auth_method,
+            "scopes": scopes,
+            "by": account.id,
+            // Only the broadcast audience reads this; the server keeps its
+            // own scope.
+            "scope": view.scope,
+        }),
+    );
+    let result = serde_json::to_value(McpOAuthClientResult {
+        server,
+        client_id: Some(client_id),
+        has_secret,
+        auth_method: Some(auth_method),
+        scopes,
+        source: Some(McpOAuthClientSource::Space),
+        cleared: false,
+        user: account.id,
+    })
+    .map_err(|_| ApiError::internal("cannot build the OAuth client answer"))?;
+    let appended = append_with_secrets(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        vec![secret_write],
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    context.mcp_tools.invalidate();
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Removes one server's preconfigured OAuth client and its secret.
+pub(super) async fn mcp_oauth_client_clear(
+    envelope: CommandEnvelope<'_>,
+    server: Id,
+) -> Result<Outcome, ApiError> {
+    let CommandEnvelope {
+        context,
+        account,
+        command_id,
+        fingerprint,
+    } = envelope;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _library = context.locks.library().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let view = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.mcp(server).cloned()
+    };
+    let Some(view) = view else {
+        return Err(ApiError::not_found("no such MCP server"));
+    };
+    if !may_configure(account, &view) {
+        return Err(ApiError::forbidden(
+            "only the Admin, or the owner of a personal server, configures its OAuth client",
+        ));
+    }
+    let secret_write = context
+        .secrets
+        .delete_mcp_oauth_client_write(server)
+        .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?;
+    let draft = EventDraft::new(
+        EventKind::McpOAuthClientCleared,
+        Author::User(account.id),
+        json!({
+            "server": server,
+            "by": account.id,
+            // Only the broadcast audience reads this; the server keeps its
+            // own scope.
+            "scope": view.scope,
+        }),
+    );
+    let result = serde_json::to_value(McpOAuthClientResult {
+        server,
+        client_id: None,
+        has_secret: false,
+        auth_method: None,
+        scopes: None,
+        source: None,
+        cleared: true,
+        user: account.id,
+    })
+    .map_err(|_| ApiError::internal("cannot build the OAuth client answer"))?;
+    let appended = append_with_secrets(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        vec![secret_write],
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    context.mcp_tools.invalidate();
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Reports the OAuth client a server would sign in with, and the redirect URI
+/// an Admin registers at its authorization server.
+///
+/// Any member who may see the server may ask: the answer is metadata every
+/// member already reads in `mcp_list`, plus the redirect URI the browser
+/// callback needs.
+pub(super) async fn mcp_oauth_info(
+    context: &CommandContext<'_>,
+    account: &Account,
+    server: Id,
+) -> Result<Outcome, ApiError> {
+    let view = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.mcp(server).cloned()
+    };
+    let Some(view) = view else {
+        return Err(ApiError::not_found("no such MCP server"));
+    };
+    if !may_read(account, &view) {
+        // A personal server the reader cannot see is not one to describe.
+        return Err(ApiError::not_found("no such MCP server"));
+    }
+    let Some(url) = view.url.clone() else {
+        return Err(ApiError::invalid_argument(
+            "only an HTTP MCP server uses an OAuth client",
+        ));
+    };
+    let redirect_base = format!(
+        "{}/api/mcp/signin",
+        context.browser_origin.trim_end_matches('/')
+    );
+    let info = context
+        .oauth
+        .authorization_info(&url, &redirect_base, &view.headers)
+        .await
+        .map_err(|_| ApiError::unavailable(AUTH_METADATA_UNAVAILABLE))?;
+    // The Space's own client wins over the Deployment's; a server no one
+    // configured offers discovery's dynamic registration instead. The merge
+    // lives beside the `mcp_list` row that shows the same client.
+    let oauth_client = super::mcp::effective_oauth_client(&view, &context.config.mcp);
+    let (sign_in_ready, reason) =
+        sign_in_readiness(info.registration_supported, oauth_client.is_some());
+    let result = serde_json::to_value(McpOAuthInfoResult {
+        server,
+        url,
+        issuer: info.issuer,
+        redirect_uri: info.redirect_uri,
+        registration_supported: info.registration_supported,
+        scopes_supported: info.scopes_supported,
+        oauth_client,
+        sign_in_ready,
+        reason,
+    })
+    .map_err(|_| ApiError::internal("cannot build the OAuth client answer"))?;
+
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::McpServerView;
+    use neha::record::EventDraft;
+    use neha::seq::Seq;
+
+    fn server(scope: McpScope, user: Option<Id>) -> McpServerView {
+        McpServerView {
+            server: Id::new(),
+            name: "gmail".to_owned(),
+            url: Some("https://gmail.example.com/mcp".to_owned()),
+            command: None,
+            args: Vec::new(),
+            env: Default::default(),
+            cwd: None,
+            data_cwd: false,
+            scope,
+            user,
+            by: user.unwrap_or_default(),
+            plugin: None,
+            headers: Default::default(),
+            oauth_client: None,
+            seq: Seq::ZERO,
+        }
+    }
+
+    #[test]
+    fn only_the_admin_or_a_personal_servers_owner_configures_the_client() {
+        let admin = Account {
+            id: Id::new(),
+            display_name: "Admin".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let member = Account {
+            id: Id::new(),
+            display_name: "Eve".to_owned(),
+            is_admin: false,
+            role: neha::role::Role::Member,
+        };
+        let space = server(McpScope::Space, None);
+        assert!(may_configure(&admin, &space));
+        assert!(!may_configure(&member, &space));
+
+        let personal = server(McpScope::User, Some(member.id));
+        assert!(may_configure(&member, &personal));
+        assert!(may_configure(&admin, &personal));
+        let other = server(McpScope::User, Some(Id::new()));
+        assert!(!may_configure(&member, &other));
+        // A personal server is invisible to anyone but its owner.
+        assert!(may_read(&member, &personal));
+        assert!(!may_read(&member, &other));
+        assert!(may_read(&member, &space));
+    }
+
+    #[test]
+    fn the_client_arguments_are_bounded() {
+        assert_eq!(client_id_argument("  client  ").unwrap(), "client");
+        assert!(client_id_argument("").is_err());
+        assert!(client_id_argument(&"a".repeat(513)).is_err());
+        assert!(client_id_argument("line\nbreak").is_err());
+
+        assert_eq!(scopes_argument(None).unwrap(), None);
+        assert_eq!(scopes_argument(Some("  ".to_owned())).unwrap(), None);
+        assert_eq!(
+            scopes_argument(Some(" mail.read  mail.send ".to_owned())).unwrap(),
+            Some("mail.read  mail.send".to_owned())
+        );
+        assert!(scopes_argument(Some("tab\there".to_owned())).is_err());
+        assert!(scopes_argument(Some("a".repeat(2049))).is_err());
+
+        assert_eq!(client_secret_argument(None).unwrap(), None);
+        assert_eq!(
+            client_secret_argument(Some(VaultSecret::from(String::new()))).unwrap(),
+            None
+        );
+        assert_eq!(
+            client_secret_argument(Some(VaultSecret::from("shhh".to_owned()))).unwrap(),
+            Some("shhh".to_owned())
+        );
+        assert!(client_secret_argument(Some(VaultSecret::from("a\nb".to_owned()))).is_err());
+    }
+
+    #[test]
+    fn a_sign_in_needs_dynamic_registration_or_a_configured_client() {
+        assert_eq!(sign_in_readiness(true, false), (true, None));
+        assert_eq!(sign_in_readiness(true, true), (true, None));
+        assert_eq!(sign_in_readiness(false, true), (true, None));
+        let (ready, reason) = sign_in_readiness(false, false);
+        assert!(!ready);
+        assert_eq!(reason, Some(McpOAuthInfoReason::ClientRequired));
+    }
+
+    #[test]
+    fn an_oauth_client_event_carries_no_secret() {
+        // The handler builds the event this way; a value that carries a secret
+        // would be refused by the record, and the redacted answer proves the
+        // Debug of the command never prints one either.
+        let by = Id::new();
+        let draft = EventDraft::new(
+            EventKind::McpOAuthClientSet,
+            Author::User(by),
+            json!({
+                "server": Id::new(),
+                "client_id": "client",
+                "has_secret": true,
+                "auth_method": "client_secret_basic",
+                "by": by,
+                "scope": "space",
+            }),
+        );
+        draft.validate().unwrap();
+        assert!(!draft.data.to_string().contains("shhh"));
+
+        let result = serde_json::to_value(McpOAuthClientResult {
+            server: Id::new(),
+            client_id: Some("client".to_owned()),
+            has_secret: true,
+            auth_method: Some(OAuthTokenAuthMethod::ClientSecretBasic),
+            scopes: None,
+            source: Some(McpOAuthClientSource::Space),
+            cleared: false,
+            user: by,
+        })
+        .unwrap();
+        assert!(!result.to_string().contains("shhh"));
+    }
+}

@@ -20,6 +20,7 @@ use crate::state::State;
 use crate::store::ProjectedStore;
 use crate::store::read::{HistoryRequest, HistorySnapshot};
 
+use super::execute::UnavailableMcp;
 #[cfg(test)]
 use super::journal::snapshot_bot_replied_since;
 use super::journal::{
@@ -436,7 +437,31 @@ pub(crate) fn prompt_for(
         acting,
         skills,
         &HashMap::new(),
+        &[],
     )
+}
+
+/// The fixed per-request section that names enabled servers a Run cannot use.
+///
+/// The section carries names and one reason from the closed discovery set. It
+/// follows every stable instruction, so a sign-in that changes the list does
+/// not invalidate the cached prefix above it.
+pub(crate) fn unavailable_mcp_prompt(unavailable: &[UnavailableMcp]) -> String {
+    if unavailable.is_empty() {
+        return String::new();
+    }
+    let mut section = String::from("\n\nUnavailable MCP servers enabled for this Bot:\n");
+    for mcp in unavailable {
+        let guidance = match mcp.reason {
+            "auth_required" => "ask the User to sign in or reconnect it in Plugins before using it",
+            "unreachable" => "the server did not answer; ask the User to check it in Plugins",
+            "failed" => "the server could not be used; ask the User to check it in Plugins",
+            _ => "this deployment refuses it; tell the User what the deployment refuses",
+        };
+        let name = mcp.server_name.replace(['\n', '\r'], " ");
+        section.push_str(&format!("- {name}: {} ({guidance})\n", mcp.reason));
+    }
+    section
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -449,6 +474,7 @@ pub(crate) fn prompt_for_with_previews(
     acting: Id,
     skills: &str,
     prerequisite_previews: &HashMap<Id, String>,
+    unavailable_mcps: &[UnavailableMcp],
 ) -> String {
     let (group, owner, instructions, subagent, may_stay_silent) = state
         .read()
@@ -506,6 +532,7 @@ pub(crate) fn prompt_for_with_previews(
             prompt.push_str("\n\n");
             prompt.push_str(&plan);
         }
+        prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
         return prompt;
     }
     let mut prompt = format!(
@@ -573,6 +600,7 @@ pub(crate) fn prompt_for_with_previews(
         prompt.push_str("\n\n");
         prompt.push_str(&instruction);
     }
+    prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
 
     prompt
 }
@@ -595,6 +623,7 @@ impl PromptPartsSystem for PromptParts {
             self.acting,
             &self.skills,
             &self.prerequisite_previews,
+            &self.unavailable_mcps,
         );
         // The resume sentence goes last, where the per-request section lives,
         // and only the first request after the resume reads it. A run that
@@ -1719,5 +1748,29 @@ mod tests {
             !prompt(&fixture).contains("reply with exactly `NO_REPLY`"),
             "a Run that already handed work off is not told to stay silent"
         );
+    }
+
+    #[test]
+    fn unavailable_servers_enter_the_prompt_as_names_and_fixed_reasons() {
+        use crate::bot::run::UnavailableMcp;
+
+        assert!(super::unavailable_mcp_prompt(&[]).is_empty());
+        let section = super::unavailable_mcp_prompt(&[
+            UnavailableMcp {
+                server_name: "gmail".to_owned(),
+                reason: "auth_required",
+            },
+            UnavailableMcp {
+                server_name: "docs".to_owned(),
+                reason: "unreachable",
+            },
+        ]);
+        assert!(section.contains("- gmail: auth_required"), "{section}");
+        assert!(
+            section.contains("sign in or reconnect it in Plugins"),
+            "{section}"
+        );
+        assert!(section.contains("- docs: unreachable"), "{section}");
+        assert!(!section.contains("https://"), "{section}");
     }
 }

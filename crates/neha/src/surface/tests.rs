@@ -1185,6 +1185,57 @@ fn mcp_sign_in_commands_round_trip() {
 }
 
 #[test]
+fn mcp_oauth_client_commands_round_trip_without_printing_the_secret() {
+    let server = Id::new();
+    let sentinel = "oauth-client-secret-42";
+    let set = CommandCall::McpOAuthClientSet {
+        server,
+        client_id: "client-1".to_owned(),
+        client_secret: Some(VaultSecret::from(sentinel.to_owned())),
+        scopes: Some("mail.read mail.send".to_owned()),
+    };
+    let text = serde_json::to_string(&set).unwrap();
+    // The wire names are pinned: serde's snake_case would spell the acronym
+    // as `mcp_o_auth_client_set`.
+    assert!(text.contains("\"name\":\"mcp_oauth_client_set\""), "{text}");
+    // The secret stays a plain string on the wire, but a formatted command
+    // never prints it.
+    assert!(text.contains(sentinel), "{text}");
+    let debug = format!("{set:?}");
+    assert!(!debug.contains(sentinel), "{debug}");
+    assert!(debug.contains("VaultSecret(..)"), "{debug}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), set);
+
+    // An absent secret and scope are omitted, and a public client decodes.
+    let public: CommandCall = serde_json::from_str(&format!(
+        "{{\"name\":\"mcp_oauth_client_set\",\"args\":{{\"server\":\"{server}\",\
+         \"client_id\":\"client-2\"}}}}"
+    ))
+    .unwrap();
+    assert_eq!(
+        public,
+        CommandCall::McpOAuthClientSet {
+            server,
+            client_id: "client-2".to_owned(),
+            client_secret: None,
+            scopes: None,
+        }
+    );
+
+    for (command, name) in [
+        (
+            CommandCall::McpOAuthClientClear { server },
+            "mcp_oauth_client_clear",
+        ),
+        (CommandCall::McpOAuthInfo { server }, "mcp_oauth_info"),
+    ] {
+        let text = serde_json::to_string(&command).unwrap();
+        assert!(text.contains(&format!("\"name\":\"{name}\"")), "{text}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
+    }
+}
+
+#[test]
 fn mcp_app_commands_round_trip() {
     let message = Id::new();
     let call = CommandCall::McpAppCall(McpAppCall {

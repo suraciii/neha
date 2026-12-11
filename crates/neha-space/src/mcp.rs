@@ -19,8 +19,12 @@ use serde_json::{Value, json};
 
 mod http;
 pub(super) mod oauth;
+mod refresh;
 pub(super) mod stdio;
 pub use http::McpClient;
+pub(crate) use refresh::{
+    McpCredentialError, ResolvedMcpCredential, refresh_after_rejection, resolve_mcp_bearer,
+};
 
 /// The MCP protocol revision this client speaks.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";

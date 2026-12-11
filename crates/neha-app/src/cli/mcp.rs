@@ -6,9 +6,10 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::record::{McpScope, McpTransport};
-use neha::surface::{CommandCall, McpAdd};
+use neha::surface::{CommandCall, McpAdd, VaultSecret};
 use neha_space::commands::responses::{
-    McpAddResult, McpConnectionReason, McpRemoveResult, McpServer,
+    McpAddResult, McpConnectionReason, McpOAuthClientResult, McpOAuthClientSource,
+    McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpServer,
 };
 
 use super::escape_text;
@@ -54,6 +55,48 @@ pub(super) enum McpCommand {
         /// The server identifier.
         server: Id,
     },
+    /// Manage the OAuth client a remote MCP server signs in with.
+    ///
+    /// A server that registers clients dynamically needs none; one that does
+    /// not asks an Admin to register a client in its console first.
+    #[command(name = "oauth")]
+    OAuth {
+        #[command(subcommand)]
+        command: OAuthCommand,
+    },
+}
+
+/// The `neha mcp oauth` subcommands.
+#[derive(Subcommand)]
+pub(super) enum OAuthCommand {
+    /// Show the OAuth client a server would sign in with, and the Redirect URI
+    /// to register at its provider.
+    Show {
+        /// The server identifier.
+        server: Id,
+    },
+    /// Configure the OAuth client a server signs in with.
+    ///
+    /// The client secret comes from NEHA_MCP_OAUTH_SECRET, or from a prompt
+    /// that hides it at a terminal; it is never an argument. An empty secret
+    /// configures a public client. Only the Admin, or the owner of a personal
+    /// server, may configure it.
+    Set {
+        /// The server identifier.
+        server: Id,
+        /// The client identifier the authorization server issued.
+        #[arg(long)]
+        client_id: String,
+        /// The scope the client asks for; omit it to ask for what discovery
+        /// names.
+        #[arg(long)]
+        scopes: Option<String>,
+    },
+    /// Remove a server's configured OAuth client and its secret.
+    Clear {
+        /// The server identifier.
+        server: Id,
+    },
 }
 
 /// Parses an MCP server's scope.
@@ -67,7 +110,8 @@ fn parse_mcp_scope(value: &str) -> Result<McpScope> {
     }
 }
 
-/// Connects, lists, and disconnects MCP servers.
+/// Connects, lists, and disconnects MCP servers, and manages their OAuth
+/// clients.
 pub(super) async fn run(command: McpCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
@@ -142,6 +186,44 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 println!("{line}");
             }
         }
+        McpCommand::OAuth { command } => match command {
+            OAuthCommand::Show { server } => {
+                let result: McpOAuthInfoResult =
+                    client::command_typed(&credential, CommandCall::McpOAuthInfo { server })
+                        .await?;
+                for line in mcp_oauth_show_lines(&result) {
+                    println!("{line}");
+                }
+            }
+            OAuthCommand::Set {
+                server,
+                client_id,
+                scopes,
+            } => {
+                let client_secret = mcp_oauth_client_secret()?;
+                let result: McpOAuthClientResult = client::command_typed(
+                    &credential,
+                    CommandCall::McpOAuthClientSet {
+                        server,
+                        client_id,
+                        client_secret,
+                        scopes,
+                    },
+                )
+                .await?;
+                for line in mcp_oauth_set_lines(&result) {
+                    println!("{line}");
+                }
+            }
+            OAuthCommand::Clear { server } => {
+                let result: McpOAuthClientResult =
+                    client::command_typed(&credential, CommandCall::McpOAuthClientClear { server })
+                        .await?;
+                for line in mcp_oauth_clear_lines(&result) {
+                    println!("{line}");
+                }
+            }
+        },
     }
 
     Ok(())
@@ -151,6 +233,96 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
 /// still owes or has finished.
 fn mcp_remove_lines(result: &McpRemoveResult) -> Vec<String> {
     vec![format!("Removed MCP server {}.", result.name)]
+}
+
+/// The lines `neha mcp oauth set` prints: the configuration, and the public
+/// half of the client the Space recorded.
+fn mcp_oauth_set_lines(result: &McpOAuthClientResult) -> Vec<String> {
+    let mut lines = vec![format!(
+        "Configured the OAuth client for MCP server {}.",
+        result.server
+    )];
+    lines.push(format!(
+        "  client_id: {}",
+        escape_text(result.client_id.as_deref().unwrap_or("none"))
+    ));
+    lines.push(format!("  has_secret: {}", result.has_secret));
+    lines.push(format!(
+        "  scopes: {}",
+        mcp_oauth_scopes_label(result.scopes.as_deref())
+    ));
+    if let Some(source) = result.source {
+        lines.push(format!("  source: {}", mcp_oauth_source_label(source)));
+    }
+
+    lines
+}
+
+/// The one line `neha mcp oauth clear` prints.
+fn mcp_oauth_clear_lines(result: &McpOAuthClientResult) -> Vec<String> {
+    vec![format!(
+        "Cleared the OAuth client for MCP server {}.",
+        result.server
+    )]
+}
+
+/// The lines `neha mcp oauth show` prints: the redirect URI to register at
+/// the provider, whether a sign-in can start, and the client it would use.
+fn mcp_oauth_show_lines(result: &McpOAuthInfoResult) -> Vec<String> {
+    let mut lines = vec![format!("OAuth client for MCP server {}.", result.server)];
+    lines.push(format!("  url: {}", escape_text(&result.url)));
+    lines.push(format!("  issuer: {}", escape_text(&result.issuer)));
+    lines.push(format!(
+        "  redirect_uri: {}",
+        escape_text(&result.redirect_uri)
+    ));
+    lines.push(format!(
+        "  registration_supported: {}",
+        result.registration_supported
+    ));
+    lines.push(format!("  sign_in_ready: {}", result.sign_in_ready));
+    if let Some(reason) = result.reason {
+        lines.push(format!("  reason: {}", mcp_oauth_reason_label(reason)));
+    }
+    match &result.oauth_client {
+        Some(client) => {
+            lines.push(format!(
+                "  oauth_client: {}",
+                mcp_oauth_source_label(client.source)
+            ));
+            lines.push(format!("    client_id: {}", escape_text(&client.client_id)));
+            lines.push(format!("    has_secret: {}", client.has_secret));
+            lines.push(format!(
+                "    scopes: {}",
+                mcp_oauth_scopes_label(client.scopes.as_deref())
+            ));
+        }
+        None => lines.push("  oauth_client: none".to_owned()),
+    }
+
+    lines
+}
+
+/// Where one MCP server's OAuth client configuration came from.
+fn mcp_oauth_source_label(source: McpOAuthClientSource) -> &'static str {
+    match source {
+        McpOAuthClientSource::Space => "space",
+        McpOAuthClientSource::Deployment => "deployment",
+    }
+}
+
+/// Why one MCP server's sign-in cannot start.
+fn mcp_oauth_reason_label(reason: McpOAuthInfoReason) -> &'static str {
+    match reason {
+        McpOAuthInfoReason::ClientRequired => "client_required",
+        McpOAuthInfoReason::AuthUnavailable => "auth_unavailable",
+    }
+}
+
+/// The scopes one configured client asks for: its own, or the discovery
+/// default when it names none.
+fn mcp_oauth_scopes_label(scopes: Option<&str>) -> String {
+    scopes.map_or_else(|| "discovery default".to_owned(), escape_text)
 }
 
 /// What one `neha mcp add` sends first: a registration, a read-only anonymous
@@ -206,12 +378,24 @@ enum AnonymousMcpAdd {
 
 /// Classifies one anonymous `mcp add` answer without trusting its display text.
 fn anonymous_mcp_add(result: &McpAddResult) -> AnonymousMcpAdd {
-    let (connected, reason) = match result {
+    let (connected, reason, oauth) = match result {
         McpAddResult::Server {
-            connected, reason, ..
-        } => (*connected, reason.as_deref()),
-        McpAddResult::Probe { connected, reason } => (*connected, reason.as_deref()),
+            connected,
+            reason,
+            oauth,
+            ..
+        } => (*connected, reason.as_deref(), *oauth),
+        McpAddResult::Probe {
+            connected,
+            reason,
+            oauth,
+        } => (*connected, reason.as_deref(), *oauth),
     };
+    // A server that publishes authorization metadata needs a bearer for its
+    // tools even when its anonymous handshake succeeds.
+    if oauth == Some(true) {
+        return AnonymousMcpAdd::SignIn;
+    }
     if connected {
         return AnonymousMcpAdd::Connected;
     }
@@ -528,23 +712,56 @@ fn read_mcp_credential() -> Result<String> {
     Ok(token)
 }
 
+/// The OAuth client secret a `mcp oauth set` sends, when the client has one.
+///
+/// The secret comes from `NEHA_MCP_OAUTH_SECRET`, or from a prompt that hides
+/// it at a terminal; it never comes from an argument, which would outlive the
+/// command in a shell history and a process listing. An empty value configures
+/// a public client, so a non-interactive run with no secret sets the variable
+/// to an empty string.
+fn mcp_oauth_client_secret() -> Result<Option<VaultSecret>> {
+    let secret = match std::env::var("NEHA_MCP_OAUTH_SECRET") {
+        Ok(secret) => secret,
+        Err(std::env::VarError::NotPresent) => {
+            if !std::io::stdin().is_terminal() {
+                bail!(
+                    "an OAuth client secret needs NEHA_MCP_OAUTH_SECRET when stdin is not a \
+                     terminal; set it empty to configure a public client"
+                );
+            }
+            rpassword::prompt_password("OAuth client secret: ")
+                .context("cannot read the OAuth client secret")?
+        }
+        Err(error) => bail!("NEHA_MCP_OAUTH_SECRET is not usable: {error}"),
+    };
+    Ok(oauth_client_secret(secret))
+}
+
+/// The secret one `mcp oauth set` sends: an empty value configures a public
+/// client, which authenticates with its identifier alone.
+fn oauth_client_secret(secret: String) -> Option<VaultSecret> {
+    (!secret.is_empty()).then(|| VaultSecret::from(secret))
+}
+
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory as _, Parser as _};
     use neha::id::Id;
-    use neha::record::{McpScope, McpTransport};
-    use neha::surface::{McpAdd, McpSignInStart};
+    use neha::record::{McpScope, McpTransport, OAuthTokenAuthMethod};
+    use neha::surface::{CommandCall, McpAdd, McpSignInStart};
     use neha_space::commands::responses::{
-        McpAddResult, McpConnectionReason, McpRemoveResult, McpServer,
+        McpAddResult, McpConnectionReason, McpOAuthClientResult, McpOAuthClientSource,
+        McpOAuthClientView, McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpServer,
     };
 
     use crate::cli::{Cli, Top};
 
     use super::sign_in::mcp_sign_in_start;
     use super::{
-        AnonymousMcpAdd, ExistingMcpAdd, McpAddPlan, McpCommand, anonymous_mcp_add,
+        AnonymousMcpAdd, ExistingMcpAdd, McpAddPlan, McpCommand, OAuthCommand, anonymous_mcp_add,
         existing_mcp_add, existing_server, existing_server_row, mcp_add_lines, mcp_add_plan,
-        mcp_existing_lines, mcp_remove_lines, mcp_row, mcp_rows,
+        mcp_existing_lines, mcp_oauth_clear_lines, mcp_oauth_set_lines, mcp_oauth_show_lines,
+        mcp_remove_lines, mcp_row, mcp_rows, oauth_client_secret,
     };
 
     /// Parses a CLI command line.
@@ -574,6 +791,7 @@ mod tests {
             connected: true,
             credential: None,
             reason: None,
+            oauth_client: None,
         }
     }
 
@@ -588,6 +806,44 @@ mod tests {
             by: Id::new(),
             connected,
             reason: reason.map(str::to_owned),
+            oauth: None,
+        }
+    }
+
+    /// One configured OAuth client's public half.
+    fn oauth_client(
+        client_id: &str,
+        has_secret: bool,
+        scopes: Option<&str>,
+        source: McpOAuthClientSource,
+    ) -> McpOAuthClientView {
+        McpOAuthClientView {
+            client_id: client_id.to_owned(),
+            has_secret,
+            auth_method: if has_secret {
+                OAuthTokenAuthMethod::ClientSecretBasic
+            } else {
+                OAuthTokenAuthMethod::None
+            },
+            scopes: scopes.map(str::to_owned),
+            source,
+        }
+    }
+
+    /// One `mcp_oauth_info` answer for a server that registers no client
+    /// dynamically.
+    fn oauth_info(oauth_client: Option<McpOAuthClientView>) -> McpOAuthInfoResult {
+        let sign_in_ready = oauth_client.is_some();
+        McpOAuthInfoResult {
+            server: Id::new(),
+            url: "https://mcp.example.com/mcp".to_owned(),
+            issuer: "https://auth.example.com".to_owned(),
+            redirect_uri: "https://neha.example.com/api/mcp/signin/key/callback".to_owned(),
+            registration_supported: false,
+            scopes_supported: vec!["https://mail.example.com/read".to_owned()],
+            oauth_client,
+            sign_in_ready,
+            reason: (!sign_in_ready).then_some(McpOAuthInfoReason::ClientRequired),
         }
     }
 
@@ -852,6 +1108,7 @@ mod tests {
             by: user,
             connected: true,
             reason: None,
+            oauth: None,
         };
         let McpAddResult::Server { server, .. } = result else {
             unreachable!()
@@ -861,6 +1118,7 @@ mod tests {
             anonymous_mcp_add(&McpAddResult::Probe {
                 connected: true,
                 reason: None,
+                oauth: None,
             }),
             AnonymousMcpAdd::Connected
         );
@@ -878,8 +1136,18 @@ mod tests {
         let result = McpAddResult::Probe {
             connected: false,
             reason: Some("auth_required".to_owned()),
+            oauth: None,
         };
         assert_eq!(anonymous_mcp_add(&result), AnonymousMcpAdd::SignIn);
+
+        // A server that answers the handshake and publishes authorization
+        // metadata still needs a sign-in: its tools refuse an anonymous call.
+        let published = McpAddResult::Probe {
+            connected: true,
+            reason: None,
+            oauth: Some(true),
+        };
+        assert_eq!(anonymous_mcp_add(&published), AnonymousMcpAdd::SignIn);
     }
 
     #[test]
@@ -889,6 +1157,7 @@ mod tests {
                 anonymous_mcp_add(&McpAddResult::Probe {
                     connected: false,
                     reason: Some(reason.to_owned()),
+                    oauth: None,
                 }),
                 AnonymousMcpAdd::Keep,
                 "{reason} still registers the server for a later retry"
@@ -1020,6 +1289,7 @@ mod tests {
             by: Id::new(),
             connected: true,
             reason: None,
+            oauth: None,
         };
         let McpAddResult::Server { server, .. } = result else {
             unreachable!()
@@ -1132,5 +1402,260 @@ mod tests {
             .to_string();
         assert!(error.contains("already holds"), "{error}");
         assert!(error.contains("weather"), "{error}");
+    }
+
+    #[test]
+    fn the_mcp_oauth_commands_parse() {
+        let server = Id::new();
+        let server_text = server.to_string();
+        match parse(&["mcp", "oauth", "show", server_text.as_str()]) {
+            Top::Mcp {
+                command:
+                    McpCommand::OAuth {
+                        command: OAuthCommand::Show { server: shown },
+                    },
+            } => assert_eq!(shown, server),
+            _ => panic!("mcp oauth show did not parse"),
+        }
+        match parse(&[
+            "mcp",
+            "oauth",
+            "set",
+            server_text.as_str(),
+            "--client-id",
+            "client.example.com",
+            "--scopes",
+            "mail.readonly",
+        ]) {
+            Top::Mcp {
+                command:
+                    McpCommand::OAuth {
+                        command:
+                            OAuthCommand::Set {
+                                server: shown,
+                                client_id,
+                                scopes,
+                            },
+                    },
+            } => {
+                assert_eq!(shown, server);
+                assert_eq!(client_id, "client.example.com");
+                assert_eq!(scopes.as_deref(), Some("mail.readonly"));
+            }
+            _ => panic!("mcp oauth set did not parse"),
+        }
+        match parse(&[
+            "mcp",
+            "oauth",
+            "set",
+            server_text.as_str(),
+            "--client-id",
+            "client.example.com",
+        ]) {
+            Top::Mcp {
+                command:
+                    McpCommand::OAuth {
+                        command: OAuthCommand::Set { scopes, .. },
+                    },
+            } => assert_eq!(scopes, None, "an omitted scope asks for discovery's"),
+            _ => panic!("mcp oauth set without --scopes did not parse"),
+        }
+        match parse(&["mcp", "oauth", "clear", server_text.as_str()]) {
+            Top::Mcp {
+                command:
+                    McpCommand::OAuth {
+                        command: OAuthCommand::Clear { server: shown },
+                    },
+            } => assert_eq!(shown, server),
+            _ => panic!("mcp oauth clear did not parse"),
+        }
+
+        // The secret is never an argument: it would outlive the command in a
+        // shell history and a process listing.
+        for line in [
+            vec!["mcp", "oauth", "set", server_text.as_str()],
+            vec![
+                "mcp",
+                "oauth",
+                "set",
+                server_text.as_str(),
+                "--client-id",
+                "client",
+                "--client-secret",
+                "hunter2",
+            ],
+            vec!["mcp", "oauth", "set", server_text.as_str(), "client"],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("neha").chain(line.iter().copied())).is_err(),
+                "{line:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_oauth_set_help_names_the_secret_source() {
+        let mut cli = Cli::command();
+        let mcp = cli.find_subcommand_mut("mcp").expect("an mcp command");
+        let oauth = mcp
+            .find_subcommand_mut("oauth")
+            .expect("an mcp oauth command");
+        let set = oauth
+            .find_subcommand_mut("set")
+            .expect("an mcp oauth set command");
+        let help = set
+            .render_long_help()
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for stated in [
+            "NEHA_MCP_OAUTH_SECRET",
+            "never an argument",
+            "An empty secret configures a public client",
+        ] {
+            assert!(
+                help.contains(stated),
+                "`mcp oauth set --help` does not state {stated:?}:\n{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_oauth_client_secret_configures_a_public_client() {
+        assert!(oauth_client_secret(String::new()).is_none());
+
+        let secret = oauth_client_secret("hunter2".to_owned()).expect("a non-empty secret is sent");
+        let shown = format!("{secret:?}");
+        assert_eq!(shown, "VaultSecret(..)");
+        assert!(!shown.contains("hunter2"), "{shown}");
+
+        // The call the CLI sends redacts the secret too: a log or a panic
+        // message that formats it cannot carry the secret.
+        let call = CommandCall::McpOAuthClientSet {
+            server: Id::new(),
+            client_id: "client.example.com".to_owned(),
+            client_secret: oauth_client_secret("hunter2".to_owned()),
+            scopes: None,
+        };
+        let shown = format!("{call:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+    }
+
+    #[test]
+    fn an_oauth_client_set_prints_the_public_half() {
+        let server = Id::new();
+        let result = McpOAuthClientResult {
+            server,
+            client_id: Some("client.example.com".to_owned()),
+            has_secret: true,
+            auth_method: Some(OAuthTokenAuthMethod::ClientSecretBasic),
+            scopes: Some("mail.readonly".to_owned()),
+            source: Some(McpOAuthClientSource::Space),
+            cleared: false,
+            user: Id::new(),
+        };
+        assert_eq!(
+            mcp_oauth_set_lines(&result),
+            vec![
+                format!("Configured the OAuth client for MCP server {server}."),
+                "  client_id: client.example.com".to_owned(),
+                "  has_secret: true".to_owned(),
+                "  scopes: mail.readonly".to_owned(),
+                "  source: space".to_owned(),
+            ]
+        );
+
+        // A client the Admin left to discovery's scopes says so instead of
+        // printing nothing.
+        let result = McpOAuthClientResult {
+            client_id: Some("client.example.com".to_owned()),
+            has_secret: false,
+            auth_method: Some(OAuthTokenAuthMethod::None),
+            scopes: None,
+            ..result
+        };
+        assert_eq!(
+            mcp_oauth_set_lines(&result),
+            vec![
+                format!("Configured the OAuth client for MCP server {server}."),
+                "  client_id: client.example.com".to_owned(),
+                "  has_secret: false".to_owned(),
+                "  scopes: discovery default".to_owned(),
+                "  source: space".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_oauth_client_clear_reports_the_server() {
+        let server = Id::new();
+        let result = McpOAuthClientResult {
+            server,
+            client_id: None,
+            has_secret: false,
+            auth_method: None,
+            scopes: None,
+            source: None,
+            cleared: true,
+            user: Id::new(),
+        };
+        assert_eq!(
+            mcp_oauth_clear_lines(&result),
+            vec![format!("Cleared the OAuth client for MCP server {server}.")]
+        );
+    }
+
+    #[test]
+    fn an_oauth_client_info_shows_the_redirect_uri_and_a_missing_client() {
+        let info = oauth_info(None);
+        let server = info.server;
+        assert_eq!(
+            mcp_oauth_show_lines(&info),
+            vec![
+                format!("OAuth client for MCP server {server}."),
+                "  url: https://mcp.example.com/mcp".to_owned(),
+                "  issuer: https://auth.example.com".to_owned(),
+                "  redirect_uri: https://neha.example.com/api/mcp/signin/key/callback".to_owned(),
+                "  registration_supported: false".to_owned(),
+                "  sign_in_ready: false".to_owned(),
+                "  reason: client_required".to_owned(),
+                "  oauth_client: none".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_oauth_client_info_shows_the_configured_client_and_escapes_its_text() {
+        let mut info = oauth_info(Some(oauth_client(
+            "client.example.com",
+            true,
+            Some("mail.readonly"),
+            McpOAuthClientSource::Deployment,
+        )));
+        info.url = "https://mcp.example.com/mcp\n".to_owned();
+        info.issuer = "https://auth.example.com\u{001b}[2J".to_owned();
+        info.registration_supported = true;
+        let server = info.server;
+        let lines = mcp_oauth_show_lines(&info);
+        assert_eq!(
+            lines,
+            vec![
+                format!("OAuth client for MCP server {server}."),
+                "  url: https://mcp.example.com/mcp\\n".to_owned(),
+                "  issuer: https://auth.example.com\\u{001b}[2J".to_owned(),
+                "  redirect_uri: https://neha.example.com/api/mcp/signin/key/callback".to_owned(),
+                "  registration_supported: true".to_owned(),
+                "  sign_in_ready: true".to_owned(),
+                "  oauth_client: deployment".to_owned(),
+                "    client_id: client.example.com".to_owned(),
+                "    has_secret: true".to_owned(),
+                "    scopes: mail.readonly".to_owned(),
+            ]
+        );
+        assert!(
+            lines.iter().all(|line| !line.chars().any(char::is_control)),
+            "no raw control character reaches the terminal: {lines:?}"
+        );
     }
 }

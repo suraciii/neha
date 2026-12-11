@@ -754,7 +754,6 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn space_lease(&self) -> Option<SpaceLease> {
         None
     }
-    #[cfg(any(test, feature = "test-support"))]
     fn put_secret(
         &self,
         name: String,
@@ -1671,7 +1670,6 @@ impl Store {
     }
 
     /// Stores one sealed auxiliary secret, replacing its previous value.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn put_secret(
         &self,
         name: String,

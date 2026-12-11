@@ -693,6 +693,23 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"server": Id::new()}),
         ),
+        EventKind::McpOAuthClientSet => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({
+                "server": Id::new(),
+                "client_id": "client",
+                "has_secret": false,
+                "auth_method": "none",
+                "by": user,
+                "scope": "space",
+            }),
+        ),
+        EventKind::McpOAuthClientCleared => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"server": Id::new(), "by": user, "scope": "space"}),
+        ),
         EventKind::BotMcpEnabled | EventKind::BotMcpDisabled => EventDraft::new(
             kind,
             Author::User(user),

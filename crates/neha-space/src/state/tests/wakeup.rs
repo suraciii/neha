@@ -1910,6 +1910,8 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::McpServerAdded
             | EventKind::McpServerUpdated
             | EventKind::McpServerRemoved
+            | EventKind::McpOAuthClientSet
+            | EventKind::McpOAuthClientCleared
             | EventKind::BotMcpEnabled
             | EventKind::BotMcpDisabled
             | EventKind::PluginInstalled

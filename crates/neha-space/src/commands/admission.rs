@@ -214,6 +214,9 @@ command_specs! {
         // may change data.
         CommandCall::McpAppResource(_) => Spec::read(),
         CommandCall::McpSignInStatus { .. } => Spec::read(),
+        // The info handler reads the projection and the server's public
+        // authorization metadata; it records nothing.
+        CommandCall::McpOAuthInfo { .. } => Spec::read(),
         CommandCall::SkillList { .. } => Spec::read(),
         // Showing a skill reads its stored document; it records no event.
         CommandCall::SkillDetail { .. } => Spec::read(),
@@ -310,6 +313,8 @@ command_specs! {
         CommandCall::McpConnect { .. } => Spec::write(),
         CommandCall::McpSignInStart(_) => Spec::write(),
         CommandCall::McpSignInFinish { .. } => Spec::write(),
+        CommandCall::McpOAuthClientSet { .. } => Spec::write(),
+        CommandCall::McpOAuthClientClear { .. } => Spec::write(),
         CommandCall::BotMcpEnable { .. } => Spec::write(),
         CommandCall::BotMcpDisable { .. } => Spec::write(),
         CommandCall::PluginInstall { .. } => Spec::write(),

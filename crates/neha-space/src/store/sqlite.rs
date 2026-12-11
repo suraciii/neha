@@ -69,7 +69,6 @@ const PAGE_SIZE: usize = 256;
 const ROUTING_CHUNK: usize = 998;
 
 enum WriteRequest {
-    #[cfg(any(test, feature = "test-support"))]
     PutSecret {
         name: String,
         ciphertext: Vec<u8>,
@@ -452,7 +451,6 @@ impl SqliteStore {
     }
 
     /// Stores one sealed auxiliary secret, replacing its previous value.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn put_secret(
         &self,
         name: String,
@@ -1473,7 +1471,6 @@ async fn initialize_space_scope(
     Ok(scope)
 }
 
-#[cfg(any(test, feature = "test-support"))]
 async fn write_secret(
     connection: &mut SqliteConnection,
     name: String,
@@ -1836,7 +1833,6 @@ fn spawn_writer(
         let mut connection = connection;
         while let Some(message) = messages.recv().await {
             match message {
-                #[cfg(any(test, feature = "test-support"))]
                 WriteRequest::PutSecret {
                     name,
                     ciphertext,
@@ -6303,7 +6299,6 @@ impl RecordBackend for SqliteStore {
     fn space_scope(&self) -> &str {
         self.space_scope()
     }
-    #[cfg(any(test, feature = "test-support"))]
     fn put_secret(
         &self,
         name: String,

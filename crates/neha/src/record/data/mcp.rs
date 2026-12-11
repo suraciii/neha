@@ -54,6 +54,32 @@ impl OAuthTokenAuthMethod {
     }
 }
 
+/// The most bytes an OAuth client identifier may take.
+pub const MAX_OAUTH_CLIENT_ID_BYTES: usize = 512;
+/// The most bytes a preconfigured OAuth client's scopes may take.
+pub const MAX_OAUTH_CLIENT_SCOPES_BYTES: usize = 2048;
+
+/// Whether an OAuth client identifier is text the record can hold.
+///
+/// The identifier is a public value, so the only checks are the ones that keep
+/// it from hiding in or breaking the wire: it is not empty, stays inside one
+/// line, and carries no control character.
+#[must_use]
+pub fn valid_oauth_client_id(client_id: &str) -> bool {
+    (1..=MAX_OAUTH_CLIENT_ID_BYTES).contains(&client_id.len())
+        && !client_id.chars().any(char::is_control)
+}
+
+/// Whether a preconfigured client's scope list is text the record can hold.
+///
+/// A scope list is printable text with no control character; the spaces that
+/// separate its scopes are the one whitespace it keeps.
+#[must_use]
+pub fn valid_oauth_scopes(scopes: &str) -> bool {
+    (1..=MAX_OAUTH_CLIENT_SCOPES_BYTES).contains(&scopes.len())
+        && !scopes.chars().any(char::is_control)
+}
+
 /// The longest name an MCP server may take.
 ///
 /// A tool's model-facing name is `mcp__<server>__<tool>`, and the Model's tool
@@ -636,6 +662,75 @@ pub struct McpServerUpdated {
     pub scope: Option<McpScope>,
 }
 
+/// The data of `neha.mcp.oauth_client.set`.
+///
+/// It records the public half of the OAuth client an Admin preconfigured for a
+/// server: the identifier and scope every member may read, and whether the
+/// Vault holds the matching secret. The secret never enters the record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct McpOAuthClientSet {
+    /// The server the client belongs to.
+    pub server: Id,
+    /// The client identifier the authorization server issued.
+    pub client_id: String,
+    /// Whether the Vault holds this client's secret.
+    pub has_secret: bool,
+    /// How the client authenticates at the token endpoint.
+    pub auth_method: OAuthTokenAuthMethod,
+    /// The scope the client asks for; absent asks for what discovery names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<String>,
+    /// The account that configured it.
+    pub by: Id,
+    /// Where the server's credential belongs.
+    ///
+    /// The event stream uses this to decide whether every member may see the
+    /// configuration: only a Space server's client is every member's. The
+    /// projection never trusts it over the server the record already holds.
+    pub scope: McpScope,
+}
+
+impl McpOAuthClientSet {
+    /// Checks the recorded half against what a preconfigured client may hold.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if !valid_oauth_client_id(&self.client_id) {
+            return Err(EventDataError::Data(format!(
+                "an OAuth client id is 1 to {MAX_OAUTH_CLIENT_ID_BYTES} printable bytes"
+            )));
+        }
+        if let Some(scopes) = &self.scopes
+            && !valid_oauth_scopes(scopes)
+        {
+            return Err(EventDataError::Data(format!(
+                "an OAuth client's scopes are 1 to {MAX_OAUTH_CLIENT_SCOPES_BYTES} printable bytes"
+            )));
+        }
+        if self.has_secret != self.auth_method.presents_secret() {
+            return Err(EventDataError::Data(
+                "a client reports a secret exactly when it authenticates with one".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/// The data of `neha.mcp.oauth_client.cleared`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct McpOAuthClientCleared {
+    /// The server whose client was removed.
+    pub server: Id,
+    /// The account that removed it.
+    pub by: Id,
+    /// Where the server's credential belonged, so the event stream can decide
+    /// whether every member may see the removal.
+    pub scope: McpScope,
+}
+
 impl McpServerUpdated {
     /// Checks the configuration fields without knowing the server's old values.
     pub fn validate(&self) -> Result<(), EventDataError> {
@@ -1174,6 +1269,158 @@ mod tests {
             panic!("the data is a server removal");
         };
         assert_eq!(removal.scope, Some(McpScope::Space));
+    }
+
+    #[test]
+    fn an_oauth_client_change_records_only_its_public_half() {
+        let server = Id::new();
+        let by = Id::new();
+        let value = serde_json::json!({
+            "server": server,
+            "client_id": "client-1.apps.example.com",
+            "has_secret": true,
+            "auth_method": "client_secret_basic",
+            "scopes": "mail.read mail.send",
+            "by": by,
+            "scope": "space",
+        });
+        let EventData::McpOAuthClientSet(set) =
+            EventKind::McpOAuthClientSet.decode(&value).unwrap()
+        else {
+            panic!("the data is an OAuth client configuration");
+        };
+        assert_eq!(set.server, server);
+        assert_eq!(set.client_id, "client-1.apps.example.com");
+        assert!(set.has_secret);
+        assert_eq!(set.auth_method, OAuthTokenAuthMethod::ClientSecretBasic);
+        assert_eq!(set.scopes.as_deref(), Some("mail.read mail.send"));
+        assert_eq!(set.by, by);
+        assert_eq!(set.scope, McpScope::Space);
+        set.validate().unwrap();
+        assert_eq!(
+            EventKind::McpOAuthClientSet.as_str(),
+            "neha.mcp.oauth_client.set"
+        );
+
+        // The configured client round-trips through the data union unchanged.
+        assert_eq!(
+            EventKind::McpOAuthClientSet
+                .decode(&serde_json::to_value(&set).unwrap())
+                .unwrap(),
+            EventData::McpOAuthClientSet(set.clone())
+        );
+        // A public client carries no secret and authenticates with its id.
+        let public = serde_json::json!({
+            "server": server,
+            "client_id": "public-client",
+            "has_secret": false,
+            "auth_method": "none",
+            "by": by,
+            "scope": "user",
+        });
+        let EventData::McpOAuthClientSet(public) =
+            EventKind::McpOAuthClientSet.decode(&public).unwrap()
+        else {
+            panic!("the data is an OAuth client configuration");
+        };
+        assert_eq!(public.scopes, None);
+        assert_eq!(public.scope, McpScope::User);
+
+        // The secret is not part of the payload: a writer that tries to record
+        // one is refused rather than silently stripped.
+        let mut with_secret = value.clone();
+        with_secret["client_secret"] = serde_json::json!("shhh");
+        assert!(EventKind::McpOAuthClientSet.decode(&with_secret).is_err());
+
+        let cleared = serde_json::json!({
+            "server": server,
+            "by": by,
+            "scope": "space",
+        });
+        let EventData::McpOAuthClientCleared(cleared) =
+            EventKind::McpOAuthClientCleared.decode(&cleared).unwrap()
+        else {
+            panic!("the data is an OAuth client removal");
+        };
+        assert_eq!(cleared.server, server);
+        assert_eq!(cleared.by, by);
+        assert_eq!(
+            EventKind::McpOAuthClientCleared.as_str(),
+            "neha.mcp.oauth_client.cleared"
+        );
+    }
+
+    #[test]
+    fn an_oauth_client_change_is_bounded_and_reports_its_secret_exactly() {
+        let server = Id::new();
+        let by = Id::new();
+        let set = |client_id: &str, has_secret: bool, method: &str, scopes: Option<&str>| {
+            let mut value = serde_json::json!({
+                "server": server,
+                "client_id": client_id,
+                "has_secret": has_secret,
+                "auth_method": method,
+                "by": by,
+                "scope": "space",
+            });
+            if let Some(scopes) = scopes {
+                value["scopes"] = serde_json::json!(scopes);
+            }
+            EventKind::McpOAuthClientSet.decode(&value)
+        };
+        // The boundaries hold.
+        set(
+            &"a".repeat(MAX_OAUTH_CLIENT_ID_BYTES),
+            true,
+            "client_secret_basic",
+            None,
+        )
+        .unwrap();
+        set(
+            "client",
+            true,
+            "client_secret_post",
+            Some(&"a".repeat(MAX_OAUTH_CLIENT_SCOPES_BYTES)),
+        )
+        .unwrap();
+        for value in [
+            set("", false, "none", None),
+            set(
+                &"a".repeat(MAX_OAUTH_CLIENT_ID_BYTES + 1),
+                false,
+                "none",
+                None,
+            ),
+            set("line\nbreak", false, "none", None),
+            set("client", true, "client_secret_basic", Some("")),
+            set(
+                "client",
+                true,
+                "client_secret_basic",
+                Some(&"a".repeat(MAX_OAUTH_CLIENT_SCOPES_BYTES + 1)),
+            ),
+            set(
+                "client",
+                true,
+                "client_secret_basic",
+                Some("tab\tseparated"),
+            ),
+            // A recorded secret must match the recorded method.
+            set("client", true, "none", None),
+            set("client", false, "client_secret_basic", None),
+        ] {
+            assert!(value.is_err(), "the invalid configuration must be refused");
+        }
+        // The scope must be one a server's credential belongs to.
+        let unowned = serde_json::json!({
+            "server": server,
+            "client_id": "client",
+            "has_secret": false,
+            "auth_method": "none",
+            "by": by,
+            "scope": "everyone",
+        });
+        assert!(EventKind::McpOAuthClientSet.decode(&unowned).is_err());
     }
 
     #[test]

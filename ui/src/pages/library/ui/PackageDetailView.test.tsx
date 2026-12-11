@@ -109,6 +109,9 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     onConnect,
     onSignIn,
     onRetry,
+    onOAuthInfo: vi.fn(async () => null),
+    onOAuthClientSet: vi.fn(async () => true),
+    onOAuthClientClear: vi.fn(async () => true),
     onBot,
     serverTools: {
       s2: {

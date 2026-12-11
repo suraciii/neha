@@ -6,8 +6,6 @@
 //! what its caller's threat boundary covers, so two surfaces cannot disagree
 //! about which value of one server is sensitive.
 
-use crate::state::McpServerView;
-
 use super::SecretSet;
 use super::scrub::SecretSetBuilder;
 
@@ -27,18 +25,6 @@ pub(crate) fn add_connection<'a>(
     for value in headers {
         builder.add_secret(value);
     }
-}
-
-/// Builds the set covering one MCP server's credential, address, and headers.
-pub(crate) fn connection(credential: Option<&str>, server: &McpServerView) -> SecretSet {
-    let mut builder = SecretSet::builder();
-    add_connection(
-        &mut builder,
-        credential,
-        server.url.as_deref(),
-        server.headers.values().map(String::as_str),
-    );
-    builder.build()
 }
 
 /// Adds the run token and the Vault values one Run holds.

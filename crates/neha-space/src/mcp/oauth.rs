@@ -19,19 +19,23 @@
 //! message: no token, verifier, state, authorization code, or URL carrying a
 //! query or user information enters one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use neha::record::OAuthTokenAuthMethod;
 use rand::Rng as _;
-use reqwest::header::{ACCEPT, HeaderMap, HeaderName, HeaderValue, WWW_AUTHENTICATE};
+use reqwest::header::{
+    ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, WWW_AUTHENTICATE,
+};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::config::SecurityPolicy;
 use crate::net::{EgressResolver, destination_is_allowed};
+use crate::secrets::OAuthCredential;
 
 use super::{PROTOCOL_VERSION, header_class};
 
@@ -105,8 +109,20 @@ pub struct SignInPlan {
     pub code_verifier: String,
     /// The token endpoint the authorization code is exchanged at.
     pub token_endpoint: reqwest::Url,
-    /// The public client registered for this flow.
+    /// The OAuth client the flow was planned for: a dynamically registered
+    /// public client, or one a Space Admin or Deployment Operator
+    /// preconfigured.
     pub client_id: String,
+    /// The confidential client's secret, when a preconfigured client presents
+    /// one. It is never printed for a log.
+    pub client_secret: Option<String>,
+    /// How the client authenticates the token request.
+    pub auth_method: OAuthTokenAuthMethod,
+    /// The scope the authorization request asks for, when it asks for one.
+    pub scope: Option<String>,
+    /// Whether the authorization and token requests carry the RFC 8707
+    /// `resource`.
+    pub send_resource: bool,
     /// The redirect URI the browser returns to: the caller's base with
     /// `/{issuer_key}/callback` appended. The `{issuer_key}` path segment is
     /// checked against this plan's [`issuer`](SignInPlan::issuer) by the
@@ -132,9 +148,9 @@ pub struct SignInPlan {
 
 impl std::fmt::Debug for SignInPlan {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The authorize URL carries the state and the challenge, and the
-        // verifier stands in for the token during the flow: a plan that is
-        // printed for a log must not print either.
+        // The authorize URL carries the state and the challenge, the verifier
+        // stands in for the token during the flow, and a confidential client
+        // carries its secret: a plan printed for a log must show none of them.
         formatter
             .debug_struct("SignInPlan")
             .field("authorize_url", &"<redacted>")
@@ -142,12 +158,121 @@ impl std::fmt::Debug for SignInPlan {
             .field("code_verifier", &"<redacted>")
             .field("token_endpoint", &self.token_endpoint)
             .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("auth_method", &self.auth_method)
+            .field("scope", &self.scope)
+            .field("send_resource", &self.send_resource)
             .field("redirect_uri", &self.redirect_uri)
             .field("resource", &self.resource)
             .field("issuer", &self.issuer)
             .field("iss_required", &self.iss_required)
             .finish()
     }
+}
+
+/// The OAuth client one sign-in uses.
+///
+/// A provider that does not register clients dynamically needs a client an
+/// Admin preconfigured for the Space or an Operator preconfigured for the
+/// deployment; every other server registers a public client for the flow. The
+/// choice also carries the scope to ask for, which wins over the scope
+/// discovery names, and whether the RFC 8707 `resource` travels with the
+/// request.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OAuthClientChoice {
+    /// The client identifier, or `None` to register a public client for this
+    /// flow.
+    pub client_id: Option<String>,
+    /// The confidential client's secret, when it presents one.
+    pub client_secret: Option<String>,
+    /// How the client authenticates the token request.
+    pub auth_method: OAuthTokenAuthMethod,
+    /// The scope the client asks for; `None` asks for what discovery names.
+    pub scopes: Option<String>,
+    /// Whether the authorization request carries the RFC 8707 `resource`.
+    pub send_resource: bool,
+}
+
+impl OAuthClientChoice {
+    /// Returns the choice that registers a public client for one flow.
+    #[must_use]
+    pub fn dynamic() -> Self {
+        Self {
+            client_id: None,
+            client_secret: None,
+            auth_method: OAuthTokenAuthMethod::None,
+            scopes: None,
+            send_resource: true,
+        }
+    }
+}
+
+impl std::fmt::Debug for OAuthClientChoice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The choice may carry a client secret: a value printed for a log shows
+        // only that one exists.
+        formatter
+            .debug_struct("OAuthClientChoice")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("auth_method", &self.auth_method)
+            .field("scopes", &self.scopes)
+            .field("send_resource", &self.send_resource)
+            .finish()
+    }
+}
+
+/// The tokens one code exchange or refresh answered.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OAuthTokenResponse {
+    /// The bearer token a request carries.
+    pub access_token: String,
+    /// A refresh token, when the authorization server issued or rotated one.
+    pub refresh_token: Option<String>,
+    /// The access token's lifetime in seconds, when the server named one.
+    pub expires_in: Option<i64>,
+    /// The scope the authorization server granted, when it named one.
+    pub scope: Option<String>,
+}
+
+impl std::fmt::Debug for OAuthTokenResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Both tokens are credentials: a response printed for a log names
+        // neither.
+        formatter
+            .debug_struct("OAuthTokenResponse")
+            .field("access_token", &"<redacted>")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("expires_in", &self.expires_in)
+            .field("scope", &self.scope)
+            .finish()
+    }
+}
+
+/// What one MCP server's authorization metadata says about signing in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorizationInfo {
+    /// The validated issuer identifier.
+    pub issuer: String,
+    /// The authorization endpoint the browser opens.
+    pub authorization_endpoint: String,
+    /// The token endpoint a code is exchanged at.
+    pub token_endpoint: String,
+    /// Whether the authorization server registers clients dynamically.
+    pub registration_supported: bool,
+    /// The scopes the authorization server advertises.
+    pub scopes_supported: Vec<String>,
+    /// The issuer-bound redirect URI a preconfigured client must register.
+    pub redirect_uri: String,
 }
 
 /// An OAuth 2.1 client for the MCP servers a Space reaches.
@@ -172,14 +297,16 @@ pub struct OAuthClient {
 
 /// The public clients one [`OAuthClient`] remembers, oldest first.
 ///
-/// A registration is keyed by issuer and redirect URI. The redirect URI carries
-/// the issuer's key, so two issuers that share a redirect base still keep
-/// separate registrations. The cache is bounded: the oldest registration is
-/// evicted before a new one beyond the bound is added, so a client that signs in
-/// to many issuers keeps a fixed memory.
+/// A registration is keyed by issuer, redirect URI, and the scope it was
+/// registered for. The redirect URI carries the issuer's key, so two issuers
+/// that share a redirect base still keep separate registrations, and a server
+/// that asks for another scope gets the client registered for that scope rather
+/// than one registered for a different set. The cache is bounded: the oldest
+/// registration is evicted before a new one beyond the bound is added, so a
+/// client that signs in to many issuers keeps a fixed memory.
 struct RegistrationCache {
     /// The registered client ids, with the order they were added.
-    entries: Vec<((String, String), String)>,
+    entries: Vec<((String, String, String), String)>,
 }
 
 impl RegistrationCache {
@@ -190,25 +317,29 @@ impl RegistrationCache {
         }
     }
 
-    /// The client id registered for one issuer and redirect URI.
-    fn get(&self, issuer: &str, redirect_uri: &str) -> Option<String> {
+    /// The client id registered for one issuer, redirect URI, and scope.
+    fn get(&self, issuer: &str, redirect_uri: &str, scope_key: &str) -> Option<String> {
         self.entries
             .iter()
-            .find(|((registered_issuer, registered_redirect), _)| {
-                registered_issuer == issuer && registered_redirect == redirect_uri
-            })
+            .find(
+                |((registered_issuer, registered_redirect, registered_scope), _)| {
+                    registered_issuer == issuer
+                        && registered_redirect == redirect_uri
+                        && registered_scope == scope_key
+                },
+            )
             .map(|(_, client_id)| client_id.clone())
     }
 
     /// Remembers one registration, evicting the oldest when the cache is full.
-    fn insert(&mut self, issuer: &str, redirect_uri: &str, client_id: &str) {
-        if let Some(((_, _), registered)) =
-            self.entries
-                .iter_mut()
-                .find(|((registered_issuer, registered_redirect), _)| {
-                    registered_issuer == issuer && registered_redirect == redirect_uri
-                })
-        {
+    fn insert(&mut self, issuer: &str, redirect_uri: &str, scope_key: &str, client_id: &str) {
+        if let Some(((_, _, _), registered)) = self.entries.iter_mut().find(
+            |((registered_issuer, registered_redirect, registered_scope), _)| {
+                registered_issuer == issuer
+                    && registered_redirect == redirect_uri
+                    && registered_scope == scope_key
+            },
+        ) {
             *registered = client_id.to_owned();
             return;
         }
@@ -218,7 +349,11 @@ impl RegistrationCache {
             self.entries.remove(0);
         }
         self.entries.push((
-            (issuer.to_owned(), redirect_uri.to_owned()),
+            (
+                issuer.to_owned(),
+                redirect_uri.to_owned(),
+                scope_key.to_owned(),
+            ),
             client_id.to_owned(),
         ));
     }
@@ -312,11 +447,12 @@ impl OAuthClient {
     /// Starts one sign-in and returns the parameters the browser flow needs.
     ///
     /// The method asks the MCP server for its protected resource metadata,
-    /// selects its authorization server, registers a public client for the
-    /// issuer-bound redirect URI when one is not already known, and builds the
-    /// authorization URL with a fresh `state` and PKCE verifier. The plan also
-    /// carries whether the authorization server's metadata requires the RFC
-    /// 9207 `iss` parameter in the authorization response.
+    /// selects its authorization server, settles the scope the request asks
+    /// for, and uses the OAuth client `choice` names (or registers a public one
+    /// for the issuer-bound redirect URI). The authorization URL is built with
+    /// a fresh `state` and PKCE verifier. The plan also carries whether the
+    /// authorization server's metadata requires the RFC 9207 `iss` parameter in
+    /// the authorization response.
     ///
     /// `redirect_base` is the public address the callback is served under,
     /// without the issuer-bound tail: the plan's
@@ -341,13 +477,14 @@ impl OAuthClient {
         mcp_url: &str,
         redirect_base: &str,
         headers: &BTreeMap<String, String>,
+        choice: &OAuthClientChoice,
     ) -> Result<SignInPlan, OAuthError> {
         let target = Target::parse(mcp_url, self.allow_private_endpoints)?;
         validate_redirect_base(redirect_base)?;
 
         match tokio::time::timeout(
             STEP_TIMEOUT,
-            self.begin_flow(&target, redirect_base, headers),
+            self.begin_flow(&target, redirect_base, headers, choice),
         )
         .await
         {
@@ -356,21 +493,126 @@ impl OAuthClient {
         }
     }
 
-    /// Exchanges one callback's authorization code for an access token.
+    /// Reads what one MCP server's authorization metadata says about signing
+    /// in, without registering a client or starting a flow.
     ///
-    /// The form carries the PKCE verifier and the resource the plan bound the
-    /// flow to, and no client authentication: a dynamic client is public. The
-    /// token endpoint's transport rule is checked again here, and the plan's
-    /// [`issuer`](SignInPlan::issuer) is not needed: the caller compares the
-    /// callback's `iss` parameter with it before this exchange.
+    /// The answer names the issuer, the endpoints, whether a client can be
+    /// registered dynamically, the scopes the authorization server advertises,
+    /// and the issuer-bound redirect URI a preconfigured client must register.
+    /// `redirect_base` follows [`begin`](OAuthClient::begin)'s rule.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure [`begin`](OAuthClient::begin) would report for the
+    /// same discovery.
+    pub async fn authorization_info(
+        &self,
+        mcp_url: &str,
+        redirect_base: &str,
+        headers: &BTreeMap<String, String>,
+    ) -> Result<AuthorizationInfo, OAuthError> {
+        let target = Target::parse(mcp_url, self.allow_private_endpoints)?;
+        validate_redirect_base(redirect_base)?;
+        let discovery = match tokio::time::timeout(
+            STEP_TIMEOUT,
+            self.discover(&target, redirect_base, headers),
+        )
+        .await
+        {
+            Ok(discovery) => discovery?,
+            Err(_) => {
+                return Err(unreachable_error(
+                    "the authorization metadata did not arrive in time",
+                ));
+            }
+        };
+        // The authorization server's own list is what a client may ask for; a
+        // server that publishes none leaves the resource's list as the only
+        // scope information there is.
+        let scopes_supported = if discovery.server_scopes.is_empty() {
+            discovery.resource_scopes
+        } else {
+            discovery.server_scopes
+        };
+
+        Ok(AuthorizationInfo {
+            issuer: discovery.issuer,
+            authorization_endpoint: discovery.authorize_endpoint.to_string(),
+            token_endpoint: discovery.token_endpoint.to_string(),
+            registration_supported: discovery.registration_endpoint.is_some(),
+            scopes_supported,
+            redirect_uri: discovery.redirect_uri,
+        })
+    }
+
+    /// Whether one MCP server publishes protected resource metadata.
+    ///
+    /// A server may answer an anonymous handshake and still require a bearer
+    /// for its tools (Google's Gmail MCP does). The standard well-known
+    /// address is the advertisement that says so without another handshake.
+    /// Only the status of that document is read; a server that publishes none
+    /// is an ordinary anonymous server, not an error.
+    pub async fn advertises_authorization(
+        &self,
+        mcp_url: &str,
+        headers: &BTreeMap<String, String>,
+    ) -> bool {
+        let Ok(target) = Target::parse(mcp_url, self.allow_private_endpoints) else {
+            return false;
+        };
+        let Ok(url) = protected_resource_metadata_url(&target.url) else {
+            return false;
+        };
+        let fetch = async {
+            let response = self
+                .http
+                .get(url)
+                .headers(configured_headers(headers))
+                .send()
+                .await
+                .ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            let body = read_body(response).await.ok()?;
+            let document: Value = serde_json::from_slice(&body).ok()?;
+            // The document must describe this resource and name an
+            // authorization server; anything else is not an advertisement for
+            // this server's tools.
+            if document.get("resource").and_then(Value::as_str) != Some(&target.resource) {
+                return None;
+            }
+            let servers = document.get("authorization_servers")?.as_array()?;
+            (!servers.is_empty()).then_some(())
+        };
+        // A listing asks this for every anonymous server, so the check cannot
+        // wait the full metadata budget behind a server that stalls.
+        const ADVERTISEMENT_TIMEOUT: Duration = Duration::from_secs(5);
+        tokio::time::timeout(ADVERTISEMENT_TIMEOUT, fetch)
+            .await
+            .is_ok_and(|found| found.is_some())
+    }
+
+    /// Exchanges one callback's authorization code for the tokens the flow
+    /// asked for.
+    ///
+    /// The form carries the PKCE verifier, the resource the plan bound the flow
+    /// to (unless the client opted out), and the client authentication the plan
+    /// recorded. The token endpoint's transport rule is checked again here, and
+    /// the plan's [`issuer`](SignInPlan::issuer) is not needed: the caller
+    /// compares the callback's `iss` parameter with it before this exchange.
     ///
     /// # Errors
     ///
     /// Returns [`OAuthError::Unreachable`] when the token endpoint cannot be
     /// reached in time, [`OAuthError::Refused`] when it answers with an OAuth
-    /// error, and [`OAuthError::Protocol`] when its answer names no bearer
-    /// access token.
-    pub async fn finish(&self, plan: &SignInPlan, code: &str) -> Result<String, OAuthError> {
+    /// error, and [`OAuthError::Protocol`] when its answer does not fit the
+    /// token response rules.
+    pub async fn finish(
+        &self,
+        plan: &SignInPlan,
+        code: &str,
+    ) -> Result<OAuthTokenResponse, OAuthError> {
         match tokio::time::timeout(STEP_TIMEOUT, self.finish_flow(plan, code)).await {
             Ok(token) => token,
             Err(_) => Err(unreachable_error(
@@ -379,21 +621,140 @@ impl OAuthClient {
         }
     }
 
-    /// Performs one sign-in's discovery, registration, and URL construction.
+    /// Performs one sign-in's discovery, scope negotiation, client resolution,
+    /// registration, and URL construction.
     async fn begin_flow(
         &self,
         target: &Target,
         redirect_base: &str,
         headers: &BTreeMap<String, String>,
+        choice: &OAuthClientChoice,
     ) -> Result<SignInPlan, OAuthError> {
+        let discovery = self.discover(target, redirect_base, headers).await?;
+        // The scope is settled before a dynamic client is registered: the
+        // registration names the scope the flow will ask for, and a provider
+        // such as Fastmail refuses a registration that names none.
+        let scope = negotiated_scope(
+            choice.scopes.as_deref(),
+            discovery.challenge_scope.as_deref(),
+            &discovery.resource_scopes,
+            &discovery.server_scopes,
+        );
+        let (client_id, client_secret, auth_method) = match choice.client_id.as_deref() {
+            Some(client_id) => {
+                let client_secret = if choice.auth_method.presents_secret() {
+                    Some(choice.client_secret.clone().ok_or_else(|| {
+                        protocol_error("the preconfigured OAuth client presents no client secret")
+                    })?)
+                } else {
+                    None
+                };
+                (client_id.to_owned(), client_secret, choice.auth_method)
+            }
+            None => {
+                let Some(registration_endpoint) = discovery.registration_endpoint.clone() else {
+                    return Err(protocol_error(
+                        "the authorization server does not support dynamic registration",
+                    ));
+                };
+                // A registration is reused only for the scope it was
+                // registered with: a client registered for another scope may
+                // not be allowed to ask for this one.
+                let scope_key = scope.as_deref().unwrap_or_default();
+                let client_id =
+                    match self.cached_client(&discovery.issuer, &discovery.redirect_uri, scope_key)
+                    {
+                        Some(client_id) => client_id,
+                        None => {
+                            let client_id = self
+                                .register(
+                                    &registration_endpoint,
+                                    &discovery.redirect_uri,
+                                    scope.as_deref(),
+                                )
+                                .await?;
+                            self.remember_client(
+                                &discovery.issuer,
+                                &discovery.redirect_uri,
+                                scope_key,
+                                &client_id,
+                            );
+                            client_id
+                        }
+                    };
+                (client_id, None, OAuthTokenAuthMethod::None)
+            }
+        };
+
+        let state = random_value();
+        let code_verifier = random_value();
+        let code_challenge = challenge_for(&code_verifier);
+        let authorize_url = authorization_url(
+            discovery.authorize_endpoint,
+            &client_id,
+            &discovery.redirect_uri,
+            &state,
+            &code_challenge,
+            scope.as_deref(),
+            choice.send_resource.then_some(target.resource.as_str()),
+            &discovery.issuer,
+        );
+
+        Ok(SignInPlan {
+            authorize_url,
+            state,
+            code_verifier,
+            token_endpoint: discovery.token_endpoint,
+            client_id,
+            client_secret,
+            auth_method,
+            scope,
+            send_resource: choice.send_resource,
+            redirect_uri: discovery.redirect_uri,
+            resource: target.resource.clone(),
+            issuer: discovery.issuer,
+            iss_required: discovery.iss_required,
+        })
+    }
+
+    /// Discovers one MCP server's authorization surface: who speaks for it,
+    /// where its endpoints are, and the issuer-bound redirect URI a client
+    /// registers.
+    async fn discover(
+        &self,
+        target: &Target,
+        redirect_base: &str,
+        headers: &BTreeMap<String, String>,
+    ) -> Result<Discovery, OAuthError> {
         let challenge = self.initialize(&target.url, headers).await?;
-        let metadata_url = match challenge.resource_metadata {
-            Some(address) => address,
+        // A server may answer an unauthenticated handshake and still require a
+        // bearer for its tools (Google's Gmail MCP answers 200 to `initialize`).
+        // The published protected resource metadata is then the only OAuth
+        // advertisement, so discovery falls back to the standard well-known
+        // address instead of requiring a 401 challenge.
+        let metadata_url = match &challenge {
+            Some(challenge) => match &challenge.resource_metadata {
+                Some(address) => address.clone(),
+                None => protected_resource_metadata_url(&target.url)?,
+            },
             None => protected_resource_metadata_url(&target.url)?,
         };
-        let protected = self
+        let protected = match self
             .metadata(&metadata_url, "the protected resource metadata")
-            .await?;
+            .await
+        {
+            Ok(protected) => protected,
+            // With no challenge the server merely answered an anonymous
+            // handshake: an absent metadata document means it advertises no
+            // authorization server at all, and the private address stays out
+            // of the answer.
+            Err(_) if challenge.is_none() => {
+                return Err(protocol_error(
+                    "the MCP server advertises no authorization server",
+                ));
+            }
+            Err(error) => return Err(error),
+        };
 
         let resource = protected
             .get("resource")
@@ -447,59 +808,27 @@ impl OAuthClient {
         // response.
         let redirect_uri = redirect_uri_for(redirect_base, issuer_text);
 
-        let client_id = match self.cached_client(issuer_text, &redirect_uri) {
-            Some(client_id) => client_id,
-            None => {
-                let Some(registration_endpoint) = registration_endpoint else {
-                    return Err(protocol_error(
-                        "the authorization server does not support dynamic registration",
-                    ));
-                };
-                let client_id = self.register(&registration_endpoint, &redirect_uri).await?;
-                self.remember_client(issuer_text, &redirect_uri, &client_id);
-                client_id
-            }
-        };
-
-        let state = random_value();
-        let code_verifier = random_value();
-        let code_challenge = challenge_for(&code_verifier);
-        // The MCP server's challenge names the scope it needs; the protected
-        // resource metadata's list is the fallback.
-        let scope = challenge
-            .scope
-            .filter(|scope| !scope.is_empty())
-            .or_else(|| requested_scope(&protected));
-        let mut authorize_url = authorization_endpoint;
-        {
-            let mut parameters = authorize_url.query_pairs_mut();
-            parameters.append_pair("response_type", "code");
-            parameters.append_pair("client_id", &client_id);
-            parameters.append_pair("redirect_uri", &redirect_uri);
-            parameters.append_pair("state", &state);
-            parameters.append_pair("code_challenge", &code_challenge);
-            parameters.append_pair("code_challenge_method", "S256");
-            parameters.append_pair("resource", &target.resource);
-            if let Some(scope) = &scope {
-                parameters.append_pair("scope", scope);
-            }
-        }
-
-        Ok(SignInPlan {
-            authorize_url,
-            state,
-            code_verifier,
+        Ok(Discovery {
+            authorize_endpoint: authorization_endpoint,
             token_endpoint,
-            client_id,
-            redirect_uri,
-            resource: target.resource.clone(),
+            registration_endpoint,
             issuer: issuer_text.to_owned(),
+            redirect_uri,
             iss_required,
+            challenge_scope: challenge
+                .and_then(|challenge| challenge.scope)
+                .filter(|scope| !scope.is_empty()),
+            resource_scopes: advertised_scopes(&protected),
+            server_scopes: advertised_scopes(&metadata),
         })
     }
 
-    /// Exchanges one code for the access token the plan's flow was for.
-    async fn finish_flow(&self, plan: &SignInPlan, code: &str) -> Result<String, OAuthError> {
+    /// Exchanges one code for the tokens the plan's flow was for.
+    async fn finish_flow(
+        &self,
+        plan: &SignInPlan,
+        code: &str,
+    ) -> Result<OAuthTokenResponse, OAuthError> {
         if code.is_empty() {
             return Err(protocol_error("no authorization code was given"));
         }
@@ -509,34 +838,82 @@ impl OAuthClient {
             self.allow_private_endpoints,
         )?;
 
-        let form = [
+        let mut form = vec![
             ("grant_type", "authorization_code"),
             ("code", code),
             ("code_verifier", plan.code_verifier.as_str()),
             ("redirect_uri", plan.redirect_uri.as_str()),
-            ("client_id", plan.client_id.as_str()),
-            ("resource", plan.resource.as_str()),
         ];
-        let response = self
-            .http
-            .post(plan.token_endpoint.clone())
-            .form(&form)
-            .send()
-            .await
-            .map_err(|_| unreachable_error("the authorization server could not be reached"))?;
-        let status = response.status();
-        let body = read_body(response).await?;
-        let answer: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-
-        if !status.is_success() {
-            let code = answer
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            return Err(refused_error(code));
+        let basic = client_authentication(
+            &mut form,
+            &plan.client_id,
+            plan.client_secret.as_deref(),
+            plan.auth_method,
+        )?;
+        if plan.send_resource {
+            form.push(("resource", plan.resource.as_str()));
         }
+        self.send_token_request(plan.token_endpoint.clone(), &form, basic)
+            .await
+    }
 
-        bearer_access_token(&answer)
+    /// Refreshes one stored credential with the client secret its slot or the
+    /// deployment holds.
+    ///
+    /// The form repeats the exchange the sign-in used: the same resource (when
+    /// the credential was issued for one) and the same client authentication.
+    /// The token endpoint's transport rule is checked again, so a credential
+    /// written under a looser policy cannot reach an address this deployment
+    /// now refuses.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OAuthError::Unreachable`] when the endpoint cannot be reached
+    /// in time, [`OAuthError::Refused`] when it answers with an OAuth error,
+    /// and [`OAuthError::Protocol`] when the answer does not fit the token
+    /// response rules.
+    pub(crate) async fn refresh(
+        &self,
+        credential: &OAuthCredential,
+        client_secret: Option<&str>,
+    ) -> Result<OAuthTokenResponse, OAuthError> {
+        let Some(refresh_token) = credential.refresh_token.as_deref() else {
+            return Err(protocol_error("the credential holds no refresh token"));
+        };
+        let token_endpoint = reqwest::Url::parse(&credential.token_endpoint)
+            .map_err(|_| protocol_error("the token endpoint is not valid"))?;
+        require_secure_url(
+            &token_endpoint,
+            "the token endpoint",
+            self.allow_private_endpoints,
+        )?;
+
+        let mut form = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+        ];
+        // A provider that rejected the RFC 8707 parameter at sign-in would
+        // reject it at refresh too.
+        if credential.send_resource {
+            form.push(("resource", credential.resource.as_str()));
+        }
+        let basic = client_authentication(
+            &mut form,
+            &credential.client_id,
+            client_secret,
+            credential.auth_method,
+        )?;
+        match tokio::time::timeout(
+            STEP_TIMEOUT,
+            self.send_token_request(token_endpoint, &form, basic),
+        )
+        .await
+        {
+            Ok(answer) => answer,
+            Err(_) => Err(unreachable_error(
+                "the token request did not finish in time",
+            )),
+        }
     }
 
     /// Posts the uncleared `initialize` request and reads the challenge it
@@ -551,7 +928,7 @@ impl OAuthClient {
         &self,
         url: &reqwest::Url,
         headers: &BTreeMap<String, String>,
-    ) -> Result<Challenge, OAuthError> {
+    ) -> Result<Option<Challenge>, OAuthError> {
         let message = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -575,6 +952,9 @@ impl OAuthClient {
             .await
             .map_err(|_| unreachable_error("the MCP server could not be reached"))?;
         let status = response.status();
+        if status.is_success() {
+            return Ok(None);
+        }
         if status != reqwest::StatusCode::UNAUTHORIZED {
             return Err(protocol_error(format!(
                 "the MCP server did not answer with 401 Unauthorized (HTTP {})",
@@ -596,10 +976,10 @@ impl OAuthClient {
             scope,
         } = challenge;
         let Some(address) = resource_metadata else {
-            return Ok(Challenge {
+            return Ok(Some(Challenge {
                 resource_metadata: None,
                 scope,
-            });
+            }));
         };
         let address = reqwest::Url::parse(&address)
             .map_err(|_| protocol_error("the protected resource metadata address is not valid"))?;
@@ -608,10 +988,10 @@ impl OAuthClient {
             "the protected resource metadata address",
             self.allow_private_endpoints,
         )?;
-        Ok(Challenge {
+        Ok(Some(Challenge {
             resource_metadata: Some(address),
             scope,
-        })
+        }))
     }
 
     /// Fetches one JSON metadata document without following a redirect.
@@ -643,24 +1023,33 @@ impl OAuthClient {
             .map_err(|_| protocol_error(format!("{what} is not valid JSON")))
     }
 
-    /// Registers one public client for the redirect URI.
+    /// Registers one public client for the redirect URI and the scope the flow
+    /// asks for.
+    ///
+    /// The scope is part of the request: a provider may refuse a registration
+    /// that names none, and the registered client is then bound to the scope the
+    /// authorization request carries.
     async fn register(
         &self,
         endpoint: &reqwest::Url,
         redirect_uri: &str,
+        scope: Option<&str>,
     ) -> Result<String, OAuthError> {
         require_secure_url(
             endpoint,
             "the client registration endpoint",
             self.allow_private_endpoints,
         )?;
-        let request = json!({
+        let mut request = json!({
             "redirect_uris": [redirect_uri],
             "token_endpoint_auth_method": "none",
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
             "client_name": "Neha",
         });
+        if let Some(scope) = scope.filter(|scope| !scope.is_empty()) {
+            request["scope"] = Value::String(scope.to_owned());
+        }
         let response = self
             .http
             .post(endpoint.clone())
@@ -719,6 +1108,50 @@ impl OAuthClient {
         Ok(client_id.to_owned())
     }
 
+    /// Posts one form to a token endpoint and reads its structured answer.
+    ///
+    /// Only a client error is a refusal the authorization server stated. A
+    /// server error is temporary, and the answer says so, because a refresh may
+    /// then fall back to a token it knows is still valid.
+    async fn send_token_request(
+        &self,
+        endpoint: reqwest::Url,
+        form: &[(&str, &str)],
+        basic: Option<(&str, &str)>,
+    ) -> Result<OAuthTokenResponse, OAuthError> {
+        let mut request = self.http.post(endpoint).form(form);
+        if let Some((client_id, secret)) = basic {
+            request = request.header(AUTHORIZATION, basic_authorization(client_id, secret)?);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|_| unreachable_error("the authorization server could not be reached"))?;
+        let status = response.status();
+        let body = read_body(response).await?;
+        let answer: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+
+        if status.is_server_error() {
+            return Err(unreachable_error(
+                "the authorization server could not complete the token request",
+            ));
+        }
+        if !status.is_success() {
+            if !status.is_client_error() {
+                return Err(protocol_error(
+                    "the token endpoint answered with an unexpected status",
+                ));
+            }
+            let code = answer
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            return Err(refused_error(code));
+        }
+
+        token_response(&answer)
+    }
+
     /// Fetches authorization server metadata, falling back to the OpenID
     /// Connect configuration only when the RFC 8414 document was not obtained.
     ///
@@ -751,22 +1184,24 @@ impl OAuthClient {
         }
     }
 
-    /// Returns the public client registered for one issuer and redirect URI.
-    fn cached_client(&self, issuer: &str, redirect_uri: &str) -> Option<String> {
+    /// Returns the public client registered for one issuer, redirect URI, and
+    /// scope.
+    fn cached_client(&self, issuer: &str, redirect_uri: &str, scope_key: &str) -> Option<String> {
         let registrations = self
             .registrations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        registrations.get(issuer, redirect_uri)
+        registrations.get(issuer, redirect_uri, scope_key)
     }
 
-    /// Keeps the public client one issuer registered for a redirect URI.
-    fn remember_client(&self, issuer: &str, redirect_uri: &str, client_id: &str) {
+    /// Keeps the public client one issuer registered for a redirect URI and
+    /// scope.
+    fn remember_client(&self, issuer: &str, redirect_uri: &str, scope_key: &str, client_id: &str) {
         let mut registrations = self
             .registrations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        registrations.insert(issuer, redirect_uri, client_id);
+        registrations.insert(issuer, redirect_uri, scope_key, client_id);
     }
 }
 
@@ -1043,19 +1478,138 @@ fn authorization_response_iss_parameter_supported(metadata: &Value) -> Result<bo
     }
 }
 
-/// The scope the protected resource metadata asks for, space-joined.
-fn requested_scope(metadata: &Value) -> Option<String> {
-    let scopes = metadata.get("scopes_supported")?.as_array()?;
-    let scopes: Vec<&str> = scopes.iter().filter_map(Value::as_str).collect();
-    if scopes.is_empty() {
-        return None;
+/// The scope names one metadata document advertises, in order, once each.
+fn advertised_scopes(metadata: &Value) -> Vec<String> {
+    let Some(scopes) = metadata.get("scopes_supported").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for scope in scopes.iter().filter_map(Value::as_str) {
+        let scope = scope.trim();
+        if !scope.is_empty() && seen.insert(scope.to_owned()) {
+            names.push(scope.to_owned());
+        }
     }
 
-    Some(scopes.join(" "))
+    names
 }
 
-/// The bearer access token one token answer names.
-fn bearer_access_token(answer: &Value) -> Result<String, OAuthError> {
+/// The scope one authorization request asks for.
+///
+/// A preconfigured client's scope wins over the MCP server's challenge, which
+/// wins over the protected resource metadata's list. An authorization server
+/// that supports `offline_access` is asked for it so a refresh token is issued;
+/// every token appears once, space-joined.
+fn negotiated_scope(
+    choice: Option<&str>,
+    challenge: Option<&str>,
+    resource: &[String],
+    server: &[String],
+) -> Option<String> {
+    let base = choice
+        .filter(|scope| !scope.trim().is_empty())
+        .or_else(|| challenge.filter(|scope| !scope.trim().is_empty()))
+        .map(str::to_owned)
+        .or_else(|| (!resource.is_empty()).then(|| resource.join(" ")));
+    let mut tokens: Vec<String> = Vec::new();
+    if let Some(base) = &base {
+        for token in base.split_whitespace() {
+            if !tokens.iter().any(|seen| seen == token) {
+                tokens.push(token.to_owned());
+            }
+        }
+    }
+    if server.iter().any(|scope| scope == "offline_access")
+        && !tokens.iter().any(|token| token == "offline_access")
+    {
+        tokens.push("offline_access".to_owned());
+    }
+
+    (!tokens.is_empty()).then(|| tokens.join(" "))
+}
+
+/// Whether one issuer belongs to Google's authorization servers.
+///
+/// Google issues a refresh token only when the offline flow is asked for, and
+/// its issuer is the signal the metadata gives. The comparison is a host
+/// suffix, so `notgoogle.com` is not Google.
+fn is_google_authorization_server(issuer: &str) -> bool {
+    reqwest::Url::parse(issuer)
+        .ok()
+        .and_then(|issuer| issuer.host_str().map(str::to_owned))
+        .is_some_and(|host| host == "google.com" || host.ends_with(".google.com"))
+}
+
+/// Adds one client's authentication to a token form.
+///
+/// A public client names its `client_id` in the form. A confidential client
+/// sends the secret in the HTTP Basic header, which the caller builds, or in
+/// the form body.
+fn client_authentication<'a>(
+    form: &mut Vec<(&'a str, &'a str)>,
+    client_id: &'a str,
+    client_secret: Option<&'a str>,
+    auth_method: OAuthTokenAuthMethod,
+) -> Result<Option<(&'a str, &'a str)>, OAuthError> {
+    match auth_method {
+        OAuthTokenAuthMethod::None => {
+            form.push(("client_id", client_id));
+            Ok(None)
+        }
+        OAuthTokenAuthMethod::ClientSecretBasic => {
+            let secret = client_secret.ok_or_else(|| {
+                protocol_error("the confidential OAuth client presents no client secret")
+            })?;
+            Ok(Some((client_id, secret)))
+        }
+        OAuthTokenAuthMethod::ClientSecretPost => {
+            let secret = client_secret.ok_or_else(|| {
+                protocol_error("the confidential OAuth client presents no client secret")
+            })?;
+            form.push(("client_id", client_id));
+            form.push(("client_secret", secret));
+            Ok(None)
+        }
+    }
+}
+
+/// Builds the HTTP Basic header one confidential client presents.
+///
+/// RFC 6749 section 2.3.1 form-urlencodes the client identifier and the secret
+/// before they are joined and base64-encoded, so a credential carrying form
+/// metacharacters authenticates as the value the authorization server issued.
+fn basic_authorization(client_id: &str, secret: &str) -> Result<HeaderValue, OAuthError> {
+    let credentials = format!("{}:{}", form_component(client_id), form_component(secret));
+    HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(credentials)))
+        .map_err(|_| protocol_error("the OAuth client credentials cannot be sent"))
+}
+
+/// Encodes one credential the way an `application/x-www-form-urlencoded`
+/// payload does: alphanumerics and `*-._` stay, a space becomes `+`, and every
+/// other byte becomes uppercase `%XX`.
+fn form_component(value: &str) -> String {
+    /// The uppercase hexadecimal digits a percent escape is written with.
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'*' | b'-' | b'.' | b'_') {
+            encoded.push(char::from(byte));
+        } else if byte == b' ' {
+            encoded.push('+');
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+
+    encoded
+}
+
+/// The structured tokens one token answer names.
+fn token_response(answer: &Value) -> Result<OAuthTokenResponse, OAuthError> {
     let token_type = answer
         .get("token_type")
         .and_then(Value::as_str)
@@ -1065,13 +1619,71 @@ fn bearer_access_token(answer: &Value) -> Result<String, OAuthError> {
             "the authorization server did not return a bearer token",
         ));
     }
-    let token = answer
+    let access_token = answer
         .get("access_token")
         .and_then(Value::as_str)
         .filter(|token| !token.is_empty())
         .ok_or_else(|| protocol_error("the authorization server did not return an access token"))?;
+    let refresh_token = match answer.get("refresh_token") {
+        None => None,
+        Some(Value::String(token)) if token.is_empty() => None,
+        Some(Value::String(token)) => Some(token.clone()),
+        Some(_) => {
+            return Err(protocol_error(
+                "the authorization server's refresh token is not text",
+            ));
+        }
+    };
+    // A lifetime the client cannot read is not one it may guess at: the token
+    // would be refreshed at the wrong time either way.
+    let expires_in = match answer.get("expires_in") {
+        None => None,
+        Some(Value::Number(seconds)) => Some(
+            seconds
+                .as_i64()
+                .filter(|seconds| *seconds >= 0)
+                .ok_or_else(|| {
+                    protocol_error(
+                        "the authorization server's token lifetime is not a number of seconds",
+                    )
+                })?,
+        ),
+        Some(_) => {
+            return Err(protocol_error(
+                "the authorization server's token lifetime is not a number of seconds",
+            ));
+        }
+    };
+    let scope = match answer.get("scope") {
+        None => None,
+        Some(Value::String(scope)) if scope.trim().is_empty() => None,
+        Some(Value::String(scope)) => Some(scope.clone()),
+        Some(_) => {
+            return Err(protocol_error(
+                "the authorization server's granted scope is not text",
+            ));
+        }
+    };
 
-    Ok(token.to_owned())
+    Ok(OAuthTokenResponse {
+        access_token: access_token.to_owned(),
+        refresh_token,
+        expires_in,
+        scope,
+    })
+}
+
+/// Whether one stored endpoint may be called under a deployment's transport
+/// rule.
+///
+/// A credential written while a deployment admitted loopback endpoints is
+/// re-checked before it is used again, so tightening the policy also stops an
+/// old token from being refreshed against an address the policy now refuses.
+pub(crate) fn endpoint_allowed(text: &str, allow_private_endpoints: bool) -> bool {
+    let Ok(url) = reqwest::Url::parse(text) else {
+        return false;
+    };
+    require_secure_url(&url, "the token endpoint", allow_private_endpoints).is_ok()
 }
 
 /// The redirect URI one issuer's callback is served at.
@@ -1117,6 +1729,48 @@ fn challenge_for(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
+/// Builds the authorization URL one flow opens.
+///
+/// The RFC 8707 `resource` travels only when the client opted in, the scope
+/// only when one was settled, and a Google authorization server also gets the
+/// offline flow parameters it needs to issue a refresh token.
+#[allow(clippy::too_many_arguments)]
+fn authorization_url(
+    endpoint: reqwest::Url,
+    client_id: &str,
+    redirect_uri: &str,
+    state: &str,
+    code_challenge: &str,
+    scope: Option<&str>,
+    resource: Option<&str>,
+    issuer: &str,
+) -> reqwest::Url {
+    let mut url = endpoint;
+    {
+        let mut parameters = url.query_pairs_mut();
+        parameters.append_pair("response_type", "code");
+        parameters.append_pair("client_id", client_id);
+        parameters.append_pair("redirect_uri", redirect_uri);
+        parameters.append_pair("state", state);
+        parameters.append_pair("code_challenge", code_challenge);
+        parameters.append_pair("code_challenge_method", "S256");
+        if let Some(resource) = resource {
+            parameters.append_pair("resource", resource);
+        }
+        if let Some(scope) = scope {
+            parameters.append_pair("scope", scope);
+        }
+        // Google issues a refresh token only when the offline flow is asked
+        // for explicitly.
+        if is_google_authorization_server(issuer) {
+            parameters.append_pair("access_type", "offline");
+            parameters.append_pair("prompt", "consent");
+        }
+    }
+
+    url
+}
+
 /// Reads one answer body, refusing to buffer more than [`MAX_ANSWER_BYTES`].
 async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, OAuthError> {
     let mut body = Vec::new();
@@ -1132,6 +1786,28 @@ async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, OAuthErro
     }
 
     Ok(body)
+}
+
+/// One authorization server's discovered surface for a sign-in.
+struct Discovery {
+    /// The authorization endpoint the browser opens.
+    authorize_endpoint: reqwest::Url,
+    /// The token endpoint a code or refresh token is exchanged at.
+    token_endpoint: reqwest::Url,
+    /// The dynamic client registration endpoint, when one is published.
+    registration_endpoint: Option<reqwest::Url>,
+    /// The validated issuer identifier.
+    issuer: String,
+    /// The issuer-bound redirect URI a client registers.
+    redirect_uri: String,
+    /// Whether the callback must carry the RFC 9207 `iss` parameter.
+    iss_required: bool,
+    /// The scope the MCP server's challenge named, when it named one.
+    challenge_scope: Option<String>,
+    /// The scopes the protected resource metadata names.
+    resource_scopes: Vec<String>,
+    /// The scopes the authorization server metadata names.
+    server_scopes: Vec<String>,
 }
 
 /// What the MCP server's `initialize` challenge tells the sign-in.
@@ -1316,13 +1992,25 @@ fn validate_issuer(metadata: &Value, issuer: &str) -> Result<(), OAuthError> {
         .get("issuer")
         .and_then(Value::as_str)
         .ok_or_else(|| protocol_error("the authorization server metadata names no issuer"))?;
-    if named != issuer {
+    if !same_issuer(named, issuer) {
         return Err(protocol_error(
             "the authorization server metadata names another issuer",
         ));
     }
 
     Ok(())
+}
+
+/// Whether two issuer identifiers name the same authorization server.
+///
+/// RFC 8414 compares the identifiers as strings, and a compliant server repeats
+/// the exact issuer. Google publishes `https://accounts.google.com` while its
+/// protected resource metadata names `https://accounts.google.com/`; a trailing
+/// slash changes no origin, path, or authority, so it cannot be the mix-up the
+/// comparison exists to catch.
+#[must_use]
+pub(crate) fn same_issuer(one: &str, other: &str) -> bool {
+    one.trim_end_matches('/') == other.trim_end_matches('/')
 }
 
 /// Builds the refusal of one token request, quoting only a known error code.

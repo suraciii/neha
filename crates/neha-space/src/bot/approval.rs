@@ -485,7 +485,7 @@ pub(crate) fn cautions(tool: &str) -> Vec<Caution> {
 }
 
 /// The verbs that name an action changing something outside the reader.
-const WRITE_VERBS: [&str; 83] = [
+const WRITE_VERBS: [&str; 94] = [
     "accept",
     "add",
     "append",
@@ -501,6 +501,7 @@ const WRITE_VERBS: [&str; 83] = [
     "close",
     "comment",
     "commit",
+    "compose",
     "copy",
     "create",
     "delete",
@@ -508,12 +509,14 @@ const WRITE_VERBS: [&str; 83] = [
     "disable",
     "disconnect",
     "dismiss",
+    "draft",
     "drop",
     "edit",
     "enable",
     "exec",
     "execute",
     "export",
+    "flag",
     "forward",
     "grant",
     "import",
@@ -522,6 +525,7 @@ const WRITE_VERBS: [&str; 83] = [
     "invite",
     "invoke",
     "kill",
+    "label",
     "launch",
     "link",
     "mark",
@@ -553,18 +557,25 @@ const WRITE_VERBS: [&str; 83] = [
     "send",
     "set",
     "share",
+    "spam",
+    "star",
     "start",
     "stop",
     "submit",
     "subscribe",
     "sync",
     "transfer",
+    "trash",
     "trigger",
     "unassign",
     "undo",
+    "unflag",
     "uninstall",
+    "unlabel",
     "unlink",
+    "unstar",
     "unsubscribe",
+    "untrash",
     "update",
     "upload",
     "upsert",
@@ -1599,6 +1610,54 @@ mod tests {
             "list_then_remove",
         ] {
             assert!(!mcp_tool_is_read_only(name, Some(true), false), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_email_read_tool_name_asks_nothing_without_a_declaration() {
+        // A mail server need not annotate `readOnlyHint`: reading a mailbox
+        // changes nothing outside the reader, so the name alone must decide.
+        for name in [
+            "list_messages",
+            "search_threads",
+            "get_message",
+            "read_email",
+            "fetch_mailbox",
+        ] {
+            assert!(mcp_tool_is_read_only(name, None, false), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_email_write_tool_name_is_a_write_even_when_the_server_claims_read_only() {
+        // Every mail action that stores, reorganizes, sends, or deletes is a
+        // write whatever the server's hint says: a mislabelled tool still
+        // reaches the approval card and the taint gate.
+        for name in [
+            "create_draft",
+            "draft_reply",
+            "compose_message",
+            "label_message",
+            "trash_message",
+            "archive_thread",
+            "mark_as_read",
+            "move_email",
+            "send_message",
+            "send_draft",
+            "delete_message",
+            "flag_message",
+            "unflag_message",
+            "unlabel_message",
+            "star_message",
+            "unstar_message",
+            "spam_message",
+            "untrash_message",
+        ] {
+            assert!(!mcp_tool_is_read_only(name, None, false), "{name}");
+            assert!(
+                !mcp_tool_is_read_only(name, Some(true), false),
+                "{name} is mislabelled read-only"
+            );
         }
     }
 

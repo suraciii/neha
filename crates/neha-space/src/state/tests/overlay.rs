@@ -2033,3 +2033,50 @@ fn passive_control_wait_and_resume_leave_overlay_tasks_clean() {
         "passive Control wait and resume must not dirty OverlayState.tasks"
     );
 }
+
+#[test]
+fn an_oauth_client_change_replays_identically_through_the_overlay() {
+    let owner = Id::new();
+    let server = Id::new();
+    let mut base = State::default();
+    base.apply(&event(
+        EventKind::McpServerAdded,
+        Author::User(owner),
+        serde_json::json!({
+            "server": server,
+            "name": "gmail",
+            "url": "https://gmail.example.com/mcp",
+            "scope": "space",
+            "by": owner,
+        }),
+        1,
+    ))
+    .unwrap();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    for change in [
+        event(
+            EventKind::McpOAuthClientSet,
+            Author::User(owner),
+            serde_json::json!({
+                "server": server,
+                "client_id": "client-1",
+                "has_secret": false,
+                "auth_method": "none",
+                "by": owner,
+                "scope": "space",
+            }),
+            2,
+        ),
+        event(
+            EventKind::McpOAuthClientCleared,
+            Author::User(owner),
+            serde_json::json!({"server": server, "by": owner, "scope": "space"}),
+            3,
+        ),
+    ] {
+        apply_both_ok(&mut direct, &mut overlay, &change);
+    }
+    assert_eq!(overlay.materialize(), direct);
+    assert_eq!(direct.mcp(server).unwrap().oauth_client, None);
+}

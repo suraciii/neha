@@ -1946,6 +1946,52 @@ fn a_skill_takes_a_user_author_who_acts_for_nobody() {
     }
 }
 
+#[test]
+fn an_oauth_client_change_is_the_configuring_users_own_authority_event() {
+    let user = Id::new();
+    let stranger = Id::new();
+    let server = Id::new();
+    let bot = Author::Bot(Id::new());
+    for (kind, value) in [
+        (
+            EventKind::McpOAuthClientSet,
+            serde_json::json!({
+                "server": server,
+                "client_id": "client",
+                "has_secret": false,
+                "auth_method": "none",
+                "by": user,
+                "scope": "space",
+            }),
+        ),
+        (
+            EventKind::McpOAuthClientCleared,
+            serde_json::json!({"server": server, "by": user, "scope": "space"}),
+        ),
+    ] {
+        // A User writes its own configuration; no other User or Bot may put
+        // another account's identifier in the payload.
+        let own = EventDraft::new(kind, Author::User(user), value.clone());
+        own.validate().unwrap();
+        assert_eq!(own.kind.class(), EventClass::Authority);
+        for author in [Author::User(stranger), bot] {
+            assert!(
+                EventDraft::new(kind, author, value.clone())
+                    .validate()
+                    .is_err(),
+                "{kind:?} takes the configuring User as its author"
+            );
+        }
+        // The command is the person's own act, not one performed for someone.
+        assert!(
+            EventDraft::new(kind, Author::User(user), value.clone())
+                .acting(user)
+                .validate()
+                .is_err()
+        );
+    }
+}
+
 fn memory_added(kind: MemoryKind, scope: MemoryScope, author_bot: bool) -> MemoryAdded {
     let bot = Id::new();
     let acting = Id::new();

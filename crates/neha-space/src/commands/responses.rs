@@ -171,6 +171,9 @@ macro_rules! with_command_results {
             "mcp_sign_in_start" => $crate::commands::responses::McpSignInStartResult,
             "mcp_sign_in_status" => $crate::commands::responses::McpSignInStatusResult,
             "mcp_sign_in_finish" => $crate::commands::responses::McpSignInStatusResult,
+            "mcp_oauth_client_set" => $crate::commands::responses::McpOAuthClientResult,
+            "mcp_oauth_client_clear" => $crate::commands::responses::McpOAuthClientResult,
+            "mcp_oauth_info" => $crate::commands::responses::McpOAuthInfoResult,
             "bot_mcp_enable" => $crate::commands::responses::BotMcpResult,
             "bot_mcp_disable" => $crate::commands::responses::BotMcpResult,
             "plugin_install" => $crate::commands::responses::PluginInstallResult,
@@ -2128,6 +2131,11 @@ pub struct McpServer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<McpConnectionReason>,
+    /// The OAuth client this server would sign in with, when one is
+    /// configured for it; the secret is never part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub oauth_client: Option<McpOAuthClientView>,
 }
 
 /// What a call by one reader would find for an MCP credential.
@@ -2242,6 +2250,86 @@ pub struct McpSignInStartResult {
     pub sign_in: Id,
     /// The address the User signs in at.
     pub url: String,
+}
+
+pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
+
+/// The answer of one OAuth client change.
+///
+/// A set fills the public half in; a clear leaves it out and says so with
+/// `cleared`. `user` names the command's owner so a retry replays only to
+/// them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct McpOAuthClientResult {
+    /// The server.
+    pub server: Id,
+    /// The configured client identifier; absent once the command cleared it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_id: Option<String>,
+    /// Whether the Vault holds the configured client's secret.
+    pub has_secret: bool,
+    /// How the configured client authenticates at the token endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auth_method: Option<neha::record::OAuthTokenAuthMethod>,
+    /// The scope the configured client asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scopes: Option<String>,
+    /// Where the configuration came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<McpOAuthClientSource>,
+    /// Whether the command removed the configuration instead of setting one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleared: bool,
+    /// The User whose command it was.
+    pub user: Id,
+}
+
+/// The OAuth client a server would sign in with, and the redirect URI an Admin
+/// registers at its authorization server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct McpOAuthInfoResult {
+    /// The server.
+    pub server: Id,
+    /// The address the server answers at.
+    pub url: String,
+    /// The issuer its authorization metadata names.
+    pub issuer: String,
+    /// The redirect URI the authorization server must accept.
+    pub redirect_uri: String,
+    /// Whether the server registers clients dynamically.
+    pub registration_supported: bool,
+    /// The scopes its authorization metadata advertises.
+    pub scopes_supported: Vec<String>,
+    /// The client a sign-in would use; absent when discovery must register one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub oauth_client: Option<McpOAuthClientView>,
+    /// Whether a sign-in can start now.
+    pub sign_in_ready: bool,
+    /// Why it cannot, when it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<McpOAuthInfoReason>,
+}
+
+/// Why an MCP server's sign-in cannot start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum McpOAuthInfoReason {
+    /// The authorization server registers no clients, so an Admin must
+    /// configure one for it.
+    ClientRequired,
+    /// The server's authorization metadata could not be read. The info command
+    /// answers a failed read as an unavailable error; the value stays in the
+    /// closed vocabulary so a client can show an older Space's reason.
+    AuthUnavailable,
 }
 
 /// The answer of one MCP Connect Tool call.
@@ -2371,6 +2459,14 @@ pub enum McpAddResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         reason: Option<String>,
+        /// Whether the server publishes authorization metadata.
+        ///
+        /// A server may answer an anonymous handshake and still require a
+        /// bearer for its tools, so a client that sees this signs in before
+        /// treating the connection as usable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        oauth: Option<bool>,
     },
     /// A read-only probe answered whether the address connects.
     Probe {
@@ -2380,6 +2476,10 @@ pub enum McpAddResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         reason: Option<String>,
+        /// Whether the server publishes authorization metadata.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        oauth: Option<bool>,
     },
 }
 
@@ -3442,6 +3542,20 @@ mod tests {
                 CommandCall::McpSignInFinish { .. } => {
                     result_type("mcp_sign_in_finish").expect("the map answers mcp_sign_in_finish");
                     "mcp_sign_in_finish"
+                }
+                CommandCall::McpOAuthClientSet { .. } => {
+                    result_type("mcp_oauth_client_set")
+                        .expect("the map answers mcp_oauth_client_set");
+                    "mcp_oauth_client_set"
+                }
+                CommandCall::McpOAuthClientClear { .. } => {
+                    result_type("mcp_oauth_client_clear")
+                        .expect("the map answers mcp_oauth_client_clear");
+                    "mcp_oauth_client_clear"
+                }
+                CommandCall::McpOAuthInfo { .. } => {
+                    result_type("mcp_oauth_info").expect("the map answers mcp_oauth_info");
+                    "mcp_oauth_info"
                 }
                 CommandCall::BotMcpEnable { .. } => {
                     result_type("bot_mcp_enable").expect("the map answers bot_mcp_enable");
