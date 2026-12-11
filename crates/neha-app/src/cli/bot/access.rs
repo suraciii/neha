@@ -178,21 +178,54 @@ mod tests {
         ));
         match parse(&["bot", "grant", bot_text.as_str(), "/data/shared"]) {
             Top::Bot {
-                command: BotCommand::Grant { bot: shown, path },
+                command:
+                    BotCommand::Grant {
+                        bot: shown,
+                        path,
+                        read_only,
+                    },
             } => {
                 assert_eq!(shown, bot);
                 assert_eq!(path, std::path::Path::new("/data/shared"));
+                assert!(!read_only);
             }
             _ => panic!("bot grant did not parse"),
         }
         match parse(&["bot", "revoke", bot_text.as_str(), "/data/shared"]) {
             Top::Bot {
-                command: BotCommand::Revoke { bot: shown, path },
+                command:
+                    BotCommand::Revoke {
+                        bot: shown,
+                        path,
+                        read_only,
+                    },
             } => {
                 assert_eq!(shown, bot);
                 assert_eq!(path, std::path::Path::new("/data/shared"));
+                assert!(!read_only);
             }
             _ => panic!("bot revoke did not parse"),
+        }
+        match parse(&[
+            "bot",
+            "grant",
+            bot_text.as_str(),
+            "/data/read",
+            "--read-only",
+        ]) {
+            Top::Bot {
+                command:
+                    BotCommand::Grant {
+                        bot: shown,
+                        path,
+                        read_only,
+                    },
+            } => {
+                assert_eq!(shown, bot);
+                assert_eq!(path, std::path::Path::new("/data/read"));
+                assert!(read_only);
+            }
+            _ => panic!("bot grant --read-only did not parse"),
         }
         match parse(&["bot", "full-access", bot_text.as_str(), "off"]) {
             Top::Bot {

@@ -112,6 +112,8 @@ A folder grant records one level: read-write or read-only. A read-write grant is
 
 A granted Local Computer's greeting reports its read allowlist: the Workspace root, the machine user's home, the toolchain roots, the system roots, and the paths it refuses. The Space asks before a file tool reads outside that list, and refuses a reported protected path without a card.
 
+It also states whether the machine's file system folds ASCII case, so the Space compares a grant or a protected store under the spelling the machine itself uses.
+
 A Computer that reports no allowlist, or a full-access Bot, asks nothing for a read.
 
 An allowed-once read reaches its action as a read root and never as a write root. A lasting answer records a read-only grant for the action's directory, so a later run reads it without asking.
@@ -148,17 +150,25 @@ On Windows, a granted Local Computer's shell runs under a read-and-write restric
 
 Windows PowerShell 5.1 cannot read its policy registry keys under the read-restricted token, so the startup probe fails closed rather than running it unfenced. The token's restricting SIDs are the logon SID, Everyone, Users, and one capability SID per folder the Bot MAY reach.
 
+Each standing read-only grant derives its own capability SID, and the token carries only the SIDs of the grants the action's current list still names. A restart or an offline revocation therefore builds a token that cannot read the revoked folder, even when an earlier run left its ACE behind.
+
 The restricting check applies to reads as well as writes. The machine user's profile is therefore unreadable even though the daemon user owns it, while system directories and Program Files stay readable through the Users ACE they already carry.
 
 The shell's application data is redirected into a directory inside the Bot folder. A program that keeps its settings in `%APPDATA%` still works without reaching the real profile.
 
-A read-write root grants the capability read, write, and delete rights, denies ambient child deletion, and carries a Low no-write-up label. A standing read-only grant adds one inheritable read ACE for the Workspace capability and changes no label.
+A read-write root grants the capability read, write, and delete rights, denies ambient child deletion, and carries a Low no-write-up label. A standing read-only grant adds one inheritable read ACE for that grant's own capability SID and changes no label.
 
 Other request roots, including a one-off working directory, receive a command-specific SID. Command cleanup removes its ACL additions and restores the original mandatory label, and a revoked read-only grant loses its read ACE on the next authoritative snapshot.
 
-A one-off read root serves the file tools for the action that asked, and is never a shell mount or a standing capability. Only a standing read-only grant widens the shell: on Windows it is one read ACE for the Workspace capability SID, and on Linux it is a read-only bind.
+A one-off read root serves the file tools for the action that asked, and is never a shell mount or a standing capability. Only a standing read-only grant widens the shell: on Windows it is one read ACE for the grant's capability SID, and on Linux it is a read-only bind.
 
 The file tools enforce hidden, denied, and protected paths with daemon path checks. The restricted token is the shell's read boundary, and the Low read label on the Computer's own configuration roots is a second layer for them; the daemon never writes an access-control entry into a user-sensitive directory.
+
+This Windows fence is **Experimental**. It bounds what the shell reads inside `%USERPROFILE%` and what it writes, and it never recursively rewrites the access-control lists of the rest of a user directory.
+
+It does not isolate resources a program reaches through profile-public directories or through DPAPI and Credential Manager: those remain readable to the machine user's own programs.
+
+An AppContainer-based fence, under which the profile is an explicit boundary rather than a side effect of the token, belongs to the milestone that makes Windows a Tier 1 Computer; until then the Windows build states this limit.
 
 Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check.
 
@@ -174,7 +184,7 @@ Windows machine file tools open the volume root with `FILE_FLAG_BACKUP_SEMANTICS
 
 Hidden, denied, and protected paths are compared by the opened handle's final path, and reparse points and hard links are refused.
 
-Windows comparisons ignore ASCII case and require a component boundary. Before labeling an external tree Low, the daemon checks the root and its descendants for ambient write grants to Everyone, Authenticated Users or the logon SID. ACL or token setup failure restores the changed descriptors in reverse order.
+Windows and macOS comparisons fold ASCII case and require a component boundary: NTFS and APFS name one directory under either spelling. Before labeling an external tree Low, the daemon checks the root and its descendants for ambient write grants to Everyone, Authenticated Users or the logon SID. ACL or token setup failure restores the changed descriptors in reverse order.
 
 The Space attaches the current owner grant set to Windows Local actions separately from the run's pinned access. On receipt the daemon compares successive snapshots and attempts to remove a revoked Bot's allow ACE. An absent snapshot carries no revocation.
 

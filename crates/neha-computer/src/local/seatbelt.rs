@@ -70,7 +70,9 @@ impl Fence {
              ;; Control another application, or read the login keychain, only by\n\
              ;; taking the Screen, which is the User's own action.\n\
              (deny appleevent-send)\n\
-             (deny mach-lookup (global-name \"com.apple.securityd\"))\n"
+             (deny mach-lookup (global-name \"com.apple.securityd\"))
+             (deny mach-lookup (global-name \"com.apple.securityd.xpc\"))
+             (deny mach-lookup (global-name \"com.apple.SecurityServer\"))\n"
         )?;
         let mut rules: Vec<(&str, &Path)> = Vec::new();
         if let Some(home) = policy.home {
@@ -141,6 +143,18 @@ pub(super) fn shell(
         }
         scan_bot_folder(file, root).map_err(io::Error::other)
     };
+    // A read-only root is granted only while its descriptor still names the
+    // path it was opened for: a rename between the open and the policy could
+    // otherwise write an allow rule for whatever now sits at that path.
+    let verify = |file: &File, root: &Path| {
+        if opened_path(file)? != root {
+            return Err(io::Error::other(format!(
+                "read root moved: {}",
+                root.display()
+            )));
+        }
+        Ok(())
+    };
     check(folder, &runtime.root)?;
     let writable = std::iter::once(runtime.root.as_path())
         .chain(
@@ -156,7 +170,13 @@ pub(super) fn shell(
         .toolchain()
         .iter()
         .map(PathBuf::as_path)
-        .chain(runtime.read_roots.iter().map(|(path, _)| path.as_path()))
+        .chain(
+            runtime
+                .read_roots
+                .iter()
+                .filter(|(path, file)| verify(file, path).is_ok())
+                .map(|(path, _)| path.as_path()),
+        )
         .collect();
     let policy = Policy {
         home: isolation.home(),

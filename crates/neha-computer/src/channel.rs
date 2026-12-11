@@ -374,6 +374,14 @@ pub struct ReadIsolationReport {
     /// user-sensitive stores. A read of one is refused without a card.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denied: Vec<String>,
+    /// Whether this machine's file system folds ASCII case in path comparison.
+    ///
+    /// macOS APFS and Windows NTFS name one directory under either spelling.
+    /// The Space must compare the roots above the same way, or a read of
+    /// `~/.SSH/id_ed25519` would raise a card for a path the machine refuses
+    /// (macOS) or a grant the machine already allows (Windows).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub case_insensitive: bool,
 }
 
 impl ReadIsolationReport {
@@ -385,6 +393,7 @@ impl ReadIsolationReport {
             && self.toolchain.is_empty()
             && self.system.is_empty()
             && self.denied.is_empty()
+            && !self.case_insensitive
     }
 }
 

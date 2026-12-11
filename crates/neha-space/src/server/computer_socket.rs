@@ -616,9 +616,13 @@ async fn handle_computer_socket(
                         if is_action {
                             crate::computer_link::pause_writer(link.computer).await;
                         }
-                        if access.path_style == neha::folder::PathStyle::Windows
-                            && let HostFrame::Action { bot, access, .. } = &mut frame
-                        {
+                        // Every Local Action carries the Bot's complete
+                        // standing grant lists. The daemon separates a
+                        // persistent grant from a one-off answer: only the
+                        // former becomes a shell mount or a lasting
+                        // capability, and an offline revocation is honoured
+                        // because the next action carries the new list.
+                        if let HostFrame::Action { bot, access, .. } = &mut frame {
                             let Ok(state) = writer_server.state.read() else { break; };
                             if state.computers.get(&computer).is_some_and(|view| view.kind == "local") {
                                 let Ok(bot) = bot.parse::<Id>() else { break; };

@@ -365,7 +365,9 @@ A Run is tainted once it reads text it did not write: a server's tool answer, sh
 
 A tainted Run MUST review a durable write before it runs: a memory write, a Standing Work write, and an MCP call no lasting Allow covers.
 
-Under Minimal prompts a tainted Standing Work creation or update, and an MCP write no lasting Allow covers, still reach review. An allow runs the write, and any other answer keeps a card.
+Under Minimal prompts a tainted Standing Work creation or update, and an MCP write no lasting Allow covers, still reach review in an attended private Chat. An allow runs the write, and any other answer keeps a card.
+
+In a Group or an unattended Run the same tainted MCP write MUST keep its human card and MUST NOT reach a review Model. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
 
 The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message.
 

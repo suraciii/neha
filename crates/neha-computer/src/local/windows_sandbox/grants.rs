@@ -357,10 +357,11 @@ fn revoke_write_root(bot: &Path, recorded: &str, retained: &[PathBuf]) -> Result
 /// Grants one standing read-only folder to this Workspace's capability SID.
 ///
 /// A read-only grant is a persistent owner answer, so the folder keeps one
-/// inheritable read ACE for the Workspace's capability SID. The token always
-/// carries that SID, which is why no command-specific token edit is needed.
+/// inheritable read ACE for the grant's own capability SID. The token's
+/// restricting list names only the read grants the action's current list still
+/// holds, so a revoked grant is unreadable by every token built afterwards.
 pub(in crate::local) fn grant_read_root(root: &Path, folder: &Path) -> Result<(), String> {
-    let sid = parse_sid(&super::workspace_write_sid(root)).map_err(|error| error.to_string())?;
+    let sid = parse_sid(&super::read_grant_sid(root, folder)).map_err(|error| error.to_string())?;
     let opened = super::OpenedPath::open(folder).map_err(|error| error.to_string())?;
     let _guard = super::ACL_LOCK
         .lock()
@@ -383,7 +384,9 @@ pub(in crate::local) fn grant_read_file(root: &Path, file: &Path) -> Result<(), 
     let _guard = super::ACL_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    super::apply_read_root(&opened, &sid).map_err(|error| error.to_string())
+    // A file takes no inheritable ACE: the read capability covers exactly this
+    // staged object, never a directory that would pass it to new children.
+    super::apply_read_file(&opened, &sid).map_err(|error| error.to_string())
 }
 
 /// Removes the read capability of folders the owner revoked.
@@ -395,9 +398,6 @@ pub(in crate::local) fn reconcile_read_grants(bot: &Path, current: &[String]) {
     static READS: LazyLock<Mutex<HashMap<PathBuf, Vec<String>>>> = LazyLock::new(Default::default);
     let _guard = ACL_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let mut table = READS.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(sid) = parse_sid(&super::workspace_write_sid(bot)).ok() else {
-        return;
-    };
     if let Some(old) = table.get(bot) {
         let retained = current
             .iter()
@@ -422,6 +422,9 @@ pub(in crate::local) fn reconcile_read_grants(bot: &Path, current: &[String]) {
                         continue;
                     }
                 },
+            };
+            let Ok(sid) = parse_sid(&super::read_grant_sid(bot, &path)) else {
+                continue;
             };
             let current_security = match super::read_security(&opened) {
                 Ok(snapshot) => snapshot,

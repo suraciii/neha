@@ -249,7 +249,7 @@ A Space with no `review_model`, or one whose Model or Provider key is unavailabl
 
 ### Tainted Runs
 
-A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, or another person's Message in a Group. A tainted Run reviews its durable writes even when Standard would run them without asking: a memory write, a standing-work write, and an MCP call no lasting Allow covers. Under Minimal prompts the same two writes keep their card (or go to a configured reviewer): a Standing Work creation or update, and an MCP write no lasting Allow covers.
+A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, or another person's Message in a Group. A tainted Run reviews its durable writes even when Standard would run them without asking: a memory write, a standing-work write, and an MCP call no lasting Allow covers. Under Minimal prompts the same two writes keep their card: a Standing Work creation or update, and an MCP write no lasting Allow covers. In an attended private Chat a configured reviewer may answer the tainted MCP write; a Group or an unattended Run keeps the human card and no reviewer runs.
 
 A review that does not allow a durable memory or Standing Work write raises a Review card. Allow runs that one write; Deny records the refusal as its result and the Run continues. A tainted Run's MCP call that Standard would run raises the same Review card instead of running.
 

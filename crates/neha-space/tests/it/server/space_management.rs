@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 use super::*;
 
+use neha::surface::{GroupCreate, MessageSend};
+
 struct Fixture {
     _directory: tempfile::TempDir,
     running: Running,
@@ -1251,6 +1253,90 @@ async fn granting_a_role_or_adding_a_human_still_asks() {
             event.kind != EventKind::GroupMemberAdded || event.data["member"]["id"] != json!(eve)
         }),
         "a denied human membership records nothing"
+    );
+    fixture.shutdown().await;
+}
+
+/// Minimal prompts never skips a SpaceManagement write in a Group. The owner
+/// is in the room, but a Group is not the private Chat where a routine card
+/// may be skipped; the write still asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_a_group_space_management_write() {
+    let mut fixture = Fixture::new(vec![]).await;
+    fixture.set_manage(true).await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::GroupCreate(GroupCreate {
+                name: "Work".to_owned(),
+                users: Vec::new(),
+                bots: vec![fixture.bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    // A bot member the acting User does not own is a routine management write
+    // that Minimal prompts used to skip; under the fix a Group keeps its card.
+    fixture
+        .reprovide(vec![
+            tool(
+                neha_loop::tools::SPACE_ADD_GROUP_MEMBER,
+                json!({"group": group, "member": {"kind": "bot", "id": Id::new()}}),
+            ),
+            text("done"),
+        ])
+        .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    let run = run_of(
+        &command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::MessageSend(MessageSend {
+                chat: group,
+                text: "make Researcher".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![fixture.bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(
+        approval["reason"], "space_management",
+        "a Group keeps the management card under Minimal prompts"
+    );
+    assert!(
+        approval["summary"].as_str().unwrap().contains("Work"),
+        "the card names the Group it changes: {approval}"
+    );
+    decide_approval(
+        &mut fixture.socket,
+        id_of(&approval["approval"]),
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
     );
     fixture.shutdown().await;
 }

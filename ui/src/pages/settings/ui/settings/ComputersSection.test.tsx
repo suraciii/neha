@@ -363,6 +363,23 @@ describe("ComputersSection confirmations", () => {
     );
   });
 
+  it("lists a Bot's read & write and read-only paths on a Local Computer", () => {
+    const view = renderSection({
+      computers: [makeComputer({ id: "local", name: "Local", kind: "local", screen: false })],
+      bots: [
+        {
+          ...bot,
+          computer: "local",
+          grants: ["/data/project"],
+          read_grants: ["/data/reference"],
+        },
+      ],
+    });
+    const row = view.container.querySelector(".computer-rows .row");
+    expect(row?.textContent).toContain("Read & write: /data/project");
+    expect(row?.textContent).toContain("Read-only: /data/reference");
+  });
+
   it("keeps Stop unavailable for owner Computers in an always-on Space", () => {
     const view = renderSection({
       computers: [makeComputer()],

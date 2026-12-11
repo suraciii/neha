@@ -462,10 +462,12 @@ export default function App() {
     declineCredential,
     dispose,
     dropGrant,
+    dropReadGrant,
     finishChatRetire,
     focus,
     focusMessage,
     grantFolder,
+    grantReadFolder,
     groupProgress,
     groupStates,
     groupWaitingOn,
@@ -1368,6 +1370,8 @@ export default function App() {
                                 onModel={(model, thinking) => saveBotModel(model, thinking)}
                                 onGrantAdd={(path) => grantFolder(path)}
                                 onGrantRemove={(path) => dropGrant(path)}
+                                onReadGrantAdd={(path) => grantReadFolder(path)}
+                                onReadGrantRemove={(path) => dropReadGrant(path)}
                                 onFullAccess={(on) => setFullAccess(on)}
                                 onMove={(computer) => moveBotTo(computer)}
                                 onReset={() => resetWorkspace()}

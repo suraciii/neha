@@ -987,6 +987,11 @@ async fn approve_mcp(
     // silently.
     let mode_skips = never_ask && ask_rule.is_none() && may_skip;
     let tainted_write = recorder.tainted && !read_only && !trusted && ask_rule.is_none();
+    // Only the place Minimal prompts already skips routine calls hands a
+    // tainted first write to a reviewer. A Group or unattended Run must keep
+    // its human card: a configured review Model must never turn the mandatory
+    // first-call confirmation into an automatic allow.
+    let tainted_review = mode_skips && tainted_write;
     let mut allowed = if mode_skips && !tainted_write {
         true
     } else if read_only {
@@ -1006,8 +1011,7 @@ async fn approve_mcp(
     let tainted_untrusted = recorder.tainted && !trusted;
     // An Ask rule the User wrote stays their decision: neither a routine
     // review nor a tainted Run's review may answer it.
-    let review_due = (approval_mode == neha::record::ApprovalMode::Auto
-        || (never_ask && tainted_write))
+    let review_due = (approval_mode == neha::record::ApprovalMode::Auto || tainted_review)
         && ask_rule.is_none()
         && !server_trusted
         && (would_ask || tainted_untrusted);
@@ -1064,7 +1068,7 @@ async fn approve_mcp(
                 // Minimal prompts tainted write asks because of the taint, so
                 // the card names review rather than a first call.
                 review_reason = decision.reason().map(str::to_owned);
-                if never_ask && tainted_write {
+                if tainted_review {
                     review_card = true;
                 }
             } else {
@@ -1074,7 +1078,7 @@ async fn approve_mcp(
                 review_card = true;
                 review_reason = decision.reason().map(str::to_owned);
             }
-        } else if never_ask && tainted_write {
+        } else if tainted_review {
             // No usable reviewer: the User answers the tainted write, and the
             // card names the taint rather than a first call as why.
             review_card = true;
@@ -2804,6 +2808,11 @@ impl RunRecorder<'_> {
                 ));
             }
             let attended = state.attended_for_management(&run);
+            // Minimal prompts skips routine organization only where a person
+            // is watching: an attended private Chat. A Group Run keeps its
+            // SpaceManagement cards, so a Group Bot cannot quietly create or
+            // change Bots on the owner's behalf.
+            let may_skip = approval::minimal_prompts_may_skip(&state, &run);
             let risk = neha_loop::tools::space_management_risk(
                 &call.tool,
                 &call.arguments,
@@ -2847,6 +2856,7 @@ impl RunRecorder<'_> {
             // action (delete, instructions, grants, adding people) or an Ask
             // rule the User wrote.
             let never_ask = attended
+                && may_skip
                 && !always_asks
                 && state.approval_mode(self.log.acting) == neha::record::ApprovalMode::NeverAsk
                 && decision != Some(Decision::Wait);

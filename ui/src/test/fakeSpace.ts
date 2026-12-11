@@ -1922,6 +1922,7 @@ export const space = {
     space.bot.full_access = false;
     space.bot.manage_bots = false;
     space.bot.grants = [];
+    space.bot.read_grants = [];
     space.bot.thinking = null;
     space.bot.model = null;
     space.bot.response_mode = "mentions";
@@ -3346,6 +3347,19 @@ export class FakeCommands {
         if (typeof asked.grant_remove === "string") {
           known.grants = known.grants.filter((known2) => known2 !== asked.grant_remove);
           changed.grants = known.grants;
+        }
+        if (
+          typeof asked.read_grant_add === "string" &&
+          !(known.read_grants ?? []).includes(asked.read_grant_add)
+        ) {
+          known.read_grants = [...(known.read_grants ?? []), asked.read_grant_add].sort();
+          changed.read_grants = known.read_grants;
+        }
+        if (typeof asked.read_grant_remove === "string") {
+          known.read_grants = (known.read_grants ?? []).filter(
+            (known2) => known2 !== asked.read_grant_remove,
+          );
+          changed.read_grants = known.read_grants;
         }
         if (typeof asked.full_access === "boolean") {
           known.full_access = asked.full_access;

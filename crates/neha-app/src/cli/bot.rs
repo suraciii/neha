@@ -109,6 +109,9 @@ pub(super) enum BotCommand {
         bot: Id,
         /// The folder the Bot may also write; it must already exist.
         path: std::path::PathBuf,
+        /// Grant reading only, without writing.
+        #[arg(long)]
+        read_only: bool,
     },
     /// Take one granted folder away from your Bot.
     Revoke {
@@ -116,6 +119,9 @@ pub(super) enum BotCommand {
         bot: Id,
         /// The granted folder to take away.
         path: std::path::PathBuf,
+        /// Take away a read-only grant instead of a write grant.
+        #[arg(long)]
+        read_only: bool,
     },
     /// Turn your Bot's full access on or off.
     FullAccess {
@@ -382,8 +388,16 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
         BotCommand::Move { bot, computer } => move_bot(&credential, bot, computer).await?,
         BotCommand::Rename { bot, name } => rename(&credential, bot, name).await?,
         BotCommand::Access { bot } => access(&credential, bot).await?,
-        BotCommand::Grant { bot, path } => grant(&credential, bot, path).await?,
-        BotCommand::Revoke { bot, path } => revoke(&credential, bot, path).await?,
+        BotCommand::Grant {
+            bot,
+            path,
+            read_only,
+        } => grant(&credential, bot, path, read_only).await?,
+        BotCommand::Revoke {
+            bot,
+            path,
+            read_only,
+        } => revoke(&credential, bot, path, read_only).await?,
         BotCommand::FullAccess {
             bot,
             full_access,
@@ -594,16 +608,21 @@ async fn access(credential: &Credential, bot: Id) -> Result<()> {
 }
 
 /// Grants a Bot a folder and prints its file access.
-async fn grant(credential: &Credential, bot: Id, path: std::path::PathBuf) -> Result<()> {
+async fn grant(
+    credential: &Credential,
+    bot: Id,
+    path: std::path::PathBuf,
+    read_only: bool,
+) -> Result<()> {
     let granted = checked_grant(&path)?;
     // The Space adds the folder to its current list, so a grant that
     // arrives with another change cannot overwrite it.
     let result = update_access(
         credential,
         BotUpdate {
-            grant_add: Some(granted),
+            grant_add: (!read_only).then(|| granted.clone()),
             read_grants: None,
-            read_grant_add: None,
+            read_grant_add: read_only.then_some(granted),
             read_grant_remove: None,
             ..access_update(bot)
         },
@@ -615,16 +634,27 @@ async fn grant(credential: &Credential, bot: Id, path: std::path::PathBuf) -> Re
 }
 
 /// Revokes one of a Bot's recorded grants and prints its file access.
-async fn revoke(credential: &Credential, bot: Id, path: std::path::PathBuf) -> Result<()> {
+async fn revoke(
+    credential: &Credential,
+    bot: Id,
+    path: std::path::PathBuf,
+    read_only: bool,
+) -> Result<()> {
     // Which recorded grant this path names is read first; the change
     // itself stays one atomic remove command.
     let shown: BotShowResult =
         client::command_typed(credential, CommandCall::BotShow { bot }).await?;
-    let revoked = revocable_grant(&path, &shown.bot.bot.grants)?;
+    let recorded = if read_only {
+        &shown.bot.bot.read_grants
+    } else {
+        &shown.bot.bot.grants
+    };
+    let revoked = revocable_grant(&path, recorded)?;
     let result = update_access(
         credential,
         BotUpdate {
-            grant_remove: Some(revoked),
+            grant_remove: (!read_only).then(|| revoked.clone()),
+            read_grant_remove: read_only.then_some(revoked),
             ..access_update(bot)
         },
     )

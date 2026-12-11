@@ -851,41 +851,62 @@ pub(super) fn path_within(path: &Path, root: &Path) -> bool {
     relative_to(path, root).is_some()
 }
 
-/// Returns the relative part of `path` below `root`, comparing Windows
-/// components case-insensitively and always requiring a component boundary.
+/// Returns the relative part of `path` below `root`, always requiring a
+/// component boundary.
+///
+/// Windows and macOS name the same object whatever the letter case: NTFS and
+/// APFS are case-insensitive, so `/Users/alice/.SSH/id_ed25519` is the same
+/// file as `~/.ssh/id_ed25519`. The comparison follows the file system there,
+/// because a case-sensitive prefix check would let a path reach a protected
+/// store or escape a grant through another spelling.
 pub(super) fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let path = super::windows_fs::normalize_dos_path(path);
         let root = super::windows_fs::normalize_dos_path(root);
-        let mut remaining = path.components();
-        for expected in root.components() {
-            let Some(actual) = remaining.next() else {
-                return None;
-            };
-            if !actual
+        relative_components(path.as_path(), &root, true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        relative_components(path, root, true)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        relative_components(path, root, false)
+    }
+}
+
+/// The relative part of `path` below `root`, with an optional ASCII-case
+/// comparison per component.
+///
+/// The platform wrappers choose the comparison; keeping it as one function
+/// lets a Linux test exercise the case-insensitive branch macOS uses.
+fn relative_components(path: &Path, root: &Path, ignore_ascii_case: bool) -> Option<PathBuf> {
+    let mut remaining = path.components();
+    for expected in root.components() {
+        let actual = remaining.next()?;
+        let matches = if ignore_ascii_case {
+            actual
                 .as_os_str()
                 .to_string_lossy()
                 .eq_ignore_ascii_case(&expected.as_os_str().to_string_lossy())
-            {
-                return None;
-            }
+        } else {
+            actual.as_os_str() == expected.as_os_str()
+        };
+        if !matches {
+            return None;
         }
-        let mut relative = PathBuf::new();
-        for component in remaining {
-            match component {
-                Component::Normal(part) => relative.push(part),
-                Component::CurDir => {}
-                Component::ParentDir => return None,
-                Component::Prefix(_) | Component::RootDir => return None,
-            }
+    }
+    let mut relative = PathBuf::new();
+    for component in remaining {
+        match component {
+            Component::Normal(part) => relative.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => return None,
+            Component::Prefix(_) | Component::RootDir => return None,
         }
-        Some(relative)
     }
-    #[cfg(not(windows))]
-    {
-        path.strip_prefix(root).ok().map(Path::to_path_buf)
-    }
+    Some(relative)
 }
 
 /// Returns the filesystem root that contains one absolute machine path.
@@ -1884,7 +1905,8 @@ fn join_head_and_tail(head: &[u8], tail: &[u8], length: u64) -> ToolOutput {
 
 #[cfg(test)]
 mod tests {
-    use super::{PathStyle, requested_input};
+    use super::{PathStyle, relative_components, requested_input};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn file_arguments_share_the_spaces_path_style_boundary() {
@@ -1910,5 +1932,37 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_case_insensitive_file_system_matches_a_root_component_by_component() {
+        // macOS APFS and Windows NTFS spell `~/.SSH` and `~/.ssh` as one
+        // directory, so a prefix check must fold ASCII case and still require
+        // a component boundary.
+        let root = Path::new("/Users/alice/.ssh");
+        let path = Path::new("/Users/alice/.SSH/id_ed25519");
+        assert_eq!(
+            relative_components(path, root, true),
+            Some(PathBuf::from("id_ed25519"))
+        );
+        assert_eq!(
+            relative_components(path, root, false),
+            None,
+            "a case-sensitive file system keeps the two spellings apart"
+        );
+        assert_eq!(
+            relative_components(Path::new("/Users/alice/.ssh-not"), root, true),
+            None,
+            "a component boundary is still required"
+        );
+        assert_eq!(
+            relative_components(
+                Path::new("/Users/alice/.ssh/../.ssh/id_ed25519"),
+                root,
+                true
+            ),
+            None,
+            "a parent component is never a relative path below the root"
+        );
     }
 }
