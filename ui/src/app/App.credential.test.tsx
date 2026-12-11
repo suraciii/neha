@@ -95,6 +95,41 @@ describe("App with credential requests", () => {
     expect(view.container.querySelector(".credential form")).toBeNull();
   });
 
+  it("keeps a finished Run settled when the answer arrives late", async () => {
+    waitingFor();
+    const view = await openChat();
+    // The Space answers the save only when the test releases it, so the Run's
+    // own end can land first.
+    space.holdVault();
+    fireEvent.input(field(view), { target: { value: "late-secret" } });
+    flush();
+    fireEvent.click(button(view, "Save and continue"));
+    await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
+
+    // The Run finishes while the answer is still on its way. The Space names no
+    // active Run for the Chat any more, and the page settles to idle.
+    space.statuses.h1 = "idle";
+    space.activeRuns.h1 = null;
+    space.runs["r1"] = { status: "succeeded" };
+    record("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
+    await waitFor(() => expect(view.container.querySelector(".chat__state")).toBeNull());
+    expect(view.container.querySelector(".activity")).toBeNull();
+    expect(view.container.querySelector(".roster__state")?.textContent ?? "").not.toContain(
+      "Working",
+    );
+
+    // The answer finally arrives. It still lands on the Card, but a finished
+    // Run is never put back into the Chat's active set or shown as running.
+    space.releaseVault();
+    await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
+    await drain();
+    expect(view.container.querySelector(".chat__state")).toBeNull();
+    expect(view.container.querySelector(".activity")).toBeNull();
+    expect(view.container.querySelector(".roster__state")?.textContent ?? "").not.toContain(
+      "Working",
+    );
+  });
+
   it("shows the request a Bot waits on when the Chat opens", async () => {
     waitingFor();
     const view = await openChat();
@@ -158,23 +193,30 @@ describe("App with credential requests", () => {
     expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
-  it("declines with Not now and shows the verdict", async () => {
+  it("declines with Not now and the Run keeps going", async () => {
     waitingFor();
     const view = await openChat();
-    // The Run it holds ends when the User declines, so the Space stops calling
-    // the Chat waiting; the fixture says so the way the record's answer does.
-    space.statuses.h1 = "failed";
-    space.activeRuns.h1 = null;
+    // A decline releases the Run: the Space resumes it rather than failing it,
+    // so the fixture moves the Chat back to running the way the record does.
+    space.statuses.h1 = "working";
+    space.runs["r1"] = { status: "running" };
 
     fireEvent.click(button(view, "Not now"));
     await waitFor(() => expect(space.vaultDeclines).toEqual(["v1"]));
     await waitFor(() => expect(card(view)).toContain("Declined"));
     expect(space.vaultSubmits).toHaveLength(0);
-    // The Run it held is over, so the Chat keeps its failure. The request no
-    // longer waits: no row names it, and the header loses its waiting pill.
-    await waitFor(() => expect(view.container.querySelector(".chat__state--failed")).toBeTruthy());
+    // The answer does not fail the Run, and the request no longer waits: the
+    // header keeps following the Run and the Chat shows no failure.
+    expect(view.container.querySelector(".chat__state--failed")).toBeNull();
     await waitFor(() => expect(view.container.querySelector(".roster__state--waiting")).toBeNull());
     expect(view.container.querySelector(".chat__attention")).toBeNull();
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+
+    // The record goes on advancing the same Run, and the page still follows it.
+    record("neha.run.step", { run: "r1", step: 1, tool_calls: [] });
+    await waitFor(() =>
+      expect(view.container.querySelector(".activity")?.textContent).toContain("Step 1"),
+    );
   });
 
   it("takes a request the record reports live", async () => {
@@ -469,6 +511,12 @@ describe("App with credential requests", () => {
     await waitFor(() => expect(card(view)).toContain("Bastion key"));
     expect(view.container.querySelector('input[name="vault_save"]')).toBeNull();
     await waitFor(() => expect(button(view, "Use an existing entry")).toBeTruthy());
+    // The unanswered request is what the roster row reports until the grant.
+    await waitFor(() =>
+      expect(view.container.querySelector(".roster__state")?.textContent ?? "").toContain(
+        "Waiting on you:",
+      ),
+    );
     flush(() => fireEvent.click(button(view, "Use an existing entry")));
     expect(element<HTMLInputElement>(view, 'input[name="vault_entry"]').checked).toBe(true);
 
@@ -481,6 +529,14 @@ describe("App with credential requests", () => {
       ephemeral: false,
     });
     await waitFor(() => expect(card(view)).toContain("Existing credential granted"));
+    // The grant answers the request, so the Run works on and no row keeps
+    // naming the request as a wait on the User.
+    await waitFor(() =>
+      expect(view.container.querySelector(".roster__state")?.textContent ?? "").not.toContain(
+        "Waiting on you:",
+      ),
+    );
+    expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
   it("uses the scoped command for a one-off single value", async () => {

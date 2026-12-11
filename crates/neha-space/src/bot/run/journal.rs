@@ -19,8 +19,8 @@ use neha::record::{
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
 use neha::vault::{
-    MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultKind, VaultSchema, VaultTemplate, check_hint,
-    check_kind_usable, check_label, check_name, entry_variables, secret_variable,
+    VaultKind, VaultSchema, VaultTemplate, check_hint, check_kind_usable, check_label, check_name,
+    entry_variables, secret_variable,
 };
 use neha_computer::{ActionStatus, Picture, ToolOutput};
 use neha_loop::Recorder;
@@ -3504,6 +3504,9 @@ impl RunRecorder<'_> {
             state
                 .usable_vault_entries(self.log.acting, self.log.bot, Some(self.log.run))
                 .into_iter()
+                // A one-off grant admits the entry to this Run; it does not
+                // give the Bot the entry, so it may not delete it.
+                .filter(|entry| entry.bots.allows(self.log.bot))
                 .find(|entry| entry.name == name)
                 .map(|entry| entry.entry)
         };
@@ -4046,9 +4049,11 @@ pub(crate) fn subagent_id(parent: Id, step: u32, call: &str) -> Id {
 ///
 /// It returns the entry the request replaces when the name is taken and the
 /// request replaces it. The rules are the ones the projection enforces too:
-/// a usable kind, the name and text bounds, one entry per name, the entry
-/// limit, and one pending request per name. The refusal text is the Model's
-/// own tool error.
+/// a usable kind, the name and text bounds, and one pending request per name.
+/// A taken name or a full Vault is not a refusal: the card is the User's chance
+/// to reuse an entry or to save a one-off value, and `vault_submit` refuses only
+/// a persistent save that would cross the entry limit. The refusal text is the
+/// Model's own tool error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_credential_request(
     state: &State,
@@ -4115,17 +4120,18 @@ pub(crate) fn plan_credential_request(
         ));
     }
     // A name the User already holds is not a refusal: the card offers the
-    // existing entry to authorize, and a replace asks the User to change it.
+    // existing entry to authorize, or a one-off entry beside it, and a replace
+    // asks the User to change it. Only a Bot that may already use the entry is
+    // asked to say whether the User should replace it. A new name is never
+    // refused for capacity here: the User still has to answer the card, and
+    // only a persistent save can overflow the Vault.
     match state.vault_entry_named(acting, name) {
         Some(existing) if replace => Ok(Some(existing.entry)),
-        Some(existing) if !existing.bots.allows(bot) => Ok(Some(existing.entry)),
+        Some(existing) if !existing.bots.allows(bot) => Ok(None),
         Some(_) => Err(format!(
             "the Vault already holds an entry named \"{name}\" that you may use; call \
              request_credential again with \"replace\": true if the User should replace it"
         )),
-        None if state.vault_count(acting) >= MAX_VAULT_ENTRIES => {
-            Err("the Vault holds its most entries, so remove one first".to_owned())
-        }
         None => Ok(None),
     }
 }

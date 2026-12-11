@@ -75,6 +75,8 @@ export interface TextareaProps {
   value?: string;
   placeholder?: string;
   rows?: number;
+  autocomplete?: string;
+  spellcheck?: boolean;
   disabled?: boolean;
   required?: boolean;
   readonly?: boolean;
@@ -103,6 +105,10 @@ export function Textarea(props: TextareaProps) {
       name={props.name}
       rows={props.rows}
       placeholder={props.placeholder}
+      autocomplete={props.autocomplete}
+      // The attribute is enumerated rather than boolean, so the DOM keeps the
+      // word: a JS boolean would leave the textarea unmarked.
+      spellcheck={props.spellcheck === undefined ? undefined : props.spellcheck ? "true" : "false"}
       disabled={props.disabled}
       required={props.required}
       readonly={props.readonly}

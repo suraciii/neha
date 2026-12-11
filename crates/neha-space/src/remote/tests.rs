@@ -158,6 +158,160 @@ async fn a_run_replaces_the_secret_files_before_each_action() {
     assert_eq!(second.await.unwrap().status, ActionStatus::Succeeded);
 }
 
+/// The Vault's environment and file credentials reach the two actions that can
+/// read them, and no other.
+#[tokio::test]
+async fn only_a_shell_or_skill_script_carries_vault_delivery() {
+    let (runtime, link, _bot, mut outgoing) = remote();
+    let files = vec![("KEY_FILE".to_owned(), "key contents\n".to_owned())];
+    let env = vec![("SITE_API_KEY".to_owned(), "sk-live".to_owned())];
+    let runtime = Arc::new(
+        runtime
+            .with_env(env.clone())
+            .with_secret_files(files.clone()),
+    );
+
+    // A File read has no shell to name the values in, so its frame carries
+    // neither.
+    let read = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::ReadFile {
+                    path: "notes.txt".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action {
+        id,
+        env: frame_env,
+        secret_files,
+        ..
+    } = outgoing.recv().await.unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    assert!(
+        frame_env.is_empty(),
+        "a File read receives no Vault environment"
+    );
+    assert!(
+        secret_files.is_empty(),
+        "a File read receives no file credential"
+    );
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("notes")),
+            picture: None,
+        },
+    );
+    assert_eq!(read.await.unwrap().status, ActionStatus::Succeeded);
+
+    // A screen action carries neither either.
+    let shot = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Screen {
+                    command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                })
+                .await
+        }
+    });
+    let HostFrame::Action {
+        id,
+        env: frame_env,
+        secret_files,
+        ..
+    } = outgoing.recv().await.unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    assert!(
+        frame_env.is_empty(),
+        "a screen action receives no Vault environment"
+    );
+    assert!(
+        secret_files.is_empty(),
+        "a screen action receives no file credential"
+    );
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::failed("this Computer has no screen"),
+            picture: None,
+        },
+    );
+    assert_eq!(shot.await.unwrap().status, ActionStatus::Failed);
+
+    // A shell reads the credential through the variable that names its file.
+    let shell = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "cat \"$KEY_FILE\"".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action {
+        id,
+        env: frame_env,
+        secret_files,
+        ..
+    } = outgoing.recv().await.unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    assert_eq!(frame_env, env, "a shell receives the Vault environment");
+    assert_eq!(secret_files, files);
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("key contents")),
+            picture: None,
+        },
+    );
+    assert_eq!(shell.await.unwrap().status, ActionStatus::Succeeded);
+
+    // A skill script is a Shell-class action: it receives the same delivery as
+    // the shell it runs through.
+    let script = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::RunScript {
+                    name: "deploy.sh".to_owned(),
+                    content: "#!/bin/sh\n".to_owned(),
+                    arguments: Vec::new(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action {
+        id,
+        env: frame_env,
+        secret_files,
+        ..
+    } = outgoing.recv().await.unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    assert_eq!(frame_env, env, "a skill script keeps its environment");
+    assert_eq!(secret_files, files, "a skill script keeps its credentials");
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("deployed")),
+            picture: None,
+        },
+    );
+    assert_eq!(script.await.unwrap().status, ActionStatus::Succeeded);
+}
+
 #[tokio::test]
 async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
     let (runtime, link, _bot, mut outgoing) = remote();
