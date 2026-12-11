@@ -16,46 +16,10 @@ use crate::identity::{
     DEVICE_BYTES, IdentityError, digest, normalize_code, now, random_base64, random_code,
 };
 
-/// How long a pairing code stays valid, in seconds.
-pub const PAIRING_TTL_SECS: i64 = 900;
-
-/// How many tries a pairing code allows before it is void.
-pub const MAX_CODE_TRIES: i64 = 5;
-
-/// How many pairings may wait for a User at once.
-///
-/// A machine whose code nobody entered holds a slot until the code expires.
-/// A source that fills the cap is refused rather than evicting another
-/// source's waiting pairing, so one caller cannot lock a User out.
-pub const MAX_PENDING_PAIRINGS: i64 = 16;
-
-/// How many pairings one source address may wait with at once.
-///
-/// Starting is unauthenticated, so one machine must not fill the global
-/// queue. A refused start tells the caller to try later.
-pub const MAX_PENDING_PER_SOURCE: i64 = 2;
-
-/// The Space's memory of pairing attempts that are running or failed.
-///
-/// A pairing code is cheap to guess at if a caller may fire attempts in
-/// parallel: two connections could both read a count below the limit and both
-/// proceed. An attempt therefore takes its place before any asynchronous work
-/// starts, and releases it once the attempt ends. Only failed attempts stay
-/// counted for the window; a success frees its place at once.
-///
-/// The book lives in memory, so it resets when the Space restarts. Each
-/// account has its own count; unrelated accounts never block one another.
-/// What a Space tells a machine when pairing starts.
-pub use crate::identity::sqlite::pairing::PairingStart;
-
-/// What a machine learns when it polls its pairing.
-pub use crate::identity::sqlite::pairing::PairingState;
-
-/// What the Space knows about a pairing before a User approves it.
-pub use crate::identity::sqlite::pairing::PairingRequest;
-
-/// A pairing a User claimed, as the start-up reconciliation sees it.
-pub use crate::identity::sqlite::pairing::PairingClaim;
+pub use crate::identity::sqlite::pairing::{
+    MAX_CODE_TRIES, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE, PAIRING_TTL_SECS, PairingClaim,
+    PairingRequest, PairingStart, PairingState,
+};
 
 impl PostgresIdentity {
     /// Starts pairing a real Computer.

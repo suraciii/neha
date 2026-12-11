@@ -53,6 +53,7 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertIn("NEHA_OUTBOUND_ALLOWLIST: ${NEHA_OUTBOUND_ALLOWLIST:-}", compose)
         self.assertIn("${NEHA_CADDYFILE:-./Caddyfile}", compose)
         self.assertNotIn("NEHA_MASTER_KEY", compose)
+        self.assertNotIn("NEHA_SINGLE_ORIGIN", compose)
         single = (ROOT / "Caddyfile").read_text(encoding="utf-8")
         multi = (ROOT / "Caddyfile.multi").read_text(encoding="utf-8")
         self.assertNotIn("*.", single)

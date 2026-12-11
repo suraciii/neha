@@ -18,8 +18,6 @@ use neha_space::config::{AddressMode, DeploymentPolicy, Storage};
 use neha_space::identity::{MAX_DISPLAY_NAME_CHARS, SessionClient};
 use neha_space::proxy::ProxyConfig;
 use neha_space::space_backend::{SpaceBackend, SpaceBackendError};
-#[cfg(feature = "postgres")]
-use sqlx::Row as _;
 
 pub mod address;
 pub(crate) mod connect;
@@ -469,30 +467,6 @@ impl ControlPlane {
     }
 
     pub(crate) async fn account_space_ids(&self, account: Id) -> Result<Vec<Id>, HostingError> {
-        #[cfg(feature = "postgres")]
-        if let Some(pool) = &self.cluster_pool {
-            let rows = sqlx::query(
-                "SELECT sm.space_id FROM space_members sm \
-                 JOIN host_spaces hs ON hs.id = sm.space_id \
-                 WHERE sm.account_id = $1 AND sm.left_at IS NULL \
-                 AND hs.status = 'active' AND hs.deleted_at IS NULL",
-            )
-            .bind(account.to_string())
-            .fetch_all(pool)
-            .await
-            .map_err(|error| HostingError::AccountDirectoryUnavailable(error.to_string()))?;
-            return rows
-                .into_iter()
-                .map(|row| {
-                    let id: String = row.try_get("space_id").map_err(|error| {
-                        HostingError::AccountDirectoryUnavailable(error.to_string())
-                    })?;
-                    id.parse().map_err(|_| {
-                        HostingError::AccountDirectoryUnavailable("invalid Space id".to_owned())
-                    })
-                })
-                .collect();
-        }
         Ok(self
             .store
             .spaces_for_account(account)

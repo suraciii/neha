@@ -1,80 +1,11 @@
 //! Space address rules: the subdomain prefix a Space keeps for life.
 
+use neha::cluster::{SPACE_ADDRESS_MAX as MAX, SPACE_ADDRESS_MIN as MIN};
 use rand::RngExt as _;
-
-/// Words a Space may not take, because the deployment uses them or a person
-/// would read them as the product rather than one Space.
-const RESERVED: [&str; 36] = [
-    "www",
-    "app",
-    "api",
-    "auth",
-    "hub",
-    "admin",
-    "login",
-    "logout",
-    "signup",
-    "oauth",
-    "oidc",
-    "ws",
-    "cdn",
-    "static",
-    "assets",
-    "spaces",
-    "space",
-    "neha",
-    "help",
-    "support",
-    "status",
-    "security",
-    "privacy",
-    "terms",
-    "billing",
-    "docs",
-    "blog",
-    "mail",
-    "dev",
-    "test",
-    "staging",
-    "prod",
-    "internal",
-    "localhost",
-    "root",
-    "account",
-];
-
-/// The shortest address.
-const MIN: usize = 3;
-/// The longest address.
-const MAX: usize = 48;
 
 /// Checks one address and returns it when it is usable.
 pub fn validate(address: &str) -> Result<String, String> {
-    let address = address.trim().to_ascii_lowercase();
-    if address.len() < MIN || address.len() > MAX {
-        return Err(format!("a Space address is {MIN} to {MAX} characters"));
-    }
-    let bytes = address.as_bytes();
-    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
-        return Err("a Space address starts with a letter or a digit".to_owned());
-    }
-    if !bytes[bytes.len() - 1].is_ascii_lowercase() && !bytes[bytes.len() - 1].is_ascii_digit() {
-        return Err("a Space address ends with a letter or a digit".to_owned());
-    }
-    if bytes
-        .iter()
-        .any(|byte| !byte.is_ascii_lowercase() && !byte.is_ascii_digit() && *byte != b'-')
-    {
-        return Err("a Space address uses lowercase letters, digits, and hyphens".to_owned());
-    }
-    if address.contains("--") {
-        return Err("a Space address has no two hyphens in a row".to_owned());
-    }
-    if RESERVED.contains(&address.as_str()) {
-        return Err("that address is reserved".to_owned());
-    }
-
-    Ok(address)
+    neha::cluster::validate_space_address(address)
 }
 
 /// Suggests an address for a Space name.

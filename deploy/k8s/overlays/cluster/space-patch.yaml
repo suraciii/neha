@@ -20,20 +20,11 @@ spec:
       containers:
         - name: space
           args: ["--role", "space"]
-          startupProbe:
-            httpGet: null
-            tcpSocket:
-              port: http
+          # Inherits HTTP /healthz and /readyz probes from base/space.yaml so
+          # Kubernetes observes draining and self-fencing state directly.
           readinessProbe:
-            httpGet: null
-            tcpSocket:
-              port: http
             periodSeconds: 2
             failureThreshold: 1
-          livenessProbe:
-            httpGet: null
-            tcpSocket:
-              port: http
           lifecycle:
             preStop:
               exec:

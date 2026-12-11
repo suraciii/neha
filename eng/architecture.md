@@ -110,7 +110,7 @@ Each Space keeps its Record in one database behind a storage seam: SQLite by def
 
 Billing owns the Model and Hosted Compute ledgers, the Deployment credit balance, and the Space Member monthly limit. [Model](../specs/model/design.md), [Computer](../specs/computer/design.md), and [Bot](../specs/bot/design.md) depend on it, and it depends on [Space](../specs/space/design.md#storage) and the Control Plane for the ledgers it keeps. [CONTEXT](../CONTEXT.md#relationships) states the dependency.
 
-Space-local identity tables are dead objects at Space schema 38. Runtime code does not read or write them; SQLite contraction and the PostgreSQL contract rollout belong to a follow-up schema change.
+Space schema 39 contracted the seven retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, and `passkeys`) in SQLite and through PostgreSQL `--contract`. Space schema 40 adds the Hosted Compute usage ledger (`compute_usage_records`).
 
 Local and SQLite Standalone Deployments keep Control Plane state under `$NEHA_HOME/host/` and each Space under `$NEHA_HOME/spaces/<space_id>/`. Each Space has one master key, no Deployment-wide key exists, and `NEHA_MASTER_KEY` is not read. A flat single-Space home is refused at start, and the desktop shell archives its old alpha data instead.
 

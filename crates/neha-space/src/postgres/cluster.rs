@@ -262,22 +262,12 @@ fn pod_addr_from_override(
     let addr = configured
         .parse::<SocketAddr>()
         .map_err(|_| StoreError::Corrupt("NEHA_POD_ADDR must be an IP:port address".to_owned()))?;
-    if unspecified_addr(addr) || addr.port() == 0 {
+    if neha::cluster::is_unspecified_ip(addr.ip()) || addr.port() == 0 {
         return Err(StoreError::Corrupt(
             "NEHA_POD_ADDR must name a reachable, non-unspecified IP:port address".to_owned(),
         ));
     }
     Ok(addr.to_string())
-}
-
-/// Treats IPv4-mapped wildcard addresses as unspecified too.
-fn unspecified_addr(addr: SocketAddr) -> bool {
-    match addr.ip() {
-        std::net::IpAddr::V4(ip) => ip.is_unspecified(),
-        std::net::IpAddr::V6(ip) => {
-            ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_unspecified())
-        }
-    }
 }
 
 impl Drop for ClusterNode {

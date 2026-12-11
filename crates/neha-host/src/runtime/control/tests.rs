@@ -30,7 +30,14 @@ impl Fixture {
     async fn open() -> Option<Self> {
         let url = neha_space::postgres::test_database_url()?;
         let directory = tempfile::tempdir().unwrap();
-        let store = HostStore::open(directory.path()).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let store = HostStore::open_postgres_with_control((*pool).clone(), control.clone())
+            .await
+            .unwrap();
         let account = store
             .create_account(
                 "freeze@example.com",
@@ -61,11 +68,6 @@ impl Fixture {
             },
             store,
         );
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
         crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
             cp.cluster_pool = Some((*pool).clone());
             cp.proxy =

@@ -222,13 +222,7 @@ impl PostgresDirectory {
 
 /// Returns whether a registered Pod address can be a routing target.
 fn routable_node_addr(addr: SocketAddr) -> bool {
-    let unspecified = match addr.ip() {
-        std::net::IpAddr::V4(ip) => ip.is_unspecified(),
-        std::net::IpAddr::V6(ip) => {
-            ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_unspecified())
-        }
-    };
-    !unspecified && addr.port() != 0
+    !neha::cluster::is_unspecified_ip(addr.ip()) && addr.port() != 0
 }
 
 fn validate_role_separation(gateway_role: &str, runtime_role: &str) -> Result<(), DirectoryError> {

@@ -2482,12 +2482,23 @@ async fn a_host_and_two_spaces_migrate_together() {
     assert_eq!(devices, 1);
     assert_success(&migrate(&target, &root, true, false, &[]));
 
+    let host_key_hex: String = fs::read(root.join("host").join("host.key"))
+        .unwrap()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let mut host_server = Server::start_host(
         &root,
         &[
-            ("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()),
+            ("NEHA_DEPLOYMENT_MODE".to_owned(), "cluster".to_owned()),
             ("NEHA_DATABASE_URL".to_owned(), target.runtime_url.clone()),
             ("NEHA_PUBLIC_URL".to_owned(), "http://localhost".to_owned()),
+            ("NEHA_HOST_KEY".to_owned(), host_key_hex),
+            (
+                "NEHA_GATEWAY_SECRET".to_owned(),
+                "test-gateway-secret".to_owned(),
+            ),
+            ("NEHA_TRUSTED_PROXIES".to_owned(), "127.0.0.1/32".to_owned()),
         ],
     );
     let client = reqwest::Client::builder()
@@ -2671,9 +2682,15 @@ async fn pre_watermark_v12_host_sqlite_migrates_and_backfills_subjects_on_postgr
     let mut host_server = Server::start_host(
         &root,
         &[
-            ("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()),
+            ("NEHA_DEPLOYMENT_MODE".to_owned(), "cluster".to_owned()),
             ("NEHA_DATABASE_URL".to_owned(), target.runtime_url.clone()),
             ("NEHA_PUBLIC_URL".to_owned(), "http://localhost".to_owned()),
+            ("NEHA_HOST_KEY".to_owned(), "55".repeat(32)),
+            (
+                "NEHA_GATEWAY_SECRET".to_owned(),
+                "test-gateway-secret".to_owned(),
+            ),
+            ("NEHA_TRUSTED_PROXIES".to_owned(), "127.0.0.1/32".to_owned()),
         ],
     );
     let client = reqwest::Client::builder()

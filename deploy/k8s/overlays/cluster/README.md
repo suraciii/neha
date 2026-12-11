@@ -54,8 +54,8 @@ for Gateway and direct Owner traffic.
 The expand and contract Jobs live in separate `jobs/expand/` and
 `jobs/contract/` kustomizations. Each uses the same `images:` entry as the
 Deployments; update all three tags when publishing a release. The main overlay
-contains no Jobs. Space readiness is a TCP probe, so it proves listener
-availability rather than PostgreSQL, S3, or per-Space readiness.
+contains no Jobs. Space Pods serve HTTP `/healthz` and `/readyz` probes so
+Kubernetes observes draining and watchdog self-fencing directly.
 
 On upgrade, apply the release's `network.yaml` before the expand Job so an
 existing `default-deny` policy admits the Job labels. Applying the full overlay

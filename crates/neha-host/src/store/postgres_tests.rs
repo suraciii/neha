@@ -835,3 +835,55 @@ async fn postgres_v12_host_schema_converges_directory_watermark_and_subject_inde
 
     admin.close().await;
 }
+
+#[tokio::test]
+async fn postgres_claim_operator_serializes_concurrent_tokens_and_reserve_space_commits_cleanly() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
+    let expires = Timestamp::now().as_microseconds() + 60_000_000;
+    let first_hash = crate::store::hash_token("first-operator-token");
+    let second_hash = crate::store::hash_token("second-operator-token");
+    for token_hash in [&first_hash, &second_hash] {
+        sqlx::query("INSERT INTO operator_tokens (token_hash, expires_at) VALUES ($1, $2)")
+            .bind(token_hash.as_slice())
+            .bind(expires)
+            .execute(&*pool)
+            .await
+            .unwrap();
+    }
+
+    let (first, second) = tokio::join!(
+        store.claim_operator(&first_hash, "first@example.com", "First", "hash-1", 2),
+        store.claim_operator(&second_hash, "second@example.com", "Second", "hash-2", 2),
+    );
+    let (winner, loser) = match (first, second) {
+        (Ok(winner), Err(loser)) | (Err(loser), Ok(winner)) => (winner, loser),
+        other => panic!("expected exactly one winner and one refusal, got {other:?}"),
+    };
+    assert!(matches!(loser, crate::store::HostError::AlreadyInitialized));
+    assert_eq!(store.all_accounts().await.unwrap().len(), 1);
+
+    let space_id = Id::new();
+    let reserved = store
+        .reserve_space(space_id, "alpha", "Alpha", winner.id, 2, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(reserved.id, space_id);
+    // Repeated address must roll back cleanly without corrupting the pooled connection.
+    assert!(matches!(
+        store
+            .reserve_space(Id::new(), "alpha", "Duplicate", winner.id, 2, Some(2))
+            .await,
+        Err(crate::store::HostError::AddressTaken)
+    ));
+    let second_space = store
+        .reserve_space(Id::new(), "beta", "Beta", winner.id, 2, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(second_space.address, "beta");
+
+    pool.close().await;
+}

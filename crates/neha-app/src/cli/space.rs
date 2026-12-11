@@ -46,6 +46,27 @@ pub(super) enum Role {
     Gateway,
 }
 
+impl Role {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Host => "host",
+            Self::Space => "space",
+            Self::Gateway => "gateway",
+        }
+    }
+}
+
+fn validate_role_for_deployment(role: Role, deployment: neha_space::DeploymentMode) -> Result<()> {
+    if role != Role::All && !deployment.is_cluster() {
+        bail!(
+            "--role {} requires NEHA_DEPLOYMENT_MODE=cluster",
+            role.as_str()
+        );
+    }
+    Ok(())
+}
+
 pub(super) async fn run(command: Serve) -> Result<()> {
     let Serve {
         port,
@@ -109,6 +130,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     neha_host::reject_legacy_home(home.root())
         .context("the old flat Space layout cannot be started")?;
     let deployment = neha_space::DeploymentMode::from_env()?;
+    validate_role_for_deployment(role, deployment)?;
     let storage = neha_space::config::deployment_storage(home.root())?;
     neha_space::validate_startup_config_with_resources(
         deployment,
@@ -266,9 +288,7 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
     {
         let mut stop = stop;
         let deployment = neha_space::DeploymentMode::from_env()?;
-        if !deployment.is_cluster() {
-            bail!("--role gateway requires NEHA_DEPLOYMENT_MODE=cluster");
-        }
+        validate_role_for_deployment(Role::Gateway, deployment)?;
         let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
         let listener = TcpListener::bind((bind.as_str(), port))
             .await
@@ -452,5 +472,21 @@ mod tests {
             assert_eq!(serve.role, expected);
         }
         assert!(Cli::try_parse_from(["neha", "serve", "--role", "proxy"]).is_err());
+
+        for deployment in [
+            neha_space::DeploymentMode::Local,
+            neha_space::DeploymentMode::Standalone,
+        ] {
+            assert!(super::validate_role_for_deployment(Role::All, deployment).is_ok());
+            for split_role in [Role::Host, Role::Space, Role::Gateway] {
+                assert!(super::validate_role_for_deployment(split_role, deployment).is_err());
+            }
+        }
+        for role in [Role::All, Role::Host, Role::Space, Role::Gateway] {
+            assert!(
+                super::validate_role_for_deployment(role, neha_space::DeploymentMode::Cluster)
+                    .is_ok()
+            );
+        }
     }
 }

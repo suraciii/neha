@@ -198,19 +198,11 @@ impl ProxyConfig {
 
     /// Returns the policy for a delegated Space listener.
     ///
-    /// Without Gateway authentication, delegated Spaces keep their historical
-    /// empty proxy list. A signed deployment shares the root listener's ranges.
+    /// Delegated Spaces sit behind the same reverse proxy or signed Gateway as
+    /// the root listener, so they share its trusted-proxy configuration.
     #[doc(hidden)]
     pub fn for_delegated_space(&self) -> Self {
-        if self.gateway.is_some() {
-            self.clone()
-        } else {
-            Self {
-                deployment: self.deployment,
-                trusted: None,
-                gateway: None,
-            }
-        }
+        self.clone()
     }
 
     /// Returns the client address, trusting forwarded values only from a
@@ -476,12 +468,7 @@ fn parse_entry(
 /// and an X-Forwarded-For value can spell either form. One peer must land in
 /// one bucket, or the same client would count twice.
 fn canonical(address: IpAddr) -> IpAddr {
-    match address {
-        IpAddr::V6(address) => address
-            .to_ipv4_mapped()
-            .map_or(IpAddr::V6(address), IpAddr::V4),
-        IpAddr::V4(address) => IpAddr::V4(address),
-    }
+    neha::cluster::canonical_ip(address)
 }
 
 /// Zeroes the host bits of an address, so a range names one network.
@@ -674,14 +661,14 @@ mod tests {
     }
 
     #[test]
-    fn delegated_spaces_without_a_gateway_keep_an_empty_proxy_list() {
+    fn delegated_spaces_inherit_the_root_listeners_proxy_policy() {
         let root = ProxyConfig {
             deployment: DeploymentMode::Standalone,
             trusted: Some(trusted("10.0.0.0/8")),
             gateway: None,
         };
         let delegated = root.for_delegated_space();
-        assert!(delegated.trusted.is_none());
+        assert!(delegated.trusted.is_some());
         assert_eq!(
             delegated.client_ip(
                 ip([10, 1, 2, 3]),
@@ -689,7 +676,17 @@ mod tests {
                 &Uri::from_static("/api/computers/pair"),
                 &headers("203.0.113.7"),
             ),
-            ip([10, 1, 2, 3])
+            ip([203, 0, 113, 7])
+        );
+        // Untrusted peers still cannot spoof X-Forwarded-For on delegated Spaces.
+        assert_eq!(
+            delegated.client_ip(
+                ip([198, 51, 100, 9]),
+                &Method::GET,
+                &Uri::from_static("/api/computers/pair"),
+                &headers("203.0.113.7"),
+            ),
+            ip([198, 51, 100, 9])
         );
 
         let signed_root = ProxyConfig {

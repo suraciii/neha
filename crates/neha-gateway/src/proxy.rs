@@ -29,7 +29,9 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::tokio::WithTokioIo;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use neha::cluster::{GATEWAY_SIGNATURE_HEADER as SIGNATURE_HEADER, GatewaySignature};
+use neha::cluster::{
+    GATEWAY_SIGNATURE_HEADER as SIGNATURE_HEADER, GatewaySignature, OWNER_ADDR_HEADER,
+};
 use neha::id::Id;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -41,7 +43,6 @@ use crate::config::{Config, forwarded_address, normalize_domain, trusted_peer};
 use crate::directory::{ClusterDirectory, ClusterSnapshot, DirectoryError, SpacePlacement};
 use crate::rendezvous;
 
-const OWNER_ADDR_HEADER: &str = "x-neha-owner-addr";
 const MAX_UNKNOWN_KEYS: usize = 4_096;
 const MAX_WAKE_ATTEMPTS: usize = 4;
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(5);

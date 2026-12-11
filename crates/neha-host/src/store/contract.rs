@@ -82,6 +82,17 @@ impl ContractFixture for PostgresFixture {
                 "email_codes",
                 "space_members",
                 "space_invitations",
+                "host_passkeys",
+                "host_authenticators",
+                "host_device_logins",
+                "host_deployment_config",
+                "host_providers",
+                "host_models",
+                "host_space_credits",
+                "host_account_initial_credits",
+                "host_space_credit_grants",
+                "host_deployment_usage",
+                "host_deployment_compute_usage",
             ] {
                 neha_space::postgres::pg_query(&format!("DELETE FROM {table}"))
                     .execute(&*pool)
