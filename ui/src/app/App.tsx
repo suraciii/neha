@@ -1582,6 +1582,11 @@ export default function App() {
                                 onManageBots={(on) => setManageBots(on)}
                                 onResponseMode={(mode) => setResponseMode(mode)}
                                 onManagePlugins={() => openPluginsTab("added")}
+                                onOpenChannels={() => {
+                                  openSettings();
+                                  chooseSettingsSection("channels");
+                                }}
+                                settingsOpen={settingsOpen()}
                                 onRequestDelete={() => {
                                   const bot = chatState.pageBot;
                                   if (bot) requestDelete(bot);

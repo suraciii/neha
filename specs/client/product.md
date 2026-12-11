@@ -929,7 +929,7 @@ A row states its label and its value, or the control that changes it; some rows 
 | Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed; Recent runs when enabled; the Bot's Usage totals |
 | Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting the Workspace of a Hosted Computer the User created |
 | Vault | The Vault entries this Bot MAY use, the control that grants another, and the control that revokes one |
-| Info | Who the Bot is: its name and picture, its owner, its instructions, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
+| Info | Who the Bot is: its name and picture, its owner, its instructions, its Model and thinking level with the Model's limits, who MAY use it, the skills and MCP servers it has enabled, and the reader's WeChat channel target when one names this Bot |
 | Rules & memory | What the Bot holds: its Ask and Allow rules and its memory entries |
 | Library | What the Bot made for the reader: its Pages and the Files it delivered, with filters, pins, and time groups |
 | Automations | The Bot's Automations the reader can read: name, `When to run`, next run time, state, recent 20 Firings with `started`, `skipped`, or `checked` outcomes, and the controls the reader MAY use |
@@ -1003,6 +1003,8 @@ For a Bot on a Hosted Computer, Rules & memory still lists and removes Approval 
 Info shows who MAY use the Bot: the owner alone, every User of the Space, or named Users. The owner changes it there, and a User who is not the owner reads it and changes nothing. The panel offers that User no owner-only control.
 
 When the Bot's Computer is a Local Computer, Info states the machine risk beside that access: an allowed User makes the Bot act on the owner's machine and approves those actions themselves. [Bot](../bot/product.md#access) owns the wording and the access modes.
+
+When the reader's WeChat connection targets this Bot, Info shows a read-only row that names the channel and its state. The row links to Settings → Personal → 消息通道, which owns the target and every other change. Info offers no channel control.
 
 ### Memory
 
@@ -1159,6 +1161,7 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Personal | [Preferences](#preferences) | Language, Appearance, Sending, Approvals, and Run details | The signed-in User |
 | Personal | [Usage](#personal-usage) | Personal and Hosted Compute spend, cache savings, tokens, Runs, and the merged Space limit status | The signed-in User (read-only) |
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
+| Personal | [Channels](#channels) | The signed-in User's WeChat (ClawBot) connection, its target Bot, sync mode, and proactive window | The signed-in User |
 | Personal | [Vault](#vault-1) | A summary of the signed-in User's Vault entries and a jump to the Vault workspace | The signed-in User (read-only) |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created, and the Default Computer on a worker-backed Space | Each Computer's owner |
 | Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account view in Subdomain | The signed-in User |
@@ -1168,7 +1171,7 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Space | [Space Computers](#space-computers) | Hosted Computer quotas, Space Hosted Computers, and the effective Hosted Compute rate (shown when Hosted Computers are enabled or present) | The Space Owner or an Admin changes the quotas; the rate is read-only |
 | Space | [Members](#members) | Users, roles, removal, Operator Authenticator reset, and Space invitations (for Owner and Admins) | The Space Owner; an Admin removes only a Member and manages invitations |
 
-Every User reads Preferences, Usage, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and the Invitations block inside Members. Space Computers appears in the navigation only when the Space runs managed Hosted Computers or already holds an Admin Hosted Computer.
+Every User reads Preferences, Usage, Notifications, Channels, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and the Invitations block inside Members. Space Computers appears in the navigation only when the Space runs managed Hosted Computers or already holds an Admin Hosted Computer.
 
 Single-Member Spaces hide multi-Member quota controls. The Models scope switch appears only when Personal Providers can exist or the Space already holds one.
 
@@ -1274,6 +1277,27 @@ A client that cannot receive Web Push says why and offers no enable control:
 | A browser without Web Push | This browser cannot receive notifications |
 
 [The installed client](#the-installed-client) owns delivery, Active leases, and the per-scope mutes.
+
+### Channels
+
+The Channels section holds the signed-in User's WeChat (ClawBot) connection. [Chat channel](../channel/product.md) owns the connection's states, replies, and delivery rules.
+
+The section shows one of four connection states:
+
+| State | What the section shows |
+| --- | --- |
+| Not connected (未连接) | The WeChat version and ClawBot requirement, and **连接微信** |
+| Scanning (扫码中) | The QR code, the scan state, and a cancel action |
+| Connected (已连接) | The connection's state, target Bot, sync mode, proactive window, last error, and a disconnect action |
+| Unavailable (不可用) | The channel is unavailable: the Operator turned it off, and no connect action appears |
+
+A connection posts to the User's Primary Bot until the User chooses another Bot the User MAY use. The section saves that choice without a new scan, and later Messages use the new target.
+
+The sync mode offers **智能同步**, the default, and **仅微信对话**. 智能同步 follows the delivery matrix in [Chat channel](../channel/product.md#delivery-and-the-proactive-window); 仅微信对话 delivers only work WeChat started.
+
+When the 24-hour proactive window is closed, the section shows the asleep notice that [Chat channel](../channel/product.md#delivery-and-the-proactive-window) states. Any WeChat message reopens the window.
+
+The disconnect action follows the inline confirmation pattern and states that the connection and its credentials are removed. A confirmed disconnect returns the section to Not connected.
 
 ### Vault
 

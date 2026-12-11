@@ -246,7 +246,7 @@ describe("App computer management", () => {
     expect(view.container.textContent).not.toContain("Change quotas");
     expect(view.container.querySelector(".admin-computers")).toBeNull();
     // A Member reads Personal Computers, not Space Computers or its inventory.
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(
       settingsSection(view, "Personal Computers", "computers").getAttribute("aria-current"),
     ).toBe("page");

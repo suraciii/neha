@@ -51,6 +51,7 @@ import type {
   SettingsReadStatus,
 } from "../model/store";
 import ModelWorkbench from "./ModelWorkbench";
+import ChannelsSection from "./settings/ChannelsSection";
 import ComputersSection from "./settings/ComputersSection";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
 import GeneralSection from "./settings/GeneralSection";
@@ -78,6 +79,7 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   members: "users",
   invitations: "message",
   notifications: "bell",
+  channels: "qr",
   account: "shield",
 };
 
@@ -88,7 +90,15 @@ type SettingsGroup = "personal" | "space";
 const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] = [
   {
     group: "personal",
-    sections: ["preferences", "usage", "notifications", "vault", "computers", "account"],
+    sections: [
+      "preferences",
+      "usage",
+      "notifications",
+      "channels",
+      "vault",
+      "computers",
+      "account",
+    ],
   },
   {
     group: "space",
@@ -858,6 +868,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onSpaceMuted={props.actions.onSpaceMuted}
                   devicePush={props.devicePush}
                 />
+
+                <ChannelsSection shown={shown() === "channels"} bots={props.state.bots} />
 
                 <VaultSection
                   shown={shown() === "vault"}

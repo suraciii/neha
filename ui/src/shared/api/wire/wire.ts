@@ -655,6 +655,18 @@ export interface PushSubscriptionBody {
   keys: { p256dh: string; auth: string };
 }
 
+// One Chat channel as `/api/channels` lists it. The Space's Rust definition is
+// the authority; the generated types keep the client's shapes aligned.
+export type {
+  ChannelAuthPoll,
+  ChannelAuthStarted,
+  ChannelSummary,
+  ChannelsResponse,
+} from "@/generated/channel";
+
+/** The two delivery modes one WeChat connection offers. */
+export type ChannelSyncMode = "smart" | "wechat_only";
+
 // The command answers, generated from the Rust response types.
 import type { ComputerCapability, VaultRequest } from "@/generated/commands";
 

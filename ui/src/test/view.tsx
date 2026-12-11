@@ -86,6 +86,8 @@ export function renderApp(): View {
       created_at: 0,
     },
   });
+  // No WeChat channel is connected in the fake Space unless a test says so.
+  vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
   vi.spyOn(api, "spaceMembers").mockImplementation(async () => {
     const users = await fake.command("user_list");
     return users.map((user, index) => ({
