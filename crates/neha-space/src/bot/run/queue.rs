@@ -2666,7 +2666,16 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
         enqueue_delivery(deps, bot, &child).await?;
     }
     for child in stopped {
-        settle_task_without_delivery(deps, bot, &child, TaskState::Completed, None).await?;
+        // Most stopped children belong to a Chat or a finished Task; only the
+        // ones whose Task still waits for an end take the Bot gate.
+        let stranded = deps
+            .plane
+            .state
+            .read()
+            .is_ok_and(|state| ended_task_binding(&state, bot, &child).is_some());
+        if stranded {
+            settle_task_without_delivery(deps, bot, &child, TaskState::Completed, None).await?;
+        }
     }
     Ok(())
 }

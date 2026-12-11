@@ -679,6 +679,14 @@ fn completion_drafts(
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
+    // A Run that ends in failure leaves no child lane of its Board Task
+    // running; the Task fails atomically with this end.
+    if !succeeded && let Ok(state) = state.read() {
+        drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
+            &state,
+            pending.run,
+        ));
+    }
     drafts.push(crate::bot::run::finish_run(
         pending.bot.id,
         pending.acting,
