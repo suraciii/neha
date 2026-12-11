@@ -347,7 +347,7 @@ impl<'a> StandingOps<'a> {
         .acting(account);
         draft.validate().map_err(invalid_event)?;
         let at = self.expiry.clock().now();
-        let next = work.updated(&data, at, account);
+        let next = crate::state::update_standing_work(&work, &data, at, account);
         self.append_with_result_at(
             command,
             fingerprint,

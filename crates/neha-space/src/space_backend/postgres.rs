@@ -395,7 +395,7 @@ impl PgSpaceBackend {
                 };
                 page_rows.push((access, read_only));
             }
-            Ok(Some(DepartureImpact::for_rows(
+            Ok(Some(super::departure_impact_for_rows(
                 entities.iter().filter_map(|payload| match payload {
                     EntityPayload::Bot(bot) => Some(DepartureBotRow {
                         id: bot.id,
@@ -609,7 +609,7 @@ impl SpaceBackend for PgSpaceBackend {
                 return Ok(impact);
             }
             let state = read_projection(&pool, space_id).await?;
-            Ok(DepartureImpact::for_state(&state, account.id))
+            Ok(super::departure_impact_for_state(&state, account.id))
         })
     }
 
@@ -1174,7 +1174,7 @@ mod tests {
             groups_needing_successor: 1,
         };
         assert_eq!(
-            DepartureImpact::for_state(
+            crate::space_backend::departure_impact_for_state(
                 &fixture.projected.shared_state().read().unwrap(),
                 fixture.member,
             ),

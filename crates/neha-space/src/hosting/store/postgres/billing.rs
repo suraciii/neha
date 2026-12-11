@@ -10,8 +10,9 @@ use crate::postgres::{pg_query, pg_query_scalar};
 use super::{HostError, PostgresHostStore};
 use crate::hosting::seam::{ComputeUsageDebit, UsageDebit as DeploymentUsageDebit};
 use crate::hosting::store::{
-    HostComputeUsageRow, HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentUsageRow,
-    HostModelRecord, HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord,
+    HostComputeUsageRow, HostDefaultModelUpdate, HostDeploymentConfig,
+    HostDeploymentConfigExt as _, HostDeploymentUsageRow, HostModelRecord, HostProviderRecord,
+    HostSpaceCreditGrant, HostSpaceCreditRecord,
 };
 
 use crate::hosting::store::host_rows::{

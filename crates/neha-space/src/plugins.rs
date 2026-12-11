@@ -110,83 +110,9 @@ pub fn directory_source_identity(path: &str) -> String {
     format!("directory:{path}")
 }
 
-use neha::id::Id;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use ts_rs::TS;
 
-/// One MCP server a package brings, as a package view states it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-pub struct PackageServerView {
-    /// The server the Space registered, when the package is installed.
-    pub server: Option<Id>,
-    /// The name the Space offers it under.
-    pub name: String,
-    /// `streamable-http` or `stdio`.
-    pub transport: String,
-    /// The address a `streamable-http` server is reached at.
-    pub url: Option<String>,
-    /// The executable a `stdio` server launches.
-    pub command: Option<String>,
-}
-
-/// One skill a package brings, as a package view states it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-pub struct PackageSkillView {
-    /// The skill the Space's library holds, when the package is installed.
-    pub skill: Option<Id>,
-    /// Its name.
-    pub name: String,
-    /// What it does and when to use it.
-    pub description: String,
-}
-
-/// One package as the client and the CLI show it.
-///
-/// The same view states a package the Space installed and one it is about to
-/// install: a preview carries no record identity, no enabled state, and no
-/// digest of installed bytes, while a detail carries all three. Both carry the
-/// content digest the install would pin.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-pub struct PackageView {
-    /// The package the record holds, when it is installed.
-    pub plugin: Option<Id>,
-    /// Whether the Space offers it, when it is installed.
-    pub enabled: Option<bool>,
-    /// Its name from `plugin.json`.
-    pub name: String,
-    /// Its version from `plugin.json`, when it names one the record holds.
-    pub version: Option<String>,
-    /// The `description` field, when the manifest carries one.
-    pub description: Option<String>,
-    /// The `author.name` field, when the manifest carries one.
-    pub author: Option<String>,
-    /// The `homepage` field, when the manifest carries one.
-    pub homepage: Option<String>,
-    /// The digest of the package's bytes.
-    pub digest: String,
-    /// The commit it was fetched at, when it came from a repository.
-    pub commit: Option<String>,
-    /// The source it came from, as the record would name it.
-    pub source: String,
-    /// The Neha versions it supports, when it declares them.
-    pub engines: Option<String>,
-    /// Whether this Space's Neha version is inside the declared range.
-    pub compatible: bool,
-    /// The icon image as a data URL, when the package declares a usable one.
-    pub icon: Option<String>,
-    /// The preview image as a data URL, when the package declares a usable one.
-    pub preview: Option<String>,
-    /// The MCP servers it brings.
-    pub servers: Vec<PackageServerView>,
-    /// The skills it brings.
-    pub skills: Vec<PackageSkillView>,
-    /// What was reported and ignored while loading, one line each.
-    pub skipped: Vec<String>,
-}
+pub use neha_space_api::plugins::{PackageServerView, PackageSkillView, PackageView};
 
 /// Why a package cannot be read.
 ///

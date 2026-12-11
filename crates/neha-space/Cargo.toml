@@ -9,13 +9,12 @@ publish.workspace = true
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
-test-support = []
+test-support = ["neha-space-api/test-support"]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
 postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid"]
 
 [dependencies]
 aho-corasick = "1"
-ts-rs.workspace = true
 aes-gcm = "0.11"
 argon2 = "0.6"
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
@@ -31,7 +30,9 @@ futures-util.workspace = true
 libc.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
 neha-computer = { path = "../neha-computer" }
+neha-host-api = { path = "../neha-host-api" }
 neha-loop = { path = "../neha-loop" }
+neha-space-api = { path = "../neha-space-api" }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest"] }
 rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
@@ -70,6 +71,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 hkdf = "0.13"
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
+neha-space-api = { path = "../neha-space-api", features = ["test-support"] }
 tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

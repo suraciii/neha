@@ -1689,6 +1689,16 @@ impl ComputerSharing {
     }
 }
 
+/// One platform's observation of a desktop permission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct PlatformPermission {
+    /// Platform-defined name, such as `screen_recording`.
+    pub kind: String,
+    /// `unknown` until the platform can report a state.
+    pub state: String,
+}
+
 /// The data of `neha.computer.created`.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]

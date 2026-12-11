@@ -50,13 +50,11 @@ use axum::response::{IntoResponse, Response};
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::Duration;
 use tower::ServiceExt as _;
-use ts_rs::TS;
 
 use crate::auth_state::{self, AuthStateBackend};
 use crate::blobs::Blobs;
@@ -258,19 +256,7 @@ pub struct Mailer {
     pub from: String,
 }
 
-/// The public facts a Space invitation reveals before it is accepted.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct SpaceInvitationInfo {
-    /// The Space's readable name.
-    pub space_name: String,
-    /// The Space's subdomain prefix.
-    pub space_address: String,
-    /// The inviting Owner's display name.
-    pub inviter: String,
-    /// The role the invitation grants.
-    pub role: String,
-}
+pub use neha_host_api::{AdmissionSettings, SpaceInvitationInfo};
 
 /// The result of registering and joining through a Space invitation.
 #[derive(Clone, Debug)]
@@ -302,16 +288,6 @@ pub enum SpaceInvitationRegistration {
         /// The root Session token to set in the browser cookie.
         session_token: String,
     },
-}
-
-/// Resolved Deployment admission settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct AdmissionSettings {
-    /// Whether new Accounts require an invitation (`invite_only`) or may self-register (`open`).
-    pub registration_mode: crate::config::RegistrationMode,
-    /// Space quota granted to self-registered Accounts (`0` in single-Space Deployments).
-    pub default_space_quota: u32,
 }
 
 /// The outcome of completing a one-time Email code sign-in or open sign-up.

@@ -69,6 +69,8 @@ pub mod ticket;
 mod vault;
 pub mod workers;
 
+pub use neha_space_api::with_command_results;
+
 /// The package index API under its former module path.
 pub mod plugin_index {
     pub use crate::package_index::*;

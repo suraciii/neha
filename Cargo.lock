@@ -2539,7 +2539,6 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
- "ts-rs",
  "windows-sys 0.61.2",
  "x11rb",
 ]
@@ -2566,6 +2565,15 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "neha-host-api"
+version = "2026.12.1"
+dependencies = [
+ "neha",
+ "serde",
+ "ts-rs",
 ]
 
 [[package]]
@@ -2600,7 +2608,9 @@ dependencies = [
  "neha",
  "neha-computer",
  "neha-gateway",
+ "neha-host-api",
  "neha-loop",
+ "neha-space-api",
  "opendal",
  "opentelemetry",
  "opentelemetry-prometheus",
@@ -2630,11 +2640,20 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
- "ts-rs",
  "uuid",
  "webauthn-authenticator-rs",
  "webauthn-rs",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "neha-space-api"
+version = "2026.12.1"
+dependencies = [
+ "neha",
+ "serde",
+ "serde_json",
+ "ts-rs",
 ]
 
 [[package]]
@@ -2689,7 +2708,8 @@ name = "neha-wire"
 version = "2026.12.1"
 dependencies = [
  "neha",
- "neha-space",
+ "neha-host-api",
+ "neha-space-api",
  "ts-rs",
 ]
 

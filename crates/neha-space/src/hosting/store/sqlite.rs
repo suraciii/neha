@@ -34,7 +34,11 @@ pub(crate) struct SqliteHostStore {
 mod billing;
 mod security;
 
-impl HostAccount {
+pub(super) trait FromSqliteRow: Sized {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error>;
+}
+
+impl FromSqliteRow for HostAccount {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         Ok(Self {
@@ -51,7 +55,7 @@ impl HostAccount {
     }
 }
 
-impl HostInvitation {
+impl FromSqliteRow for HostInvitation {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         let created_by: String = row.try_get("created_by")?;
@@ -72,7 +76,7 @@ impl HostInvitation {
     }
 }
 
-impl HostSpaceMember {
+impl FromSqliteRow for HostSpaceMember {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let account_id: String = row.try_get("account_id")?;
         Ok(Self {
@@ -89,7 +93,7 @@ impl HostSpaceMember {
     }
 }
 
-impl HostSpaceInvitation {
+impl FromSqliteRow for HostSpaceInvitation {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         let space_id: String = row.try_get("space_id")?;
@@ -113,7 +117,7 @@ impl HostSpaceInvitation {
     }
 }
 
-impl HostSpace {
+impl FromSqliteRow for HostSpace {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         let owner: String = row.try_get("owner_account_id")?;

@@ -15,12 +15,11 @@ use futures_util::future::BoxFuture;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::id::Id;
 use neha::seq::Seq;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::Sha256;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection as _, Row as _, SqliteConnection};
 use thiserror::Error;
-use ts_rs::TS;
 
 pub(crate) mod host_rows;
 #[cfg(feature = "postgres")]
@@ -282,41 +281,27 @@ pub enum HostError {
     InsufficientCredit,
 }
 
-/// Global Deployment hosted-Model billing and admission configuration.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct HostDeploymentConfig {
-    /// Global emergency pause for all Deployment hosted Models.
-    pub managed_models_paused: bool,
-    /// Hourly rate for worker-backed Hosted Computers in micro-USD (`0` = Free).
-    #[serde(default)]
-    pub hosted_compute_rate_micro_usd_per_hour: u64,
-    /// Whether an Operator has explicitly configured the hourly rate.
-    ///
-    /// While false, `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the
-    /// default rate; an explicit `0` is Free and never overridden.
-    #[serde(default)]
-    pub hosted_compute_rate_configured: bool,
-    /// Global emergency pause for new Hosted Compute sessions.
-    #[serde(default)]
-    pub hosted_compute_paused: bool,
-    /// Automatic one-time initial credit per Account's first Space, in micro-USD.
-    pub default_initial_credit_micro_usd: u64,
-    /// Operator's recommended default Deployment Model, if set.
-    pub default_model_id: Option<Id>,
-    /// Operator override for who may self-register (`None` follows environment default).
-    pub registration_mode: Option<crate::config::RegistrationMode>,
-    /// Operator override for the Space quota granted to self-registered Accounts.
-    pub default_space_quota: Option<u32>,
-    /// Last update timestamp in Unix microseconds.
-    pub updated_at: i64,
-}
+pub use neha_host_api::store::{
+    HostAccount, HostDeploymentConfig, HostInvitation, HostSpace, HostSpaceCreditGrant,
+    HostSpaceInvitation, HostSpaceInvitationSummary, SpaceInvitationStatus,
+};
 
-impl HostDeploymentConfig {
+pub(crate) trait HostDeploymentConfigExt: Sized {
     /// Applies the startup environment default for the Hosted Compute rate when
     /// the Operator has never explicitly configured one.
     #[must_use]
-    pub fn with_environment_rate_default(self) -> Self {
+    fn with_environment_rate_default(self) -> Self;
+
+    /// Applies one raw default rate only while no rate is explicitly configured.
+    ///
+    /// Crate-visible so the migration tests can prove a legacy explicit rate
+    /// stays authoritative without mutating the process environment.
+    #[must_use]
+    fn with_rate_default(self, raw: Option<&str>) -> Self;
+}
+
+impl HostDeploymentConfigExt for HostDeploymentConfig {
+    fn with_environment_rate_default(self) -> Self {
         if self.hosted_compute_rate_configured {
             return self;
         }
@@ -327,12 +312,7 @@ impl HostDeploymentConfig {
         self.with_rate_default(raw.as_deref())
     }
 
-    /// Applies one raw default rate only while no rate is explicitly configured.
-    ///
-    /// Crate-visible so the migration tests can prove a legacy explicit rate
-    /// stays authoritative without mutating the process environment.
-    #[must_use]
-    pub(crate) fn with_rate_default(mut self, raw: Option<&str>) -> Self {
+    fn with_rate_default(mut self, raw: Option<&str>) -> Self {
         if self.hosted_compute_rate_configured {
             return self;
         }
@@ -355,26 +335,11 @@ impl HostDeploymentConfig {
         }
         self
     }
-
-    /// Returns the configuration the authoritative write path persists.
-    ///
-    /// An unconfigured rate only ever enters memory from
-    /// `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` (or a stale row); persisting it
-    /// would freeze the current environment value as if the Operator chose it.
-    /// Both the SQLite and PostgreSQL `set_deployment_config` implementations
-    /// normalize here so admission-setting and billing writes share one rule.
-    #[must_use]
-    pub(crate) fn normalized_for_persistence(mut self) -> Self {
-        if !self.hosted_compute_rate_configured {
-            self.hosted_compute_rate_micro_usd_per_hour = 0;
-        }
-        self
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::HostDeploymentConfig;
+    use super::{HostDeploymentConfig, HostDeploymentConfigExt as _};
 
     #[test]
     fn an_unconfigured_rate_takes_the_default_until_explicitly_set() {
@@ -483,19 +448,6 @@ pub struct HostSpaceCreditRecord {
     pub compute_spent_micro_usd: u64,
     pub suspended: bool,
     pub updated_at: i64,
-}
-
-/// One immutable audit entry in `host_space_credit_grants`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct HostSpaceCreditGrant {
-    pub id: Id,
-    pub space_id: Id,
-    pub kind: String,
-    pub amount_micro_usd: i64,
-    pub note: Option<String>,
-    pub created_by: Option<Id>,
-    pub created_at: i64,
 }
 
 /// One idempotent Deployment Model usage debit recorded in `host_deployment_usage`.
@@ -608,72 +560,6 @@ pub struct DeviceApproval {
     pub already_bound: bool,
 }
 
-/// One account of the deployment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct HostAccount {
-    /// The account identifier.
-    pub id: Id,
-    /// The address the User signs in with.
-    pub email: Option<String>,
-    /// The Local username the User signs in with, folded to ASCII lowercase.
-    ///
-    /// A credential saved before the field existed reads as absent.
-    #[serde(default)]
-    pub username: Option<String>,
-    /// Whether the Account has verified control of its email address.
-    ///
-    /// A credential saved before the field existed reads as unverified.
-    #[serde(default)]
-    pub email_verified: bool,
-    /// The name the Account shows.
-    pub display_name: String,
-    /// Whether the account runs the deployment.
-    pub is_operator: bool,
-    /// How many new Spaces the account may own.
-    ///
-    /// A credential saved before the field existed reads as zero.
-    #[serde(default)]
-    pub space_quota: u32,
-    /// Whether the Account may sign in.
-    ///
-    /// A credential saved before the field existed reads as active.
-    #[serde(default = "active_status")]
-    pub status: String,
-    /// When the account was made.
-    ///
-    /// A credential saved before the field existed reads as the epoch.
-    #[serde(default)]
-    pub created_at: i64,
-}
-
-/// The status of an Account the Control Plane admits.
-fn active_status() -> String {
-    "active".to_owned()
-}
-
-/// One Account invitation, without its bearer token.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct HostInvitation {
-    /// The invitation identifier.
-    pub id: Id,
-    /// The Space quota it grants.
-    pub quota: u32,
-    /// The Operator who made it.
-    pub created_by: Id,
-    /// When it was made.
-    pub created_at: i64,
-    /// When it stops being valid.
-    pub expires_at: i64,
-    /// When an Account consumed it.
-    pub used_at: Option<i64>,
-    /// The Account that consumed it.
-    pub used_by: Option<Id>,
-    /// Whether its lifetime has ended.
-    pub expires: bool,
-}
-
 /// One signed-in client of the deployment.
 #[derive(Clone, Debug)]
 pub struct HostSession {
@@ -691,30 +577,6 @@ pub struct HostSession {
     pub name: String,
     /// The passkey that created the session, when one did.
     pub passkey_id: Option<Vec<u8>>,
-}
-
-/// One Space in the deployment directory.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct HostSpace {
-    /// The immutable identifier.
-    pub id: Id,
-    /// The subdomain prefix.
-    pub address: String,
-    /// The name a person reads.
-    pub name: String,
-    /// The account that owns it.
-    pub owner_account_id: Id,
-    /// `creating`, `active`, `disabled`, or `deleted`.
-    pub status: String,
-    /// When it was made.
-    pub created_at: i64,
-    /// When it was deleted, or `None` while it is available.
-    pub deleted_at: Option<i64>,
-    /// Certified Space Record roster sequence last reconciled into this Host row.
-    #[serde(default, skip_serializing)]
-    #[ts(skip)]
-    pub directory_synced_seq: Option<Seq>,
 }
 
 /// One active Member of a Space, as the Control Plane stores the Membership.
@@ -741,95 +603,6 @@ pub struct HostSpaceMember {
     pub has_authenticator: bool,
     /// Pairwise delegated subject stored on `space_members`, when populated.
     pub subject: Option<String>,
-}
-
-/// One invitation to join a Space, without its token.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct HostSpaceInvitation {
-    /// The invitation identifier.
-    pub id: Id,
-    /// The Space it admits the Account to.
-    pub space_id: Id,
-    /// The Space Owner who made it.
-    pub created_by: Id,
-    /// When it was made.
-    pub created_at: i64,
-    /// When it stops being valid.
-    pub expires_at: i64,
-    /// When an Account consumed it.
-    pub used_at: Option<i64>,
-    /// The Account that consumed it.
-    pub used_by: Option<Id>,
-    /// When the Owner revoked it.
-    pub revoked_at: Option<i64>,
-    /// The optional human-readable note carried beside the invitation.
-    pub label: Option<String>,
-    /// Maximum distinct Accounts this invitation may admit (`0` = unlimited).
-    pub max_uses: u32,
-    /// How many Accounts have consumed this invitation so far.
-    pub use_count: u32,
-}
-
-/// The lifecycle of one Space invitation.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-#[serde(rename_all = "snake_case")]
-pub enum SpaceInvitationStatus {
-    /// Unused, unrevoked, and unexpired.
-    Pending,
-    /// Consumed by an Account.
-    Used,
-    /// Its lifetime ended before consumption.
-    Expired,
-    /// Withdrawn by the Space Owner.
-    Revoked,
-}
-
-/// The Owner-facing metadata of one Space invitation, without its token.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct HostSpaceInvitationSummary {
-    /// The invitation identifier.
-    pub id: Id,
-    /// The Space Owner who made it.
-    pub created_by: Id,
-    /// When it was made.
-    pub created_at: i64,
-    /// When it stops being valid.
-    pub expires_at: i64,
-    /// When an Account consumed it.
-    pub used_at: Option<i64>,
-    /// When the Owner revoked it.
-    pub revoked_at: Option<i64>,
-    /// The optional human-readable note carried beside the invitation.
-    pub label: Option<String>,
-    /// Maximum distinct Accounts this invitation may admit (`0` = unlimited).
-    pub max_uses: u32,
-    /// How many Accounts have consumed this invitation so far.
-    pub use_count: u32,
-    /// The invitation's current lifecycle.
-    pub status: SpaceInvitationStatus,
-}
-
-impl HostSpaceInvitation {
-    /// Returns whether this invitation has reached its use cap.
-    #[must_use]
-    pub fn is_exhausted(&self) -> bool {
-        self.used_at.is_some() || (self.max_uses > 0 && self.use_count >= self.max_uses)
-    }
-
-    pub(crate) fn status(&self, now: i64) -> SpaceInvitationStatus {
-        if self.revoked_at.is_some() {
-            SpaceInvitationStatus::Revoked
-        } else if self.is_exhausted() {
-            SpaceInvitationStatus::Used
-        } else if self.expires_at <= now {
-            SpaceInvitationStatus::Expired
-        } else {
-            SpaceInvitationStatus::Pending
-        }
-    }
 }
 
 /// A credential one Space issued for a host session.
