@@ -93,6 +93,14 @@ pub struct Chunk {
     pub text: String,
     /// How many bytes between `cursor` and the retained output were lost.
     pub lost_bytes: u64,
+    /// Whether this answer reaches the stream's end: its write side is closed
+    /// and no byte beyond `next_cursor` is still held for a later read.
+    ///
+    /// A process that ended can still have pages of unread output, so this is
+    /// the only signal a reader may treat as "no more output can arrive". A
+    /// withheld tail is only safe to answer once it is true.
+    #[serde(default)]
+    pub at_end: bool,
 }
 
 /// What one session start, read, write, or stop answers.
@@ -221,17 +229,26 @@ impl Ring {
 
     /// Returns the bytes from `cursor`, at most `budget`, plus the position
     /// they start at and the bytes lost before them.
-    fn read(&self, cursor: u64, budget: usize) -> (u64, Vec<u8>, u64) {
+    ///
+    /// A cursor past the stream's end cannot name a byte this session produced,
+    /// so it is refused instead of underflowing the retained slice.
+    fn read(&self, cursor: u64, budget: usize) -> Result<(u64, Vec<u8>, u64), String> {
+        if cursor > self.total {
+            return Err(format!(
+                "the read cursor {cursor} is beyond this stream's {} bytes",
+                self.total
+            ));
+        }
         let retained_start = self.retained_start();
         let lost = retained_start.saturating_sub(cursor);
         let start = cursor.max(retained_start);
         let skip = (start - retained_start) as usize;
         let take = budget.min(self.bytes.len() - skip);
-        (
+        Ok((
             start,
             self.bytes.iter().skip(skip).take(take).copied().collect(),
             lost,
-        )
+        ))
     }
 }
 
@@ -288,9 +305,21 @@ impl Session {
         self.bot == owner.bot && self.run == owner.run
     }
 
+    /// Records one pump's bytes, unless the session already ended.
+    ///
+    /// The exit waits for its pumps, but a pump that outlives the drain grace
+    /// would otherwise append output after the answer said the process ended.
+    /// A stream that already closed accepts nothing either.
     fn push(&self, stream: Stream, bytes: &[u8]) {
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let closed = match stream {
+                Stream::Stdout => state.stdout_closed,
+                Stream::Stderr => state.stderr_closed,
+            };
+            if state.exited || closed {
+                return;
+            }
             match stream {
                 Stream::Stdout => state.stdout.push(bytes),
                 Stream::Stderr => state.stderr.push(bytes),
@@ -339,23 +368,13 @@ impl Session {
     }
 
     /// Builds one answer from the retained output and the process state.
-    fn reply(&self, cursors: Cursors) -> ProcessReply {
+    fn reply(&self, cursors: Cursors) -> Result<ProcessReply, String> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let mut budget = MAX_READ_BYTES;
-        let stdout = chunk(
-            &state.stdout,
-            cursors.stdout,
-            budget,
-            state.exited || state.stdout_closed,
-        );
+        let stdout = chunk(&state.stdout, cursors.stdout, budget, state.stdout_closed)?;
         budget = budget.saturating_sub(stdout.text.len());
-        let stderr = chunk(
-            &state.stderr,
-            cursors.stderr,
-            budget,
-            state.exited || state.stderr_closed,
-        );
-        ProcessReply {
+        let stderr = chunk(&state.stderr, cursors.stderr, budget, state.stderr_closed)?;
+        Ok(ProcessReply {
             session: self.id.clone(),
             stdout,
             stderr,
@@ -365,7 +384,7 @@ impl Session {
             pty: self.pty,
             written: 0,
             note: None,
-        }
+        })
     }
 
     /// Writes text into the session's input.
@@ -581,6 +600,12 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         state.exited = true;
+        // A pump that missed the drain grace is still reading a descriptor a
+        // descendant keeps open. No more of its output may join the session
+        // after this point, and a reader that reaches the retained end must
+        // see the stream as ended.
+        state.stdout_closed = true;
+        state.stderr_closed = true;
         if let Ok(status) = status {
             #[cfg(unix)]
             {
@@ -755,7 +780,7 @@ impl ProcessManager {
         };
         let reply = self
             .wait_for_output(&session, Cursors::default(), request.wait)
-            .await;
+            .await?;
         {
             let mut registry = self
                 .registry
@@ -778,7 +803,7 @@ impl ProcessManager {
         wait: Duration,
     ) -> Result<ProcessReply, String> {
         let session = self.session(owner, session)?;
-        Ok(self.wait_for_output(&session, cursors, wait).await)
+        self.wait_for_output(&session, cursors, wait).await
     }
 
     /// Writes text, or delivers one signal, into one session.
@@ -851,7 +876,7 @@ impl ProcessManager {
             }
             let _ = tokio::time::timeout(remaining, notified).await;
         }
-        let reply = session.reply(cursors);
+        let reply = session.reply(cursors)?;
         {
             let mut registry = self
                 .registry
@@ -953,7 +978,7 @@ impl ProcessManager {
         session: &Arc<Session>,
         cursors: Cursors,
         wait: Duration,
-    ) -> ProcessReply {
+    ) -> Result<ProcessReply, String> {
         let wait = wait.min(MAX_WAIT);
         let deadline = tokio::time::Instant::now() + wait;
         loop {
@@ -969,12 +994,12 @@ impl ProcessManager {
             }
             let _ = tokio::time::timeout(remaining, notified).await;
         }
-        let reply = session.reply(cursors);
+        let reply = session.reply(cursors)?;
         session.remember_read(Cursors {
             stdout: reply.stdout.next_cursor,
             stderr: reply.stderr.next_cursor,
         });
-        reply
+        Ok(reply)
     }
 }
 
@@ -1036,20 +1061,27 @@ fn interrupt_note(windows: bool, pty: bool) -> Option<String> {
 }
 
 /// Builds one answer chunk from a ring.
-fn chunk(ring: &Ring, cursor: u64, budget: usize, at_end: bool) -> Chunk {
-    let (start, bytes, lost) = ring.read(cursor, budget);
-    let (text, consumed) = decode(&bytes, at_end);
+///
+/// `closed` is the stream's write side: it lets an incomplete character be
+/// replaced rather than kept for a read that will never complete, and it is
+/// half of the end marker. The marker also needs this chunk to reach the
+/// stream's last retained byte, so a process that ended with pages still
+/// unread keeps answering them without telling its reader to flush.
+fn chunk(ring: &Ring, cursor: u64, budget: usize, closed: bool) -> Result<Chunk, String> {
+    let (start, bytes, lost) = ring.read(cursor, budget)?;
+    let (text, consumed) = decode(&bytes, closed);
     let next_cursor = if bytes.is_empty() && lost > 0 {
         start
     } else {
         start + consumed as u64
     };
-    Chunk {
+    Ok(Chunk {
         cursor,
         next_cursor,
         text,
         lost_bytes: lost,
-    }
+        at_end: closed && next_cursor == ring.total,
+    })
 }
 
 /// Decodes one stream's bytes, keeping an incomplete character for later.
@@ -1327,6 +1359,116 @@ mod tests {
         assert!(
             super::interrupt_note(false, false).is_none(),
             "a Unix pipe session's process group receives SIGINT"
+        );
+    }
+
+    /// A process that ended may still have pages of unread output. Only the
+    /// stream's end marker may tell a reader no more output can arrive, so a
+    /// process that wrote more than one page keeps answering them after its
+    /// exit without pretending each answer is the end.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ended_process_answers_unread_pages_without_the_end_marker() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "head -c 40960 /dev/zero | tr '\\0' a",
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        // Read only after the exit is recorded: the daemon then holds every
+        // byte the process wrote, and no later byte can arrive.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !manager.list(owner).await.sessions[0].exited {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the process ends within the test's deadline"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut cursors = Cursors::default();
+        let mut text = String::new();
+        let mut reads = 0;
+        let mut ended_before_end = false;
+        loop {
+            reads += 1;
+            assert!(reads < 6, "the pages reach their end");
+            let reply = manager
+                .read(owner, &started.session, cursors, Duration::ZERO)
+                .await
+                .expect("the session reads");
+            assert!(reply.exited, "the process already ended");
+            ended_before_end |= reply.exited && !reply.stdout.at_end;
+            text.push_str(&reply.stdout.text);
+            cursors.stdout = reply.stdout.next_cursor;
+            if reply.stdout.at_end {
+                break;
+            }
+        }
+        assert!(ended_before_end, "an ended process still owes output");
+        assert_eq!(reads, 3, "three 16 KiB pages: two full, one partial");
+        assert_eq!(text.len(), 40960, "every byte reaches the caller");
+        assert!(
+            text.bytes().all(|byte| byte == b'a'),
+            "no page is duplicated or reordered"
+        );
+    }
+
+    /// A cursor past the stream's end names no byte this session produced; it
+    /// is refused instead of underflowing the retained slice.
+    #[tokio::test]
+    async fn a_cursor_beyond_the_stream_is_refused() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf hi",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let refused = manager
+            .read(
+                owner,
+                &started.session,
+                Cursors {
+                    stdout: 1_000,
+                    stderr: 0,
+                },
+                Duration::ZERO,
+            )
+            .await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("beyond")),
+            "a cursor past the end is refused: {refused:?}"
         );
     }
 

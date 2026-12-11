@@ -513,13 +513,26 @@ mod tests {
 
     /// Builds one Computer answer for one stream cursor and its text.
     fn reply(cursor: u64, next_cursor: u64, text: &str, exited: bool) -> ProcessReply {
+        reply_at(cursor, next_cursor, text, exited, exited, 0)
+    }
+
+    /// Builds one Computer answer naming its stream's end and lost bytes.
+    fn reply_at(
+        cursor: u64,
+        next_cursor: u64,
+        text: &str,
+        exited: bool,
+        at_end: bool,
+        lost_bytes: u64,
+    ) -> ProcessReply {
         ProcessReply {
             session: "process-1".to_owned(),
             stdout: ProcessChunk {
                 cursor,
                 next_cursor,
                 text: text.to_owned(),
-                lost_bytes: 0,
+                lost_bytes,
+                at_end,
             },
             stderr: ProcessChunk::default(),
             exited,
@@ -671,5 +684,211 @@ mod tests {
         );
         assert_eq!(text, "hello ");
         assert_eq!(covered, 6, "the answer stops before the match's first byte");
+    }
+
+    /// A process that ended may still have pages of unread output: only the
+    /// Computer's end marker may flush the withheld tail. A secret that spans
+    /// the 16 KiB page boundary must not escape in halves across the reads.
+    #[test]
+    fn a_secret_across_three_ended_pages_never_answers_half_of_it() {
+        let secret = "supersecretvalue";
+        let scrubber = Scrubbed::new(None, &[secret.to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let filler = "a".repeat(16 * 1024 - 8);
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply_at(0, 16 * 1024, &format!("{filler}supersec"), true, false, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(
+            first.stdout.text, filler,
+            "the ended process withholds the half a later page completes"
+        );
+        assert!(!first.stdout.at_end, "unread pages remain");
+        let second = sessions
+            .windowed(
+                computer,
+                Some((first.stdout.next_cursor, 0)),
+                reply_at(
+                    16 * 1024,
+                    32 * 1024,
+                    &format!("retvalue{}", "b".repeat(16 * 1024 - 8)),
+                    true,
+                    false,
+                    0,
+                ),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert!(
+            second.stdout.text.starts_with("[redacted]"),
+            "the completed secret is scrubbed whole: {:?}",
+            second.stdout.text
+        );
+        let third = sessions
+            .windowed(
+                computer,
+                Some((second.stdout.next_cursor, 0)),
+                reply_at(32 * 1024, 32 * 1024 + 4, "tail", true, true, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert!(third.stdout.at_end);
+        let answered = format!(
+            "{}{}{}",
+            first.stdout.text, second.stdout.text, third.stdout.text
+        );
+        for half in ["supersec", "retvalue", secret] {
+            assert!(
+                !answered.contains(half),
+                "no read answers half a secret: {half:?} in {answered:?}"
+            );
+        }
+        // The record keeps exactly the answers the Model read, so those never
+        // carry a half either.
+        for reply in [&first, &second, &third] {
+            let recorded = serde_json::to_string(reply).expect("a recorded answer");
+            for half in ["supersec", "retvalue", secret] {
+                assert!(!recorded.contains(half), "the record carries {half:?}");
+            }
+        }
+    }
+
+    /// A secret that ends the stream while the session still lives is withheld
+    /// until more output proves whether it is a secret, then answered once the
+    /// stream ends.
+    #[test]
+    fn a_secret_at_the_stream_end_waits_while_the_session_lives() {
+        let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        // The page ends inside the secret while the process still lives, so
+        // the half-completed match is withheld rather than answered.
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply_at(0, 11, "ok supersec", false, false, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(first.stdout.text, "ok ", "the secret's tail is withheld");
+        let second = sessions
+            .windowed(
+                computer,
+                Some((first.stdout.next_cursor, 0)),
+                reply_at(11, 11, "", false, false, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(second.stdout.text, "", "nothing resolves the tail yet");
+        let third = sessions
+            .windowed(
+                computer,
+                Some((second.stdout.next_cursor, 0)),
+                reply_at(11, 19, "retvalue", false, true, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(third.stdout.text, "[redacted]");
+        assert!(third.stdout.at_end);
+        assert!(
+            !format!(
+                "{}{}{}",
+                first.stdout.text, second.stdout.text, third.stdout.text
+            )
+            .contains("supersecretvalue")
+        );
+    }
+
+    /// Bytes the Computer dropped reset the window: the withheld tail cannot
+    /// be answered afterwards, and the reset is counted as lost output so the
+    /// Model's cursor keeps moving forward.
+    #[test]
+    fn a_lost_byte_range_resets_the_withheld_window() {
+        let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply_at(0, 14, "value is super", false, false, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(first.stdout.text, "value is ");
+        // The Computer dropped 100 bytes between the tail it withheld and the
+        // next text. The withheld "super" cannot be completed, so it is
+        // dropped rather than answered as if nothing were missing.
+        let second = sessions
+            .windowed(
+                computer,
+                Some((first.stdout.next_cursor, 0)),
+                reply_at(14, 118, "xxxx", false, false, 100),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(second.stdout.text, "xxxx");
+        assert_eq!(
+            second.stdout.lost_bytes, 105,
+            "the daemon's gap and the reset tail are both lost"
+        );
+        assert_eq!(
+            second.stdout.next_cursor,
+            first.stdout.next_cursor + 105 + 4,
+            "the Model's cursor moves past the lost bytes"
+        );
+        assert!(
+            !format!("{}{}", first.stdout.text, second.stdout.text).contains("super"),
+            "the reset tail is not answered"
+        );
+    }
+
+    /// The two streams withhold and answer independently: a held stdout tail
+    /// never blocks stderr, and a secret in stderr stays hidden.
+    #[test]
+    fn the_two_streams_withhold_and_answer_independently() {
+        let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let mut first = reply_at(0, 14, "value is super", false, false, 0);
+        first.stderr = ProcessChunk {
+            cursor: 0,
+            next_cursor: 5,
+            text: "okay\n".to_owned(),
+            lost_bytes: 0,
+            at_end: false,
+        };
+        let first = sessions
+            .windowed(computer, Some((0, 0)), first, &scrubber)
+            .expect("the window answers");
+        assert_eq!(first.stdout.text, "value is ", "the stdout tail waits");
+        assert_eq!(
+            first.stderr.text, "okay\n",
+            "stderr is answered while stdout withholds"
+        );
+        let mut second = reply_at(14, 20, "ficial", false, false, 0);
+        second.stderr = ProcessChunk {
+            cursor: 5,
+            next_cursor: 5,
+            text: String::new(),
+            lost_bytes: 0,
+            at_end: false,
+        };
+        let second = sessions
+            .windowed(
+                computer,
+                Some((first.stdout.next_cursor, 5)),
+                second,
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(second.stdout.text, "superficial");
+        assert_eq!(second.stderr.text, "");
     }
 }
