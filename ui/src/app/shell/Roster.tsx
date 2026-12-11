@@ -557,9 +557,10 @@ export default function Roster(props: RosterProps) {
   }
 
   // A Chat or Group row names the selected row only while the Chat surface is
-  // the one on screen: Plugins, Boards, and All Tasks replace the main area, so
-  // their own entry carries the one selected mark.
-  const chatSurfaceActive = () => !props.libraryOpen && !props.boardsOpen && !props.allTasksOpen;
+  // the one on screen: Plugins, Boards, All Tasks, and Automations replace the
+  // main area, so their own entry carries the one selected mark.
+  const chatSurfaceActive = () =>
+    !props.libraryOpen && !props.boardsOpen && !props.allTasksOpen && !props.automationsOpen;
 
   function chatBotName(chat: Chat): string {
     return chat.bot_name ?? props.bots.find((bot) => bot.id === chat.bot)?.name ?? t("chat.title");

@@ -9,6 +9,7 @@ import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space, standingFireOf, standingWorkOf } from "@/test/fakeSpace";
 import {
+  button,
   drain,
   element,
   maybeButton,
@@ -593,5 +594,32 @@ describe("Standing work", () => {
     );
     expect(row(view).textContent).toContain("Active");
     expect(maybeButton(view, "Pause")).toBeTruthy();
+  });
+
+  it("replaces the open Chat and clears its roster highlight when Automations opens", async () => {
+    space.standingWork = [standingWorkOf()];
+    const view = await openChat();
+
+    expect(view.container.querySelector(".chat-pane")).toBeTruthy();
+    expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(true);
+
+    const automationsButton = button(view, "Automations");
+    flush(() => fireEvent.click(automationsButton));
+    await waitFor(() => expect(element(view, ".automations-page")).toBeTruthy());
+    await waitFor(() =>
+      expect(element(view, ".automations-page").textContent).toContain("Weekly report"),
+    );
+
+    expect(view.container.querySelector(".chat-pane")).toBeNull();
+    expect(view.container.querySelector(".select-chat")).toBeNull();
+    expect(automationsButton.classList.contains("is-active")).toBe(true);
+    expect(automationsButton.getAttribute("aria-current")).toBe("page");
+    expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(false);
+
+    flush(() => fireEvent.click(element(view, ".automations-page__back")));
+    await waitFor(() => expect(view.container.querySelector(".automations-page")).toBeNull());
+    expect(view.container.querySelector(".chat-pane")).toBeTruthy();
+    expect(automationsButton.classList.contains("is-active")).toBe(false);
+    expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(true);
   });
 });
