@@ -1420,18 +1420,28 @@ impl Recorder for RunRecorder<'_> {
             .map_err(|error| {
                 LoopError::Record(format!("the deliveries cannot be read: {error}"))
             })?;
-        let state = self
-            .log
-            .state()
-            .read()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        Ok(deliveries_in_thread(&state, self.log.run, candidates)
-            .into_iter()
-            .map(|run| neha_loop::Delivery {
-                run: run.id,
-                text: super::prompt::delivery_text(&run),
-            })
-            .collect())
+        let deliveries: Vec<neha_loop::Delivery> = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            deliveries_in_thread(&state, self.log.run, candidates)
+                .into_iter()
+                .map(|run| neha_loop::Delivery {
+                    run: run.id,
+                    text: super::prompt::delivery_text(&run),
+                })
+                .collect()
+        };
+        // A Subagent's answer is text this Run did not write: reading one
+        // taints the Run, so its next durable write is reviewed. The reply
+        // keeps the delivered child ids, which lets a restart rebuild the same
+        // taint from the record.
+        if !deliveries.is_empty() {
+            self.tainted = true;
+        }
+        Ok(deliveries)
     }
 
     async fn step(
@@ -1582,9 +1592,10 @@ impl Recorder for RunRecorder<'_> {
                 neha_loop::Dispatched::default(),
             ));
         }
-        // A memory write is a durable instruction. A tainted Run asks first.
-        // Asking the User to take control asks nobody's permission: it is
-        // already a request to the User, and no lasting rule covers it.
+        // A memory write is a durable instruction. A tainted Run's write is
+        // reviewed under Auto review; Standard and Minimal prompts keep their
+        // own rules. Asking the User to take control asks nobody's permission:
+        // it is already a request to the User, and no lasting rule covers it.
         if call.server.is_none() && neha_loop::tools::is_takeover(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
@@ -2628,13 +2639,17 @@ impl RunRecorder<'_> {
             call.tool.as_str(),
             neha_loop::tools::AUTOMATION_CREATE | neha_loop::tools::AUTOMATION_UPDATE
         );
-        let ask_tainted_write =
-            mode == Some(neha::record::ApprovalMode::NeverAsk) && create_or_update;
+        // A tainted create or update never runs unasked, whatever the mode:
+        // Standard is where the User says "ask me", so it asks even when a
+        // review Model is configured. Deleting or pausing an existing
+        // Automation keeps its ordinary mode behavior.
+        let ask_tainted_write = create_or_update;
         let deps = self.log.deps;
         // Auto review judges a tainted durable write. Minimal prompts has no
         // reviewer of its own, but a tainted create or update still cannot run
         // unasked: a configured reviewer may allow it, and otherwise the card
-        // below asks the User.
+        // below asks the User. Standard always asks the User directly; it
+        // never hands the call to the review Model.
         let target = match mode {
             Some(neha::record::ApprovalMode::Auto) => {
                 match crate::bot::run::auto_review::effective_gate(Some(deps), self.log.acting)

@@ -1,5 +1,6 @@
 use super::super::*;
 use super::test_support::*;
+use crate::bot::memory::{MemorySaveWrite, plan_memory_save};
 use crate::store::Projection as _;
 use neha_loop::tools::MemoryCall;
 
@@ -319,6 +320,68 @@ fn a_remember_plans_the_entry_its_kind_and_scope_name() {
 
     apply_entry(&mut state, &note, 6);
     assert_eq!(state.active_memories_of(bot).len(), 1);
+}
+
+#[test]
+fn a_remember_write_refuses_a_credential_but_a_client_save_is_kept() {
+    let (state, owner, bot, chat) = memory_space();
+    let run = Id::new();
+    for text in [
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+        "the deploy key is sk-proj-Abc123defGHI456jkl",
+    ] {
+        let MemoryWrite::Nothing(output) = plan_memory(
+            &state,
+            bot,
+            owner,
+            chat,
+            run,
+            &remember(MemoryKind::Note, MemoryScope::Owner, text, &[]),
+        ) else {
+            panic!("a credential is not a memory entry");
+        };
+        assert!(output.contains("Vault"), "{output}");
+        assert!(!output.contains(text), "{output}");
+    }
+
+    // An ordinary technical note keeps its UUID and commit hash.
+    let note = "uuid 550e8400-e29b-41d4-a716-446655440000 commit \
+                da39a3ee5e6b4b0d3255bfef95601890afd80709";
+    assert!(
+        matches!(
+            plan_memory(
+                &state,
+                bot,
+                owner,
+                chat,
+                run,
+                &remember(MemoryKind::Note, MemoryScope::Owner, note, &[]),
+            ),
+            MemoryWrite::Add { .. }
+        ),
+        "a note with a UUID and a git hash is ordinary text"
+    );
+
+    // A User's own save from a client never runs the Model's tool planner, so
+    // it is not refused.
+    assert!(
+        matches!(
+            plan_memory_save(
+                &state,
+                bot,
+                owner,
+                owner,
+                MemoryScope::Owner,
+                None,
+                MemoryKind::Note,
+                "-----BEGIN RSA PRIVATE KEY-----",
+                &[],
+                Id::new(),
+            ),
+            MemorySaveWrite::Add { .. }
+        ),
+        "the User's own save is not a Model tool call"
+    );
 }
 
 #[test]

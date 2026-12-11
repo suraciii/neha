@@ -297,7 +297,6 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 - Saving a Workspace and restoring one are not yet specified.
 - Local application control has no completed real-machine acceptance for Windows UIA, macOS AX/TCC, or Linux AT-SPI2.
 - Windows and macOS Local viewing and remote input still need physical-machine acceptance. An older Local daemon that advertises viewing alone offers a read-only watch.
-- A Hosted Computer has no Vault credential yet.
 - A Screen shows one display. Multiple displays are not specified.
 - The Computer is the security boundary. Bots on one Computer share its machine user, files, processes, and display access; a Bot's Screen is separate for attention and control, not for security.
 - Revoking a Hosted Computer's credential is not yet specified.

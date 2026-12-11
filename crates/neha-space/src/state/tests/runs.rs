@@ -2780,6 +2780,10 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         pending.iter().map(|run| run.id).collect::<Vec<_>>(),
         [child]
     );
+    assert!(
+        !crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&parent).unwrap()),
+        "a finished child that the parent has not read taints nothing"
+    );
     assert_eq!(
         state.runs[&child].result.as_deref(),
         Some("X is 42."),
@@ -2824,6 +2828,12 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
     assert!(state.unconsumed_deliveries(parent).is_empty());
     assert!(state.runs[&child].delivered);
     assert_eq!(state.runs[&child].result.as_deref(), Some("X is 42."));
+    // The reply records the delivery it read, so the record rebuilds the
+    // parent's taint even after the child leaves Hot on a restart.
+    assert!(
+        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&parent).unwrap()),
+        "reading a Subagent delivery taints the parent Run"
+    );
 
     // The finished parent's reply history is pruned; the child keeps both the
     // result and the fact that it was delivered.

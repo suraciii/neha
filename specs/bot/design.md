@@ -377,6 +377,8 @@ An entry that a write replaces is superseded: it applies to nothing and enters n
 
 The built-in loop offers `remember`, `forget`, `list_memories`, `search_history`, and `read_history`. `remember` writes one entry from `kind` and `text`; the conversation decides its scope, and a recorded call MAY name that scope. `remember` MAY name one or more entries it replaces.
 
+`remember` refuses a private-key block or a high-confidence API-key prefix and answers with a refusal that names the Vault. `memory_save` does not refuse it: a User's own save is not a Model tool call.
+
 The memory prompt names the history tools and tells the Model that a `note` keeps only a lasting fact across conversations.
 
 `forget` removes the entries an id or a text names, and `list_memories` reads the entries that apply to the request. A call that names another scope changes no entry.
@@ -385,7 +387,9 @@ The memory prompt names the history tools and tells the Model that a `note` keep
 
 `remember` names its targets by id, and each target is an entry of the same Bot that still applies and that the Acting User can remove. A call with a target that is absent, superseded, or not removable changes no Memory entry.
 
-A memory write is a record Event and needs no approval. It records `neha.memory.added`, a removal records `neha.memory.removed`, and [Space](../space/design.md#memory-events) owns those kinds. A memory read records no entry change; its answer is still a record Event.
+A memory write is a record Event. A clean Run's write needs no approval, and a tainted Run's write MAY go to Auto review. It records `neha.memory.added`, a removal records `neha.memory.removed`, and [Space](../space/design.md#memory-events) owns those kinds.
+
+A memory read records no entry change; its answer is still a record Event.
 
 A memory tool is a Record operation and not an Action: it never reaches the Computer, no unknown-action recovery applies to it, and no approval or Ask or Allow rule covers it.
 
@@ -579,7 +583,7 @@ A child Run writes under the Bot's gate but has its own lane marker; the main St
 
 Unlike a Memory answer, it names the exact answer a parent tool call returned, including a refusal or a list.
 
-The parent's `Recorder::deliveries` returns every finished child Run that no main Run has read, taken from the projection. `neha.run.reply.consumed_deliveries` records the child Run identifiers the request read.
+The parent's `Recorder::deliveries` returns every finished child Run that no main Run has read, taken from the projection. `neha.run.reply.consumed_deliveries` records the child Run identifiers the request read. Reading a delivery taints the Run; `run_tainted` rebuilds that flag from the replies' `consumed_deliveries`, so a restart cannot launder it after the child leaves Hot.
 
 When no main Run is working the Chat or Group, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
 
@@ -617,4 +621,3 @@ A Handoff from one Bot to another carries the authority of the User the first Bo
 - The Model does not ask for an approval on its own; only a built-in trigger or a lasting Ask rule asks.
 - Cancelling an approval is not yet available.
 - An independent reviewer of approvals is not yet specified.
-- A Group conversation does not compact yet.

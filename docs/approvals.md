@@ -249,11 +249,19 @@ A Space with no `review_model`, or one whose Model or Provider key is unavailabl
 
 ### Tainted Runs
 
-A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, or another person's Message in a Group. A tainted Run reviews its durable writes even when Standard would run them without asking: a memory write, a standing-work write, and an MCP call no lasting Allow covers. Under Minimal prompts a tainted Standing Work creation or update goes to a configured reviewer, or keeps its card when none is configured, in every Run. Under Minimal prompts, a tainted MCP write no lasting Allow covers goes to a reviewer only in an attended private Chat; a Group or an unattended Run keeps the human card and no reviewer runs.
+A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, a Subagent's delivery, or another person's Message in a Group. The record rebuilds the taint after a Space restart, so a restart never launders a tainted Run.
 
-A review that does not allow a durable memory or Standing Work write raises a Review card. Allow runs that one write; Deny records the refusal as its result and the Run continues. A tainted Run's MCP call that Standard would run raises the same Review card instead of running.
+A tainted Standing Work creation or update never runs silently, whatever approval mode you chose. Under Auto review or Minimal prompts the configured review Model judges it in every Run, and an allow runs it; any other answer keeps a Review card. Standard asks you even when the Space names a reviewer, and a Space with no usable reviewer raises the same Review card.
 
-The reviewer sees only your original Message, the Bot's name and role, and the action's tool, server, and arguments. The arguments have credential-like values masked and Vault secrets removed, and they keep their beginning, end, and URLs when they are long. The reviewer never sees a tool result, a file, a webpage, or another person's Message.
+A tainted memory write is reviewed only under Auto review with a configured reviewer. Standard and Minimal prompts write it without a card.
+
+A tainted Run's first MCP write that no lasting Allow covers is reviewed under Auto review. Under Minimal prompts, it reaches a configured review Model only in an attended private Chat: an allow runs it, and any other answer keeps the card.
+
+Under Minimal prompts, in a Group or an unattended Run, that tainted MCP write keeps its human card and no reviewer runs. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
+
+A review that does not allow a durable write raises a Review card. Allow runs that one write; Deny records the refusal as its result and the Run continues.
+
+The reviewer sees only your original Message, the Bot's name and role, and the action's tool, server, and arguments. Credential-like values in the arguments are masked — an authorization header or bearer token, a URL's embedded user and password, a private-key block, and a high-confidence API-key prefix — and Vault secrets are removed; the arguments keep their beginning, end, and URLs when they are long. Your Message sits inside a fence longer than any run of `<` or `>` it contains, so its text cannot end the untrusted region early. The reviewer never sees a tool result, a file, a webpage, or another person's Message.
 
 Reviewing needs a Model call, so it adds latency to the calls it judges. A Run that reads no untrusted text and has nothing to review makes no review call.
 

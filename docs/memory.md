@@ -17,6 +17,8 @@ A Guideline's author is the User whose words gave it, and a Note's author is the
 
 The Bot reads a Guideline as an instruction and a Note as data. Ask it to remember only what you want it to follow.
 
+A credential does not belong in Memory: the Bot refuses to keep a private key or an API key and points you to the [Vault](vault.md), which stores the value and delivers it to the Bot's actions. Saving an entry yourself from the details panel or the CLI is not refused.
+
 Neha does no background pass over a Chat to extract memory. The Bot writes an entry during a run, or you save one from the details panel or the CLI, and it reads the entries that apply each time it works, so a new entry takes effect on the next request.
 
 Memory belongs to the Bot, not to a Chat. It stays with the Bot when the owner [moves it](computer.md#moving-a-bot) to another Local Computer.
