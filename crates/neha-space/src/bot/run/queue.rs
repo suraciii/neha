@@ -896,7 +896,7 @@ impl RunQueue {
         if *self.stop.borrow() || deps.is_closed() || self.draining() {
             return;
         }
-        let bots: Vec<Id> = {
+        let (bots, check_bots): (Vec<Id>, Vec<Id>) = {
             let Ok(state) = deps.plane.state.read() else {
                 return;
             };
@@ -910,16 +910,75 @@ impl RunQueue {
                         // crash-recovery case: the main pump reconciles it.
                         || (run.subagent.is_some()
                             && run.status.is_terminal()
+                            && run.status != RunStatus::Cancelled
                             && !run.delivered)
                 })
                 .map(|run| run.bot)
                 .collect();
             bots.sort_unstable();
             bots.dedup();
-            bots
+            // Evicted terminal Subagent Runs live in `proj_runs`, not Hot
+            // `state.runs`; check the remaining Bots asynchronously through
+            // `wake_tasks` so a cold open or handoff still reconciles them.
+            let check_bots: Vec<Id> = state
+                .bots
+                .keys()
+                .copied()
+                .filter(|bot| bots.binary_search(bot).is_err())
+                .collect();
+            (bots, check_bots)
         };
         for bot in bots {
             self.enqueue_deps(deps, bot);
+        }
+        if !check_bots.is_empty()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let mut tasks = self.wake_tasks.lock().expect("wake tasks lock");
+            tasks.retain(|task| !task.is_finished());
+            if *self.stop.borrow() || deps.is_closed() || self.draining() {
+                return;
+            }
+            let deps = deps.clone();
+            tasks.push(handle.spawn(async move {
+                if *deps.plane.runs.stop.borrow() || deps.is_closed() || deps.plane.runs.draining()
+                {
+                    return;
+                }
+                for bot in check_bots {
+                    if *deps.plane.runs.stop.borrow()
+                        || deps.is_closed()
+                        || deps.plane.runs.draining()
+                    {
+                        return;
+                    }
+                    let pending = match deps
+                        .plane
+                        .store
+                        .reader()
+                        .pending_deliveries(PendingDeliveryQuery {
+                            bot,
+                            chat: None,
+                            acting: None,
+                            cancelled: false,
+                        })
+                        .await
+                    {
+                        Ok(rows) => rows,
+                        Err(_) => continue,
+                    };
+                    let has_pending = deps.plane.state.read().is_ok_and(|state| {
+                        pending.iter().any(|child| {
+                            state.bots.contains_key(&child.bot)
+                                && (state.chats.contains_key(&child.chat)
+                                    || state.groups.contains_key(&child.chat))
+                        })
+                    });
+                    if has_pending {
+                        deps.plane.runs.enqueue_deps(&deps, bot);
+                    }
+                }
+            }));
         }
     }
 

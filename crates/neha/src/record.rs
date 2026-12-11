@@ -1956,7 +1956,6 @@ pub struct ChatCreated {
 /// The chain projection of a Bot Message that hands work to another Bot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct Handoff {
     /// The Message that started the root request.
     pub root: Id,
@@ -1978,7 +1977,6 @@ pub const MAX_HANDOFF_HOPS: u8 = 32;
 /// keeps its attribution.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct AutomationRef {
     /// The Automation identifier.
     pub id: Id,
@@ -2160,7 +2158,6 @@ pub fn validate_app_context(entries: &[AppContextEntry]) -> Result<(), EventData
 /// shows a placeholder and a reader still replays the record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct CardData {
     /// The Card's kind.
     pub kind: String,
@@ -2631,7 +2628,6 @@ pub enum SkillLibrary {
 /// A script a skill carries, stored in the File store by digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct SkillScript {
     /// The script's file name within the skill, one path component.
     pub name: String,
@@ -2642,7 +2638,6 @@ pub struct SkillScript {
 /// A reference or asset a skill carries, stored in the File store by digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct SkillFile {
     /// The skill-relative path of the file.
     pub name: String,

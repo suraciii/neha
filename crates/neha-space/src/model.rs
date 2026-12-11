@@ -568,7 +568,31 @@ impl ModelClient {
                             });
                         }
                         let delay = error.retry_after().unwrap_or_else(|| self.backoff(attempt));
-                        tokio::time::sleep(delay.min(self.policy.max_delay)).await;
+                        let mut remaining = delay.min(self.policy.max_delay);
+                        if let Some(guard) = guard {
+                            // Poll the guard during long retry backoffs (such as
+                            // Retry-After) so a Pod drain or spent budget stops
+                            // waiting instead of sleeping out the whole delay.
+                            const GUARD_POLL: Duration = Duration::from_millis(250);
+                            while !remaining.is_zero() {
+                                let step = remaining.min(GUARD_POLL);
+                                tokio::time::sleep(step).await;
+                                remaining = remaining.saturating_sub(step);
+                                if let Err(message) = guard() {
+                                    let error = ModelError::BudgetExceeded(message);
+                                    return Err(if reported == Usage::default() {
+                                        error
+                                    } else {
+                                        ModelError::Retried {
+                                            usage: reported,
+                                            source: Box::new(error),
+                                        }
+                                    });
+                                }
+                            }
+                        } else {
+                            tokio::time::sleep(remaining).await;
+                        }
                         attempt += 1;
                     } else if reported == Usage::default() {
                         return Err(error);

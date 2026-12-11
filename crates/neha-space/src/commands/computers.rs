@@ -893,12 +893,15 @@ pub(crate) async fn computer_reset(
     {
         return reset_replayed(record, account, computer);
     }
-    // Only one delivery in this process may run one command id. A duplicate
-    // waits instead of racing the owner, and takes the id over once a definite
-    // failure released it. The guard is held until this delivery answers, so
-    // the guard's own notification is the only wake a duplicate sees.
-    let _owned = loop {
-        match ResetClaim::acquire(command_id) {
+    // Only one delivery in this Space process may run one command id. A
+    // duplicate waits instead of racing the owner, and takes the id over once a
+    // definite failure released it. The guard is held until this delivery
+    // answers (or, for a local clear, until its owned completion task finishes),
+    // so the guard's own notification is the only wake a duplicate sees.
+    // A single monotonic deadline bounds the entire wait loop across turnovers.
+    let wait_deadline = tokio::time::Instant::now() + RESET_ANSWER_WAIT;
+    let owned = loop {
+        match ResetClaim::acquire(context.runtime, command_id) {
             ResetClaim::Owned(guard) => break guard,
             ResetClaim::Busy(notify) => {
                 // Register for the wake before re-reading the claim map, so a
@@ -907,10 +910,15 @@ pub(crate) async fn computer_reset(
                 let notified = notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if !ResetClaim::is_current(command_id, &notify) {
+                if !ResetClaim::is_current(context.runtime, command_id, &notify) {
+                    if tokio::time::Instant::now() >= wait_deadline {
+                        return Err(ApiError::conflict(
+                            "the reset this command started is still running; retry the same command",
+                        ));
+                    }
                     continue;
                 }
-                if tokio::time::timeout(RESET_ANSWER_WAIT, notified)
+                if tokio::time::timeout_at(wait_deadline, notified)
                     .await
                     .is_err()
                 {
@@ -1026,16 +1034,31 @@ pub(crate) async fn computer_reset(
             return reset_replayed(record, account, computer);
         }
         Some(_) => {
-            // An unsettled row this process does not own may belong to another
-            // Space replica that is still running the same reset, e.g. after a
-            // reconnect sent the retry to a different Pod. Give that delivery a
-            // short bounded moment to record its answer before taking the row
-            // over. Cross-Pod safety rests on one owning Space per Worker and,
-            // from PR 2 on, the drain handoff; the Supervisor's reset
-            // generation also fences a duplicate clear.
-            if let Some(outcome) =
-                recorded_reset_within(context, command_id, account, computer, RESET_TAKEOVER_GRACE)
-                    .await?
+            // An unsettled row this process did not mark as a local definite
+            // failure may belong to another Space replica that is still running
+            // the same reset, e.g. after a reconnect sent the retry to a
+            // different Pod. Give that delivery a short bounded moment to
+            // record its answer before taking the row over. Cross-Pod safety
+            // rests on single-owner Space lease fencing, graceful drain handoff,
+            // and settling the command row before releasing the reset mark (the
+            // Supervisor's reset generation serializes concurrent resets, not a
+            // completed reset followed by a later clear). When this process
+            // itself observed the definite failure, no remote owner can exist
+            // and we skip the grace sleep immediately.
+            let locally_failed = context
+                .runtime
+                .lock()
+                .ok()
+                .is_some_and(|mut runtime| runtime.take_reset_failed(command_id));
+            if !locally_failed
+                && let Some(outcome) = recorded_reset_within(
+                    context,
+                    command_id,
+                    account,
+                    computer,
+                    RESET_TAKEOVER_GRACE,
+                )
+                .await?
             {
                 reset.settle();
                 return Ok(outcome);
@@ -1076,6 +1099,8 @@ pub(crate) async fn computer_reset(
         },
     }
 
+    reset.mark_claimed(command_id);
+
     // The result this command records once the clear is confirmed. The Worker
     // path hands it to the manager's recovery before the clear runs, because a
     // lost answer must still settle the row when the Supervisor later confirms
@@ -1088,14 +1113,22 @@ pub(crate) async fn computer_reset(
         "user": account.id,
     });
     if let Some(worker) = context.worker {
+        // Leave `owned` in the outer scope so `reset` always drops before
+        // `owned` releases `reset_claims`, even if cancelled while waiting on
+        // `lock_lifecycle`.
         // A manager reconcile for this Computer may be in flight; a reset must
         // not interleave with its create/start/stop on the Supervisor.
+        // Bind `_lifecycle` before moving `reset` into this scope so on any
+        // drop/cancellation `ResetRun::drop` marks `unknown_resets` while
+        // `_lifecycle` is still held, before `reconcile_reset` can run and call
+        // `end_reset`.
         let _lifecycle = worker.lock_lifecycle(computer).await;
+        let mut reset = reset;
         // Until the Supervisor registers its tracker, a cancelled caller owns
         // cleanup; afterwards recovery owns the mark.
         let registered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         reset.track(Arc::clone(&registered));
-        if let Err(error) = worker
+        let lease = match worker
             .reset(
                 computer,
                 Arc::clone(&registered),
@@ -1104,20 +1137,39 @@ pub(crate) async fn computer_reset(
             )
             .await
         {
-            if error.is_unknown() {
-                // The Supervisor may still be clearing the Workspace, so the
-                // mark stays until its result is known, and the manager wakes
-                // the pumps when it recovers the result.
-                reset.handoff();
-            } else {
-                reset.settle();
+            Ok(lease) => lease,
+            Err(error) => {
+                if error.is_unknown() {
+                    // The Supervisor may still be clearing the Workspace, so the
+                    // mark stays until its result is known, and the manager wakes
+                    // the pumps when it recovers the result.
+                    reset.handoff();
+                } else {
+                    reset.settle_failed();
+                }
+                return Err(ApiError::unavailable(format!(
+                    "cannot reset the Computer workspace: {}",
+                    error.message()
+                )));
             }
-            return Err(ApiError::unavailable(format!(
-                "cannot reset the Computer workspace: {}",
-                error.message()
-            )));
+        };
+        // Settle the command row BEFORE releasing the reset mark or forgetting
+        // the tracking entry: if settlement fails or this task is cancelled
+        // here, recovery keeps the confirmed tracking entry, retries
+        // settlement, and releases the Computer only once the row is durable.
+        if let Err(error) = settle_reset_command(context.store, command_id, result.clone()).await {
+            lease.handoff();
+            reset.handoff();
+            return Err(store_error(error));
         }
+        lease.complete();
         reset.settle();
+        Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        })
     } else {
         let root = context
             .local_hosted
@@ -1126,14 +1178,16 @@ pub(crate) async fn computer_reset(
             .to_path_buf();
         let expected = Path::new("workspaces").join(computer.to_string());
         let requested = workspace.clone();
-        // The blocking clear owns both the clear and the wake: a cancelled
-        // awaiter cannot release the Computer while this task still writes.
-        let clear = reset.into_local();
-        let cleared = tokio::task::spawn_blocking(move || {
-            // One owner runs the clear and ends the mark on every result: a
-            // validation refusal must not strand the Computer, and a cancel of
-            // the awaiting future must not release it while this task writes.
-            let result = (|| {
+        // Hand the clear, command settlement, reset mark, and claim guard to an
+        // owned task so cancelling the awaiting connection cannot leave a
+        // cleared Workspace released to Runs while `commands.result` stays NULL.
+        let clear = reset.into_local(command_id);
+        let store = context.store.record();
+        let settle_value = result.clone();
+        let finished = tokio::spawn(async move {
+            let _owned = owned;
+            let clear = clear;
+            let cleared = tokio::task::spawn_blocking(move || {
                 let workspace = std::fs::canonicalize(&requested)?;
                 if workspace != requested
                     || workspace == root
@@ -1145,6 +1199,8 @@ pub(crate) async fn computer_reset(
                         "the Workspace is not this Computer's folder under the Space home",
                     ));
                 }
+                #[cfg(test)]
+                tests::maybe_pause_local_reset(computer);
                 clear_workspace(&workspace)?;
                 // A reset clears every entry, so the one directory a Shared
                 // Hosted Computer promises is recreated empty before any run
@@ -1153,35 +1209,67 @@ pub(crate) async fn computer_reset(
                     std::fs::create_dir_all(workspace.join("shared"))?;
                 }
                 Ok::<_, std::io::Error>(workspace)
-            })();
-            clear.complete();
-            result
+            })
+            .await;
+            let failed = match cleared {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(error) = failed {
+                clear.complete_failed();
+                return Err(LocalResetFailure::Clear(error));
+            }
+            // Settle the command row BEFORE releasing `resetting_computers` and
+            // waking Runs: if settlement fails, keep the mark and record doubt
+            // so a same-id retry cannot wipe new Run work.
+            match settle_reset_command(&store, command_id, settle_value).await {
+                Ok(()) => {
+                    clear.complete();
+                    Ok(())
+                }
+                Err(error) => {
+                    clear.mark_unknown();
+                    Err(LocalResetFailure::Settle(error))
+                }
+            }
         })
         .await;
-        let failed = match cleared {
-            Ok(Ok(_)) => None,
-            Ok(Err(error)) => Some(error.to_string()),
-            Err(error) => Some(error.to_string()),
-        };
-        if let Some(error) = failed {
-            return Err(ApiError::internal(format!(
+        match finished {
+            Ok(Ok(())) => Ok(Outcome {
+                committed: None,
+                result,
+                queued: Vec::new(),
+                events: Vec::new(),
+            }),
+            Ok(Err(LocalResetFailure::Clear(error))) => Err(ApiError::internal(format!(
                 "cannot reset the Computer workspace: {error}"
-            )));
+            ))),
+            Ok(Err(LocalResetFailure::Settle(error))) => Err(store_error(error)),
+            Err(error) => Err(ApiError::internal(format!(
+                "cannot reset the Computer workspace: {error}"
+            ))),
         }
     }
-    let settled = context
-        .store
-        .settle_command(command_id, result.clone())
-        .await;
-    match settled {
-        Ok(()) => Ok(Outcome {
-            committed: None,
-            result,
-            queued: Vec::new(),
-            events: Vec::new(),
-        }),
-        Err(error) => Err(store_error(error)),
+}
+
+/// Failure outcome of the owned local Hosted Computer reset task.
+enum LocalResetFailure {
+    Clear(String),
+    Settle(crate::store::StoreError),
+}
+
+/// Settles one `ComputerReset` command row, honoring test-only failure hooks.
+async fn settle_reset_command(
+    store: &Store,
+    command_id: Id,
+    result: Value,
+) -> Result<(), crate::store::StoreError> {
+    #[cfg(any(test, feature = "test-support"))]
+    if crate::workers::take_fail_reset_settle_for_test(command_id) {
+        return Err(crate::store::StoreError::WriterGone);
     }
+    store.settle_command(command_id, result).await
 }
 
 /// Revokes a Local Computer's credential and disconnects its daemon.
@@ -1913,50 +2001,41 @@ const RESET_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(15
 ///
 /// The row may belong to another Space replica that is still running the same
 /// reset after a reconnect. A brief poll catches the common case (its answer
-/// lands) without stalling a genuine retry for long; the Supervisor's reset
-/// generation fences the duplicate clear when the owner is actually gone.
+/// lands) without stalling a genuine retry for long; cross-Pod safety rests on
+/// single-owner Space lease fencing, drain handoff, and settling the command
+/// row before releasing the reset mark.
 const RESET_TAKEOVER_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The longest a claimed row with no owner in this process is polled before a
 /// delivery answers a transient Conflict instead of clearing twice.
 const RESET_CLAIM_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// The process-local owners of reset command ids that are still unsettled.
-///
-/// One entry per command id whose delivery runs in this process. The entry is
-/// inserted before the command is claimed in the record, so a duplicate
-/// arriving at any point either owns the id or waits for the owner's answer.
-/// It lives only in memory: a restart drops every owner, and the record's NULL
-/// row then becomes takeable exactly like a definite failure's.
-static RESET_CLAIMS: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notify>>>> =
-    std::sync::Mutex::new(None);
-
-/// Runs one closure under the process-local reset claim map.
-fn with_reset_claims<R>(apply: impl FnOnce(&mut HashMap<Id, Arc<tokio::sync::Notify>>) -> R) -> R {
-    let mut claims = RESET_CLAIMS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    apply(claims.get_or_insert_with(HashMap::new))
-}
-
-/// What taking a reset command id in this process decided.
+/// What taking a reset command id in this Space process decided.
 enum ResetClaim {
     /// This delivery owns the id until its guard drops.
     Owned(ResetClaimGuard),
-    /// Another delivery in this process owns the id; wake on this notification.
+    /// Another delivery in this Space owns the id; wake on this notification.
     Busy(Arc<tokio::sync::Notify>),
 }
 
 impl ResetClaim {
-    /// Takes the process-local ownership of one reset command id, if free.
-    fn acquire(command_id: Id) -> Self {
-        with_reset_claims(|claims| match claims.get(&command_id) {
+    /// Takes per-Space ownership of one reset command id, if free.
+    fn acquire(runtime: &crate::state::SharedRuntime, command_id: Id) -> Self {
+        let mut guard = runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.reset_claims.get(&command_id) {
             Some(notify) => ResetClaim::Busy(Arc::clone(notify)),
             None => {
-                claims.insert(command_id, Arc::new(tokio::sync::Notify::new()));
-                ResetClaim::Owned(ResetClaimGuard { command_id })
+                guard
+                    .reset_claims
+                    .insert(command_id, Arc::new(tokio::sync::Notify::new()));
+                ResetClaim::Owned(ResetClaimGuard {
+                    runtime: Arc::clone(runtime),
+                    command_id,
+                })
             }
-        })
+        }
     }
 
     /// Returns whether this delivery still holds the id's current notification.
@@ -1964,23 +2043,36 @@ impl ResetClaim {
     /// A released id can be taken over by a new delivery with a new
     /// notification, so the wait must not use a notification that no longer
     /// belongs to the map: that wait would never be woken.
-    fn is_current(command_id: Id, notify: &Arc<tokio::sync::Notify>) -> bool {
-        with_reset_claims(|claims| {
-            claims
-                .get(&command_id)
-                .is_some_and(|current| Arc::ptr_eq(current, notify))
-        })
+    fn is_current(
+        runtime: &crate::state::SharedRuntime,
+        command_id: Id,
+        notify: &Arc<tokio::sync::Notify>,
+    ) -> bool {
+        let guard = runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .reset_claims
+            .get(&command_id)
+            .is_some_and(|current| Arc::ptr_eq(current, notify))
     }
 }
 
-/// Releases one process-local reset claim and wakes a waiting duplicate.
+/// Releases one per-Space reset claim and wakes a waiting duplicate.
 struct ResetClaimGuard {
+    runtime: crate::state::SharedRuntime,
     command_id: Id,
 }
 
 impl Drop for ResetClaimGuard {
     fn drop(&mut self) {
-        let notify = with_reset_claims(|claims| claims.remove(&self.command_id));
+        let notify = {
+            let mut guard = self
+                .runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.reset_claims.remove(&self.command_id)
+        };
         if let Some(notify) = notify {
             // Wake every duplicate waiting on this id, not just one: each
             // re-reads the settled row (or takes the released id over) itself.
@@ -2046,6 +2138,7 @@ struct ResetRun {
     runtime: crate::state::SharedRuntime,
     computer: Id,
     wake: Option<Arc<crate::bot::run::RunDeps>>,
+    claimed_command: Option<Id>,
     owner: ResetOwner,
 }
 
@@ -2055,13 +2148,34 @@ impl ResetRun {
             runtime: context.runtime.clone(),
             computer,
             wake: context.run_wake.clone(),
+            claimed_command: None,
             owner: ResetOwner::Caller,
         }
+    }
+
+    /// Notes that this delivery owns the claimed command row so a local
+    /// definite failure or pre-effect cancel records a local retry hint.
+    fn mark_claimed(&mut self, command_id: Id) {
+        self.claimed_command = Some(command_id);
     }
 
     /// Clears the mark and then wakes the pumps.
     fn settle(&mut self) {
         if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.end_reset(self.computer);
+        }
+        if let Some(deps) = &self.wake {
+            deps.plane.runs.wake_all_deps(deps);
+        }
+        self.owner = ResetOwner::Settled;
+    }
+
+    /// Records a local definite failure, clears the mark, and wakes the pumps.
+    fn settle_failed(&mut self) {
+        if let Ok(mut runtime) = self.runtime.lock() {
+            if let Some(command_id) = self.claimed_command {
+                runtime.mark_reset_failed(command_id);
+            }
             runtime.end_reset(self.computer);
         }
         if let Some(deps) = &self.wake {
@@ -2086,13 +2200,15 @@ impl ResetRun {
         }
     }
 
-    /// Transfers clear and wake to a non-cancellable blocking task.
-    fn into_local(mut self) -> LocalReset {
+    /// Transfers clear, settlement, and wake to a non-cancellable owned task.
+    fn into_local(mut self, command_id: Id) -> LocalReset {
         self.owner = ResetOwner::Local;
         LocalReset {
             runtime: self.runtime.clone(),
             computer: self.computer,
+            command_id,
             wake: self.wake.clone(),
+            done: false,
         }
     }
 
@@ -2124,6 +2240,9 @@ impl Drop for ResetRun {
         };
         if release {
             if let Ok(mut runtime) = self.runtime.lock() {
+                if let Some(command_id) = self.claimed_command {
+                    runtime.mark_reset_failed(command_id);
+                }
                 runtime.end_reset(self.computer);
             }
             if let Some(deps) = &self.wake {
@@ -2133,22 +2252,57 @@ impl Drop for ResetRun {
     }
 }
 
-/// The local blocking clear's ownership of its Computer's reset mark.
+/// The owned local clear task's control of its Computer's reset mark.
 struct LocalReset {
     runtime: crate::state::SharedRuntime,
     computer: Id,
+    command_id: Id,
     wake: Option<Arc<crate::bot::run::RunDeps>>,
+    done: bool,
 }
 
 impl LocalReset {
-    /// Clears the mark and then wakes the pumps. The blocking task calls this
-    /// itself, so a cancelled waiter cannot strand work.
-    fn complete(self) {
+    /// Clears the mark and then wakes the pumps after the clear and settlement
+    /// both succeeded.
+    fn complete(mut self) {
+        self.done = true;
         if let Ok(mut runtime) = self.runtime.lock() {
             runtime.end_reset(self.computer);
         }
         if let Some(deps) = &self.wake {
             deps.plane.runs.wake_all_deps(deps);
+        }
+    }
+
+    /// Records a definite local clear failure, clears the mark, and wakes the
+    /// pumps so a same-id retry can run immediately.
+    fn complete_failed(mut self) {
+        self.done = true;
+        if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.mark_reset_failed(self.command_id);
+            runtime.end_reset(self.computer);
+        }
+        if let Some(deps) = &self.wake {
+            deps.plane.runs.wake_all_deps(deps);
+        }
+    }
+
+    /// Keeps the reset mark and records doubt when settlement failed after the
+    /// Workspace was cleared, so Runs stay out and retries answer Conflict.
+    fn mark_unknown(mut self) {
+        self.done = true;
+        if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.mark_unknown_reset(self.computer);
+        }
+    }
+}
+
+impl Drop for LocalReset {
+    fn drop(&mut self) {
+        if !self.done
+            && let Ok(mut runtime) = self.runtime.lock()
+        {
+            runtime.mark_unknown_reset(self.computer);
         }
     }
 }
@@ -2359,8 +2513,35 @@ mod tests {
             runtime: Arc::clone(runtime),
             computer,
             wake: None,
+            claimed_command: None,
             owner: ResetOwner::Caller,
         }
+    }
+
+    type ResetPause = (Arc<std::sync::Barrier>, Arc<std::sync::Barrier>);
+
+    static LOCAL_RESET_PAUSES: std::sync::LazyLock<std::sync::Mutex<HashMap<Id, ResetPause>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+    pub(super) fn maybe_pause_local_reset(computer: Id) {
+        let pair = LOCAL_RESET_PAUSES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&computer);
+        if let Some((entered, release)) = pair {
+            entered.wait();
+            release.wait();
+        }
+    }
+
+    fn pause_local_reset(computer: Id) -> (Arc<std::sync::Barrier>, Arc<std::sync::Barrier>) {
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        LOCAL_RESET_PAUSES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(computer, (Arc::clone(&entered), Arc::clone(&release)));
+        (entered, release)
     }
 
     #[test]
@@ -2398,9 +2579,9 @@ mod tests {
 
         // A local clear owns the mark until it completes.
         runtime.lock().expect("runtime").begin_reset(computer);
-        reset_run(&runtime, computer).into_local();
+        let local = reset_run(&runtime, computer).into_local(Id::new());
         assert!(is_marked(&runtime), "the blocking task owns the mark");
-        reset_run(&runtime, computer).into_local().complete();
+        local.complete();
         assert!(!is_marked(&runtime));
 
         // A settled operation is already clear.
@@ -2808,5 +2989,317 @@ mod tests {
             None,
             "deleting a Hosted Computer deletes its Worker token in the same transaction"
         );
+    }
+
+    #[tokio::test]
+    async fn local_reset_settle_failure_keeps_the_mark_and_prevents_duplicate_clear() {
+        let (space, account) = computer_space().await;
+        let created = computer_create(
+            &space.context(),
+            &account,
+            Id::new(),
+            "create-local-settle".to_owned(),
+            create("LocalSettle"),
+        )
+        .await
+        .unwrap();
+        let computer: Id = serde_json::from_value(created.result["id"].clone()).unwrap();
+        let workspace = space.home.workspace_dir(computer);
+        std::fs::write(workspace.join("old.txt"), "before").unwrap();
+
+        let command_id = Id::new();
+        crate::workers::fail_next_reset_settle_for_test(command_id);
+        let error = match computer_reset(
+            &space.context(),
+            &account,
+            command_id,
+            "reset-local-settle".to_owned(),
+            computer,
+        )
+        .await
+        {
+            Ok(_) => panic!("a failed settle_command returns an error"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), ErrorCode::Internal);
+
+        // The clear already ran, so the Computer must stay reserved with doubt
+        // recorded rather than waking Runs while `commands.result` is still NULL.
+        assert!(!workspace.join("old.txt").exists());
+        {
+            let runtime = space.plane.runtime.lock().unwrap();
+            assert!(runtime.is_resetting(computer));
+            assert!(runtime.is_unknown_reset(computer));
+        }
+        assert!(
+            space
+                .plane
+                .store
+                .command(command_id)
+                .await
+                .unwrap()
+                .expect("command row claimed")
+                .result
+                .is_none()
+        );
+
+        // A same-id retry must answer Conflict instead of wiping the Workspace
+        // a second time.
+        std::fs::write(workspace.join("marker.txt"), "must-survive").unwrap();
+        let retry = match computer_reset(
+            &space.context(),
+            &account,
+            command_id,
+            "reset-local-settle".to_owned(),
+            computer,
+        )
+        .await
+        {
+            Ok(_) => panic!("same-id retry must not wipe an unsettled cleared Workspace"),
+            Err(error) => error,
+        };
+        assert_eq!(retry.code(), ErrorCode::Conflict);
+        assert!(workspace.join("marker.txt").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_a_local_reset_still_settles_before_releasing_the_computer() {
+        let (space, account) = computer_space().await;
+        let space = Arc::new(space);
+        let created = computer_create(
+            &space.context(),
+            &account,
+            Id::new(),
+            "create-local-cancel".to_owned(),
+            create("LocalCancel"),
+        )
+        .await
+        .unwrap();
+        let computer: Id = serde_json::from_value(created.result["id"].clone()).unwrap();
+        let workspace = space.home.workspace_dir(computer);
+        std::fs::write(workspace.join("old.txt"), "before").unwrap();
+
+        let (entered, release) = pause_local_reset(computer);
+        let command_id = Id::new();
+        let runner_space = Arc::clone(&space);
+        let runner_account = account.clone();
+        let task = tokio::spawn(async move {
+            computer_reset(
+                &runner_space.context(),
+                &runner_account,
+                command_id,
+                "reset-local-cancel".to_owned(),
+                computer,
+            )
+            .await
+        });
+
+        // Wait until the blocking clear has started, then cancel the caller.
+        tokio::task::spawn_blocking(move || entered.wait())
+            .await
+            .unwrap();
+        task.abort();
+        let _ = task.await;
+        assert!(
+            space.plane.runtime.lock().unwrap().is_resetting(computer),
+            "cancelling the awaiter must not release the Computer mid-clear"
+        );
+
+        // Let the owned task finish clearing and settling.
+        tokio::task::spawn_blocking(move || release.wait())
+            .await
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while space.plane.runtime.lock().unwrap().is_resetting(computer) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the owned local clear task did not finish and release the mark"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            !space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .is_unknown_reset(computer)
+        );
+        let recorded = space
+            .plane
+            .store
+            .command(command_id)
+            .await
+            .unwrap()
+            .expect("the command row exists")
+            .result
+            .expect("the owned task settled the command row before releasing the mark");
+        assert_eq!(recorded["computer"], json!(computer));
+
+        // A same-id retry replays that settled answer without clearing new files.
+        std::fs::write(workspace.join("new.txt"), "keep").unwrap();
+        let replayed = computer_reset(
+            &space.context(),
+            &account,
+            command_id,
+            "reset-local-cancel".to_owned(),
+            computer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.result, recorded);
+        assert!(workspace.join("new.txt").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_a_worker_reset_marks_unknown_under_lifecycle_without_poisoning() {
+        use axum::routing::get;
+        use axum::{Json, Router};
+
+        let (space, account) = computer_space().await;
+        let space = Arc::new(space);
+        let created = computer_create(
+            &space.context(),
+            &account,
+            Id::new(),
+            "create-worker-cancel".to_owned(),
+            create("WorkerCancel"),
+        )
+        .await
+        .unwrap();
+        let computer: Id = serde_json::from_value(created.result["id"].clone()).unwrap();
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let entered_route = Arc::clone(&entered);
+        let hold_route = Arc::clone(&hold);
+        let supervisor = Router::new().route(
+            "/v1/workers/{computer}/reset",
+            get(|| async { Json(json!({"state": "none", "generation": 1})) }).post(move || {
+                let entered_route = Arc::clone(&entered_route);
+                let hold_route = Arc::clone(&hold_route);
+                async move {
+                    entered_route.notify_one();
+                    hold_route.notified().await;
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        Json(json!({"generation": 2})),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let supervisor_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, supervisor).await;
+        });
+        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        ))
+        .unwrap();
+
+        let reset_space = Arc::clone(&space);
+        let reset_worker = Arc::clone(&worker);
+        let reset_account = account.clone();
+        let reset_task = tokio::spawn(async move {
+            computer_reset(
+                &reset_space.context_with_worker(&reset_worker),
+                &reset_account,
+                Id::new(),
+                "reset-worker-cancel".to_owned(),
+                computer,
+            )
+            .await
+        });
+
+        // Wait until `_lifecycle` is held and the Supervisor tracker is registered.
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+            .await
+            .expect("the reset POST reached the Supervisor");
+
+        // Queue a recovery-like task on the Computer's lifecycle lock so it runs
+        // the instant `computer_reset` releases `_lifecycle` on cancellation.
+        let recovery_space = Arc::clone(&space);
+        let recovery_worker = Arc::clone(&worker);
+        let recovery = tokio::spawn(async move {
+            let _lifecycle = recovery_worker.lock_lifecycle(computer).await;
+            let mut runtime = recovery_space.plane.runtime.lock().unwrap();
+            let was_unknown = runtime.is_unknown_reset(computer);
+            runtime.end_reset(computer);
+            was_unknown
+        });
+        tokio::task::yield_now().await;
+
+        // Abort `computer_reset`: `ResetRun::drop` must mark `unknown_resets`
+        // BEFORE `_lifecycle` drops so `recovery`'s `end_reset` clears it cleanly.
+        reset_task.abort();
+        let _ = reset_task.await;
+        let saw_unknown = tokio::time::timeout(std::time::Duration::from_secs(5), recovery)
+            .await
+            .expect("recovery acquired lifecycle")
+            .unwrap();
+        assert!(
+            saw_unknown,
+            "ResetRun::drop must mark unknown_resets while _lifecycle is still held"
+        );
+        {
+            let runtime = space.plane.runtime.lock().unwrap();
+            assert!(!runtime.is_resetting(computer));
+            assert!(
+                !runtime.is_unknown_reset(computer),
+                "cancellation drop order must never poison unknown_resets after end_reset"
+            );
+        }
+
+        hold.notify_one();
+        supervisor_task.abort();
+    }
+
+    #[tokio::test]
+    async fn reset_claims_are_isolated_per_space() {
+        let (space_a, _account_a) = computer_space().await;
+        let (space_b, account_b) = computer_space().await;
+        let created_b = computer_create(
+            &space_b.context(),
+            &account_b,
+            Id::new(),
+            "create-space-b".to_owned(),
+            create("SpaceB"),
+        )
+        .await
+        .unwrap();
+        let computer_b: Id = serde_json::from_value(created_b.result["id"].clone()).unwrap();
+
+        let shared_command_id = Id::new();
+        let _claim_a = match ResetClaim::acquire(&space_a.plane.runtime, shared_command_id) {
+            ResetClaim::Owned(guard) => guard,
+            ResetClaim::Busy(_) => panic!("fresh Space claim must succeed"),
+        };
+        assert!(
+            matches!(
+                ResetClaim::acquire(&space_a.plane.runtime, shared_command_id),
+                ResetClaim::Busy(_)
+            ),
+            "same Space still serializes duplicate deliveries of one command id"
+        );
+
+        // Space B using the exact same command id must not block on Space A.
+        let outcome_b = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            computer_reset(
+                &space_b.context(),
+                &account_b,
+                shared_command_id,
+                "reset-space-b".to_owned(),
+                computer_b,
+            ),
+        )
+        .await
+        .expect("Space B must not wait on Space A's reset claim")
+        .unwrap();
+        assert_eq!(outcome_b.result["computer"], json!(computer_b));
     }
 }
