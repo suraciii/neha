@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use futures_util::future::BoxFuture;
-use neha::record::Event;
+use neha::record::{Event, EventDraft};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use tokio::sync::oneshot;
@@ -34,6 +34,21 @@ pub(crate) trait EventPublisher: Send + Sync {
 
 type CommitObserver = Arc<dyn Fn(&[Event]) + Send + Sync>;
 
+/// Pre-commit policy hook that enriches a batch of drafts before planning.
+///
+/// The Board context installs its Task lifecycle reactor here so Run writers
+/// commit only Run events while derived `TaskStateChanged` events still land
+/// in the same atomic transaction, projection update, and live fanout.
+pub(crate) type CommitReactor = Arc<
+    dyn for<'a> Fn(
+            &'a Store,
+            &'a SharedState,
+            Vec<EventDraft>,
+        ) -> BoxFuture<'a, Result<Vec<EventDraft>, StoreError>>
+        + Send
+        + Sync,
+>;
+
 struct ProjectionCache {
     seq: Seq,
     wakeup: WakeupState,
@@ -53,6 +68,7 @@ struct ProjectedStoreInner {
     state: SharedState,
     cache: Arc<Mutex<ProjectionCache>>,
     publisher: RwLock<Option<Arc<dyn EventPublisher>>>,
+    commit_reactor: RwLock<Option<CommitReactor>>,
     commit_observers: Mutex<Vec<CommitObserver>>,
     fatal: Arc<FatalHandlers>,
     in_flight: Mutex<Vec<JoinHandle<()>>>,
@@ -135,6 +151,7 @@ impl ProjectedStore {
                 })),
                 state: SharedState::new(state, Arc::clone(&fatal)),
                 publisher: RwLock::new(None),
+                commit_reactor: RwLock::new(None),
                 commit_observers: Mutex::new(Vec::new()),
                 fatal,
                 in_flight: Mutex::new(Vec::new()),
@@ -197,6 +214,13 @@ impl ProjectedStore {
     pub(crate) fn set_publisher(&self, publisher: Arc<dyn EventPublisher>) {
         let mut slot = self.inner.publisher.write().expect("projection publisher");
         *slot = Some(publisher);
+    }
+
+    /// Installs the pre-commit policy reactor that derives follow-up drafts
+    /// inside the serialized write lock before commit planning.
+    pub(crate) fn set_commit_reactor(&self, reactor: CommitReactor) {
+        let mut slot = self.inner.commit_reactor.write().expect("commit reactor");
+        *slot = Some(reactor);
     }
 
     /// Adds a best-effort process-local observer for newly committed events.
@@ -569,10 +593,17 @@ impl ProjectedStoreInner {
         }
     }
 
-    async fn commit(self: Arc<Self>, request: AppendRequest) -> Result<AppendResult, StoreError> {
+    async fn commit(
+        self: Arc<Self>,
+        mut request: AppendRequest,
+    ) -> Result<AppendResult, StoreError> {
         let _write = self.write_lock.lock().await;
         if self.closed.load(Ordering::SeqCst) {
             return Err(StoreError::Closed);
+        }
+        let reactor = self.commit_reactor.read().expect("commit reactor").clone();
+        if let Some(reactor) = reactor {
+            request.events = reactor(&self.record, &self.state, request.events).await?;
         }
         let preload_request = {
             let state = self
@@ -2617,7 +2648,7 @@ mod tests {
         assert_eq!(*projected.shared_state().read().unwrap(), direct);
         assert_eq!(
             projected.wakeup().next_wakeup_at(&direct, now),
-            crate::bot::automation::next_wakeup_at(&direct, now)
+            crate::state::schedule::next_wakeup_at(&direct, now)
         );
         assert_eq!(projected.wakeup().next_wakeup_at(&direct, now), Some(due));
     }

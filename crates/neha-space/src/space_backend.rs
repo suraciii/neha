@@ -416,7 +416,7 @@ impl SqliteSpaceBackend {
                 OfflineRoster::from_entity_rows(&entity_rows, projection_seq)?;
             let identity_rows =
                 sqlx::query("SELECT subject, account_id FROM account_identities WHERE issuer = ?")
-                    .bind(crate::server::DELEGATED_ISSUER)
+                    .bind(crate::seam::DELEGATED_ISSUER)
                     .fetch_all(&mut *transaction)
                     .await
                     .ok()?;
@@ -538,7 +538,7 @@ impl SpaceBackend for SqliteSpaceBackend {
                 .collect();
             let identity = Identity::open(&home).await?;
             let accounts = identity
-                .delegated_accounts(crate::server::DELEGATED_ISSUER)
+                .delegated_accounts(crate::seam::DELEGATED_ISSUER)
                 .await?;
 
             Ok(OfflineDirectory {
@@ -597,7 +597,7 @@ impl SpaceBackend for SqliteSpaceBackend {
             store.replay(&mut state).await?;
             let identity = Identity::open(&home).await?;
             let Some(account) = identity
-                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+                .delegated_account(crate::seam::DELEGATED_ISSUER, &subject)
                 .await?
             else {
                 return Ok(DepartureImpact::default());
@@ -795,7 +795,7 @@ mod tests {
         let identity = Identity::open(&home).await.unwrap();
         let account = identity
             .create_delegated_account(
-                crate::server::DELEGATED_ISSUER,
+                crate::seam::DELEGATED_ISSUER,
                 "subject-1",
                 "Ada",
                 Role::Owner,
@@ -890,7 +890,7 @@ mod tests {
         let identity = Identity::open(&home).await.unwrap();
         let owner = identity
             .create_delegated_account(
-                crate::server::DELEGATED_ISSUER,
+                crate::seam::DELEGATED_ISSUER,
                 "owner-sub",
                 "Owner",
                 Role::Owner,
@@ -899,7 +899,7 @@ mod tests {
             .unwrap();
         let member = identity
             .create_delegated_account(
-                crate::server::DELEGATED_ISSUER,
+                crate::seam::DELEGATED_ISSUER,
                 "member-sub",
                 "Member",
                 Role::Member,

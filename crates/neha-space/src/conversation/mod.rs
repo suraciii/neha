@@ -6,7 +6,7 @@
 //!
 //! It knows nothing about the Run queue, a Model, or a Provider credential.
 //! A caller that starts work asks the Run domain separately: the send path
-//! lives in [`crate::dispatch`], and the Run plan in [`crate::run`].
+//! lives in `dispatch`, and the Run plan in `bot::run`.
 
 pub(crate) mod access;
 pub(crate) mod drafts;

@@ -68,9 +68,7 @@ pub(crate) use crate::commit::{
     store_error,
 };
 pub(crate) use board::{
-    BoardRun, BoardWrite, TaskTransition, create_from_bot, list_from_bot, schedule_group,
-    settle_from_bot, task_drafts_on_run_finished, task_state_draft_for_run,
-    task_transition_for_run,
+    BoardRun, BoardWrite, create_from_bot, list_from_bot, schedule_group, settle_from_bot,
 };
 
 use neha_computer::LocalRuntime;
@@ -82,7 +80,6 @@ mod billing;
 mod board;
 mod chats;
 pub(crate) mod computers;
-mod locks;
 mod mcp;
 mod mcp_app;
 mod mcp_tools;
@@ -93,13 +90,13 @@ pub mod plane;
 pub mod responses;
 #[cfg(test)]
 use crate::bot::commands::runs::offered_tools;
+pub use crate::locks::OwnedLockGuard;
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub(crate) use crate::locks::in_lock_order_root;
+pub(crate) use crate::locks::{GroupLocks, LockKey, Locks, Rank, command_root, pump_root};
 pub(crate) use admission::{admit_write_gate, spec};
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
-pub use locks::OwnedLockGuard;
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub(crate) use locks::in_lock_order_root;
-pub(crate) use locks::{GroupLocks, LockGuard, LockKey, Locks, Rank, command_root, pump_root};
 pub(crate) use mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 pub use plane::CommandPlane;
 // The Bot command handlers that moved under `bot/` use these Group and
@@ -125,6 +122,7 @@ mod providers;
 pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
 mod search;
 mod skill;
+mod takeover;
 mod vault;
 use crate::bot::automation::commands::{
     history as standing_history, list as standing_list, remove as standing_remove,
@@ -219,8 +217,6 @@ use crate::bot::run::{
 };
 #[cfg(test)]
 use crate::bot::run::{pinned_access, resumed_access};
-pub(crate) use crate::computer::takeover::claim_takeover_drafts;
-pub(crate) use crate::computer::takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use crate::plugins::PackageView;
 use accounts::{
@@ -283,6 +279,7 @@ use providers::{
 };
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
+pub(crate) use takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use vault::vault_entry_readable;
 use vault::{

@@ -2440,7 +2440,7 @@ async fn append(
         transaction.commit().await?;
     }
 
-    crate::bot::run::observe_recorded_events(&events);
+    crate::metrics::observe_recorded_events(&events);
     Ok(PlannedAppend {
         result: AppendResult {
             events,

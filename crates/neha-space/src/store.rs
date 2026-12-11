@@ -37,8 +37,8 @@ pub(crate) mod read;
 pub(crate) mod rows;
 pub(crate) mod sqlite;
 
-pub(crate) use projected::EventPublisher;
 pub use projected::ProjectedStore;
+pub(crate) use projected::{CommitReactor, EventPublisher};
 pub use read::FileSearchMatch;
 pub use read::PageLibraryRows;
 pub use read::ThreadSnapshot;

@@ -25,14 +25,14 @@ A Grant is not one context's aggregate: each resource owns the Grants over it, a
 
 ### Relationships
 
-Each row reads from the downstream context to the one it depends on. Partners depend on each other both ways; a conformist takes the upstream model as is.
+Each row reads from the downstream context to the one it depends on. Every cross-context relationship is unidirectional; where two contexts work together on one User flow, an application-layer coordinator (`Dispatch`, the commit-time Board policy reactor, or Screen coordination) owns the orchestration instead of a mutual partnership.
 
 | Downstream | Upstream | Relationship |
 | --- | --- | --- |
 | Every context | Space / Record | Depends on it for the Record |
 | Client, CLI, and a Bot's loop | Space / Record | Reach it through the Command surface; File bytes travel over HTTP and a Computer over its own channel |
-| Bot | Computer | Partners: a Bot's owner chooses its Computer; a Computer serves the Bots assigned to it |
-| Bot | Messaging | Partners: a Bot works in the Chats and Groups it is given; a Chat or Group opens on its Bots |
+| Bot | Computer | Depends: a Bot runs its Computer Actions and Watchers on its Home Computer or a granted Local Computer; Computer does not depend on Bot |
+| Bot | Messaging | Depends: a Run reads a Chat or Group stream and writes replies and Cards; Messaging owns Chats, Groups, and Messages without depending on Bot (User sends enter Bot Runs through Dispatch) |
 | Bot | Model access | Depends: a Bot chooses a Model |
 | Bot | Billing | Depends: a Run's Model usage and its Computer's Hosted Compute settle there |
 | Bot | Vault | Depends: asks for and uses Vault entries |
@@ -41,13 +41,13 @@ Each row reads from the downstream context to the one it depends on. Partners de
 | Computer | Identity | Depends: a Local Computer pairs with a local ticket or a pairing code |
 | Computer | Billing | Depends: a worker-backed Hosted Computer opens a Compute session, and Billing stops one that may not run |
 | Messaging | Space / Record | Depends: Record and File bytes |
-| Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and the Bots that run it |
+| Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and Board schedules ready Tasks and derives Task lifecycle transitions from Run Events at commit time; neither Bot nor Computer depends on Board |
 | Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
 | Model access | Space / Record, Control Plane | Depends: the Space holds Space and Personal Providers; the Control Plane holds Deployment Providers and published Model prices |
 | Model access | Billing | Depends: a Model call records its Usage and settles its charge there |
 | Billing | Space / Record, Control Plane | Depends: the Space holds the Model and Compute ledgers and Member quotas; the Control Plane holds Deployment credit balances and the Deployment ledgers |
 | Plugin | Space / Record, Vault | Depends: Plugin installation writes Events; MCP credentials live in the Vault |
-| Plugin | Messaging | Partners: an MCP tool stages an `app` Card on a Message; the host relays Card calls and attaches `app_context` to the next Message |
+| Plugin | Messaging | Depends: an MCP tool stages an `app` Card on a Message and receives `app_context` from the next Message through the application layer; Messaging carries `app` Cards and `app_context` as opaque payloads without depending on Plugin |
 | Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
 | Client | Messaging | Depends: the Chat view |
 | Client | Plugin | Depends: the Plugins view reads Plugins, MCP servers, and Skills |

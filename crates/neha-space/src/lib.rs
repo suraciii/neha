@@ -6,68 +6,81 @@
 //! truth, and every change enters it as an event whose sequence number is the
 //! cursor a reader resumes from.
 
+// Tier 1 (shared): storage, projections, seams, locks, observability, and Space infrastructure.
 mod audience;
 pub mod auth_state;
-pub mod authenticator;
 mod authority;
-pub mod billing;
 pub mod blobs;
-mod board;
-pub(crate) mod bot;
-pub use neha_mcp::builtin_plugins;
 pub(crate) mod clock;
-pub mod commands;
 mod commit;
-pub mod compute_meter;
-pub(crate) mod computer;
-pub mod computer_link;
 pub mod config;
-mod conversation;
 mod credentials;
 mod crypto;
-mod deployment;
 pub mod diagnostics;
-mod dispatch;
 mod entities;
 mod error;
 pub mod home;
-pub mod hosting;
-pub mod identity;
 pub mod kek;
 mod legacy;
 mod local;
-pub use neha_mcp::mcp;
+pub(crate) mod locks;
 pub mod metrics;
-pub mod model;
-pub(crate) use neha_mcp::net;
 mod ownership;
-pub use model::catalog;
-pub use neha_mcp::oauth;
-pub use neha_mcp::package_index;
-pub mod passkey;
-pub use neha_mcp::plugins;
 #[cfg(feature = "postgres")]
 mod postgres;
 mod presence;
 mod projection;
 mod proxy;
 mod push;
-pub mod remote;
 pub mod schema;
-pub mod screens;
+pub mod seam;
 mod search;
 pub mod secrets;
-pub mod server;
-pub use neha_mcp::skills;
-mod space;
 mod space_backend;
 mod space_tasks;
 pub mod state;
-pub use neha_mcp::stdio;
 pub mod store;
 pub mod ticket;
+
+// Tier 2 (upstream contexts): Messaging, Computer, Model access, Billing, Vault, and MCP/Plugins.
+pub mod billing;
+pub use neha_mcp::builtin_plugins;
+pub mod compute_meter;
+pub(crate) mod computer;
+pub mod computer_link;
+mod conversation;
+pub use neha_mcp::mcp;
+pub mod model;
+pub use model::catalog;
+pub(crate) use neha_mcp::net;
+pub use neha_mcp::oauth;
+pub use neha_mcp::package_index;
+pub use neha_mcp::plugins;
+pub mod remote;
+pub mod screens;
+pub use neha_mcp::skills;
+pub use neha_mcp::stdio;
 mod vault;
 pub mod workers;
+
+// Tier 3 (Bot context): Bot loop adapter, Runs, Memory, Automations, and Approvals.
+pub(crate) mod bot;
+
+// Tier 4 (Board context): Board access rules and commit-time Task lifecycle reactor.
+mod board;
+
+// Tier 5 (app): cross-context coordination, command handlers, and HTTP/WebSocket delivery.
+pub mod commands;
+mod dispatch;
+pub mod server;
+mod space;
+
+// Control Plane modules (extracted to `neha-host` in the next step).
+pub mod authenticator;
+mod deployment;
+pub mod hosting;
+pub mod identity;
+pub mod passkey;
 
 pub use neha_space_api::with_command_results;
 

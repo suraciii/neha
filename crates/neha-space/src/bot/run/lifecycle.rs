@@ -652,20 +652,6 @@ pub async fn fail_queued_run(
                 .into_draft(),
         );
     }
-    drafts.extend(
-        crate::commands::task_drafts_on_run_finished(
-            store,
-            state,
-            crate::commands::BoardRun {
-                bot: run.bot,
-                run: run.id,
-                acting: run.acting,
-            },
-            RunStatus::Failed,
-            crate::commands::TaskTransition::Include,
-        )
-        .await?,
-    );
     drafts.push(finished);
     let result = json!({
         "run": run.id,
@@ -706,22 +692,7 @@ pub async fn fail_denied_run(
         if !run_is_active(state, run.id)? {
             return Ok(Vec::new());
         }
-        let mut drafts = Vec::new();
-        drafts.extend(
-            crate::commands::task_drafts_on_run_finished(
-                store,
-                state,
-                crate::commands::BoardRun {
-                    bot: run.bot,
-                    run: run.id,
-                    acting: run.acting,
-                },
-                RunStatus::Failed,
-                crate::commands::TaskTransition::Include,
-            )
-            .await?,
-        );
-        drafts.push(crate::bot::run::finish_run(
+        let drafts = vec![crate::bot::run::finish_run(
             run.bot,
             run.acting,
             run.id,
@@ -729,7 +700,7 @@ pub async fn fail_denied_run(
             None,
             neha::usage::Usage::default(),
             Some(error.to_owned()),
-        ));
+        )];
         let appended = append(
             store,
             Id::new(),
@@ -834,20 +805,6 @@ pub(crate) async fn fail_run_locked(
             .into_draft(),
         );
     }
-    drafts.extend(
-        crate::commands::task_drafts_on_run_finished(
-            store,
-            state,
-            crate::commands::BoardRun {
-                bot: run.bot,
-                run: run.id,
-                acting: run.acting,
-            },
-            RunStatus::Failed,
-            crate::commands::TaskTransition::Include,
-        )
-        .await?,
-    );
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,

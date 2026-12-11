@@ -38,8 +38,8 @@ pub(crate) fn primary_bot_offer_command(user: Id) -> Id {
     Id::from_deterministic(0, &[b"primary-bot-init", user.as_uuid().as_bytes()])
 }
 
-use crate::model::Usage;
 use crate::store::Projection;
+use neha::usage::Usage;
 
 #[cfg(test)]
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
@@ -64,6 +64,7 @@ mod providers;
 mod questions;
 mod runs;
 pub(crate) mod runtime;
+pub(crate) mod schedule;
 mod skills;
 mod standing;
 pub(crate) use standing::update_standing_work;
@@ -1324,6 +1325,30 @@ pub(crate) fn speaks_to_the_model(message: &MessageView) -> bool {
     message.file.is_some() || !message.text.trim().is_empty() || message.card.is_none()
 }
 
+/// Escapes control characters and line separators so user- or Bot-written
+/// text stays on one prompt line and cannot forge a Space prompt section.
+pub(crate) fn prompt_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\n' => line.push_str("\\n"),
+            '\r' => line.push_str("\\r"),
+            '\t' => line.push_str("\\t"),
+            // A line or paragraph separator ends a line the same way a
+            // newline does, and no section may start from Bot-written text.
+            '\u{2028}' => line.push_str("\\u{2028}"),
+            '\u{2029}' => line.push_str("\\u{2029}"),
+            control if control.is_control() => {
+                use std::fmt::Write as _;
+                let _ = write!(line, "\\u{{{:x}}}", control as u32);
+            }
+            other => line.push(other),
+        }
+    }
+
+    line
+}
+
 /// The Model's section for the app state one Message carries.
 ///
 /// Each entry is one escaped data line: the app's text never starts a section
@@ -1338,7 +1363,7 @@ pub(crate) fn app_context_prompt(entries: &[neha::record::AppContextEntry]) -> S
     );
     for entry in entries {
         section.push_str("\n- ");
-        section.push_str(&crate::bot::run::prompt_line(&entry.text));
+        section.push_str(&prompt_line(&entry.text));
     }
     section
 }

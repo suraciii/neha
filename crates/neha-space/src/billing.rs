@@ -25,7 +25,7 @@ use neha::usage::{
     UsageCallKind, UsageKindFilter, format_micro_usd,
 };
 
-use crate::server::{DelegatedModels, HostedComputePricing};
+use crate::seam::{DelegatedModels, HostedComputePricing};
 use crate::state::State;
 use crate::store::Store;
 
@@ -2091,7 +2091,7 @@ impl UsageMeter for RunUsageMeter {
                     (self.delegated_models.as_ref(), self.space_id)
             {
                 let host_key = format!("{space_id}:{idempotency_key}");
-                let debit = crate::server::DeploymentUsageDebit {
+                let debit = crate::seam::DeploymentUsageDebit {
                     idempotency_key: host_key,
                     space_id,
                     provider_id: self.provider_id,
@@ -2210,7 +2210,7 @@ pub async fn reconcile_unsynced_deployment_usage(
         let model_id = catalog_models
             .get(&(row.provider_id, row.model_name.clone()))
             .copied();
-        let debit = crate::server::DeploymentUsageDebit {
+        let debit = crate::seam::DeploymentUsageDebit {
             idempotency_key: format!("{space_id}:{}", row.idempotency_key),
             space_id,
             provider_id: row.provider_id,
@@ -2262,7 +2262,7 @@ pub async fn reconcile_unsynced_compute_usage(
         if row.billing_scope != ComputeBillingScope::Deployment {
             continue;
         }
-        let debit = crate::server::ComputeUsageDebit {
+        let debit = crate::seam::ComputeUsageDebit {
             idempotency_key: row.idempotency_key,
             space_id,
             computer_id: row.computer_id,
@@ -2625,16 +2625,16 @@ mod tests {
         credit_after_compute_debit: Mutex<Option<SpaceCreditSummary>>,
         compute_policy: Mutex<ComputePolicy>,
         debit_ok: Mutex<bool>,
-        catalog: Mutex<crate::server::DeploymentModelCatalog>,
-        recorded_debits: Mutex<Vec<crate::server::DeploymentUsageDebit>>,
-        recorded_compute_debits: Mutex<Vec<crate::server::ComputeUsageDebit>>,
+        catalog: Mutex<crate::seam::DeploymentModelCatalog>,
+        recorded_debits: Mutex<Vec<crate::seam::DeploymentUsageDebit>>,
+        recorded_compute_debits: Mutex<Vec<crate::seam::ComputeUsageDebit>>,
     }
 
     impl DelegatedModels for StubDelegatedModels {
         fn catalog(
             &self,
             _space_id: Id,
-        ) -> crate::server::BoxFuture<'_, Result<crate::server::DeploymentModelCatalog, String>>
+        ) -> crate::seam::BoxFuture<'_, Result<crate::seam::DeploymentModelCatalog, String>>
         {
             let catalog = self.catalog.lock().unwrap().clone();
             Box::pin(async move { Ok(catalog) })
@@ -2644,25 +2644,23 @@ mod tests {
             &self,
             _space_id: Id,
             _model_id: Id,
-        ) -> crate::server::BoxFuture<
-            '_,
-            Result<Option<crate::server::DeploymentModelRuntime>, String>,
-        > {
+        ) -> crate::seam::BoxFuture<'_, Result<Option<crate::seam::DeploymentModelRuntime>, String>>
+        {
             Box::pin(async { Ok(None) })
         }
 
         fn space_credit(
             &self,
             _space_id: Id,
-        ) -> crate::server::BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+        ) -> crate::seam::BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
             let result = self.credit.lock().unwrap().clone();
             Box::pin(async move { result })
         }
 
         fn record_debit(
             &self,
-            debit: crate::server::DeploymentUsageDebit,
-        ) -> crate::server::BoxFuture<'_, Result<(), String>> {
+            debit: crate::seam::DeploymentUsageDebit,
+        ) -> crate::seam::BoxFuture<'_, Result<(), String>> {
             let ok = *self.debit_ok.lock().unwrap();
             if ok {
                 self.recorded_debits.lock().unwrap().push(debit);
@@ -2675,15 +2673,15 @@ mod tests {
         fn compute_policy(
             &self,
             _space_id: Id,
-        ) -> crate::server::BoxFuture<'_, Result<ComputePolicy, String>> {
+        ) -> crate::seam::BoxFuture<'_, Result<ComputePolicy, String>> {
             let policy = *self.compute_policy.lock().unwrap();
             Box::pin(async move { Ok(policy) })
         }
 
         fn record_compute_debit(
             &self,
-            debit: crate::server::ComputeUsageDebit,
-        ) -> crate::server::BoxFuture<'_, Result<SpaceCreditSummary, String>> {
+            debit: crate::seam::ComputeUsageDebit,
+        ) -> crate::seam::BoxFuture<'_, Result<SpaceCreditSummary, String>> {
             self.recorded_compute_debits.lock().unwrap().push(debit);
             let updated = self.credit_after_compute_debit.lock().unwrap().clone();
             match updated {
@@ -2708,7 +2706,7 @@ mod tests {
         let user_id = Id::new();
         let now = Timestamp::now();
 
-        let catalog = crate::server::DeploymentModelCatalog {
+        let catalog = crate::seam::DeploymentModelCatalog {
             providers: Vec::new(),
             models: vec![crate::state::ModelView {
                 id: model_id,
@@ -2876,7 +2874,7 @@ mod tests {
                 paused: false,
             }),
             debit_ok: Mutex::new(true),
-            catalog: Mutex::new(crate::server::DeploymentModelCatalog::default()),
+            catalog: Mutex::new(crate::seam::DeploymentModelCatalog::default()),
             recorded_debits: Mutex::new(Vec::new()),
             recorded_compute_debits: Mutex::new(Vec::new()),
         });
@@ -3076,7 +3074,7 @@ mod tests {
             credit_after_compute_debit: Mutex::new(None),
             compute_policy: Mutex::new(ComputePolicy::free()),
             debit_ok: Mutex::new(true),
-            catalog: Mutex::new(crate::server::DeploymentModelCatalog::default()),
+            catalog: Mutex::new(crate::seam::DeploymentModelCatalog::default()),
             recorded_debits: Mutex::new(Vec::new()),
             recorded_compute_debits: Mutex::new(Vec::new()),
         });

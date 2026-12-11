@@ -72,30 +72,8 @@ impl PromptMemory {
 
 /// Returns one memory entry's text on a single escaped line.
 ///
-/// Memory text is data a User or the Bot wrote, not a prompt section: a
-/// newline in it must not start a line that looks like a heading the Space
-/// wrote. The escape keeps the text readable and the sections unforgeable.
-pub(crate) fn prompt_line(text: &str) -> String {
-    let mut line = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '\n' => line.push_str("\\n"),
-            '\r' => line.push_str("\\r"),
-            '\t' => line.push_str("\\t"),
-            // A line or paragraph separator ends a line the same way a
-            // newline does, and no section may start from Bot-written text.
-            '\u{2028}' => line.push_str("\\u{2028}"),
-            '\u{2029}' => line.push_str("\\u{2029}"),
-            control if control.is_control() => {
-                use std::fmt::Write as _;
-                let _ = write!(line, "\\u{{{:x}}}", control as u32);
-            }
-            other => line.push(other),
-        }
-    }
-
-    line
-}
+/// Escapes control characters and line separators for single-line prompt data.
+pub(crate) use crate::state::prompt_line;
 
 impl MemoryPrompt {
     /// Returns whether no memory entry applies to the request.

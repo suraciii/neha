@@ -240,16 +240,6 @@ pub(crate) async fn takeover_decide(
             MessageDraft::user_reply(account.id, view.chat, message, text.to_owned(), run)
                 .into_draft(),
         );
-        if let Some(task) = crate::commands::task_transition_for_run(
-            context.store,
-            context.state,
-            &view,
-            neha::record::TaskState::Claimed,
-        )
-        .await?
-        {
-            drafts.push(task);
-        }
         drafts.push(
             EventDraft::new(
                 EventKind::RunWaiting,
@@ -341,37 +331,6 @@ async fn current_takeover(
     })
 }
 
-/// The drafts that turn the takeover requests one User accepted on a screen
-/// into waits for that screen, when their claim took it.
-pub(crate) fn claim_takeover_drafts(
-    state: crate::state::StateRef<'_>,
-    computer: Id,
-    bot: Id,
-    user: Id,
-) -> Vec<EventDraft> {
-    let Ok(state) = state.read() else {
-        return Vec::new();
-    };
-    state
-        .accepted_takeovers(computer, bot, user)
-        .iter()
-        .map(|run| {
-            let request = run.waiting.as_ref().and_then(|wait| wait.request);
-            EventDraft::new(
-                EventKind::RunWaiting,
-                Author::User(user),
-                json!({
-                    "run": run.id,
-                    "reason": neha::record::RunWaitReason::Control,
-                    "answer": neha::record::TakeoverAnswer::TakeControl,
-                    "request": request,
-                }),
-            )
-            .acting(user)
-        })
-        .collect()
-}
-
 /// Gives back the screen of one Bot the caller controls.
 ///
 /// A terminal client has no screen connection: it names the Bot whose screen
@@ -447,14 +406,9 @@ pub(crate) async fn control_release(
         )
         .await;
     };
-    let resumed = crate::screens::control_resume_drafts(
-        context.store,
-        context.state,
-        change.computer(),
-        change.bot(),
-    )
-    .await
-    .map_err(store_error)?;
+    let resumed =
+        crate::screens::control_resume_drafts(context.state, change.computer(), change.bot())
+            .map_err(store_error)?;
     // The release reads the waits its screen held, then records them: the
     // screen's guard stays held across both, so another resume path cannot
     // record a second resume for the same wait in between.
@@ -571,21 +525,9 @@ async fn release_unclaimed_takeover(
         "message": message,
         "text": text,
     });
-    let mut drafts = vec![
+    let drafts = vec![
         MessageDraft::user_reply(account.id, run.chat, message, text.to_owned(), run.id)
             .into_draft(),
-    ];
-    if let Some(task) = crate::commands::task_transition_for_run(
-        context.store,
-        context.state,
-        &run,
-        neha::record::TaskState::Claimed,
-    )
-    .await?
-    {
-        drafts.push(task);
-    }
-    drafts.push(
         EventDraft::new(
             EventKind::RunWaiting,
             Author::User(account.id),
@@ -598,12 +540,12 @@ async fn release_unclaimed_takeover(
             }),
         )
         .acting(account.id),
-    );
-    drafts.push(crate::screens::run_resumed_draft(
-        &run,
-        neha::record::RunResumeReason::TakeoverDeclined,
-        crate::state::TAKEOVER_DECLINED_NOTE,
-    ));
+        crate::screens::run_resumed_draft(
+            &run,
+            neha::record::RunResumeReason::TakeoverDeclined,
+            crate::state::TAKEOVER_DECLINED_NOTE,
+        ),
+    ];
     let appended = append(
         context.store,
         command_id,

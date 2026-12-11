@@ -1073,9 +1073,8 @@ impl ComputerLinks {
     ///
     /// The guard carries the `revocations` rank, so a writer that takes it
     /// under the command plane's own order is checked like any other lock.
-    pub(crate) async fn lock_revocations(&self) -> crate::commands::LockGuard<'_> {
-        crate::commands::LockGuard::single(&self.revocations, crate::commands::Rank::Revocations)
-            .await
+    pub(crate) async fn lock_revocations(&self) -> crate::locks::LockGuard<'_> {
+        crate::locks::LockGuard::single(&self.revocations, crate::locks::Rank::Revocations).await
     }
 
     /// Removes every channel and capability the Computer had.

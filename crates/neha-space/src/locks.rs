@@ -846,9 +846,9 @@ mod tests {
     #[test]
     fn every_command_plane_lock_is_owned_here() {
         for (name, source) in [
-            ("commands/plane.rs", include_str!("plane.rs")),
-            ("commands.rs", include_str!("../commands.rs")),
-            ("commands/fixtures.rs", include_str!("fixtures.rs")),
+            ("commands/plane.rs", include_str!("commands/plane.rs")),
+            ("commands.rs", include_str!("commands.rs")),
+            ("commands/fixtures.rs", include_str!("commands/fixtures.rs")),
         ] {
             assert!(
                 !source.contains("tokio::sync::Mutex<()>"),
@@ -860,14 +860,14 @@ mod tests {
     #[test]
     fn the_run_side_duplicates_are_gone() {
         for (name, source) in [
-            ("bot/run/journal.rs", include_str!("../bot/run/journal.rs")),
+            ("bot/run/journal.rs", include_str!("bot/run/journal.rs")),
             (
                 "bot/commands/runs/execution.rs",
-                include_str!("../bot/commands/runs/execution.rs"),
+                include_str!("bot/commands/runs/execution.rs"),
             ),
             (
                 "bot/commands/runs/recovery.rs",
-                include_str!("../bot/commands/runs/recovery.rs"),
+                include_str!("bot/commands/runs/recovery.rs"),
             ),
         ] {
             assert!(
@@ -875,7 +875,7 @@ mod tests {
                 "{name} still carries a command-plane lock reference"
             );
         }
-        let run_deps = include_str!("../bot/run/queue.rs");
+        let run_deps = include_str!("bot/run/queue.rs");
         let deps = run_deps
             .split("pub(crate) struct RunDeps")
             .nth(1)
@@ -912,10 +912,10 @@ mod tests {
         // compiled out. The handler is defined under the same cfg, so an
         // ungated installation would be a release compile error as well.
         for (name, source) in [
-            ("server/startup.rs", include_str!("../server/startup.rs")),
+            ("server/startup.rs", include_str!("server/startup.rs")),
             (
                 "hosting/space_routes.rs",
-                include_str!("../hosting/space_routes.rs"),
+                include_str!("hosting/space_routes.rs"),
             ),
         ] {
             assert!(
