@@ -1723,6 +1723,105 @@ async fn a_system_rejection_without_a_system_is_not_retried() {
 }
 
 #[tokio::test]
+async fn a_message_only_system_type_error_is_retried_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let ok = single_text_sse("done");
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let ok = ok.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"type": "error", "error": {
+                            "type": "invalid_request_error",
+                            "message": "system must be a string",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(ok)
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(cache_breakpoint_request(&base)).await.unwrap();
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+
+    let bodies = bodies(&recorded);
+    assert!(
+        bodies[0]["system"].is_array(),
+        "the first request sends the cached block form: {}",
+        bodies[0]
+    );
+    assert_eq!(bodies[1]["system"], "be brief\n\nand kind");
+    assert_eq!(cache_breakpoints(&bodies[1]), 0);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_message_that_merely_contains_system_does_not_downgrade() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"type": "error", "error": {
+                        "type": "invalid_request_error",
+                        "message": "Unsupported parameter: system_prompt",
+                    }})),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client
+        .chat(cache_breakpoint_request(&base))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ModelError::Request { status: 400, .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "another field whose name contains `system` keeps the cache form"
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn a_tool_choice_rejection_retries_without_tools() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
