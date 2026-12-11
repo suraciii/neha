@@ -1135,11 +1135,8 @@ describe("calibration", () => {
 
   it("lets a withdrawal during the read retire the takeover answer", async () => {
     let calls = 0;
-    let asked!: () => void;
-    const waiting = new Promise<void>((resolve) => {
-      asked = resolve;
-    });
-    let release!: (value: AttentionListResult) => void;
+    const waits: Array<() => void> = [];
+    const releases: Array<(value: AttentionListResult) => void> = [];
     const answers = [
       { waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" } },
       { waiting: null },
@@ -1152,9 +1149,9 @@ describe("calibration", () => {
       if (name === "attention_list") {
         calls += 1;
         if (calls === 1) return { items: [] } satisfies AttentionListResult;
-        asked();
         return new Promise<AttentionListResult>((resolve) => {
-          release = resolve;
+          releases.push(resolve);
+          waits.shift()?.();
         });
       }
       if (name === "takeover_decide") return answers.shift();
@@ -1166,8 +1163,9 @@ describe("calibration", () => {
     await vi.waitFor(() => expect(calls).toBe(1));
 
     handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
+    const second = new Promise<void>((resolve) => waits.push(resolve));
     handlers().onSnapshot?.([], "3", false);
-    await waiting;
+    await second;
 
     setChatState((draft) => {
       draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
@@ -1179,12 +1177,81 @@ describe("calibration", () => {
     expect(chatState.waits.r9).toBeUndefined();
     expect(chatState.attention.takeovers.r9).toBeUndefined();
 
-    // The older answer still names the withdrawn takeover; the withdrawal
-    // made during the read wins.
-    release({ items: [chatTakeoverItem()] });
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    // The older answer still names the withdrawn takeover and a new Question.
+    // The Question is the sentinel: it exists only after the write-back, so the
+    // absence of r9 below is the write-back's own result.
+    releases[0]?.({
+      items: [chatTakeoverItem(), chatQuestionItemFor("q2", "r2", "m2")],
+    });
+    await vi.waitFor(() => expect(chatState.attention.questions.q2).toBe("c1"));
     expect(chatState.waits.r9).toBeUndefined();
     expect(chatState.attention.takeovers.r9).toBeUndefined();
+    expect(value.waitingBots()).toBe(1);
+  });
+
+  it("establishes a takeover the next read names after an earlier withdrawal", async () => {
+    let calls = 0;
+    const waits: Array<() => void> = [];
+    const releases: Array<(value: AttentionListResult) => void> = [];
+    const answers = [
+      { waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" } },
+      { waiting: null },
+    ];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        calls += 1;
+        if (calls === 1) return { items: [] } satisfies AttentionListResult;
+        return new Promise<AttentionListResult>((resolve) => {
+          releases.push(resolve);
+          waits.shift()?.();
+        });
+      }
+      if (name === "takeover_decide") return answers.shift();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, setChatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
+
+    // Read 2: confirm and withdraw r9 while the answer is in flight.
+    const second = new Promise<void>((resolve) => waits.push(resolve));
+    handlers().onSnapshot?.([], "3", false);
+    await second;
+    setChatState((draft) => {
+      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
+    });
+    flush();
+    await value.decideTakeover("r9", false);
+    await value.decideTakeover("r9", false);
+    releases[0]?.({ items: [chatQuestionItemFor("q2", "r2", "m2")] });
+    await vi.waitFor(() => expect(chatState.attention.questions.q2).toBe("c1"));
+    expect(chatState.attention.takeovers.r9).toBeUndefined();
+
+    // Read 3: nothing changes during it, and the Space names a new request for
+    // the same Run. That answer must establish the identity again.
+    const third = new Promise<void>((resolve) => waits.push(resolve));
+    handlers().onSnapshot?.([], "5", false);
+    await third;
+    releases[1]?.({
+      items: [
+        {
+          ...chatTakeoverItem(),
+          id: "t10",
+          wait: { reason: "takeover", text: "Sign in again", answer: null, request: "t10" },
+        },
+        chatQuestionItemFor("q1", "r1", "m1"),
+      ],
+    });
+    await vi.waitFor(() => expect(chatState.attention.questions.q1).toBe("c1"));
+    expect(chatState.attention.takeovers.r9).toBe("c1");
+    expect(chatState.waits.r9?.request).toBe("t10");
+    expect(value.waitingBots()).toBe(1);
   });
 
   it("does not recount a revoked credential request from a Vault refresh", async () => {

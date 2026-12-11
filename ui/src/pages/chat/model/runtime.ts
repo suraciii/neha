@@ -1650,19 +1650,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         requests: new Set(Object.keys(chatState.attention.requests)),
         takeovers: new Set(Object.keys(chatState.attention.takeovers)),
       };
-      // Every takeover identity or wait the page held before the read, so a
-      // change made in flight has a baseline to compare against even when the
-      // two maps disagree.
-      const knownTakeoverRevisions = new Map(
-        [...new Set([...knownTakeovers, ...knownAttention.takeovers])].map((run) => [
-          run,
-          takeoverRevisions.get(run) ?? 0,
-        ]),
-      );
-      // Whether a takeover identity changed after this read began. The older
-      // attention answer must not overwrite or retire that newer answer.
+      // The global revision at the moment this read began. Comparing against it
+      // catches a confirmation or withdrawal of any Run during the read,
+      // including one that was already withdrawn before the read and therefore
+      // kept an old per-Run value.
+      const startTakeoverRevision = takeoverRevision;
       const takeoverChanged = (run: string) =>
-        (takeoverRevisions.get(run) ?? 0) !== (knownTakeoverRevisions.get(run) ?? 0);
+        (takeoverRevisions.get(run) ?? 0) > startTakeoverRevision;
       // A Vault refresh may land while the attention answer is on its way; the
       // revision snapshot must predate the await so that refresh's new request
       // is not pruned by a read that never saw it.
@@ -1716,6 +1710,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (item.request) listedRequests.push(item.request);
         if (item.wait) {
           if (settledRuns.has(item.run)) continue;
+          // A Run confirmed or withdrawn while this answer was in flight keeps
+          // that newer projection; an older answer may not revive its wait.
+          if (takeoverChanged(item.run)) continue;
           noteRun(item.run, item.conversation, item.bot);
           if (!isSubagentRun(item.run)) {
             seedRun(setChatState, item.conversation, item.run, "waiting");
