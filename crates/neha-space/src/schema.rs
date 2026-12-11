@@ -823,9 +823,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
     .execute(&mut *transaction)
     .await?;
     // SQLite has no mixed-process rollout. The supported direct upgrade window
-    // is N-2, and a v38 -> v40 upgrade still runs the destructive v39
-    // retirement, so both N-2 and N-1 starts admit only this build. Older
-    // direct upgrades keep their existing gate.
+    // is N-2: both N-2 and N-1 starts admit only this build. A database older
+    // than that still upgrades, but keeps its existing reader gate, so an old
+    // build cannot silently read a schema it does not write.
     if stored_min_reader_version.is_none() || version >= SCHEMA_VERSION - 2 {
         sqlx::query(
             "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
