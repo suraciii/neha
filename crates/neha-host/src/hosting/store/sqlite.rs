@@ -23,7 +23,7 @@ use super::{
     HostSpaceInvitationSummary, HostSpaceMember, HostStore, OfflineRecovery, SCHEMA_VERSION,
     SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, email_change_code_purpose,
     normalize_email, normalize_invitation_label, normalize_username, pairwise_subject,
-    space_invitation_token,
+    reset_code_purpose, space_invitation_token,
 };
 
 /// The SQLite Hosting backend.
@@ -746,7 +746,14 @@ impl SqliteHostStore {
             .fetch_optional(&mut *transaction)
             .await?;
             if verified != Some(1)
-                || !verify_code_tx(&mut transaction, "reset", &email, code, now).await?
+                || !verify_code_tx(
+                    &mut transaction,
+                    &reset_code_purpose(account_id),
+                    &email,
+                    code,
+                    now,
+                )
+                .await?
             {
                 return Ok(None);
             }

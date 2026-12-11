@@ -3,7 +3,7 @@ use std::time::Duration;
 use super::SqliteHostStore;
 use crate::hosting::store::{
     HostDeploymentConfig, HostDeploymentConfigExt as _, HostError, SCHEMA_VERSION,
-    email_change_code_purpose,
+    email_change_code_purpose, reset_code_purpose,
 };
 
 #[tokio::test]
@@ -1073,7 +1073,11 @@ async fn password_reset_requires_verification_and_commits_attempts_and_revocatio
         .await
         .expect("a Space Session");
     let code = store
-        .create_email_code("reset", "member@example.com", Duration::from_secs(60))
+        .create_email_code(
+            &reset_code_purpose(account.id),
+            "member@example.com",
+            Duration::from_secs(60),
+        )
         .await
         .expect("a reset code");
 
@@ -1083,7 +1087,8 @@ async fn password_reset_requires_verification_and_commits_attempts_and_revocatio
         .expect("an unverified reset");
     assert_eq!(unverified, None);
     let used_at: Option<i64> =
-        sqlx::query_scalar("SELECT used_at FROM email_codes WHERE purpose = 'reset' AND email = ?")
+        sqlx::query_scalar("SELECT used_at FROM email_codes WHERE purpose = ? AND email = ?")
+            .bind(reset_code_purpose(account.id))
             .bind("member@example.com")
             .fetch_one(&store.pool)
             .await
@@ -1106,13 +1111,13 @@ async fn password_reset_requires_verification_and_commits_attempts_and_revocatio
         .await
         .expect("a wrong reset code");
     assert_eq!(wrong, None);
-    let attempts: i64 = sqlx::query_scalar(
-        "SELECT attempts FROM email_codes WHERE purpose = 'reset' AND email = ?",
-    )
-    .bind("member@example.com")
-    .fetch_one(&store.pool)
-    .await
-    .expect("the reset attempts");
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT attempts FROM email_codes WHERE purpose = ? AND email = ?")
+            .bind(reset_code_purpose(account.id))
+            .bind("member@example.com")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the reset attempts");
     assert_eq!(attempts, 1);
     let (unchanged, hash) = store
         .account_by_email("member@example.com")
