@@ -14,7 +14,7 @@ use tokio::sync::{OnceCell, watch};
 use neha::id::Id;
 use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::{
-    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, Picture, ToolOutput,
+    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, HostFrame, Picture, ToolOutput,
 };
 
 use crate::computer_link::{Answer, ComputerLink, ComputerLinks, PictureBytes};
@@ -753,6 +753,101 @@ impl RemoteRuntime {
             };
             self.keep_picture(may_carry_picture, result.status, picture);
             result
+        }
+    }
+}
+
+impl RemoteRuntime {
+    /// Serves one managed process call on this Computer.
+    ///
+    /// A start carries this action's environment and file credentials to the
+    /// Computer, as a shell action does; a later read or stop carries only the
+    /// session identity, because the session already holds what it was given.
+    /// The stop names the Computer cursors the Space stopped reading at, so the
+    /// output still held for the withheld tail reaches the Model.
+    pub(crate) async fn process(
+        &self,
+        run: Id,
+        call: neha_computer::ProcessCall,
+        cursors: neha_computer::local::ProcessCursors,
+    ) -> ActionResult {
+        let id = self.next_id();
+        let bot = self.bot.to_string();
+        let run = run.to_string();
+        let frame = match call {
+            neha_computer::ProcessCall::Start {
+                command,
+                pty,
+                wait_ms,
+            } => HostFrame::ProcessStart {
+                id,
+                bot,
+                run,
+                command,
+                pty,
+                working_dir: self.working_dir.clone(),
+                access: self.access.clone(),
+                env: self.env.lock().map(|env| env.clone()).unwrap_or_default(),
+                secret_files: self
+                    .secret_files
+                    .lock()
+                    .map(|files| files.clone())
+                    .unwrap_or_default(),
+                wait_ms,
+            },
+            neha_computer::ProcessCall::Read {
+                session,
+                stdout_cursor,
+                stderr_cursor,
+                wait_ms,
+            } => HostFrame::ProcessRead {
+                id,
+                bot,
+                run,
+                session,
+                stdout_cursor,
+                stderr_cursor,
+                wait_ms,
+            },
+            neha_computer::ProcessCall::Write {
+                session,
+                input,
+                signal,
+            } => HostFrame::ProcessWrite {
+                id,
+                bot,
+                run,
+                session,
+                input,
+                signal,
+            },
+            neha_computer::ProcessCall::Stop { session } => HostFrame::ProcessStop {
+                id,
+                bot,
+                run,
+                session,
+                stdout_cursor: cursors.stdout,
+                stderr_cursor: cursors.stderr,
+            },
+            neha_computer::ProcessCall::List => HostFrame::ProcessList { id, bot, run },
+        };
+        let answer = tokio::time::timeout(self.timeout, self.link.request(id, frame)).await;
+        match answer {
+            Ok(Answer::ActionResult { result, .. }) => result,
+            Ok(Answer::Bytes(_)) => {
+                ActionResult::failed("the Computer answered a process call with bytes")
+            }
+            Ok(Answer::Failed(message)) => ActionResult::failed(message),
+            Ok(Answer::Gone(message)) => ActionResult {
+                status: ActionStatus::Unknown,
+                output: ToolOutput::full(message.clone()),
+                error: Some(message),
+            },
+            Err(_) => ActionResult {
+                status: ActionStatus::TimedOut,
+                output: ToolOutput::full("timed out"),
+                error: Some("timed out".to_owned()),
+            },
         }
     }
 }

@@ -16,5 +16,6 @@ pub(crate) mod computer_access;
 pub(crate) mod expiry;
 pub(crate) mod management;
 pub(crate) mod memory;
+pub(crate) mod process_sessions;
 pub(crate) mod run;
 pub(crate) mod secret;

@@ -320,6 +320,10 @@ impl OpeningSpace {
         self.tasks.track(
             crate::bot::automation::spawn_with_halt(Arc::clone(&self.server), Some(halt)).await?,
         );
+        self.tasks.track(crate::bot::process_sessions::spawn(
+            Arc::clone(&self.server.plane),
+            self.server.subscribe_stopping(),
+        ));
         if let Some(runtime) = self.server.worker_runtime.clone() {
             self.tasks
                 .track(crate::workers::spawn(Arc::clone(&self.server), runtime));
@@ -799,6 +803,12 @@ impl Running {
             }
         };
         tasks.track(standing_task);
+        // A Run's end ends the managed process sessions it started, whichever
+        // path ended it.
+        tasks.track(crate::bot::process_sessions::spawn(
+            Arc::clone(&server.plane),
+            server.subscribe_stopping(),
+        ));
         if let Some(runtime) = server.worker_runtime.clone() {
             tasks.track(crate::workers::spawn(Arc::clone(&server), runtime));
         }

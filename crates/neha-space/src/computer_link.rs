@@ -492,7 +492,7 @@ impl ComputerLink {
     /// Dropping this future after the frame has been queued cancels the
     /// request on the Computer too, so a timed-out action or a stopped Run
     /// does not hold the Computer's serial action queue behind it.
-    async fn request(&self, id: u64, frame: HostFrame) -> Answer {
+    pub(crate) async fn request(&self, id: u64, frame: HostFrame) -> Answer {
         struct RequestGuard<'a> {
             link: &'a ComputerLink,
             id: u64,

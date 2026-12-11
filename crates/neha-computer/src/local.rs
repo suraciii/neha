@@ -953,6 +953,7 @@ impl LocalRuntime {
         bot: neha::id::Id,
         run: neha::id::Id,
         call: ProcessCall,
+        cursors: ProcessCursors,
     ) -> ActionResult {
         let Some(manager) = self.process_manager.clone() else {
             return ActionResult::failed(
@@ -1021,11 +1022,9 @@ impl LocalRuntime {
                     .write(owner, &session, input.as_deref(), signal)
                     .await,
             ),
-            ProcessCall::Stop { session } => process_reply(
-                manager
-                    .stop(owner, &session, ProcessCursors::default())
-                    .await,
-            ),
+            ProcessCall::Stop { session } => {
+                process_reply(manager.stop(owner, &session, cursors).await)
+            }
             ProcessCall::List => process_list_reply(manager.list(owner).await),
         }
     }

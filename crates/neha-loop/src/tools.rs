@@ -71,6 +71,30 @@ const MAX_KEY_CHARS: usize = 64;
 
 /// The shell tool.
 pub const SHELL: &str = "shell";
+/// The tool that starts a managed process or terminal session.
+pub const PROCESS_START: &str = "process_start";
+/// The tool that reads a managed session's output by cursor.
+pub const PROCESS_READ: &str = "process_read";
+/// The tool that writes input, or one signal, into a managed session.
+pub const PROCESS_WRITE: &str = "process_write";
+/// The tool that stops a managed session.
+pub const PROCESS_STOP: &str = "process_stop";
+/// The tool that lists a Run's managed sessions.
+pub const PROCESS_LIST: &str = "process_list";
+/// Every managed process tool, in the order they are offered.
+pub const PROCESS_NAMES: &[&str] = &[
+    PROCESS_START,
+    PROCESS_READ,
+    PROCESS_WRITE,
+    PROCESS_STOP,
+    PROCESS_LIST,
+];
+/// The longest one managed session read may wait, in milliseconds.
+pub const MAX_PROCESS_WAIT_MS: u64 = 30_000;
+/// The most text one managed session write may deliver.
+pub const MAX_PROCESS_INPUT_BYTES: usize = 16 * 1024;
+/// The longest session id a managed process tool accepts.
+pub const MAX_PROCESS_SESSION_BYTES: usize = 128;
 /// The read file tool.
 pub const READ_FILE: &str = "read_file";
 /// The write file tool.
@@ -335,7 +359,38 @@ pub fn is_automation(name: &str) -> bool {
 /// Returns whether a tool is a Computer tool, which a lasting rule can name.
 #[must_use]
 pub fn is_computer(name: &str) -> bool {
-    matches!(name, SHELL | READ_FILE | WRITE_FILE | LIST_FILES) || is_screen(name)
+    matches!(name, SHELL | READ_FILE | WRITE_FILE | LIST_FILES)
+        || is_screen(name)
+        || is_process(name)
+}
+
+/// Returns whether a tool runs a managed process session.
+#[must_use]
+pub fn is_process(name: &str) -> bool {
+    PROCESS_NAMES.contains(&name)
+}
+
+/// Returns whether a tool only reads or steers a session that already runs.
+///
+/// These four never ask a second card: the session exists only because the
+/// Run started it, and the Computer refuses every request a Run did not make.
+#[must_use]
+pub fn is_process_lifecycle(name: &str) -> bool {
+    matches!(
+        name,
+        PROCESS_READ | PROCESS_WRITE | PROCESS_STOP | PROCESS_LIST
+    )
+}
+
+/// Returns the tool whose approval rules cover one process tool.
+///
+/// A managed start is a shell command under the same fence, so the User's
+/// `shell` rules and consent cover it: the approval layer reads and writes its
+/// rules as `shell`, and the card's own tool name stays `process_start` so the
+/// record shows what the Bot asked for.
+#[must_use]
+pub fn approval_tool(name: &str) -> &str {
+    if name == PROCESS_START { SHELL } else { name }
 }
 
 /// Whether a successful call is the look a handoff resume owes.
@@ -1305,7 +1360,7 @@ pub fn offers_computer_parameter(name: &str) -> bool {
     matches!(
         name,
         SHELL | READ_FILE | WRITE_FILE | LIST_FILES | RUN_SKILL_SCRIPT
-    )
+    ) || is_process(name)
 }
 
 /// Adds the optional `computer` argument to one Computer tool.
@@ -1428,6 +1483,12 @@ pub fn load_mcp_tools_spec() -> ToolSpec {
 pub enum Call {
     /// An action for the Computer.
     Computer(Action),
+    /// A managed process or terminal session on the Computer.
+    ///
+    /// The loop records it like a Computer action, but its frame is answered
+    /// beside the Computer's serial work so a read that waits for output holds
+    /// nothing else behind it.
+    Process(neha_computer::ProcessCall),
     /// A tool the Space serves itself.
     Space(SpaceCall),
     /// A record operation on the Bot's memory.
@@ -2090,6 +2151,48 @@ struct QuestionArguments {
     detail: Option<String>,
 }
 
+/// Parses the arguments of a `process_start` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessStartArguments {
+    command: String,
+    #[serde(default)]
+    pty: bool,
+    #[serde(default)]
+    wait_ms: Option<u64>,
+}
+
+/// Parses the arguments of a `process_read` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessReadArguments {
+    session_id: String,
+    #[serde(default)]
+    stdout_cursor: Option<u64>,
+    #[serde(default)]
+    stderr_cursor: Option<u64>,
+    #[serde(default)]
+    wait_ms: Option<u64>,
+}
+
+/// Parses the arguments of a `process_write` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessWriteArguments {
+    session_id: String,
+    #[serde(default)]
+    input: Option<String>,
+    #[serde(default)]
+    signal: Option<neha_computer::ProcessSignal>,
+}
+
+/// Parses the arguments of a `process_stop` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessStopArguments {
+    session_id: String,
+}
+
 /// The largest script call: a skill name, a script name, and 64 arguments of
 /// 4 KiB each fit well under this.
 const MAX_SCRIPT_CALL_BYTES: usize = 300 * 1024;
@@ -2346,6 +2449,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         REQUEST_CREDENTIAL | LIST_CREDENTIALS | DELETE_CREDENTIAL => {
             vault(name, arguments).map(Call::Vault)
         }
+        PROCESS_START | PROCESS_READ | PROCESS_WRITE | PROCESS_STOP | PROCESS_LIST => {
+            process_call(name, arguments).map(Call::Process)
+        }
         _ => action(name, arguments).map(Call::Computer),
     }
 }
@@ -2454,6 +2560,99 @@ pub fn vault(name: &str, arguments: &str) -> Result<VaultCall, String> {
         }
         _ => Err(format!("there is no Vault tool named {name}")),
     }
+}
+
+/// Turns one managed process tool's arguments into the call it asks for.
+///
+/// Bounds are checked here, on the step that made the call, so a malformed
+/// request never reaches a Computer: a wait over the cap is clamped to it, and
+/// a write either delivers text or one signal.
+fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCall, String> {
+    let session = |session_id: String| check_process_session(&session_id);
+    match name {
+        PROCESS_START => {
+            let arguments: ProcessStartArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            if arguments.command.trim().is_empty() {
+                return Err("process_start needs a command".to_owned());
+            }
+            if arguments.command.len() > MAX_COMMAND_BYTES {
+                return Err(format!(
+                    "the command is larger than {MAX_COMMAND_BYTES} bytes"
+                ));
+            }
+            Ok(neha_computer::ProcessCall::Start {
+                command: arguments.command,
+                pty: arguments.pty,
+                wait_ms: arguments.wait_ms.unwrap_or(1_000).min(MAX_PROCESS_WAIT_MS),
+            })
+        }
+        PROCESS_READ => {
+            let arguments: ProcessReadArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            session(arguments.session_id.clone())?;
+            Ok(neha_computer::ProcessCall::Read {
+                session: arguments.session_id,
+                stdout_cursor: arguments.stdout_cursor.unwrap_or(0),
+                stderr_cursor: arguments.stderr_cursor.unwrap_or(0),
+                wait_ms: arguments.wait_ms.unwrap_or(1_000).min(MAX_PROCESS_WAIT_MS),
+            })
+        }
+        PROCESS_WRITE => {
+            let arguments: ProcessWriteArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            session(arguments.session_id.clone())?;
+            match (arguments.input, arguments.signal) {
+                (Some(input), None) => {
+                    if input.len() > MAX_PROCESS_INPUT_BYTES {
+                        return Err(format!(
+                            "one process_write delivers at most {MAX_PROCESS_INPUT_BYTES} bytes"
+                        ));
+                    }
+                    Ok(neha_computer::ProcessCall::Write {
+                        session: arguments.session_id,
+                        input: Some(input),
+                        signal: None,
+                    })
+                }
+                (None, Some(signal)) => Ok(neha_computer::ProcessCall::Write {
+                    session: arguments.session_id,
+                    input: None,
+                    signal: Some(signal),
+                }),
+                _ => Err(
+                    "process_write delivers either `input` or one `signal`, not both or neither"
+                        .to_owned(),
+                ),
+            }
+        }
+        PROCESS_STOP => {
+            let arguments: ProcessStopArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            session(arguments.session_id.clone())?;
+            Ok(neha_computer::ProcessCall::Stop {
+                session: arguments.session_id,
+            })
+        }
+        PROCESS_LIST => {
+            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
+            Ok(neha_computer::ProcessCall::List)
+        }
+        _ => Err(format!("{name} is not a managed process tool")),
+    }
+}
+
+/// Refuses a session id a Computer could not name.
+fn check_process_session(session: &str) -> Result<(), String> {
+    if session.trim().is_empty() {
+        return Err("the call names no session".to_owned());
+    }
+    if session.len() > MAX_PROCESS_SESSION_BYTES {
+        return Err(format!(
+            "a session id is at most {MAX_PROCESS_SESSION_BYTES} bytes"
+        ));
+    }
+    Ok(())
 }
 
 /// Turns one raw tool call into a Computer action.

@@ -1699,6 +1699,29 @@ impl RunRuntime {
         }
     }
 
+    /// Serves one managed process call on this Computer.
+    ///
+    /// A managed Computer runs its sessions inside this process; a real one
+    /// sends the call over its channel. The stop carries the Computer cursors
+    /// the Space stopped reading at, so a session's last output still reaches
+    /// the Model.
+    pub(crate) async fn process(
+        &self,
+        bot: Id,
+        run: Id,
+        call: neha_computer::ProcessCall,
+        cursors: neha_computer::local::ProcessCursors,
+    ) -> neha_computer::ActionResult {
+        match self {
+            Self::Managed(runtime) => runtime.process(bot, run, call, cursors).await,
+            Self::Remote(runtime) => runtime.process(run, call, cursors).await,
+            Self::Ssh(_) => neha_computer::ActionResult::failed(
+                "an SSH Computer does not run managed process sessions; run them on a Computer this Space hosts"
+                    .to_owned(),
+            ),
+        }
+    }
+
     /// Replaces the environment the next action sees.
     ///
     /// The Vault is resolved per action, so an entry the User removes while the

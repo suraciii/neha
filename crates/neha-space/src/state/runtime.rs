@@ -58,6 +58,11 @@ pub(crate) struct RuntimeEphemeralState {
     pub(crate) consumed_resume_notes: HashSet<Id>,
     /// The authoritative Hosted Workspace roots for this process.
     pub(crate) hosted_workspaces: HashMap<Id, PathBuf>,
+    /// The managed process sessions this process knows about.
+    ///
+    /// Sessions are never recorded: the record keeps what the Bot read, and a
+    /// restart leaves the Computer's channel end to clean up what it started.
+    pub(crate) process_sessions: Arc<crate::bot::process_sessions::ProcessSessions>,
 }
 
 impl RuntimeEphemeralState {

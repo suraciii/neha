@@ -29,11 +29,11 @@ pub(crate) fn scrub_field_values(
             .collect(),
     )
 }
-#[cfg(test)]
-pub(crate) use neha_mcp::redact::{REDACTED, distinct_forms, percent_encoded, redaction_spans};
 pub(crate) use neha_mcp::redact::{
-    SecretSet, add_connection, add_plain_connection, add_run, run as run_scope,
+    REDACTED, SecretSet, add_connection, add_plain_connection, add_run, run as run_scope,
 };
+#[cfg(test)]
+pub(crate) use neha_mcp::redact::{distinct_forms, percent_encoded, redaction_spans};
 
 use neha::id::Id;
 use neha::vault::{

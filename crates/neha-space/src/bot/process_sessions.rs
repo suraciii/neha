@@ -1,0 +1,372 @@
+//! The managed process sessions one Space process knows about.
+//!
+//! A session lives on a Computer, but the Space still holds three things about
+//! it: which Computer a Run used, how many sessions keep that Computer active,
+//! and the raw output tail it has not shown the Model yet. The tail is what
+//! makes a secret split across two reads harmless: a byte is only answered
+//! once enough following output arrived to scrub the whole match.
+//!
+//! Nothing here is recorded. A Space restart forgets the sessions, and the
+//! Computer's channel end cleans up what it started.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+
+use neha::id::Id;
+use neha_computer::{ProcessManager, ProcessReply};
+use tokio::sync::broadcast;
+
+use crate::commands::CommandPlane;
+
+/// Which of one session's two streams a withheld tail belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Stream {
+    /// The session's standard output, or its whole terminal stream.
+    Stdout,
+    /// The session's standard error; never used by a terminal session.
+    Stderr,
+}
+
+/// Scrubs a prefix of one raw output window.
+///
+/// The scrubber answers the scrubbed text of as much of `raw` as it can prove
+/// whole: a secret match that crosses the requested end stops the prefix
+/// before its own first byte, so no read ever answers half a secret.
+pub(crate) trait PrefixScrubber {
+    /// Returns the scrubbed prefix and how many raw bytes it covers.
+    fn scrub_prefix(&self, raw: &str, limit: usize) -> (String, usize);
+}
+
+/// How much raw output one session keeps before its withheld tail is answered.
+const MAX_WITHHELD_BYTES: usize = 512 * 1024;
+
+/// One session's un-answered output and the cursors on both sides.
+#[derive(Default)]
+struct Window {
+    /// Raw output the Computer sent that the Model has not been answered.
+    raw: String,
+    /// The Computer's cursor for the next request.
+    computer: u64,
+    /// The raw-stream cursor the Model was last told.
+    model: u64,
+}
+
+/// What one session belongs to.
+#[derive(Clone, Copy)]
+struct Entry {
+    computer: Id,
+    run: Id,
+    active: bool,
+}
+
+/// The managed sessions one Space process knows about.
+#[derive(Default)]
+pub(crate) struct ProcessSessions {
+    /// Sessions a Run started, by the Computer's own session id.
+    sessions: Mutex<HashMap<String, Entry>>,
+    /// Every Computer a Run started a session on.
+    runs: Mutex<HashMap<Id, BTreeSet<Id>>>,
+    /// The withheld output tail per session and stream.
+    windows: Mutex<HashMap<(Id, String, Stream), Window>>,
+    /// The managers of Computers this process runs itself.
+    managers: Mutex<HashMap<Id, Arc<ProcessManager>>>,
+}
+
+impl ProcessSessions {
+    /// Returns the session manager of a Computer this process runs itself.
+    ///
+    /// A Computer that runs in this process has no channel, so the Space owns
+    /// its sessions directly and keeps the manager across the Run's actions.
+    pub(crate) fn manager(&self, computer: Id) -> Arc<ProcessManager> {
+        let mut managers = self
+            .managers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        Arc::clone(
+            managers
+                .entry(computer)
+                .or_insert_with(|| Arc::new(ProcessManager::new())),
+        )
+    }
+
+    /// Returns the manager a Computer already has, when it has one.
+    fn manager_if_any(&self, computer: Id) -> Option<Arc<ProcessManager>> {
+        self.managers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&computer)
+            .cloned()
+    }
+
+    /// Records that one Run started a session on one Computer.
+    pub(crate) fn opened(&self, computer: Id, run: Id, session: &str) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                session.to_owned(),
+                Entry {
+                    computer,
+                    run,
+                    active: true,
+                },
+            );
+        self.runs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(run)
+            .or_default()
+            .insert(computer);
+    }
+
+    /// Records that one session's process ended, keeping its read window.
+    pub(crate) fn ended(&self, computer: Id, session: &str) {
+        if let Some(entry) = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get_mut(session)
+            && entry.computer == computer
+        {
+            entry.active = false;
+        }
+    }
+
+    /// Forgets one stopped session entirely.
+    pub(crate) fn finished(&self, computer: Id, session: &str) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(session);
+        let mut windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        windows.remove(&(computer, session.to_owned(), Stream::Stdout));
+        windows.remove(&(computer, session.to_owned(), Stream::Stderr));
+    }
+
+    /// Returns the Runs that still hold a session record.
+    pub(crate) fn known_runs(&self) -> Vec<Id> {
+        self.runs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .keys()
+            .copied()
+            .collect()
+    }
+
+    /// Returns how many sessions keep one Computer active.
+    pub(crate) fn active(&self, computer: Id) -> usize {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .filter(|entry| entry.computer == computer && entry.active)
+            .count()
+    }
+
+    /// Returns the Computer cursors one session's next stop must name.
+    ///
+    /// The Model never sees the Computer's cursors: the withheld tail is the
+    /// Space's own. A stop still asks the Computer for output from where the
+    /// Space stopped reading, so the last bytes reach the Model.
+    pub(crate) fn cursors(&self, computer: Id, session: &str) -> (u64, u64) {
+        let windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let stdout = windows
+            .get(&(computer, session.to_owned(), Stream::Stdout))
+            .map_or(0, |window| window.computer);
+        let stderr = windows
+            .get(&(computer, session.to_owned(), Stream::Stderr))
+            .map_or(0, |window| window.computer);
+        (stdout, stderr)
+    }
+
+    /// Answers one Computer reply through the withheld tail.
+    ///
+    /// The reply's chunks become the scrubbed output the Model reads. Every
+    /// stream must continue from the cursor the Model was last told: a Model
+    /// that names another cursor, as one from before a Space restart does, is
+    /// refused instead of answered with unrelated bytes.
+    pub(crate) fn windowed(
+        &self,
+        computer: Id,
+        reply: ProcessReply,
+        scrubber: &dyn PrefixScrubber,
+        holdback: usize,
+    ) -> Result<ProcessReply, String> {
+        let mut windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut reply = reply;
+        for (stream, chunk) in [
+            (Stream::Stdout, &mut reply.stdout),
+            (Stream::Stderr, &mut reply.stderr),
+        ] {
+            let key = (computer, reply.session.clone(), stream);
+            let window = windows.entry(key).or_default();
+            if chunk.cursor != window.model {
+                return Err(format!(
+                    "this session's read cursor is out of date: the Model asked for byte {} but the Space is at byte {}. Start a new session or read from the beginning of this one",
+                    chunk.cursor, window.model
+                ));
+            }
+            if chunk.lost_bytes > 0 {
+                // The Computer dropped bytes nobody read. They cannot be
+                // scrubbed or answered, so the tail starts over after them.
+                window.raw.clear();
+                window.model += chunk.lost_bytes;
+            }
+            window.computer = chunk.next_cursor;
+            window.raw.push_str(&chunk.text);
+            if window.raw.len() > MAX_WITHHELD_BYTES {
+                // A session whose reader stops asking must not grow the
+                // Space's memory without bound: keep the newest tail.
+                let cut = window.raw.len() - MAX_WITHHELD_BYTES;
+                let mut cut = cut.min(window.raw.len());
+                while cut > 0 && !window.raw.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                window.raw.drain(..cut);
+                window.model += cut as u64;
+            }
+            let limit = if reply.exited {
+                window.raw.len()
+            } else {
+                window.raw.len().saturating_sub(holdback)
+            };
+            let mut limit = limit.min(window.raw.len());
+            while limit > 0 && !window.raw.is_char_boundary(limit) {
+                limit -= 1;
+            }
+            let (text, covered) = scrubber.scrub_prefix(&window.raw, limit);
+            window.raw.drain(..covered);
+            let start = window.model;
+            window.model += covered as u64;
+            chunk.cursor = start;
+            chunk.next_cursor = window.model;
+            chunk.text = text;
+        }
+        Ok(reply)
+    }
+
+    /// Forgets a Run's sessions and returns the Computers they were on.
+    ///
+    /// The caller tells each Computer to end the Run's sessions: the Space
+    /// cannot know how many the Computer still holds, and a Computer that
+    /// reconnected meanwhile answers the notice harmlessly.
+    pub(crate) fn run_ended(&self, run: Id) -> Vec<Id> {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut computers: BTreeSet<Id> = sessions
+            .values()
+            .filter(|entry| entry.run == run)
+            .map(|entry| entry.computer)
+            .collect();
+        sessions.retain(|_, entry| entry.run != run);
+        if let Some(known) = self
+            .runs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&run)
+        {
+            computers.extend(known);
+        }
+        let mut windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        windows.retain(|(_, session, _), _| sessions.contains_key(session));
+        drop(windows);
+        drop(sessions);
+        computers.into_iter().collect()
+    }
+}
+
+/// Ends the sessions of every Run that has finished.
+///
+/// A Run's terminal event is the one place every path meets: a stop, a
+/// cancellation, a failure, and a normal end all record it. The task follows
+/// that stream instead of each caller, so a session cannot outlive its Run
+/// because one end path forgot it. A periodic sweep covers a broadcast the
+/// task was too far behind to receive.
+pub(crate) fn spawn(
+    plane: Arc<CommandPlane>,
+    mut stopping: broadcast::Receiver<()>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut events = plane.events.subscribe();
+        let mut sweep = tokio::time::interval(std::time::Duration::from_secs(30));
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                _ = stopping.recv() => break,
+                _ = sweep.tick() => sweep_finished(&plane),
+                event = events.recv() => match event {
+                    Ok(event) => {
+                        if let Ok(neha::record::EventData::RunFinished(finished)) =
+                            event.kind.decode(&event.data)
+                            && let neha::record::Author::Bot(bot) = event.author
+                        {
+                            end_run(&plane, bot, finished.run);
+                        }
+                    }
+                    // A sweep catches every Run whose end the task missed.
+                    Err(broadcast::error::RecvError::Lagged(_)) => sweep_finished(&plane),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            }
+        }
+    })
+}
+
+/// Ends the sessions of every Run the record no longer calls active.
+fn sweep_finished(plane: &CommandPlane) {
+    let runs = plane.process_sessions().known_runs();
+    let Ok(state) = plane.state.read() else {
+        return;
+    };
+    for run in runs {
+        let Some(view) = state.runs.get(&run) else {
+            continue;
+        };
+        if view.status.is_active() {
+            continue;
+        }
+        let bot = view.bot;
+        drop(state);
+        end_run(plane, bot, run);
+        return;
+    }
+}
+
+/// Tells every Computer one Run used to end the Run's sessions.
+fn end_run(plane: &CommandPlane, bot: Id, run: Id) {
+    let sessions = plane.process_sessions();
+    for computer in sessions.run_ended(run) {
+        if let Some(manager) = sessions.manager_if_any(computer) {
+            manager.cancel_run(neha_computer::local::ProcessOwner {
+                bot: &bot.to_string(),
+                run: &run.to_string(),
+            });
+            continue;
+        }
+        let Some(link) = plane.links.link(computer) else {
+            continue;
+        };
+        if link.channel_version() < neha_computer::PROCESS_VERSION {
+            continue;
+        }
+        link.notify(neha_computer::HostFrame::ProcessStopRun {
+            bot: bot.to_string(),
+            run: run.to_string(),
+        });
+    }
+}

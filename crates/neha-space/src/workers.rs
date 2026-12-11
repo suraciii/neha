@@ -3501,6 +3501,11 @@ fn computer_active(screens: &crate::screens::Screens, demand: bool, computer: Id
 /// immediately before it stops, and that check keeps the Worker when the
 /// state is unreadable.
 fn active_now(server: &SpaceServer, computer: Id) -> bool {
+    // An active managed process session is demand: a dev server or a long
+    // build must not sleep the Worker underneath it.
+    if server.process_sessions().active(computer) > 0 {
+        return true;
+    }
     let demand = server
         .worker_runtime
         .as_ref()
@@ -3541,6 +3546,8 @@ fn resetting_computers(server: &SpaceServer, runtime: &WorkerRuntime) -> Vec<Id>
 fn demanded(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool {
     runtime.always_on()
         || runtime.held(computer)
+        // A session holds the Worker the way a Run does: it has work to lose.
+        || server.process_sessions().active(computer) > 0
         || computer_active(&server.screens, runtime.has_run_demand(computer), computer)
 }
 
