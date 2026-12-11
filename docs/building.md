@@ -112,7 +112,7 @@ The `neha-space` tests include S3 tests that need a local SeaweedFS container; [
 
 ## A Computer sandbox
 
-In granted mode a Local Computer runs shell commands in a `bubblewrap` sandbox on Linux; a Hosted Computer runs them in a minimal one on the Space's machine. A Bot with full access starts no sandbox. The file tools check write paths themselves and never start a command. Install the package with the system's package manager:
+In granted mode a Local Computer runs shell commands in a `bubblewrap` sandbox on Linux; a Hosted Computer runs them in a minimal one on the Space's machine. A Bot with full access starts no sandbox. The file tools check write paths themselves and never start a command. Reads are allowlisted in the same sandbox: the Bot's own directory, the folders its owner granted, the selected toolchain, and the system runtime; the machine user's home and the Computer's configuration stay unreadable. Install the package with the system's package manager:
 
 ```bash
 sudo apt install bubblewrap      # Debian, Ubuntu

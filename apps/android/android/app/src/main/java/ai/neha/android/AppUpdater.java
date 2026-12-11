@@ -96,6 +96,8 @@ final class AppUpdater {
     private volatile boolean downloadCancelled;
     private volatile HttpURLConnection downloadConnection;
     private volatile boolean destroyed;
+    /** The Beta preference changed since the last check read the feed. */
+    private boolean channelChanged;
     private boolean spaceVisible;
     private final UpdateDialogLifecycle dialogLifecycle = new UpdateDialogLifecycle();
     private boolean awaitingPermissionResult;
@@ -251,6 +253,9 @@ final class AppUpdater {
         }
         if (destroyed || isBusy() || receiveBeta() == enabled) return;
         preferences.edit().putBoolean(RECEIVE_BETA, enabled).apply();
+        // The next silent check reads a different feed; do not let the
+        // cooldown from the previous channel hide the new channel's release.
+        channelChanged = true;
         clearAvailable();
         state = UpdateState.IDLE;
         progress = 0;
@@ -324,7 +329,7 @@ final class AppUpdater {
 
         long now = System.currentTimeMillis();
         long lastCheck = preferences.getLong(LAST_CHECK, 0);
-        if (!manual && !UpdatePolicy.shouldCheckSilently(now, lastCheck)) {
+        if (!UpdatePolicy.shouldRunSilentCheck(manual, channelChanged, now, lastCheck)) {
             scheduleAutomaticCheck(UpdatePolicy.nextAutomaticCheckDelayMs(false, now, lastCheck));
             if (callback != null) callback.run();
             return;
@@ -332,6 +337,7 @@ final class AppUpdater {
 
         if (callback != null) checkCallbacks.add(callback);
         checkHasManualCaller = manual;
+        channelChanged = false;
         preferences.edit().putLong(LAST_CHECK, now).apply();
         state = UpdateState.CHECKING;
         failure = null;

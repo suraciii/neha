@@ -101,6 +101,11 @@ services:
     environment:
       NEHA_SUPERVISOR_TOKEN: ${NEHA_SUPERVISOR_TOKEN:?set NEHA_SUPERVISOR_TOKEN in .env}
       NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-latest}}
+      # A Standalone Supervisor does not pull Worker images by default, so the
+      # first Hosted Computer wake would answer 502 without ever starting the
+      # pull. This deployment publishes its own Worker image and turns the
+      # on-demand pull on.
+      NEHA_WORKER_PULL_MISSING: ${NEHA_WORKER_PULL_MISSING:-true}
       NEHA_WORKER_INTERNAL_NETWORK: neha-internal
       NEHA_WORKER_PUBLIC_NETWORK: neha-workers
       # Required for host bind mounts. A named-volume deployment (macOS)

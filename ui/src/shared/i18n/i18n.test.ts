@@ -38,6 +38,19 @@ describe("i18n", () => {
     expect(t("chat.aria", { name: "Quill" })).toBe("与 Quill 的聊天");
   });
 
+  it("describes the Local Computer's allowlist reads", () => {
+    // Granted mode does not read the whole machine: the copy names the
+    // Workspace, grants, toolchain, and system runtime, and says the home is
+    // unreadable.
+    expect(t("desktop.localComputer.text")).toContain("only its own Workspace directory");
+    expect(t("desktop.localComputer.text")).not.toContain("account can read");
+    flush(() => setLocale("zh-CN"));
+    const copy = t("desktop.localComputer.text");
+    expect(copy).toContain("只能读取");
+    expect(copy).toContain("用户主目录");
+    expect(copy).not.toContain("账号可读");
+  });
+
   it("uses Chinese product terms and spacing", () => {
     flush(() => setLocale("zh-CN"));
     expect(t("chat.localComputer")).toBe("本地计算机");

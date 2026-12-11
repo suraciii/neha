@@ -24,6 +24,19 @@ public class UpdatePolicyTest {
     }
 
     @Test
+    public void changingTheBetaPreferenceChecksImmediatelyInsideTheCooldown() {
+        long now = 9_000_000_000L;
+        long recent = now - 60_000L;
+        assertFalse(UpdatePolicy.shouldCheckSilently(now, recent));
+        // Turning the Beta switch on (or off) changes the feed, so the next
+        // silent check runs even though the previous channel checked recently.
+        assertTrue(UpdatePolicy.shouldRunSilentCheck(false, true, now, recent));
+        assertFalse(UpdatePolicy.shouldRunSilentCheck(false, false, now, recent));
+        assertTrue(UpdatePolicy.shouldRunSilentCheck(true, false, now, recent));
+        assertTrue(UpdatePolicy.shouldRunSilentCheck(false, false, now, 0));
+    }
+
+    @Test
     public void firstLaunchRootAndBundledPagesAreAccepted() {
         assertTrue(UpdatePolicy.isBundledPagePath("/"));
         assertTrue(UpdatePolicy.isBundledPagePath("/index.html"));

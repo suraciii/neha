@@ -286,6 +286,7 @@ export default function DesktopUpdateFooter() {
                 <input
                   type="checkbox"
                   checked={current().receiveBeta}
+                  disabled={current().status === "downloading" || current().status === "installing"}
                   onChange={(event) => void preferBeta(event.currentTarget.checked)}
                 />
                 <span>{t("desktop.update.beta")}</span>

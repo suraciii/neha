@@ -12,6 +12,6 @@ spec:
             - name: NEHA_SPACE_URL
               value: http://neha-gateway.neha-system.svc.cluster.local:7337
             - name: NEHA_WORKER_IMAGE
-              value: registry.example.com/neha/neha-worker:0.1.0
+              value: registry.example.com/neha/neha-worker:dev
             - name: NEHA_CLEANUP_IMAGE
-              value: registry.example.com/neha/neha-worker:0.1.0
+              value: registry.example.com/neha/neha-worker:dev

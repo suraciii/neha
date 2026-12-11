@@ -103,15 +103,42 @@ public class UpdateManifestTest {
     }
 
     @Test
-    public void fallsBackToTheFeedIdAndIgnoresTitlesWithoutATag() {
-        assertEquals(
-            "2026.12.0-beta.5",
+    public void readsOnlyTheOfficialTagLinkAndIgnoresTitlesAndIds() {
+        // The entry id names the tag too, but the distribution address is the
+        // official link; a title is display text and is never a version.
+        assertNull(
             UpdateManifest.newestVersion(
-                "<id>tag:github.com,2008:Repository/9/v2026.12.0-beta.5</id>"
+                "<entry><id>tag:github.com,2008:Repository/9/v2026.12.0-beta.5</id></entry>"
             )
         );
         assertNull(UpdateManifest.newestVersion("<entry><title>Neha 2027.1.0-beta.1</title></entry>"));
         assertNull(UpdateManifest.newestVersion(null));
+    }
+
+    @Test
+    public void ignoresUnsupportedTagsAndContentAndThirdPartyLinks() {
+        String feed =
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
+                + "<entry>"
+                + "<link href=\"https://github.com/suraciii/neha/releases/tag/v2026.12.0\"/>"
+                + "<content type=\"html\"><p>"
+                + "<a href=\"https://github.com/suraciii/neha/releases/tag/v2027.1.0\">"
+                + "a newer-looking third-party URL</a></p></content>"
+                + "</entry>"
+                + "<entry>"
+                + "<link href=\"https://github.com/example/neha/releases/tag/v2027.1.0\"/>"
+                + "<content type=\"html\"><p>quoted</p></content>"
+                + "</entry>"
+                + "<entry><link href=\"https://github.com/suraciii/neha/releases/tag/v2027.1.0-alpha.1\"/></entry>"
+                + "<entry><link href=\"https://github.com/suraciii/neha/releases/tag/v2027.1.0-rc.1\"/></entry>"
+                + "<entry><link href=\"https://github.com/suraciii/neha/releases/tag/v2027.1.0-beta.1x\"/></entry>"
+                + "<entry><link href=\"https://github.com/suraciii/neha/releases/tag/v2026.12.0-beta.2\"/></entry>"
+                + "</feed>";
+
+        // Only the two official CalVer links count; the content URL, the
+        // third-party repository, the alpha/rc tags, and the extra character
+        // after the closing quote are all ignored.
+        assertEquals("2026.12.0", UpdateManifest.newestVersion(feed));
     }
 
     @Test

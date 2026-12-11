@@ -298,7 +298,7 @@ A Supervisor that cannot start, or refuses the registration, leaves the Local Sp
 
 | Field | Contract |
 | --- | --- |
-| `version` | A Stable `YYYY.M.N` CalVer version without a prefix or leading zeros |
+| `version` | A Stable `YYYY.M.N` or Beta `YYYY.M.N-beta.K` CalVer version without a prefix or leading zeros |
 | `versionCode` | A positive integer from the [release formula](#release-identity-and-distribution); an update also requires it to exceed the installed code |
 | `minSdk` | A positive integer; the device SDK MUST meet or exceed it |
 | `apk` | `Neha-<version>-release.apk`; the embedded version equals `version` and has no leading zeros |
@@ -309,7 +309,9 @@ The release job MUST compute `size` and `sha256` from the APK file. The client M
 
 The client MUST construct the APK URL as `https://github.com/suraciii/neha/releases/download/v${version}/${apk}`. It MUST follow only HTTPS redirects and MUST NOT accept a download URL from the manifest.
 
-`BuildConfig.UPDATE_CHANNEL` MUST default to `stable` for release builds and `debug` for debug builds. `NEHA_ANDROID_UPDATE_CHANNEL` MAY override that default for a test build. Only a non-debuggable Stable build MAY check automatically.
+`BuildConfig.UPDATE_CHANNEL` MUST default to `stable` for release builds and `debug` for debug builds. `NEHA_ANDROID_UPDATE_CHANNEL` MAY override that default for a test build. Only a non-debuggable build on the `stable` or `beta` channel MAY check automatically.
+
+A Beta install starts with the receive-Beta preference on and a Stable install starts with it off. While it is on, the shell scans the Releases feed for the greatest published Beta or Stable version. While it is off, it reads only the Stable `latest` manifest; a 404 before the first Stable release means no update.
 
 The shell MUST stream a confirmed download into the app-private `cacheDir/updates/` directory. It MUST enforce both the manifest size and the 128 MiB limit while writing, and it MUST compute SHA-256 over the received bytes.
 

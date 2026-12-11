@@ -141,6 +141,44 @@ describe("DesktopUpdateFooter", () => {
     await waitFor(() => expect(shell.api.setReceiveBeta).toHaveBeenCalledWith(false));
   });
 
+  it("locks the Beta switch while an update downloads or installs", async () => {
+    const shell = bridge({
+      ...idle,
+      status: "available",
+      availableVersion: "2026.12.0-beta.1",
+      receiveBeta: true,
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("is available"));
+    const toggle = () =>
+      view.container.querySelector<HTMLInputElement>(".desktop-update__toggle input");
+    if (toggle() === null) throw new Error("the Beta switch is missing");
+    expect(toggle()?.disabled).toBe(false);
+
+    flush(() =>
+      shell.emit({
+        ...idle,
+        status: "downloading",
+        availableVersion: "2026.12.0-beta.1",
+        progress: 25,
+        receiveBeta: true,
+      }),
+    );
+    expect(toggle()?.disabled).toBe(true);
+
+    flush(() =>
+      shell.emit({
+        ...idle,
+        status: "installing",
+        availableVersion: "2026.12.0-beta.1",
+        progress: 100,
+        receiveBeta: true,
+      }),
+    );
+    expect(toggle()?.disabled).toBe(true);
+    expect(shell.api.setReceiveBeta).not.toHaveBeenCalled();
+  });
+
   it("reports a release-notes bridge refusal instead of swallowing it", async () => {
     const shell = bridge({ ...idle, status: "ready", availableVersion: "0.2.1", progress: 100 });
     shell.api.openReleaseNotes.mockResolvedValue({ ok: false, message: "denied" });

@@ -10,12 +10,12 @@ it only after the following prerequisites are met:
 1. Build and publish the `neha-app` binary with `--features postgres`. The Space
    image entrypoint already runs `neha serve`; each Deployment adds its role with
    `args`. Build the Kubernetes Supervisor separately from `crates/neha-supervisor-k8s`
-   and publish it as `registry.example.com/neha/neha-supervisor-k8s:0.1.0`, or
+   and publish it as `registry.example.com/neha/neha-supervisor-k8s:dev`, or
    change the Supervisor image in `kustomization.yaml`. From the repository root:
 
    ```bash
    docker build -f deploy/k8s/supervisor.Dockerfile \
-     -t registry.example.com/neha/neha-supervisor-k8s:0.1.0 .
+     -t registry.example.com/neha/neha-supervisor-k8s:dev .
    ```
 2. Create the `neha_gateway` PostgreSQL role before schema initialization. See
    [Gateway routing role](../../../../docs/storage.md#gateway-routing-role).

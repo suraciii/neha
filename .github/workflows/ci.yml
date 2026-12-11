@@ -38,6 +38,7 @@ jobs:
     outputs:
       docs: ${{ steps.classify.outputs.docs }}
       workflows: ${{ steps.classify.outputs.workflows }}
+      e2e: ${{ steps.classify.outputs.e2e }}
       rust: ${{ steps.classify.outputs.rust }}
       chaos: ${{ steps.classify.outputs.chaos }}
       ui: ${{ steps.classify.outputs.ui }}
@@ -120,6 +121,10 @@ jobs:
       - name: Audit workflows and Dependabot with zizmor
         if: steps.classify.outputs.workflows == 'true'
         run: zizmor --offline --persona regular .github/workflows/ .github/dependabot.yml
+
+      - name: Check the browser smoke script syntax
+        if: steps.classify.outputs.e2e == 'true'
+        run: node --check scripts/e2e/smoke.mjs
 
       - name: Preserve verification evidence
         if: always() && (steps.docs.outcome == 'success' || steps.docs.outcome == 'failure')

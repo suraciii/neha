@@ -31,6 +31,17 @@ def service_block(compose: str, name: str) -> str:
     return match.group(1)
 
 
+def workflow_job(workflow: str, name: str) -> str:
+    match = re.search(
+        rf"^  {re.escape(name)}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)",
+        workflow,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if match is None:
+        raise AssertionError(f"missing workflow job {name!r}")
+    return match.group(1)
+
+
 class DeploymentLayoutTests(unittest.TestCase):
     def test_compose_defaults_to_one_origin_and_one_caddyfile(self) -> None:
         compose = (ROOT / "compose.yml").read_text(encoding="utf-8")
@@ -277,6 +288,7 @@ class DeploymentLayoutTests(unittest.TestCase):
             "NEHA_SPACE_URL: http://space:7337",
             "NEHA_PUBLIC_HOST: ${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}",
             "NEHA_WORKER_EGRESS: ${NEHA_WORKER_EGRESS:-auto}",
+            "NEHA_WORKER_PULL_MISSING: ${NEHA_WORKER_PULL_MISSING:-true}",
             "NEHA_WORKER_CPUS: ${NEHA_WORKER_CPUS:-2.0}",
             "NEHA_WORKER_MEMORY: ${NEHA_WORKER_MEMORY:-2g}",
             "NEHA_WORKER_PIDS: ${NEHA_WORKER_PIDS:-2048}",
@@ -328,7 +340,17 @@ class DeploymentLayoutTests(unittest.TestCase):
 
         env = (ROOT / ".env.example").read_text(encoding="utf-8")
         self.assertIn("NEHA_IMAGE_REGISTRY=ghcr.io/suraciii", env)
-        self.assertIn("NEHA_IMAGE_TAG=latest", env)
+        # The first public preview has no :latest release; the example points
+        # at the Beta channel until a Stable exists.
+        self.assertIn("NEHA_IMAGE_TAG=beta", env)
+        self.assertIn("NEHA_WORKER_PULL_MISSING=true", env)
+        self.assertIn("on demand", env)
+        # A wrong host path silently creates an empty Docker directory, so the
+        # example leaves it empty and explains the path instead of shipping a
+        # plausible-looking /srv/neha/data that may not be deploy/data.
+        self.assertIn("NEHA_HOST_DATA_DIR=", env)
+        self.assertIn('cd deploy && echo "$(pwd)/data"', env)
+        self.assertNotIn("NEHA_HOST_DATA_DIR=/srv/neha/data\n", env)
         self.assertIn("beta", env)
         self.assertIn("never moves it back", env)
 
@@ -353,9 +375,19 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn(
             "needs: [validate, windows, linux, android, containers]", self.workflow
         )
-        self.assertIn("target/release/neha", self.workflow)
+        # The smoke drives the tarball that will be uploaded, unpacked from
+        # dist/, never the source tree's target/release binary.
+        self.assertIn('tar -C "$install_root" -xzf "dist/${artifact}"', self.workflow)
+        self.assertIn('NEHA_SMOKE_BINARY="$install_root/${directory}/neha"', self.workflow)
+        self.assertIn('NEHA_SMOKE_UI="$install_root/${directory}/ui"', self.workflow)
+        self.assertNotIn("NEHA_SMOKE_BINARY: target/release/neha", self.workflow)
+        self.assertNotIn("NEHA_SMOKE_UI: ui/dist", self.workflow)
         self.assertIn("neha-v${VERSION}-linux-x86_64.tar.gz", self.workflow)
         self.assertIn("scripts/e2e/smoke.mjs", self.workflow)
+        self.assertIn("bubblewrap", self.workflow)
+        self.assertIn(
+            "kernel.apparmor_restrict_unprivileged_userns=0", self.workflow
+        )
         self.assertIn(
             "for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do",
             self.workflow,
@@ -371,6 +403,39 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(release_group, "the release group must exist")
         for target in ("space", "supervisor", "worker", "supervisor-k8s"):
             self.assertIn(f'"{target}"', release_group.group(1))
+
+    def test_containers_build_on_native_architectures_and_merge_manifests(self) -> None:
+        containers = workflow_job(self.workflow, "containers")
+        amd64 = workflow_job(self.workflow, "containers-amd64")
+        arm64 = workflow_job(self.workflow, "containers-arm64")
+
+        # One native runner per architecture replaces the QEMU build.
+        self.assertIn("runs-on: ubuntu-24.04", amd64)
+        self.assertIn("runs-on: ubuntu-24.04-arm", arm64)
+        self.assertIn("PLATFORMS: linux/amd64", amd64)
+        self.assertIn("PLATFORMS: linux/arm64", arm64)
+        self.assertNotIn("docker/setup-qemu-action", self.workflow)
+
+        # Release images use the same optimized profile as the Linux tarball.
+        self.assertIn("CARGO_PROFILE: release", amd64)
+        self.assertIn("CARGO_PROFILE: release", arm64)
+
+        # The merged manifest owns the immutable and channel tags.
+        self.assertIn(
+            "needs: [validate, containers-amd64, containers-arm64]", containers
+        )
+        self.assertIn("docker buildx imagetools create", containers)
+        self.assertIn(
+            "ghcr.io/suraciii/${image}:${VERSION}-amd64", containers
+        )
+        self.assertIn(
+            "ghcr.io/suraciii/${image}:${VERSION}-arm64", containers
+        )
+        self.assertIn("--format '{{json .Manifest}}'", containers)
+        # Registry provenance is not a GitHub artifact attestation; these
+        # permissions are unused here and zizmor rejects them.
+        self.assertNotIn("id-token: write", containers)
+        self.assertNotIn("attestations: write", containers)
 
     def test_an_attested_job_never_adds_a_mutable_rust_cache(self) -> None:
         # zizmor runs in CI; a cache action in an attestation job is the exact

@@ -399,6 +399,68 @@ test("a Beta downloads only when the User accepts it", async (t) => {
   assert.equal(betaBuild.fake.api.allowPrerelease, true);
 });
 
+test("a Beta download owns the update slot against checks and the Beta switch", async (t) => {
+  const h = harness(t, { currentVersion: "2026.11.0" });
+  const { updater, fake } = h.make("2026.12.0-beta.1");
+  updater.setReceiveBeta(true);
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.AVAILABLE);
+
+  let finishDownload;
+  const gate = new Promise((resolve) => { finishDownload = resolve; });
+  fake.api.downloadUpdate = async () => {
+    fake.calls.push("download");
+    await gate;
+    fake.api.emit("update-downloaded", { version: "2026.12.0-beta.1" });
+  };
+  const pending = updater.download();
+  await flush();
+  assert.equal(updater.getState().status, STATUS.DOWNLOADING);
+
+  // A concurrent check joins the download task instead of starting a second
+  // metadata read that would replace the downloading state.
+  const concurrentCheck = updater.check({ manual: true });
+  assert.equal(concurrentCheck, pending);
+  assert.equal(fake.calls.filter((call) => call === "check").length, 1);
+
+  // A second download and the Beta switch are refused while the download runs.
+  const secondDownload = await updater.download();
+  assert.equal(secondDownload.ok, false);
+  assert.match(secondDownload.message, /in progress/i);
+  const toggle = updater.setReceiveBeta(false);
+  assert.equal(toggle.ok, false);
+  assert.equal(toggle.receiveBeta, true);
+  assert.equal(updater.getState().receiveBeta, true);
+  assert.match(toggle.message, /downloading or installing/i);
+
+  finishDownload();
+  const answer = await pending;
+  assert.equal(answer.ok, true);
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(fake.calls.filter((call) => call === "download").length, 1);
+});
+
+test("the Beta switch stays locked while an update installs", async (t) => {
+  const h = harness(t, { waitForInstallExit: () => new Promise(() => {}) });
+  const { updater } = h.make();
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY);
+  const installing = updater.install({ confirmed: true });
+  await flush();
+  assert.equal(updater.getState().status, STATUS.INSTALLING);
+
+  const toggle = updater.setReceiveBeta(true);
+  assert.equal(toggle.ok, false);
+  assert.equal(toggle.receiveBeta, false);
+  assert.equal(updater.getState().receiveBeta, false);
+  // A check during the install still joins the install instead of reading a
+  // feed while the process is quitting.
+  assert.equal(updater.check({ manual: true }), installing);
+
+  h.clock.advance(INSTALL_WATCHDOG_MS);
+  assert.equal((await installing).reason, "install-timeout");
+});
+
 test("install waits for cleanup, backs up only the three database files, then quits", async (t) => {
   const copies = [];
   const h = harness(t, {

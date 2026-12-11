@@ -13,10 +13,10 @@ resources:
 images:
   - name: neha-space
     newName: registry.example.com/neha/neha-space
-    newTag: "0.1.0"
+    newTag: "dev"
   - name: neha-supervisor-k8s
     newName: registry.example.com/neha/neha-supervisor-k8s
-    newTag: "0.1.0"
+    newTag: "dev"
 
 patches:
   - path: space-patch.yaml

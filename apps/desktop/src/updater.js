@@ -523,6 +523,18 @@ function createUpdater(options) {
       update({ manual: true, error: null });
       return Promise.resolve({ ok: false, supported: false, reason: state.reason, message });
     }
+    if (state.status === STATUS.DOWNLOADING) {
+      // A manual Beta download owns the slot; it is not a check, and starting
+      // a second check would replace its progress state. A check already
+      // downloading shares its task, matching the concurrent-check rule.
+      if (manual && !state.manual) update({ manual: true });
+      if (activeTask !== null) return activeTask.promise;
+      return Promise.resolve({
+        ok: false,
+        status: state.status,
+        message: "An update is already downloading.",
+      });
+    }
     if (activeTask !== null) {
       if (activeTask.superseded) {
         // The install that superseded this check may have failed; the old task
@@ -849,15 +861,46 @@ function createUpdater(options) {
 
   /** Downloads the Beta the User accepted; a Stable update never waits here. */
   function download() {
+    if (activeInstall !== null || state.status === STATUS.INSTALLING) {
+      return Promise.resolve({ ok: false, message: "An update is already being installed." });
+    }
+    if (activeTask !== null) {
+      // A check or another download is already the owner of the slot.
+      return Promise.resolve({
+        ok: false,
+        status: state.status,
+        message: "Another update operation is in progress.",
+      });
+    }
     if (state.status !== STATUS.AVAILABLE || !state.availableVersion) {
       return Promise.resolve({ ok: false, message: "No update is waiting to download." });
     }
     const version = state.availableVersion;
+    let resolveTask;
+    const task = {
+      // The same slot a check uses, so a check or a second download cannot
+      // run beside this download and overwrite its state.
+      manual: true,
+      superseded: false,
+      keepReady: false,
+      candidate: null,
+      previousStatus: state.status,
+      previousAvailableVersion: state.availableVersion,
+      previousProgress: state.progress,
+      previousReleaseUrl: state.releaseUrl,
+      promise: new Promise((resolve) => {
+        resolveTask = resolve;
+      }),
+    };
+    activeTask = task;
     update({ status: STATUS.DOWNLOADING, progress: 0, error: null, reason: null });
-    return (async () => {
+    void (async () => {
       try {
         if (!autoUpdater?.downloadUpdate) throw new Error("The update service is unavailable.");
         await autoUpdater.downloadUpdate();
+        if (task.superseded || installTookOver()) {
+          return { ok: false, status: state.status };
+        }
         if (state.status === STATUS.DOWNLOADING) markReady(version);
         return { ok: true, status: state.status, version: state.availableVersion };
       } catch (error) {
@@ -872,8 +915,11 @@ function createUpdater(options) {
           releaseUrl: releaseUrlFor(version),
         });
         return { ok: false, error: message, reason: "download-failed" };
+      } finally {
+        if (activeTask === task) activeTask = null;
       }
-    })();
+    })().then(resolveTask);
+    return task.promise;
   }
 
   /**
@@ -884,6 +930,17 @@ function createUpdater(options) {
   function setReceiveBeta(enabled) {
     const next = enabled === true;
     if (state.receiveBeta === next) return { ok: true, receiveBeta: next };
+    if (
+      state.status === STATUS.DOWNLOADING ||
+      state.status === STATUS.INSTALLING ||
+      activeInstall !== null
+    ) {
+      return {
+        ok: false,
+        message: "The Beta setting cannot change while an update is downloading or installing.",
+        receiveBeta: state.receiveBeta,
+      };
+    }
     state.receiveBeta = next;
     if (autoUpdater) {
       autoUpdater.allowPrerelease = next;

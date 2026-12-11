@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 DOMAINS = (
     "docs",
     "workflows",
+    "e2e",
     "rust",
     "chaos",
     "ui",
@@ -207,6 +208,9 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
 
         # The release gate's browser smoke runs in the release workflow only.
         if path.startswith("scripts/e2e/"):
+            # A syntax check runs in Preflight; a full browser run needs the
+            # release build and stays in the release workflow.
+            domains["e2e"] = True
             domains["workflows"] = True
             continue
 

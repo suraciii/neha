@@ -90,7 +90,8 @@ install a Plugin outside that range and prints the range.
 only an Admin may read a source. `neha plugin show <plugin-id>` prints the page
 of an installed Plugin.
 
-The Space keeps a Plugin under `<home>/plugins/<name>@<digest>/`. The limits
+The Space stores each installed Plugin's package in its File store as
+`plugins/<digest>.tar.gz` and pins that digest in the record. The limits
 are 200 files, 256 KiB per file, 1024 entries in all (files and directories),
 and 4 MiB for the Plugin; a Plugin above any of them is refused with a
 report.

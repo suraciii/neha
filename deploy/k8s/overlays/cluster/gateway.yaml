@@ -30,7 +30,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: gateway
-          image: neha-space:0.1.0
+          image: neha-space:dev
           imagePullPolicy: IfNotPresent
           args: ["--role", "gateway"]
           securityContext:

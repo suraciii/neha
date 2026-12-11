@@ -63,6 +63,19 @@ final class UpdatePolicy {
         return nowMs - lastCheckMs >= CHECK_COOLDOWN_MS;
     }
 
+    /**
+     * A channel change reads a different release feed, so the silent-check
+     * cooldown that belonged to the old preference must not swallow it.
+     */
+    static boolean shouldRunSilentCheck(
+        boolean manual,
+        boolean channelChanged,
+        long nowMs,
+        long lastCheckMs
+    ) {
+        return manual || channelChanged || shouldCheckSilently(nowMs, lastCheckMs);
+    }
+
     static long silentCheckDelayMs(long nowMs, long lastCheckMs) {
         if (shouldCheckSilently(nowMs, lastCheckMs)) return 0;
         return CHECK_COOLDOWN_MS - (nowMs - lastCheckMs);

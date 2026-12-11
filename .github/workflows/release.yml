@@ -465,17 +465,37 @@ jobs:
           test -s "dist/${artifact}"
           test -s "dist/${artifact}.sha256"
 
-      # Pull-request CI skips Playwright and the release build; this job is
-      # where the real-entry browser path runs. See scripts/e2e/README.md.
-      - name: Smoke the real neha serve entry point
-        env:
-          NEHA_SMOKE_BINARY: target/release/neha
-          NEHA_SMOKE_UI: ui/dist
+      # Ubuntu 24.04 blocks unprivileged user namespaces, and the packaged
+      # bubblewrap is not setuid. The process-local Hosted Computer in the
+      # smoke needs the same sandbox preparation as the test job in ci.yml.
+      - name: Prepare the Local Computer sandbox
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc -- /bin/true
+
+      # Pull-request CI skips Playwright and the release build; this job is
+      # where the real-entry browser path runs. It drives the exact artifact
+      # that will be uploaded, unpacked from its tarball, never the source
+      # tree's target/ or ui/dist. See scripts/e2e/README.md.
+      - name: Smoke the unpacked release tarball
+        run: |
+          set -euo pipefail
+          directory="neha-${VERSION}-linux-x86_64"
+          artifact="neha-v${VERSION}-linux-x86_64.tar.gz"
+          install_root="$RUNNER_TEMP/neha-release"
+          rm -rf "$install_root"
+          mkdir -p "$install_root"
+          tar -C "$install_root" -xzf "dist/${artifact}"
+          test -x "$install_root/${directory}/neha"
+          test -f "$install_root/${directory}/ui/index.html"
           pnpm --dir scripts/e2e install --frozen-lockfile
           pnpm --dir scripts/e2e exec playwright install --with-deps chromium
-          node scripts/e2e/smoke.mjs
+          NEHA_SMOKE_BINARY="$install_root/${directory}/neha" \
+          NEHA_SMOKE_UI="$install_root/${directory}/ui" \
+            node scripts/e2e/smoke.mjs
 
       - name: Attest the Linux release tarball provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -494,16 +514,99 @@ jobs:
             --repo "$GH_REPO" \
             --clobber
 
-  containers:
-    name: GHCR container images
+  # Each architecture builds on a native runner: an x86_64 release binary and
+  # an arm64 release binary are compiled, not emulated under QEMU.
+  containers-amd64:
+    name: GHCR container images (linux/amd64)
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push the four amd64 images
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          # Bake reads its HCL variables from the environment. The arch suffix
+          # is a staging ref that the containers job merges and never publishes
+          # through a channel tag.
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.validate.outputs.version }}-amd64
+          CARGO_PROFILE: release
+          PLATFORMS: linux/amd64
+        with:
+          files: deploy/docker-bake.hcl
+          targets: release
+          push: true
+          provenance: true
+
+  containers-arm64:
+    name: GHCR container images (linux/arm64)
+    needs: validate
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push the four arm64 images
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.validate.outputs.version }}-arm64
+          CARGO_PROFILE: release
+          PLATFORMS: linux/arm64
+        with:
+          files: deploy/docker-bake.hcl
+          targets: release
+          push: true
+          provenance: true
+
+  containers:
+    name: GHCR multi-architecture manifests
+    needs: [validate, containers-amd64, containers-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -521,26 +624,18 @@ jobs:
           set -euo pipefail
           released="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
             --jq '.[] | select(.draft == false) | .tag_name')"
-          extras=""
           if [ "$PRERELEASE" = "true" ]; then
             # A rebuilt old Beta must not move :beta back below a newer
             # published Beta or Stable release.
             overall="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
-            if [ "$overall" = "true" ]; then extras="beta"; fi
             echo "latest=false" >> "$GITHUB_OUTPUT"
             echo "beta=$overall" >> "$GITHUB_OUTPUT"
           else
             latest="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
             beta="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
-            if [ "$latest" = "true" ]; then extras="latest"; fi
-            if [ "$beta" = "true" ]; then extras="${extras:+${extras},}beta"; fi
             echo "latest=$latest" >> "$GITHUB_OUTPUT"
             echo "beta=$beta" >> "$GITHUB_OUTPUT"
           fi
-          echo "extras=$extras" >> "$GITHUB_OUTPUT"
-
-      - name: Set up QEMU for the arm64 images
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -552,42 +647,67 @@ jobs:
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-      - name: Build and push the four release images
-        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
-        env:
-          # Bake reads its HCL variables from the environment.
-          REGISTRY: ghcr.io/suraciii
-          TAG: ${{ needs.validate.outputs.version }}
-          EXTRA_TAGS: ${{ steps.tags.outputs.extras }}
-          PLATFORMS: linux/amd64,linux/arm64
-        with:
-          files: deploy/docker-bake.hcl
-          targets: release
-          push: true
-          provenance: true
-
-      - name: Verify every pushed image
+      - name: Merge each image into one multi-architecture manifest
         env:
           TAGS_LATEST: ${{ steps.tags.outputs.latest }}
           TAGS_BETA: ${{ steps.tags.outputs.beta }}
         run: |
           set -euo pipefail
           for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do
-            docker manifest inspect "ghcr.io/suraciii/${image}:${VERSION}" > /dev/null
-            if [ "$PRERELEASE" = "true" ]; then
-              docker manifest inspect "ghcr.io/suraciii/${image}:beta" > /dev/null
+            args=(-t "ghcr.io/suraciii/${image}:${VERSION}")
+            if [ "$TAGS_LATEST" = "true" ]; then
+              args+=(-t "ghcr.io/suraciii/${image}:latest")
             fi
+            if [ "$TAGS_BETA" = "true" ]; then
+              args+=(-t "ghcr.io/suraciii/${image}:beta")
+            fi
+            docker buildx imagetools create "${args[@]}" \
+              "ghcr.io/suraciii/${image}:${VERSION}-amd64" \
+              "ghcr.io/suraciii/${image}:${VERSION}-arm64"
           done
-          if [ "$TAGS_LATEST" = "true" ]; then
-            for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do
-              docker manifest inspect "ghcr.io/suraciii/${image}:latest" > /dev/null
+
+      - name: Verify every merged image and channel tag
+        env:
+          TAGS_LATEST: ${{ steps.tags.outputs.latest }}
+          TAGS_BETA: ${{ steps.tags.outputs.beta }}
+        run: |
+          set -euo pipefail
+          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do
+            reference="ghcr.io/suraciii/${image}:${VERSION}"
+            tags=("$VERSION")
+            if [ "$TAGS_LATEST" = "true" ]; then tags+=(latest); fi
+            if [ "$TAGS_BETA" = "true" ]; then tags+=(beta); fi
+            for tag in "${tags[@]}"; do
+              docker manifest inspect "ghcr.io/suraciii/${image}:${tag}" > /dev/null
             done
-          fi
-          if [ "$TAGS_BETA" = "true" ]; then
-            for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do
-              docker manifest inspect "ghcr.io/suraciii/${image}:beta" > /dev/null
-            done
-          fi
+            docker buildx imagetools inspect "$reference" \
+              --format '{{json .Manifest}}' > "$RUNNER_TEMP/${image}.json"
+            python3 - "$RUNNER_TEMP/${image}.json" "$image" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              manifest = json.load(source)
+          image = sys.argv[2]
+          platforms = {
+              (
+                  entry.get("platform", {}).get("os"),
+                  entry.get("platform", {}).get("architecture"),
+              )
+              for entry in manifest.get("manifests", [])
+          }
+          missing = [
+              platform
+              for platform in (("linux", "amd64"), ("linux", "arm64"))
+              if platform not in platforms
+          ]
+          if missing:
+              raise SystemExit(
+                  f"{image}: the merged manifest lacks {missing}; saw {sorted(platforms)}"
+              )
+          print(f"{image}: linux/amd64 and linux/arm64")
+          PY
+          done
 
   android:
     name: Android release APK
