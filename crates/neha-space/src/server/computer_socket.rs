@@ -265,6 +265,48 @@ fn cancel_reaches(version: u32) -> bool {
     version >= CANCEL_VERSION
 }
 
+/// Stamps this Bot's current standing grants on a frame that carries access.
+///
+/// A Run pins its access when it starts, so a folder the owner revoked while
+/// the Run works would still travel in `write_roots` and `read_roots`. Every
+/// frame that opens work on a Local Computer carries the Bot's complete
+/// current lists too, and the daemon separates a standing grant from a one-off
+/// answer with them: only a folder in the current list becomes a lasting
+/// capability. `false` means the Space state cannot answer, so the caller
+/// closes the channel instead of sending a frame the daemon would read as
+/// "every root is standing".
+fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFrame) -> bool {
+    let (bot, access) = match frame {
+        HostFrame::Action { bot, access, .. } | HostFrame::ProcessStart { bot, access, .. } => {
+            (bot, access)
+        }
+        _ => return true,
+    };
+    let Ok(state) = server.state.read() else {
+        return false;
+    };
+    if !state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| view.kind == "local")
+    {
+        return true;
+    }
+    let Ok(bot) = bot.parse::<Id>() else {
+        return false;
+    };
+    // A run may have pinned grants before a revoke or a Bot move. Only this
+    // Bot's current binding can grant folders here.
+    let binding = state.bots.get(&bot).filter(|bot| bot.computer == computer);
+    access.current_grants = Some(binding.map(|bot| bot.grants.clone()).unwrap_or_default());
+    access.current_read_grants = Some(
+        binding
+            .map(|bot| bot.read_grants.clone())
+            .unwrap_or_default(),
+    );
+    true
+}
+
 /// Removes file credentials an adjacent-version Computer cannot receive.
 ///
 /// A version 12 Computer ignores the unknown field, so the action would run
@@ -733,27 +775,12 @@ async fn handle_computer_socket(
                         if is_action {
                             crate::computer_link::pause_writer(link.computer).await;
                         }
-                        // Every Local Action carries the Bot's complete
-                        // standing grant lists. The daemon separates a
-                        // persistent grant from a one-off answer: only the
-                        // former becomes a shell mount or a lasting
-                        // capability, and an offline revocation is honoured
-                        // because the next action carries the new list.
-                        if let HostFrame::Action { bot, access, .. } = &mut frame {
-                            let Ok(state) = writer_server.state.read() else { break; };
-                            if state.computers.get(&computer).is_some_and(|view| view.kind == "local") {
-                                let Ok(bot) = bot.parse::<Id>() else { break; };
-                                // A run may have pinned grants before a revoke or a Bot move.
-                                // Only this Bot's current binding can grant folders here.
-                                let binding = state.bots.get(&bot)
-                                    .filter(|bot| bot.computer == computer);
-                                access.current_grants = Some(binding
-                                    .map(|bot| bot.grants.clone())
-                                    .unwrap_or_default());
-                                access.current_read_grants = Some(binding
-                                    .map(|bot| bot.read_grants.clone())
-                                    .unwrap_or_default());
-                            }
+                        // Every frame that opens work on a Local Computer
+                        // carries the Bot's complete standing grant lists, so
+                        // a revocation that landed after the Run pinned its
+                        // access is still honoured.
+                        if !stamp_current_grants(&writer_server, computer, &mut frame) {
+                            break;
                         }
                         let Ok(text) = serde_json::to_string(&frame) else { break; };
                         let deadline =

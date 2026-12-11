@@ -96,6 +96,17 @@ async fn serve(context: &ProcessContext, frame: HostFrame) -> DeviceFrame {
             secret_files,
             wait_ms,
         } => {
+            // A start opens the same fence an action does, so a Local Windows
+            // Computer reconciles the same access-control entries before its
+            // runtime exists.
+            if let Err(message) = super::channel::admit_access_grants(
+                &context.config.workspace,
+                &bot,
+                &access,
+                context.worker,
+            ) {
+                return DeviceFrame::Failed { id, message };
+            }
             let runtime = match bot_runtime(
                 &context.config.workspace,
                 &context.hidden,
