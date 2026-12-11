@@ -109,6 +109,15 @@ pub(super) fn plan_approval(
         .get(&computer)
         .cloned()
         .ok_or_else(|| LoopError::Record("the run has no Computer".to_owned()))?;
+    // A granted Local Computer that is offline answers before a card: an
+    // answer could not run, and the Model must say so instead of asking the
+    // User to approve a command the machine will never see.
+    if computer != home && computer_view.kind == "local" && !log.links().online(computer) {
+        return Ok(ApprovalPlan::Refuse(format!(
+            "{} is offline, so nothing can run there now",
+            computer_view.name
+        )));
+    }
     let style = log.links().path_style(computer);
     let local = computer_view.kind == "local";
     // A Group's FirstUseLocal answer covers its own Run only, so it counts

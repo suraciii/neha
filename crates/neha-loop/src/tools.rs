@@ -3115,17 +3115,17 @@ mod tests {
         AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ,
         CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
         DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
-        HANDOFF_TO_BOT, HistoryAuthor, LIST_CREDENTIALS, LIST_FILES, LOAD_MCP_TOOLS,
-        LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES,
-        MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry,
-        PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER,
-        RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY,
-        SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall, TASK_CREATE,
-        TASK_FAIL, TASK_LIST, TASK_RELEASE, VaultCall, WRITE_FILE, action, is_automation,
-        is_builtin, is_computer, is_credential, is_load_mcp_tools, is_memory, is_plan, is_question,
-        is_screen, is_space_management, is_takeover, list_output, load_mcp_tools_spec,
-        multi_computer_specs, observes_screen, parse, plan_output, request_output, screen_specs,
-        space_management_specs, specs, takeover_spec, vault,
+        HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES,
+        LOAD_MCP_TOOLS, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES,
+        MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES,
+        PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
+        REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
+        SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
+        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
+        action, is_automation, is_builtin, is_computer, is_credential, is_load_mcp_tools,
+        is_memory, is_plan, is_question, is_screen, is_space_management, is_takeover, list_output,
+        load_mcp_tools_spec, multi_computer_specs, observes_screen, parse, plan_output,
+        request_output, screen_specs, space_management_specs, specs, takeover_spec, vault,
     };
 
     #[test]
@@ -3186,6 +3186,8 @@ mod tests {
                         | TASK_LIST
                         | TASK_RELEASE
                         | TASK_FAIL
+                        | LIST_COMPUTERS
+                        | TRANSFER_FILE
                 ),
             ];
             assert_eq!(
@@ -3916,7 +3918,7 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            53,
+            55,
             "a rename keeps every built-in slot; the loader and screen_act differ from the plan's count"
         );
         let declared = specs();
