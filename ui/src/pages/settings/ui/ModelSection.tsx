@@ -105,9 +105,10 @@ export interface ModelSectionProps {
   onRefresh: (provider: string) => Promise<"endpoint" | "metadata" | false>;
   onTest: (provider: string) => Promise<ProviderTestResult>;
   onTestProvider?: (input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
+    provider?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    protocol?: ProviderProtocol;
     model?: string;
   }) => Promise<ProviderTestResult>;
   onAddModels: (provider: string, names: string[]) => Promise<boolean>;

@@ -112,8 +112,8 @@ use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
     ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSpec, ProviderAdd,
-    ProviderConnect, ProviderPreview, ProviderProtocol, ProviderUpdate, Thinking, ThinkingApi,
-    ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
+    ProviderConnect, ProviderPreview, ProviderProtocol, ProviderTest, ProviderUpdate, Thinking,
+    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
 };
 use neha::vault::{VaultBots, VaultKind};
 use serde_json::Value;

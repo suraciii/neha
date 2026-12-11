@@ -217,7 +217,11 @@ export default function UsageSection(props: {
                       <Show when={!props.isLocalDeployment}>
                         <span class="usage-kpi__sub">
                           {t("settings.usage.costSplit", {
-                            models: formatMicroUsd(modelCost()),
+                            models: formatCostCoverage(
+                              modelCost(),
+                              summary().unpriced_calls,
+                              summary().call_count,
+                            ),
                             computers: formatMicroUsd(computeCost()),
                           })}
                         </span>

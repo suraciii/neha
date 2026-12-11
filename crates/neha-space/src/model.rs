@@ -656,30 +656,83 @@ async fn send(
 /// The classification is what a log and a `model.call` record show; the
 /// detail keeps the root cause instead of replacing it with a bare variant.
 fn transport_error(error: &reqwest::Error) -> ModelError {
-    let detail = error.to_string();
-    let lower = detail.to_ascii_lowercase();
-    let kind = if error.is_timeout() {
+    let causes = transport_causes(error);
+    let kind = classify_transport(error.is_timeout(), &causes);
+    // `reqwest`'s own message names the request URL, so it never reaches the
+    // detail: the source chain names the real cause, and a URL that survives
+    // anywhere else in the chain is replaced rather than logged.
+    let detail = if causes.is_empty() {
+        error.url().map_or_else(
+            || error.to_string(),
+            |url| error.to_string().replace(url.as_str(), "<url>"),
+        )
+    } else {
+        sanitize_transport_causes(&causes.join(": "), error.url())
+    };
+    ModelError::Transport {
+        kind,
+        detail: truncate_detail(&detail),
+    }
+}
+
+/// Every message below a failed exchange, outermost cause first.
+///
+/// The walk starts at the first `source` because `reqwest`'s own `Display`
+/// only repeats the request URL; that URL is what used to make an error with
+/// `ssl` in its host look like a TLS failure.
+fn transport_causes(error: &(dyn std::error::Error + 'static)) -> Vec<String> {
+    let mut causes = Vec::new();
+    let mut current = error.source();
+    while let Some(layer) = current {
+        let message = layer.to_string();
+        if !message.is_empty() && !causes.iter().any(|known| known == &message) {
+            causes.push(message);
+        }
+        current = layer.source();
+    }
+    causes
+}
+
+/// Removes a request URL a lower layer may have repeated.
+fn sanitize_transport_causes(causes: &str, url: Option<&reqwest::Url>) -> String {
+    url.map_or_else(
+        || causes.to_owned(),
+        |url| causes.replace(url.as_str(), "<url>"),
+    )
+}
+
+/// Names one failed exchange from its inner causes.
+///
+/// The order is the decision: a policy refusal also looks like a DNS error,
+/// and a refusal also names the transport that carried it.
+fn classify_transport(timeout: bool, causes: &[String]) -> TransportKind {
+    if timeout {
+        return TransportKind::Timeout;
+    }
+    let lower = causes.join(" ").to_ascii_lowercase();
+    if lower.contains("no public address") || lower.contains("outbound policy") {
+        TransportKind::Policy
+    } else if lower.contains("timed out") || lower.contains("timeout") {
         TransportKind::Timeout
     } else if lower.contains("dns error")
         || lower.contains("failed to lookup address")
         || lower.contains("name or service not known")
         || lower.contains("nodename nor servname")
+        || lower.contains("temporary failure in name resolution")
+        || lower.contains("no address associated with hostname")
     {
         TransportKind::Dns
     } else if lower.contains("connection refused") {
         TransportKind::ConnectionRefused
     } else if lower.contains("certificate")
         || lower.contains("tls")
-        || lower.contains("ssl")
+        || lower.contains("handshake")
         || lower.contains("unknown issuer")
+        || lower.contains("rustls")
     {
         TransportKind::Tls
     } else {
         TransportKind::Other
-    };
-    ModelError::Transport {
-        kind,
-        detail: truncate_detail(&detail),
     }
 }
 
@@ -885,23 +938,25 @@ fn looks_like_html(body: &str) -> bool {
 fn html_text(html: &str) -> String {
     let mut text = String::with_capacity(html.len().min(512));
     let mut in_tag = false;
-    let mut in_script = false;
+    let mut in_hidden = false;
     let lower = html.to_ascii_lowercase();
     let mut index = 0;
     while index < html.len() {
-        if !in_tag && lower[index..].starts_with("<script") {
-            in_script = true;
+        if !in_tag
+            && (lower[index..].starts_with("<script") || lower[index..].starts_with("<style"))
+        {
+            in_hidden = true;
         }
         let character = html[index..].chars().next().unwrap_or_default();
         match character {
             '<' => {
                 in_tag = true;
-                if lower[index..].starts_with("</script") {
-                    in_script = false;
+                if lower[index..].starts_with("</script") || lower[index..].starts_with("</style") {
+                    in_hidden = false;
                 }
             }
             '>' => in_tag = false,
-            _ if !in_tag && !in_script => text.push(character),
+            _ if !in_tag && !in_hidden => text.push(character),
             _ => {}
         }
         index += character.len_utf8();
@@ -1379,7 +1434,8 @@ mod tests {
 
     use super::{
         ChatImage, ChatMessage, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError,
-        ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel, map_status, says_input_too_long,
+        ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel, TransportKind, classify_transport,
+        map_status, says_input_too_long, transport_causes, transport_error,
     };
     use neha::surface::ThinkingOption;
 
@@ -1846,7 +1902,7 @@ mod tests {
         // An HTML proxy page folds to its visible text, not raw markup.
         match map(
             reqwest::StatusCode::BAD_GATEWAY,
-            "<html><head><title>502</title></head><body><h1>502 Bad Gateway</h1><p>nginx</p><script>hidden()</script></body></html>",
+            "<html><head><title>502</title><style>body { color: red }</style></head><body><h1>502 Bad Gateway</h1><p>nginx</p><script>hidden()</script></body></html>",
             "https://api.example.com/v1",
         ) {
             ModelError::Server { status, detail, .. } => {
@@ -1855,6 +1911,10 @@ mod tests {
                 assert!(detail.contains("nginx"), "{detail}");
                 assert!(!detail.contains("<"), "{detail}");
                 assert!(!detail.contains("hidden"), "{detail}");
+                assert!(
+                    !detail.contains("color"),
+                    "a style block is not visible text: {detail}"
+                );
             }
             error => panic!("expected a server error, got {error:?}"),
         }
@@ -1892,6 +1952,135 @@ mod tests {
             anthropic,
             ModelError::Request { ref detail, .. } if detail == "not found"
         ));
+    }
+
+    /// One layer of a synthetic error chain.
+    #[derive(Debug)]
+    struct FakeCause {
+        message: &'static str,
+        source: Option<Box<FakeCause>>,
+    }
+
+    impl std::fmt::Display for FakeCause {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(self.message)
+        }
+    }
+
+    impl std::error::Error for FakeCause {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.source
+                .as_deref()
+                .map(|source| source as &(dyn std::error::Error + 'static))
+        }
+    }
+
+    /// Builds an error chain whose first message is the outermost one.
+    fn fake_chain(messages: &[&'static str]) -> FakeCause {
+        let mut current: Option<Box<FakeCause>> = None;
+        for message in messages.iter().rev() {
+            current = Some(Box::new(FakeCause {
+                message,
+                source: current,
+            }));
+        }
+        *current.expect("a chain names at least one cause")
+    }
+
+    /// The kind one synthetic chain classifies as.
+    fn fake_kind(messages: &[&'static str]) -> TransportKind {
+        let error = fake_chain(messages);
+        classify_transport(false, &transport_causes(&error))
+    }
+
+    #[test]
+    fn a_transport_failure_is_classified_from_its_inner_causes() {
+        // The outer message names a URL with `ssl` in it; only the inner
+        // cause decides the kind.
+        let refused = fake_chain(&[
+            "error sending request for url (http://ssl.example.com/v1/chat)",
+            "client error (Connect)",
+            "tcp connect error: Connection refused (os error 111)",
+        ]);
+        let causes = transport_causes(&refused);
+        assert_eq!(
+            classify_transport(false, &causes),
+            TransportKind::ConnectionRefused
+        );
+        assert!(
+            causes
+                .iter()
+                .all(|cause| !cause.contains("ssl.example.com")),
+            "the request URL never reaches the detail: {causes:?}"
+        );
+        assert_eq!(
+            fake_kind(&[
+                "error sending request for url (https://api.example.com/v1/chat)",
+                "client error (Connect)",
+                "dns error: failed to lookup address information: Name or service not known",
+            ]),
+            TransportKind::Dns
+        );
+        assert_eq!(
+            fake_kind(&[
+                "error sending request for url (https://api.example.com/v1/chat)",
+                "client error (Connect)",
+                "invalid peer certificate: UnknownIssuer",
+            ]),
+            TransportKind::Tls
+        );
+        assert_eq!(
+            fake_kind(&[
+                "error sending request for url (https://api.example.com)",
+                "operation timed out"
+            ]),
+            TransportKind::Timeout
+        );
+        assert_eq!(
+            fake_kind(&[
+                "error sending request for url (https://api.example.com/v1/chat)",
+                "dns error: the outbound endpoint has no public address",
+            ]),
+            TransportKind::Policy
+        );
+        assert_eq!(
+            fake_kind(&[
+                "error sending request for url (https://ssl.example.com/v1/chat)",
+                "connection closed before message completed",
+            ]),
+            TransportKind::Other,
+            "an ssl-looking URL does not make an unrelated failure a TLS failure"
+        );
+        assert_eq!(classify_transport(true, &[]), TransportKind::Timeout);
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_keeps_its_real_cause_without_the_url() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+
+        let client = ModelClient::new(crate::config::SecurityPolicy {
+            allow_private_endpoints: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let error = client
+            .http
+            .get(format!("http://{address}/ssl/v1/chat"))
+            .send()
+            .await
+            .expect_err("the listener is closed");
+        let ModelError::Transport { kind, detail } = transport_error(&error) else {
+            panic!("expected a transport error");
+        };
+
+        assert_eq!(kind, TransportKind::ConnectionRefused);
+        assert!(
+            detail.to_ascii_lowercase().contains("connection refused"),
+            "{detail}"
+        );
+        assert!(!detail.contains(&address.to_string()), "{detail}");
     }
 
     /// One SSE reply for a scripted Provider.

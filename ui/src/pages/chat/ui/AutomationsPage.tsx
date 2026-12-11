@@ -8,6 +8,7 @@ import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
+import { compareSeq } from "../model/seq";
 import { standingNext, standingWhen } from "../model/standing";
 import "./AutomationsPage.css";
 
@@ -81,7 +82,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     }
     return [...byBot.entries()].map(([bot, works]) => ({
       bot: props.bots.find((known) => known.id === bot),
-      works: works.sort((left, right) => left.seq.localeCompare(right.seq)),
+      works: works.sort((left, right) => compareSeq(left.seq, right.seq)),
     }));
   });
 

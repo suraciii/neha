@@ -38,6 +38,22 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   app_type: "tool.appType",
   app_set_value: "tool.appSetValue",
   app_scroll: "tool.appScroll",
+  skill: "tool.skill",
+  load_mcp_tools: "tool.loadMcpTools",
+  handoff_to_bot: "tool.handoffToBot",
+  remember: "tool.remember",
+  forget: "tool.forget",
+  task_create: "tool.taskCreate",
+  task_list: "tool.taskList",
+  task_release: "tool.taskRelease",
+  task_fail: "tool.taskFail",
+  automation_create: "tool.automationCreate",
+  automation_list: "tool.automationList",
+  automation_update: "tool.automationUpdate",
+  automation_pause: "tool.automationPause",
+  automation_delete: "tool.automationDelete",
+  automation_run: "tool.automationRun",
+  request_takeover: "tool.requestTakeover",
 };
 
 /**
@@ -80,6 +96,7 @@ export function toolDisplayName(tool: string, external = false): string {
 export function actionSummary(tool: string, summary: string, external = false): string {
   if (!namesBuiltIn(tool, external)) return escapeControls(summary);
   const name = toolDisplayName(tool);
+  if (summary === tool) return name;
   const detail = summary.startsWith(`${tool}:`) ? summary.slice(tool.length + 1) : null;
   if (detail !== null) {
     return t("tool.summary", { tool: name, detail: escapeControls(detail.trim()) });
@@ -106,6 +123,7 @@ export function actionDetail(tool: string, summary: string, external = false): s
   if (summary === `${tool} on this Computer`) {
     return t("tool.summary.computer", { tool: name });
   }
+  if (summary === tool) return name;
   return summary === "" ? name : `${name} · ${escapeControls(summary)}`;
 }
 

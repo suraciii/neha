@@ -31,6 +31,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("LoginView device code", () => {
+  it("shows the one-time code in the grouped form the reader types", () => {
+    const view = render(() => (
+      <LoginView config={baseConfig} deviceCode="abcd2345" onAuthed={() => {}} />
+    ));
+    expect(view.container.textContent).toContain("(code ABCD-2345)");
+  });
+});
+
 describe("LoginView admission and Email OTP", () => {
   it("hides open registration and email OTP when invite_only without email delivery", () => {
     const view = render(() => <LoginView config={baseConfig} onAuthed={() => {}} />);

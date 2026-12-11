@@ -112,6 +112,90 @@ describe("desktop notifications", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it("reports a failed Run that wrote no reply, once per Run", async () => {
+    const notify = vi.fn();
+    desktop(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    unmutedSpace();
+    space.chats = [space.chat, space.otherChat];
+    space.extraBots = [space.otherBot];
+    await openChat();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+
+    record("neha.run.queued", {
+      run: "r2",
+      chat: "h2",
+      bot: "b2",
+      message: "m2",
+      origin: "user",
+      command: "c2",
+    });
+    const failed = {
+      run: "r2",
+      status: "failed",
+      reply: null,
+      usage: {
+        uncached_input: 0,
+        cache_read: 0,
+        cache_write: 0,
+        output: 0,
+        reasoning: 0,
+      },
+      error: "the Provider failed",
+    };
+    record("neha.run.finished", failed, { kind: "bot", id: "b2" });
+    record("neha.run.finished", failed, { kind: "bot", id: "b2" });
+
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith({
+        title: "Quill",
+        body: "Quill could not finish.",
+        chat: "h2",
+        message: null,
+      }),
+    );
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not report a muted Bot's failed Run", async () => {
+    const notify = vi.fn();
+    desktop(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    space.storedNotificationMutes = [{ scope: { kind: "bot", bot: "b2" }, muted: true }];
+    space.chats = [space.chat, space.otherChat];
+    space.extraBots = [space.otherBot];
+    await openChat();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+
+    record("neha.run.queued", {
+      run: "r5",
+      chat: "h2",
+      bot: "b2",
+      message: "m5",
+      origin: "user",
+      command: "c5",
+    });
+    record(
+      "neha.run.finished",
+      {
+        run: "r5",
+        status: "failed",
+        reply: null,
+        usage: {
+          uncached_input: 0,
+          cache_read: 0,
+          cache_write: 0,
+          output: 0,
+          reasoning: 0,
+        },
+        error: "the Provider failed",
+      },
+      { kind: "bot", id: "b2" },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it("reports a background Chat's result with that Bot's name", async () => {
     const notify = vi.fn();
     desktop(notify);

@@ -27,9 +27,10 @@ export default function ConnectedProviderCards(props: {
   onRefresh: (provider: string) => Promise<ProviderRefreshOutcome>;
   onTest: (provider: string) => Promise<ProviderTestResult>;
   onTestProvider?: (input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
+    provider?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    protocol?: ProviderProtocol;
   }) => Promise<ProviderTestResult>;
   onAddModels: (provider: string, names: string[]) => Promise<boolean>;
   onRemoveModel: (provider: string, model: string) => Promise<boolean>;

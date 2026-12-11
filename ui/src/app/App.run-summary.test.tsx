@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Message } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { openChat, useView } from "@/test/view";
+import { openChat, record, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -87,6 +87,32 @@ describe("the finished Run's folded line and Automation mark", () => {
     );
     fireEvent.click(view.getByRole("button", { name: /100 actions/ }));
     await waitFor(() => expect(view.container.textContent).toContain("+76 calls"));
+  });
+
+  it("keeps an Automation attribution that only a live Message event named", async () => {
+    const view = await openChat();
+    record(
+      "neha.message.added",
+      {
+        chat: "h1",
+        message: "m-live-automation",
+        text: "Time to stretch.",
+        file: null,
+        run: null,
+        runs: [],
+        mentions: [],
+        all_bots: false,
+        reply_to: null,
+        automation: { id: "w1", name: "Stretch break" },
+      },
+      { kind: "bot", id: "b1" },
+    );
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-message="m-live-automation"] .chat__automation')
+          ?.textContent,
+      ).toContain("Automation · Stretch break"),
+    );
   });
 
   it("marks the Automation a Bot Message recorded", async () => {

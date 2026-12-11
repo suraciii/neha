@@ -256,9 +256,10 @@ export interface SettingsDialogActions {
   onProviderTest: (provider: string) => Promise<ProviderTestResult>;
   /** From createSettings().testProviderDraft. */
   onProviderTestDraft: (input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
+    provider?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    protocol?: ProviderProtocol;
     model?: string;
   }) => Promise<ProviderTestResult>;
   /** From createSettings().addProviderModels. */

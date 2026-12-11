@@ -269,8 +269,13 @@ function registerIpc() {
       const entry = ctx.spaces.get(key);
       if (entry === undefined || entry === null) return;
       void ctx.showSpace(key).catch((error) => ctx.logLoadError("cannot open that Space", key, error));
-      entry.view.webContents.send(CHANNELS.notificationOpen, { chat, message });
+      if (!entry.view.webContents.isDestroyed()) {
+        entry.view.webContents.send(CHANNELS.notificationOpen, { chat, message });
+      }
     });
+    // Constructing a Notification only prepares it; the operating system shows
+    // nothing until this call.
+    notification.show();
   });
 
   // One-click pairing never takes a URL: the Space is the sender's own view.

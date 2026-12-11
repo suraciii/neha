@@ -1558,6 +1558,21 @@ pub(super) async fn model_set_enabled(
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
+    // The Model a Space must keep enabled is the effective default: a
+    // Deployment default wins over the local one, so the local Model that
+    // carries the `is_default` flag is not always the one this command may not
+    // disable. The check only matters when the command disables Models.
+    let effective_default = if set.enabled {
+        None
+    } else {
+        let policy = context.store.quota_policy().await.map_err(store_error)?;
+        let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        effective_space_default_model_id(&state, &policy, deployment.as_ref())
+    };
     let requested: HashSet<Id> = set.models.iter().copied().collect();
     let (provider_view, provider_models, default_name) = {
         let state = context
@@ -1593,7 +1608,7 @@ pub(super) async fn model_set_enabled(
     for model in &provider_models {
         let mut edited = model.clone();
         if requested.contains(&model.id) {
-            if !set.enabled && model.is_default {
+            if !set.enabled && effective_default == Some(model.id) {
                 skipped_default.push(model.id);
                 models.push(recorded_model_view(&edited));
                 continue;
@@ -2432,7 +2447,7 @@ pub(super) async fn provider_test(
     arguments: ProviderTest,
 ) -> Result<Outcome, ApiError> {
     let (base_url, protocol, api_key, model) = if let Some(provider) = arguments.provider {
-        let (base_url, protocol) = {
+        let (saved_base_url, saved_protocol) = {
             let state = context
                 .state
                 .read()
@@ -2451,12 +2466,26 @@ pub(super) async fn provider_test(
             let protocol = provider_protocol(&view)?;
             (view.base_url, protocol)
         };
-        let key = context
+        let sealed_key = context
             .secrets
             .provider_key(provider)
             .await
             .map_err(|_| ApiError::internal("the Provider key is missing"))?;
-        (base_url, protocol, key, arguments.model)
+        // A saved Provider's form may test a new address, protocol, or key
+        // before saving it. An absent field keeps the saved value, and a blank
+        // key reuses the sealed one so a probe never sends an empty
+        // credential.
+        let base_url = arguments
+            .base_url
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty())
+            .unwrap_or(saved_base_url);
+        let protocol = arguments.protocol.unwrap_or(saved_protocol);
+        let api_key = match arguments.api_key {
+            key if key.trim().is_empty() => sealed_key,
+            key => key,
+        };
+        (base_url, protocol, api_key, arguments.model)
     } else {
         let allow_personal = context
             .state

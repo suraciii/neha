@@ -46,9 +46,33 @@ function loadMain(t, options = {}) {
   const ipc = new Map();
   const dialogs = [];
   const errors = [];
+  const notifications = [];
   let menu = null;
   let dialogResponse = options.dialogResponse ?? 0;
   let quitCalls = 0;
+  // Electron's native Notification only prepares a notice when constructed;
+  // the test shell records both construction and `show()`.
+  class FakeNotification {
+    constructor(options) {
+      this.options = options;
+      this.handlers = new Map();
+      this.shown = false;
+      notifications.push(this);
+    }
+    static isSupported() {
+      return options.notificationSupported ?? true;
+    }
+    on(name, handler) {
+      this.handlers.set(name, handler);
+      return this;
+    }
+    show() {
+      this.shown = true;
+    }
+    emit(name) {
+      this.handlers.get(name)?.();
+    }
+  }
   const electron = {
     app: {
       isPackaged: false,
@@ -92,6 +116,7 @@ function loadMain(t, options = {}) {
       setApplicationMenu: (value) => { menu = value; },
     },
     net: { fetch: async () => new Response("Not found", { status: 404 }) },
+    Notification: options.Notification ?? FakeNotification,
     protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
     session: {
       defaultSession: {
@@ -165,6 +190,7 @@ function loadMain(t, options = {}) {
     dialogs,
     errors,
     logLines,
+    notifications,
     home,
     menu: () => menu,
     setDialogResponse(value) {

@@ -12,6 +12,7 @@ const {
   ipcMain,
   Menu,
   net,
+  Notification,
   protocol,
   session,
   shell,
@@ -176,7 +177,8 @@ const createComputer = require("./computer");
 const createIpc = require("./ipc");
 
 const electron = {
-  app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell, Tray, WebContentsView,
+  app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, protocol, session, shell, Tray,
+  WebContentsView,
 };
 const lib = {
   spawn, spawnSync, randomBytes, fs, os, path, readline, pathToFileURL,

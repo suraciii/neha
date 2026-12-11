@@ -136,6 +136,25 @@ describe("UsageSection Hosted Compute", () => {
     expect(track?.getAttribute("title")).toContain("Models $1.00+");
   });
 
+  it("marks the Models part of the cost split when pricing is missing", () => {
+    const view = renderSection({
+      summary: summary({
+        model_cost_micro_usd: 0,
+        total_cost_micro_usd: 4_200_000,
+        call_count: 10,
+        unpriced_calls: 10,
+      }),
+    });
+    expect(view.getByText("Models Unknown · Computers $4.20")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("Models $0.00");
+
+    cleanup();
+    const partial = renderSection({
+      summary: summary({ call_count: 10, unpriced_calls: 1 }),
+    });
+    expect(partial.getByText("Models $14.20+ · Computers $4.20")).toBeTruthy();
+  });
+
   it("hides Compute blocks without a worker and without Compute history", () => {
     const view = renderSection({
       computeSupported: false,

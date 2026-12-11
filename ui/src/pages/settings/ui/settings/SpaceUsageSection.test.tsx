@@ -168,6 +168,44 @@ describe("SpaceUsageSection Space Computers", () => {
     expect(cells).toContain("$1.00+");
   });
 
+  it("marks unpriced by-Model rows and the Model split instead of $0.00", () => {
+    const view = renderSection({
+      summary: summary({
+        total_cost_micro_usd: 0,
+        model_cost_micro_usd: 0,
+        compute_cost_micro_usd: 0,
+        compute_seconds: 0,
+        compute_sessions: 0,
+        space_owned_cost_micro_usd: 0,
+        deployment_cost_micro_usd: 0,
+        call_count: 2,
+        unpriced_calls: 2,
+        by_model: [
+          {
+            provider_scope: "space",
+            provider_name: "Space",
+            model_name: "Unpriced Model",
+            calls: 2,
+            usage: emptyUsage,
+            cost_micro_usd: 0,
+            cache_savings_micro_usd: 0,
+            unpriced_calls: 2,
+          },
+        ],
+      }),
+    });
+    const row = [...view.container.querySelectorAll<HTMLTableRowElement>("tbody tr")].find(
+      (known) => known.textContent?.includes("Unpriced Model"),
+    );
+    if (!row) throw new Error("missing by-Model row");
+    expect(row.textContent).toContain("Unknown");
+    expect(row.textContent).toContain("2 unpriced");
+    expect(row.textContent).not.toContain("$0.00");
+    expect(view.container.textContent).toContain(
+      "Deployment Models Unknown · Space Models Unknown",
+    );
+  });
+
   it("hides the compute price in a Local Deployment but keeps the runtime", () => {
     const view = renderSection({ isLocalDeployment: true });
     expect(view.queryByRole("columnheader", { name: "Cost" })).toBeNull();

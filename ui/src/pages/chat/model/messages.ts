@@ -25,6 +25,15 @@ export function readHandoff(value: unknown): Handoff | null {
   return { root: data.root, hop: data.hop, path: [...data.path], command: data.command };
 }
 
+// Reads the Automation attribution carried by a Message. A malformed value is
+// ignored rather than shown as an Automation the record never named.
+export function readAutomation(value: unknown): NonNullable<Message["automation"]> | null {
+  if (typeof value !== "object" || value === null) return null;
+  const data = value as Record<string, unknown>;
+  if (typeof data.id !== "string" || typeof data.name !== "string") return null;
+  return { id: data.id, name: data.name };
+}
+
 // Routing fields arrived with Group Messages. Older Chat records and fixtures
 // omit them, so equality treats their absent form as the empty route rather
 // than replacing an open app's frame on every refresh.

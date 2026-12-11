@@ -397,8 +397,16 @@ export default function SpaceUsageSection(props: {
                 >
                   <span class="usage-kpi__sub">
                     {t("settings.spaceUsage.kpi.modelSplit", {
-                      deployment: formatMicroUsd(summary().deployment_cost_micro_usd),
-                      space: formatMicroUsd(summary().space_owned_cost_micro_usd),
+                      deployment: formatCostCoverage(
+                        summary().deployment_cost_micro_usd,
+                        summary().unpriced_calls,
+                        summary().call_count,
+                      ),
+                      space: formatCostCoverage(
+                        summary().space_owned_cost_micro_usd,
+                        summary().unpriced_calls,
+                        summary().call_count,
+                      ),
                     })}
                   </span>
                   <span class="usage-kpi__sub">
@@ -631,7 +639,14 @@ export default function SpaceUsageSection(props: {
                         </td>
                         <td class="usage-num">{row.calls.toLocaleString()}</td>
                         <td class="usage-num">{tokenCount(totalTokens(row.usage))}</td>
-                        <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                        <td class="usage-num">
+                          {formatCostCoverage(row.cost_micro_usd, row.unpriced_calls, row.calls)}
+                          <Show when={row.unpriced_calls > 0}>
+                            <span class="caption">
+                              {t("usage.cost.unpriced", { count: row.unpriced_calls })}
+                            </span>
+                          </Show>
+                        </td>
                       </tr>
                     )}
                   </For>

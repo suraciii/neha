@@ -1244,7 +1244,7 @@ The Deployment credit card shows granted, spent, and remaining, with the spent a
 
 A Space Computers table lists each Hosted Computer with its name, Default mark, owner, runtime, and cost. It holds no Chat, File, or conversation content.
 
-The spend figure follows the same Unknown and plus-suffix rule as Personal Usage, and a Member row keeps its unpriced call count.
+The spend figure follows the same Unknown and plus-suffix rule as Personal Usage, and a Member row keeps its unpriced call count. The Models split and the by-Model table follow that rule too.
 
 The Space Owner sets the default monthly Member limit and overrides any User. An Admin overrides Members only. No Personal Provider usage or spend ever appears here.
 
@@ -1266,7 +1266,7 @@ Its quiet menu keeps Test connection, Refresh Models, Edit provider, Pause or En
 
 Edit provider opens one form for the name, endpoint, protocol, metadata vendor, and an optional replacement key. A blank key keeps the saved one. The endpoint and a replacement key commit in one command, so a Run never reads a new address with the old key.
 
-Test connection uses the draft address, protocol, and key before Save.
+Test connection uses the draft address, protocol, and key before Save. A blank key tests the endpoint with the saved key.
 
 Test connection reports whether the endpoint answered, its latency, and how many Models it listed.
 

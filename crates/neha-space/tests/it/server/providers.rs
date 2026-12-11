@@ -4716,3 +4716,102 @@ async fn a_provider_key_never_reaches_disk_in_plaintext() {
     provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_provider_test_probes_a_draft_address_with_its_sealed_key() {
+    use axum::Router;
+    use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let endpoint = Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            let authorized = headers
+                .get(AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                == Some("Bearer sk-test");
+            if !authorized {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({"error": {"message": "bad key"}})),
+                )
+                    .into_response();
+            }
+            axum::Json(json!({"data": [{"id": "m1", "context_window": 4096}]})).into_response()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let endpoint_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, endpoint).await;
+    });
+
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
+            declarations: vec![ModelDeclaration {
+                name: "m1".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:1/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: false,
+        }),
+    )
+    .await;
+    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
+
+    // The form tests a new address and protocol before Save. It sends no key,
+    // so the probe reuses the Provider's sealed key and answers with a listing.
+    let tested = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderTest(ProviderTest {
+            provider: Some(provider),
+            vendor: None,
+            base_url: Some(format!("http://{address}/v1")),
+            protocol: Some(ProviderProtocol::OpenAiResponses),
+            api_key: String::new(),
+            model: None,
+        }),
+    )
+    .await;
+    assert_eq!(tested["ok"], json!(true), "{tested}");
+    assert_eq!(tested["model_count"], json!(1), "{tested}");
+
+    // An explicitly typed draft key replaces the sealed one rather than being
+    // ignored, so a wrong key answers 401.
+    let wrong = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderTest(ProviderTest {
+            provider: Some(provider),
+            vendor: None,
+            base_url: Some(format!("http://{address}/v1")),
+            protocol: Some(ProviderProtocol::OpenAiResponses),
+            api_key: "sk-wrong".to_owned(),
+            model: None,
+        }),
+    )
+    .await;
+    assert_eq!(wrong["ok"], json!(false), "{wrong}");
+    assert_eq!(wrong["status"], json!("auth_failed"), "{wrong}");
+    assert_eq!(wrong["http_status"], json!(401), "{wrong}");
+
+    socket.close(None).await.unwrap();
+    endpoint_task.abort();
+    running.shutdown().await;
+}

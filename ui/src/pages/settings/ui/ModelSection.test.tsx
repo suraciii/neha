@@ -488,8 +488,7 @@ describe("connected Providers", () => {
     flush(() => fireEvent.click(within(card).getByRole("button", { name: "Test connection" })));
     await waitFor(() =>
       expect(onTestProvider).toHaveBeenCalledWith({
-        baseUrl: "https://api.anthropic.com",
-        protocol: "anthropic_messages",
+        provider: "p2",
         apiKey: "sk-new",
       }),
     );
@@ -501,6 +500,90 @@ describe("connected Providers", () => {
       }),
     );
     expect(onTestProvider).toHaveBeenCalledOnce();
+  });
+
+  it("adopting a suggested address starts from the saved Provider instead of a blank form", async () => {
+    const custom: Provider = {
+      id: "p3",
+      protocol: "chat_completions",
+      base_url: "https://api.example.com/chat",
+      vendor: null,
+      name: "Custom",
+    };
+    const onProviderEdit = vi.fn(async () => true);
+    const onTest = vi.fn(async () => ({
+      ok: false,
+      status: "missing_v1" as const,
+      latency_ms: 12,
+      suggested_base_url: "https://api.example.com/v1",
+      message: "the endpoint lists its Models under /v1",
+    }));
+    const view = renderSection({
+      providers: [...providers, custom],
+      onProviderEdit,
+      onTest,
+    });
+    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
+    const card = cards[2];
+    if (!card) throw new Error("no custom Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    flush();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Test connection" }));
+    await waitFor(() =>
+      expect(
+        within(card).getByRole("button", { name: "Use https://api.example.com/v1" }),
+      ).toBeTruthy(),
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Use https://api.example.com/v1" }));
+    flush();
+
+    // Adopting the suggestion opens a fully initialized form: the saved name
+    // stays, the protocol stays, and only the address is the new value.
+    const name = card.querySelector<HTMLInputElement>('input[name="provider_name"]');
+    const address = card.querySelector<HTMLInputElement>('input[name="provider_base_url"]');
+    expect(name?.value).toBe("Custom");
+    expect(address?.value).toBe("https://api.example.com/v1");
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: "Save" })));
+    await waitFor(() =>
+      expect(onProviderEdit).toHaveBeenCalledWith("p3", {
+        base_url: "https://api.example.com/v1",
+      }),
+    );
+  });
+
+  it("tests a changed saved Provider without sending an empty key", async () => {
+    const custom: Provider = {
+      id: "p3",
+      protocol: "chat_completions",
+      base_url: "https://api.example.com/v1",
+      vendor: null,
+    };
+    const onTestProvider = vi.fn(async () => ({
+      ok: true,
+      status: "ok" as const,
+      latency_ms: 8,
+    }));
+    const view = renderSection({
+      providers: [...providers, custom],
+      onTestProvider,
+    });
+    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
+    const card = cards[2];
+    if (!card) throw new Error("no custom Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    flush();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Edit provider" }));
+    flush();
+    const address = card.querySelector<HTMLInputElement>('input[name="provider_base_url"]');
+    if (!address) throw new Error("no base URL field");
+    flush(() => fireEvent.input(address, { target: { value: "https://new.example.com/v1" } }));
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: "Test connection" })));
+    await waitFor(() =>
+      expect(onTestProvider).toHaveBeenCalledWith({
+        provider: "p3",
+        baseUrl: "https://new.example.com/v1",
+      }),
+    );
   });
 
   it("tests a Provider from its actions and reports the probe", async () => {

@@ -11,6 +11,7 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
+import { toolDisplayName } from "@/shared/lib/toolNames";
 import { formatRunCost } from "@/shared/lib/usage";
 import Icon from "@/shared/ui/Icon";
 import BotUsageGroup from "../BotUsageGroup";
@@ -210,7 +211,10 @@ export default function ActivityTab(props: ActivityTabProps) {
           <div class="detail-list">
             <For each={props.activity()?.actions ?? []}>
               {(action) => (
-                <Row label={action.tool} note={t("chat.activity.step", { count: action.step })}>
+                <Row
+                  label={toolDisplayName(action.tool, action.server != null)}
+                  note={t("chat.activity.step", { count: action.step })}
+                >
                   <span>{actionStateOf(action.status)}</span>
                 </Row>
               )}

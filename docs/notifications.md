@@ -63,7 +63,7 @@ The Electron desktop app does not use Web Push and asks for no browser push perm
 
 - The title names the Bot and the body says what happened, never work content.
 - The User's Bot, Group, and Space mutes apply before the notice is drawn.
-- Choosing the notice focuses the app. A completion opens the reply Message; a waiting request opens its Chat, where the Card waits.
+- Choosing the notice focuses the app. A completion opens the reply Message; a failure and a waiting request open their Chat, where a Card waits when one does.
 - The notice names the Run's own Bot, including a Run in a background Chat or Group.
 - A native notice appears only while the app runs. Closing the app ends this path.
 
