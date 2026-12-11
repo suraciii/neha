@@ -1569,7 +1569,13 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
     );
     // No run started with the old directory as a write root.
     let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    assert_eq!(bots[0]["grants"], json!([]));
+    let scout = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(bot))
+        .expect("Scout is listed");
+    assert_eq!(scout["grants"], json!([]));
 
     socket.close(None).await.unwrap();
     restarted.shutdown().await;

@@ -71,10 +71,13 @@ async fn a_bot_created_without_a_picture_gets_a_persisted_d20() {
     );
 
     let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    assert_eq!(
-        listed[0]["picture"], *picture,
-        "the result survives the list"
-    );
+    let scout = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == created["bot"]["id"])
+        .expect("Scout is listed");
+    assert_eq!(scout["picture"], *picture, "the result survives the list");
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

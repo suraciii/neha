@@ -1031,7 +1031,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         }),
     )
     .await;
-    command(
+    let created_scout = command(
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
@@ -1045,6 +1045,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         }),
     )
     .await;
+    let scout_id: Id = serde_json::from_value(created_scout["bot"]["id"].clone()).unwrap();
 
     // The discovery request waits until the test lets it answer.
     let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -1104,10 +1105,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
             picture: None,
-            bot: serde_json::from_value(
-                command(&mut socket, Id::new(), CommandCall::BotList).await[0]["id"].clone(),
-            )
-            .unwrap(),
+            bot: scout_id,
             name: Some("Scout Two".to_owned()),
             reset_model: false,
             reset_thinking: false,
@@ -1250,8 +1248,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
     failed_send(&mut socket, scout_chat, "hello", "cannot think").await;
 
     // Giving up the level leaves the Bot runnable on the new default.
-    let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    let scout: Id = serde_json::from_value(bots[0]["id"].clone()).unwrap();
+    let scout: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     command(
         &mut socket,
         Id::new(),
