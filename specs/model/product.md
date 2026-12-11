@@ -26,7 +26,9 @@ A Space Admin MAY disable Personal Providers for the Space in Space Settings. Wh
 
 A Personal Provider belongs to one Space and is deleted when its owner leaves or is removed from that Space. Its historical usage ledger entries stay intact.
 
-Only a private Bot (`owner_only` access and not a member of any Group) MAY choose a Personal Model. Sharing a Bot or adding it to a Group while it uses a Personal Model MUST be refused until its owner selects a Space or Deployment Model.
+Only a private Bot (`owner_only` access, in no Group, and on no shared Board) MAY choose a Personal Model. A User's solo Board MAY include their own Personal-Model Bot.
+
+Sharing a Bot, adding it to a Group or shared Board, or sharing a solo Board that contains it MUST be refused until its owner selects a Space or Deployment Model.
 
 ## Providers
 

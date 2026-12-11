@@ -8,9 +8,9 @@ Everything exchanged in Neha — words, a file, a result, a request — is a Mes
 
 ## What
 
-A Message is a unit of a Chat's or a Group's stream, written by a User or a Bot.
+A Message is a unit of a Chat's, Group's, or Board Thread's stream, written by a User or a Bot.
 
-Its content is text, and it can carry a File or a Card. A Group's top-level Message starts a Thread, and its Replies belong to that Thread.
+Its content is text, and it can carry a File or a Card. A Group's or Board's top-level Message starts a Thread, and its Replies belong to that Thread.
 
 A Message records its author, its time, and the conversation it belongs to. A Bot's Message also records the User whose authority it acted under.
 
@@ -38,7 +38,7 @@ The author is recorded from the verified identity, so a Bot speaks as itself and
 ## What this enables
 
 - Users and Bots read the same record.
-- A Task is a Group Root Message with state, so filters, notifications, and Threads already work on it.
+- A Task is a Board Root Message with state, so filters, notifications, and Threads already work on it.
 - A Bot's result lands as a Message wherever the work was given.
 - Carrying a Message to another surface keeps everything a program needs.
 

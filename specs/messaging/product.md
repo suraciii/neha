@@ -8,9 +8,9 @@ Owned by messaging. Messaging depends on [Space](../space/product.md) for the re
 
 ## Laws
 
-1. A Message belongs to one Chat or one Group and stays in its stream's order.
-2. A Chat and a Group show the same states.
-3. A Question or an Approval Card is answered in the Chat or Group where it landed.
+1. A Message belongs to one Chat, one Group, or one Board Thread and stays in its stream's order.
+2. A Chat, a Group, and a Board show the same waiting and working states.
+3. A Question or an Approval Card is answered in the Chat, Group, or Board Thread where it landed.
 
 ## State
 
@@ -21,7 +21,7 @@ Owned by messaging. Messaging depends on [Space](../space/product.md) for the re
 | The Chat header | working, waiting, or failed | The projection | [Client](../client/product.md#a-chat) |
 | The roster row | Working, Waiting, Unread | Working and Waiting from the projection; Unread from the client's own memory, which the record does not hold | [Chat](chat/product.md#state) |
 
-On the roster row Waiting takes precedence over Working, and Working over Unread. A Group's row shows the same states.
+On the roster row Waiting takes precedence over Working, and Working over Unread. A Group's and a Board's row show the same states.
 
 ## Waiting
 
@@ -43,7 +43,7 @@ A Card has a kind. [Message](message/product.md) states how a Message carries a 
 
 | Kind | What it holds | What the User does with it | Owner |
 | --- | --- | --- | --- |
-| Approval | An action and its details | Allows or denies; a Chat can always allow | [Bot](../bot/product.md#asking-before-an-action) |
+| Approval | An action and its details | Allows or denies; a Chat can always allow; Groups and Boards allow once or deny | [Bot](../bot/product.md#asking-before-an-action) |
 | `question` | A question, optional options, and optional supporting text | Answers or skips | [Bot](../bot/product.md#questions) |
 | Control request | A Bot's ask for the User to take control of a Screen | Takes control or declines | [Computer](../computer/product.md) |
 | Task | A state, an owner, an assignee, tags, and dependencies | Creates, assigns, cancels, or reopens; the Board schedules it | [Board](../board/product.md) |
