@@ -130,18 +130,77 @@ export interface PasskeyOptions {
   options: unknown;
 }
 
-export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+/** Internal switches for the transport, not part of the Space's HTTP contract. */
+interface TransportOptions {
+  /** Repeat the request on a handoff or a network failure; only for safe requests. */
+  retry?: boolean;
+}
+
+// A rolling deployment may answer with one of these while another node takes
+// over; none of them carries the request's outcome.
+const RETRYABLE_STATUS = new Set([421, 502, 503]);
+// One repetition after a handoff or a dropped connection is usually enough;
+// a third attempt covers a deployment that moved the Space twice.
+const MAX_RETRIES = 2;
+const RETRY_DELAY_MIN_MS = 200;
+const RETRY_DELAY_MAX_MS = 500;
+
+function retryDelayMs(): number {
+  return RETRY_DELAY_MIN_MS + Math.random() * (RETRY_DELAY_MAX_MS - RETRY_DELAY_MIN_MS);
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+/**
+ * Fetches, repeating a request the Space can safely answer twice when a
+ * handoff status or a network failure interrupts it. The final response is
+ * returned untouched, so its parsing and `ApiError` stay the caller's.
+ */
+async function fetchWithRetry(path: string, init: RequestInit, retries: number): Promise<Response> {
+  let attempt = 0;
+  for (;;) {
+    try {
+      const response = await fetch(path, init);
+      if (attempt >= retries || !RETRYABLE_STATUS.has(response.status)) return response;
+    } catch (error) {
+      // A cancelled request is the caller's decision, not a handoff.
+      if (attempt >= retries || isAbortError(error)) throw error;
+    }
+    attempt += 1;
+    await pause(retryDelayMs());
+  }
+}
+
+export async function apiRequest<T>(
+  path: string,
+  init?: RequestInit,
+  options?: TransportOptions,
+): Promise<T> {
   const method = init?.method?.toUpperCase() ?? "GET";
   const headers = new Headers(init?.headers);
   if (!headers.has("content-type")) headers.set("content-type", "application/json");
   if (method !== "GET" && method !== "HEAD" && typeof window !== "undefined") {
     headers.set("Origin", window.location.origin);
   }
-  const response = await fetch(path, {
-    ...init,
-    credentials: "include",
-    headers,
-  });
+  // A GET or HEAD reads without side effects, so the transport repeats it by
+  // default. A method with side effects only repeats when its caller says the
+  // Space dedupes it.
+  const retries = (options?.retry ?? (method === "GET" || method === "HEAD")) ? MAX_RETRIES : 0;
+  const response = await fetchWithRetry(
+    path,
+    {
+      ...init,
+      credentials: "include",
+      headers,
+    },
+    retries,
+  );
   if (!response.ok) {
     let body: ApiErrorBody = { code: "http_error", message: `Request failed (${response.status})` };
     try {
@@ -385,6 +444,9 @@ export const api = {
     apiRequest<FileSummary>(
       `/api/chats/${encodeURIComponent(chat)}/files?${new URLSearchParams({ name, media_type: mediaType })}`,
       { method: "POST", body: file, headers: { "content-type": mediaType } },
+      // The Space records an upload by (sha256, name, media_type), so repeating
+      // one is safe even though the method is POST.
+      { retry: true },
     ),
   pushStatus: () => apiRequest<PushStatus>("/api/push"),
   subscribePush: (body: PushSubscriptionBody) =>

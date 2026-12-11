@@ -1356,13 +1356,6 @@
     box-shadow: var(--dialog-shadow);
   }
 
-  /* A confirmation names one decision; it does not need the workspace's size. */
-
-  .dialog.space-update {
-    width: min(100%, 460px);
-    height: auto;
-  }
-
   .dialog__head {
     display: flex;
     flex: none;
@@ -1980,13 +1973,6 @@
       border: 0;
       border-radius: 20px 20px 0 0;
       box-shadow: none;
-    }
-
-    /* A short confirmation keeps its content height and sits at the bottom. */
-    .dialog.space-update {
-      width: 100%;
-      height: auto;
-      align-self: end;
     }
 
     .dialog__head {

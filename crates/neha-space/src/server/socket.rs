@@ -10,7 +10,8 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
-    ClientFrame, MAX_FRAME_BYTES, PROTOCOL_VERSION, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
+    ClientFrame, MAX_FRAME_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
+    SUBSCRIBE_TAIL_CAPABILITY, ServerFrame, protocol_version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -233,12 +234,12 @@ async fn handle_socket(
     // log line short even when the greeting names a huge string.
     let client_release =
         client_release.map(|release| release.chars().take(120).collect::<String>());
-    if hello != PROTOCOL_VERSION {
+    if !protocol_version_supported(hello, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION) {
         let _ = send_raw(
             &mut socket,
             ServerFrame::ProtocolError {
                 message: format!(
-                    "protocol version mismatch: client speaks {hello}, Space speaks {PROTOCOL_VERSION}"
+                    "protocol version mismatch: client speaks {hello}, Space supports {MIN_PROTOCOL_VERSION}..={PROTOCOL_VERSION}"
                 ),
                 code: Some(ErrorCode::UnsupportedVersion),
                 release: release.clone(),
@@ -249,10 +250,11 @@ async fn handle_socket(
             target: "neha::ws",
             event = "hello.rejected",
             client_version = hello,
+            min_version = MIN_PROTOCOL_VERSION,
             space_version = PROTOCOL_VERSION,
             client_release = client_release.as_deref(),
             space_release = release.as_deref(),
-            "the client and Space speak different protocol versions"
+            "the client speaks a protocol version outside the Space's window"
         );
         return;
     }
@@ -272,7 +274,10 @@ async fn handle_socket(
     if send_raw(
         &mut socket,
         ServerFrame::Hello {
-            version: PROTOCOL_VERSION,
+            // Echo the caller's negotiated version: a client asserts that the
+            // Space answers in the protocol it sent, so the window stays
+            // usable when a later release widens it.
+            version: hello,
             capabilities: vec![SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
             release,
         },

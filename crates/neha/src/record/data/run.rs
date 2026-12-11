@@ -373,7 +373,6 @@ impl ActionStarted {
 /// so stderr and display truncation cannot change its fingerprint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct ShellOutput {
     /// The process exit code; absent when the process did not return normally.
     pub exit_code: Option<i32>,
@@ -907,7 +906,7 @@ impl RunResumed {
 
 #[cfg(test)]
 mod tests {
-    use super::RunStatus;
+    use super::{RunStatus, ShellOutput};
 
     #[test]
     fn every_run_status_names_its_wire_value() {
@@ -924,5 +923,23 @@ mod tests {
                 serde_json::json!(status.as_str())
             );
         }
+    }
+
+    #[test]
+    fn shell_output_ignores_fields_a_later_release_adds() {
+        // The Computer channel embeds this payload; a Space one release ahead
+        // may widen it without forcing an older CLI to fail the frame.
+        let output: ShellOutput = serde_json::from_value(serde_json::json!({
+            "exit_code": 0,
+            "stdout_sha256": "sha",
+            "stdout": "hello",
+            "stdout_truncated": false,
+            "stdout_complete": true,
+            "future_field": "value",
+        }))
+        .expect("a later release's ShellOutput field is ignored");
+        assert_eq!(output.exit_code, Some(0));
+        assert_eq!(output.stdout, "hello");
+        assert!(output.stdout_complete);
     }
 }

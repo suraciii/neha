@@ -399,20 +399,17 @@ describe("App startup", () => {
     }
   });
 
-  it("asks to reload when the Space serves another build and keeps the page when declined", async () => {
+  it("keeps working silently when the Space serves another build", async () => {
     document.head.insertAdjacentHTML("beforeend", '<meta name="neha-build" content="page-a" />');
     space.helloRelease = "space-b";
     const view = renderApp();
     try {
-      await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeTruthy());
-      expect(view.container.querySelector('[role="dialog"]')?.textContent).toContain(
-        "Space version changed",
-      );
-      const later = view.container.querySelector<HTMLButtonElement>(".confirm-dialog .btn--quiet");
-      await waitFor(() => expect(document.activeElement).toBe(later));
-      flush(() => later && fireEvent.click(later));
-      await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
-      expect(view.container.querySelector("form.composer")).toBeTruthy();
+      await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+      // A compatible build change opens no prompt, reloads nothing, and leaves
+      // the workspace the User is in working.
+      expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+      expect(view.container.textContent).not.toContain("Space version changed");
+      expect(view.container.querySelector(".roster")).toBeTruthy();
     } finally {
       document.querySelector('meta[name="neha-build"]')?.remove();
       space.helloRelease = null;

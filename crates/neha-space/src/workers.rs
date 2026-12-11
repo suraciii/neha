@@ -411,6 +411,15 @@ enum ResetStatusError {
 struct ResetTracking {
     op_id: Id,
     computer: Id,
+    /// The command whose answer this reset still owes.
+    ///
+    /// When recovery confirms the Supervisor completed, it settles this
+    /// command's row with `result` before releasing the Computer, so a same-id
+    /// retry replays the recorded answer instead of clearing the Workspace
+    /// again after Runs resumed.
+    command: Id,
+    /// The result the original command records once the reset is confirmed.
+    result: serde_json::Value,
     before: u64,
     target: Option<u64>,
     started: tokio::time::Instant,
@@ -812,6 +821,8 @@ impl SupervisorClient {
         let mut tracking = ResetTracking {
             op_id: Id::new(),
             computer,
+            command: Id::new(),
+            result: serde_json::json!({}),
             before,
             target: None,
             started: tokio::time::Instant::now(),
@@ -1646,6 +1657,8 @@ impl WorkerRuntime {
         &self,
         computer: Id,
         tracker_registered: Arc<std::sync::atomic::AtomicBool>,
+        command: Id,
+        result: serde_json::Value,
     ) -> Result<(), ResetError> {
         let before = match self.client.reset_status(computer).await {
             Ok(status) => status.generation,
@@ -1659,6 +1672,8 @@ impl WorkerRuntime {
         let mut tracking = ResetTracking {
             op_id,
             computer,
+            command,
+            result,
             before,
             target: None,
             started: tokio::time::Instant::now(),
@@ -1793,6 +1808,32 @@ impl WorkerRuntime {
         let Some(outcome) = outcome else {
             return;
         };
+        if !self.is_current_reset(computer, tracking.op_id) {
+            return;
+        }
+        // A confirmed completion also answers the original command. The row
+        // must be settled before the mark is released and the pumps are
+        // woken: once Runs can write to the Workspace again, an unsettled row
+        // would let a same-id retry take it over and clear the new work.
+        if outcome.is_ok()
+            && let Err(error) = server
+                .store
+                .settle_command(tracking.command, tracking.result.clone())
+                .await
+        {
+            // Keep the mark and the tracking, so the next pass retries the
+            // settlement instead of releasing a Computer whose command id
+            // would still be retryable.
+            tracing::warn!(
+                target: "neha::worker",
+                event = "worker.reset.settle.failed",
+                computer_id = %computer,
+                command_id = %tracking.command,
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "a confirmed Worker reset could not settle its command; the Computer stays reserved"
+            );
+            return;
+        }
         if !self.is_current_reset(computer, tracking.op_id) {
             return;
         }
@@ -4059,7 +4100,12 @@ mod tests {
         // background reconciliation; it releases the lifecycle lock with the
         // mark still in place.
         let error = runtime
-            .reset(computer, Arc::new(std::sync::atomic::AtomicBool::new(true)))
+            .reset(
+                computer,
+                Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                Id::new(),
+                serde_json::json!({}),
+            )
             .await
             .expect_err("the lost reset answer is unknown");
         assert!(error.is_unknown(), "{error:?}");
@@ -4357,6 +4403,8 @@ mod tests {
                 ResetTracking {
                     op_id: old_op,
                     computer,
+                    command: Id::new(),
+                    result: serde_json::json!({}),
                     before: 0,
                     target: Some(1),
                     started: tokio::time::Instant::now(),
@@ -4371,6 +4419,8 @@ mod tests {
                 ResetTracking {
                     op_id: new_op,
                     computer,
+                    command: Id::new(),
+                    result: serde_json::json!({}),
                     before: 1,
                     target: Some(2),
                     started: tokio::time::Instant::now(),
@@ -4910,6 +4960,8 @@ mod tests {
         let mut tracking = ResetTracking {
             op_id: Id::new(),
             computer,
+            command: Id::new(),
+            result: serde_json::json!({}),
             before: 0,
             target: Some(1),
             started: tokio::time::Instant::now(),
@@ -4975,6 +5027,8 @@ mod tests {
         let mut tracking = ResetTracking {
             op_id: Id::new(),
             computer,
+            command: Id::new(),
+            result: serde_json::json!({}),
             before: 0,
             target: Some(1),
             started: tokio::time::Instant::now(),
@@ -5031,6 +5085,8 @@ mod tests {
         let mut tracking = ResetTracking {
             op_id: Id::new(),
             computer,
+            command: Id::new(),
+            result: serde_json::json!({}),
             before: 0,
             target: Some(1),
             started: tokio::time::Instant::now() - Duration::from_millis(60),
@@ -5083,7 +5139,11 @@ mod tests {
         let task = {
             let runtime = Arc::clone(&runtime);
             let registered = Arc::clone(&registered);
-            tokio::spawn(async move { runtime.reset(computer, registered).await })
+            tokio::spawn(async move {
+                runtime
+                    .reset(computer, registered, Id::new(), serde_json::json!({}))
+                    .await
+            })
         };
         entered.notified().await;
         assert!(
@@ -5130,6 +5190,8 @@ mod tests {
             ResetTracking {
                 op_id,
                 computer,
+                command: Id::new(),
+                result: serde_json::json!({}),
                 before: 0,
                 target: Some(1),
                 started: tokio::time::Instant::now(),
@@ -5168,6 +5230,8 @@ mod tests {
             ResetTracking {
                 op_id,
                 computer,
+                command: Id::new(),
+                result: serde_json::json!({}),
                 before: 0,
                 target: Some(1),
                 started: tokio::time::Instant::now(),

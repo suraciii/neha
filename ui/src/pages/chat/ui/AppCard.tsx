@@ -515,6 +515,10 @@ export default function AppCard(props: AppCardProps) {
           ...(confirmed ? { confirmed: true } : {}),
         },
         MCP_APP_TIMEOUT_MS,
+        undefined,
+        // The call runs inside the Space that holds the app's session, so a
+        // repeated id after a handoff could run the tool twice.
+        { idempotent: false },
       );
     } catch {
       if (generation !== documentGeneration) return;

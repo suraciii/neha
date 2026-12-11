@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, State};
-use axum::http::header::{COOKIE, HOST, ORIGIN};
+use axum::http::header::{CACHE_CONTROL, COOKIE, HOST, ORIGIN};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
@@ -214,7 +214,13 @@ pub(super) async fn shell_recovery(State(server): State<Arc<SpaceServer>>) -> Re
     let Ok(bytes) = tokio::fs::read(&index).await else {
         return ApiError::not_found("the browser client is missing").into_response();
     };
-    Html(bytes).into_response()
+    // The route names the build served right now, so a stored answer would
+    // send the next recovery back to the build it was meant to leave.
+    let mut response = Html(bytes).into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// Returns how long a browser may keep a served client file.

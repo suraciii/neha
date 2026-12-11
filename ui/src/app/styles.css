@@ -1,3 +1,24 @@
 /* The signed-in shell's own composition. The shared foundation is imported by
    the entry before this sheet, so the layer order is already declared. */
 @import "./shell/shell.css";
+
+@layer shell {
+  /* The reconnect notice floats above the page but under every dialog: it is
+     polite news, not a surface that interrupts what the User opened. */
+  .reconnect-notice {
+    position: fixed;
+    bottom: calc(20px + var(--safe-bottom));
+    left: 50%;
+    z-index: var(--z-overlay);
+    transform: translateX(-50%);
+    max-width: calc(100vw - 2 * var(--sp-4));
+    padding: 10px var(--sp-3);
+    border: 1px solid var(--attention-line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    pointer-events: none;
+  }
+}

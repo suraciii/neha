@@ -51,7 +51,10 @@ void rejectedResultSites;
 // the fixture never touches a runtime value.
 type AssertTrue<T extends true> = T;
 type FakeCommandsContract = AssertTrue<
-  FakeCommands extends Pick<Commands, "command" | "commandWith" | "subscribe" | "close">
+  FakeCommands extends Pick<
+    Commands,
+    "command" | "commandWith" | "subscribe" | "close" | "isConnected" | "onConnectionState"
+  >
     ? true
     : false
 >;

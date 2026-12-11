@@ -18,8 +18,8 @@ import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/shell/Boot";
 import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
+import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
-import UpdatePrompt from "@/app/shell/UpdatePrompt";
 import { type BoardSection, BoardsPage } from "@/pages/boards";
 import {
   AutomationsPage,
@@ -76,7 +76,6 @@ import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
-import { shortcutLayerCount } from "@/shared/lib/shortcuts";
 import { TerminalApprovalPage } from "@/shared/terminal";
 
 // A failed surface must not take the shell with it: the roster and the rest of
@@ -571,9 +570,7 @@ export default function App() {
     boot: bootSpace,
     enter,
     leaveSession,
-    update,
     outdated,
-    dismissUpdate,
     retryWorkspace,
   } = session;
 
@@ -736,20 +733,6 @@ export default function App() {
     () => [needsSetup(), shellState.account?.is_admin === true] as const,
     ([setup, admin]) => {
       if (setup && admin) void chatRuntime.loadVendors();
-    },
-  );
-
-  // The update prompt waits until no other dialog holds the keyboard. Its own
-  // layer must not hide it again, so the decision is latched in a signal.
-  const [updatePromptOpen, setUpdatePromptOpen] = createSignal(false);
-  createEffect(
-    () => [update(), shortcutLayerCount()] as const,
-    ([release, layers]) => {
-      if (release === null) {
-        setUpdatePromptOpen(false);
-        return;
-      }
-      if (layers === 0) setUpdatePromptOpen(true);
     },
   );
 
@@ -1592,9 +1575,7 @@ export default function App() {
                           />
                         )}
                       </Show>
-                      <Show when={updatePromptOpen()}>
-                        <UpdatePrompt onDismiss={dismissUpdate} />
-                      </Show>
+                      <ReconnectNotice commands={commands} />
                     </>
                   )}
                 </Show>

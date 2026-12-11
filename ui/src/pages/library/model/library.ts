@@ -957,7 +957,15 @@ export function createLibrary(deps: LibraryDeps) {
     beginLibraryWork();
     setLibraryError(null);
     try {
-      const started = await commands.command("mcp_sign_in_start", args, SIGN_IN_START_TIMEOUT_MS);
+      const started = await commands.command(
+        "mcp_sign_in_start",
+        args,
+        SIGN_IN_START_TIMEOUT_MS,
+        undefined,
+        // The sign-in lives in the answering process's memory, so it is not
+        // safe to repeat against another node after a handoff.
+        { idempotent: false },
+      );
       deliverSignInUrl(started.url, popup);
       watchSignIn(started.sign_in, started.url, popup);
     } catch (reason) {

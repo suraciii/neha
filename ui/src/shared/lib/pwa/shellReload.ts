@@ -10,9 +10,16 @@
 // on the request line.
 
 const RECOVERY_PATH = "/api/shell";
+// The worker's shell cache. Its "/" entry is the navigation fallback, so a
+// stale copy would reopen the build the page just left.
+const SHELL_CACHE = "neha-shell-v8";
 // The handoff between the page leaving and the recovered page taking over. It
 // lives in the tab, so another tab's recovery cannot overwrite this one.
 const HANDOFF_KEY = "neha.shell-handoff";
+// The last automatic reload after a failed dynamic import, kept in the tab so
+// a chunk that stays broken cannot reload the page forever.
+const PRELOAD_RELOAD_KEY = "neha.preload-reload";
+const PRELOAD_RELOAD_WINDOW_MS = 10_000;
 // The entry script a built shell carries; the worker uses the same shape, and a
 // maintenance page with a root element is not a client.
 const ENTRY_SCRIPT = /<script[^>]+src="[^"]*\/assets\/[^"]+\.(?:js|mjs)"/i;
@@ -65,6 +72,20 @@ function readHandoff(): Handoff {
 }
 
 /**
+ * Drops the worker's navigation fallback before either recovery leaves the
+ * page, so the next navigation reads the Space instead of the old shell.
+ */
+async function forgetCachedShell(): Promise<void> {
+  try {
+    const cache = await caches.open(SHELL_CACHE);
+    await cache.delete("/");
+  } catch {
+    // Without the Cache API (or a failed delete) the next ordinary visit may
+    // reopen the old shell; the recovery itself still runs.
+  }
+}
+
+/**
  * Navigates to the client the Space serves now.
  *
  * The recovery entry replaces this one, so Back does not reopen the build the
@@ -82,11 +103,39 @@ export async function reloadToCurrentShell(
     if (!type.includes("text/html")) return false;
     if (!isShell(await response.text())) return false;
     saveHandoff(location.hash);
+    await forgetCachedShell();
     navigate(`${RECOVERY_PATH}?to=${encodeURIComponent(returnPath())}`);
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Reloads the page once after a dynamic import failed.
+ *
+ * A deployment can retire an asset name while a page still asks for it. The
+ * worker's shell entry must go first, or the reload reopens the same stale
+ * build and asks for the same missing chunk. The latch in the tab stops a
+ * chunk that stays broken from reloading the page in a loop.
+ */
+export function installPreloadReload(target: Window = window): void {
+  target.addEventListener("vite:preloadError", (event) => {
+    const now = Date.now();
+    try {
+      const raw = target.sessionStorage.getItem(PRELOAD_RELOAD_KEY);
+      const last = raw === null ? null : Number(raw);
+      if (last !== null && Number.isFinite(last) && now - last < PRELOAD_RELOAD_WINDOW_MS) return;
+      target.sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(now));
+    } catch {
+      // Without the latch one broken chunk could reload the page forever, so
+      // a tab that cannot record it keeps the page it has.
+      return;
+    }
+    event.preventDefault();
+    // The purge is guarded and never rejects; the reload runs either way.
+    void forgetCachedShell().then(() => target.location.reload());
+  });
 }
 
 /**
