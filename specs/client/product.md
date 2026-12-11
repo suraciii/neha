@@ -1089,7 +1089,7 @@ Sending a Message never stops a Run. The Sending subsection states that only Sto
 
 The Approvals subsection chooses how often the signed-in User's Bots ask before acting. Standard, the default, asks for the actions [Bot](../bot/product.md#asking-before-an-action) names.
 
-Minimal prompts skips routine cards in an attended private Chat only. It keeps deletion, permission changes, folder grants, the User's Ask rules, and every boundary [Bot](../bot/product.md#asking-before-an-action) names. A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its durable writes.
+Minimal prompts skips routine cards in an attended private Chat only. It keeps deletion, permission changes, folder grants, the User's Ask rules, and every boundary [Bot](../bot/product.md#asking-before-an-action) names. A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its Standing Work creation or update.
 
 Auto review lets the Space's review Model judge a routine external write. The card names that Model's reason when it asks, and a Space with no review Model keeps Standard behavior.
 

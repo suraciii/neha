@@ -125,6 +125,17 @@ pub mod test_support {
         super::projection::HOT_STATE_MANIFEST_VERSION
     }
 
+    /// Returns whether a replayed projection still marks one Run tainted.
+    ///
+    /// The live flag is not part of the record; a restart test replays the
+    /// store into a fresh [`super::state::State`] and asks this rule.
+    pub fn run_tainted(state: &super::state::State, run: neha::id::Id) -> bool {
+        state
+            .runs
+            .get(&run)
+            .is_some_and(|view| super::bot::run::auto_review::run_tainted(state, view))
+    }
+
     /// The clock seam used by expiry integration tests.
     pub mod expiry {
         pub use super::super::clock::{Clock, ManualClock};

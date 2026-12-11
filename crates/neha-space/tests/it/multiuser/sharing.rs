@@ -1667,6 +1667,70 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
     let mut addressed = group_message(fixture.group, "create Group Standing Work");
     addressed.mentions.push(bot);
     group_send(&mut member, addressed).await;
+    // A Group Run reads another member's presence, so it is tainted: its
+    // Standing Work creation asks for an answer even under Standard. Answer
+    // the card, then let the Group Run record its reply before the private
+    // Chat Run starts, so the shared Provider script stays in order.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let approvals = command(
+                &mut member,
+                CommandCall::ApprovalList {
+                    chat: Some(fixture.group),
+                },
+            )
+            .await;
+            for approval in approvals.as_array().into_iter().flatten() {
+                if approval["tool"] != json!("automation_create") {
+                    continue;
+                }
+                command(
+                    &mut member,
+                    CommandCall::ApprovalDecide {
+                        approval: serde_json::from_value(approval["approval"].clone()).unwrap(),
+                        allow: true,
+                        lasting: false,
+                    },
+                )
+                .await;
+            }
+            let created = {
+                let state = fixture.running.test_fields().state.read().unwrap();
+                state
+                    .standing_work
+                    .values()
+                    .any(|work| work.conversation == fixture.group)
+            };
+            if created {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the Group Standing Work is created");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let idle = {
+                let state = fixture.running.test_fields().state.read().unwrap();
+                !state.runs.values().any(|run| {
+                    run.bot == bot
+                        && matches!(
+                            run.status,
+                            neha_space::state::RunStatus::Queued
+                                | neha_space::state::RunStatus::Running
+                                | neha_space::state::RunStatus::Waiting
+                        )
+                })
+            };
+            if idle {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the Group Run finishes");
     let opened = command(&mut member, CommandCall::ChatOpen { bot }).await;
     let private_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
     command(
