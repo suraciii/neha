@@ -339,7 +339,7 @@ describe("who may use a Bot", () => {
 describe("the Settings split", () => {
   useView();
 
-  it("hides Invitations from a Member and falls back when their role leaves it", async () => {
+  it("hides Invitations from a Member when their role drops from Admin", async () => {
     space.account.role = "admin";
     space.account.is_admin = true;
     space.users = [
@@ -350,24 +350,20 @@ describe("the Settings split", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
 
-    // An Admin may read both sections.
+    // An Admin sees both Members and the embedded Invitations block.
     flush(() => fireEvent.click(settingsSection(view, "Members")));
     await waitFor(() => expect(panelText(view, "Members")).toContain("Ada"));
-    flush(() => fireEvent.click(settingsSection(view, "Invitations")));
-    await waitFor(() => expect(panelText(view, "Invitations")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
 
-    // The Owner makes the reader a Member: the Invitations section leaves the
-    // list and its pane falls back to a section the reader may still read.
+    // The Owner makes the reader a Member: the Invitations block disappears
+    // in place while Members stays readable without management controls.
     space.users = [
       { id: "u1", display_name: "Ada", role: "member", authenticator: false },
       { id: "u2", display_name: "Grace", role: "owner", authenticator: false },
     ];
     record("neha.user.updated", { user: "u1", role: "member" });
-    await waitFor(() => expect(() => settingsSection(view, "Invitations")).toThrow());
-    await waitFor(() => expect(panelText(view, "Preferences")).toBeTruthy());
-    // A Member changes no role and transfers nothing.
-    flush(() => fireEvent.click(settingsSection(view, "Members")));
-    await waitFor(() => expect(panelText(view, "Members")).toContain("Grace"));
+    await waitFor(() => expect(() => button(view, "Create invitation")).toThrow());
+    expect(panelText(view, "Members")).toContain("Grace");
     expect(() => button(view, "Make Admin")).toThrow();
     expect(() => button(view, "Transfer Space")).toThrow();
   });

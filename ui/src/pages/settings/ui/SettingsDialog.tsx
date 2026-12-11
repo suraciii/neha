@@ -50,7 +50,6 @@ import ModelWorkbench from "./ModelWorkbench";
 import ComputersSection from "./settings/ComputersSection";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
 import GeneralSection from "./settings/GeneralSection";
-import InvitationsSection from "./settings/InvitationsSection";
 import MembersSection from "./settings/MembersSection";
 import NotificationsSection from "./settings/NotificationsSection";
 import PreferencesSection from "./settings/PreferencesSection";
@@ -89,7 +88,7 @@ const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] =
   },
   {
     group: "space",
-    sections: ["general", "models", "space-usage", "space-computers", "members", "invitations"],
+    sections: ["general", "models", "space-usage", "space-computers", "members"],
   },
 ];
 
@@ -426,14 +425,22 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const multiMember = () => memberCount() > 1;
   const allowPersonal = () => props.state.allowPersonalProviders ?? true;
 
+  const hasSpaceComputers = () =>
+    props.state.computersCapability.desktops || props.state.adminComputers.length > 0;
+  const isOperator = () =>
+    props.state.members.length > 0
+      ? props.state.members.some(
+          (member) => member.local_user_id === props.state.account.id && member.is_operator,
+        )
+      : props.state.account.role === "owner";
+
   const reads = (section: SettingsSection) => {
-    // The legacy Personal Models entry is the same workbench, opened on its
-    // Personal scope.
+    // Legacy Personal Models and Invitations anchors resolve to Models and
+    // Members respectively so bookmarks and phone history never strand a User.
     if (section === "personal-models") return true;
+    if (section === "invitations") return true;
     if (!SETTINGS_GROUPS.some(({ sections }) => sections.includes(section))) return false;
-    if ((section === "space-computers" || section === "invitations") && !administers()) {
-      return false;
-    }
+    if (section === "space-computers") return administers() && hasSpaceComputers();
     if (section === "space-usage") return administers() && multiMember();
     return true;
   };
@@ -453,6 +460,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // rather than leaving the pane empty.
   const shown = (): SettingsSection => {
     const chosen = props.section;
+    if (chosen === "invitations") return "members";
     return chosen !== null && reads(chosen) ? chosen : "preferences";
   };
   // A role change can replace the visible pane without going through a row's
@@ -477,6 +485,20 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         ? "models"
         : shown();
 
+  // On a phone detail view, the fixed header already carries the section title
+  // as an h2. Hide the visually sr-only pane title from assistive tech so the
+  // section name is not announced twice.
+  createEffect(
+    () => ({ mobileDetail: props.mobile && props.section !== null, section: shown() }),
+    ({ mobileDetail }) => {
+      if (!panel) return;
+      for (const heading of Array.from(panel.querySelectorAll(".settings-section__title"))) {
+        if (mobileDetail) heading.setAttribute("aria-hidden", "true");
+        else heading.removeAttribute("aria-hidden");
+      }
+    },
+  );
+
   // The note above the panes belongs to the section that wrote it. Changing
   // sections drops it, so a save from one section never reads as another's.
   createEffect(
@@ -487,11 +509,51 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   );
 
   // The dialog holds the keyboard while it is open, and opening it puts focus
-  // on Close, so a keyboard reader can leave the way they arrived.
+  // on Close, so a keyboard reader can leave the way they arrived. Mark sibling
+  // workspace subtrees inert so screen readers cannot leave the modal dialog.
+  let layer: HTMLDivElement | undefined;
   let panel: HTMLDivElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   onCleanup(holdFocusIn({ panel: () => panel, fallback: () => closeButton }));
-  onSettled(() => closeButton?.focus());
+  onSettled(() => {
+    closeButton?.focus({ preventScroll: true });
+    const parent = layer?.parentElement;
+    if (!parent) return;
+    const covered: HTMLElement[] = [];
+    for (const child of Array.from(parent.children)) {
+      if (child === layer || !(child instanceof HTMLElement) || child.inert) continue;
+      child.inert = true;
+      covered.push(child);
+    }
+    return () => {
+      for (const element of covered) element.inert = false;
+    };
+  });
+
+  function onNavKeyDown(event: KeyboardEvent) {
+    if (
+      event.key !== "ArrowDown" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "Home" &&
+      event.key !== "End"
+    ) {
+      return;
+    }
+    const nav = event.currentTarget as HTMLElement;
+    const items = Array.from(nav.querySelectorAll<HTMLButtonElement>(".settings__item"));
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (items.length === 0 || index === -1) return;
+    event.preventDefault();
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : event.key === "ArrowDown"
+            ? (index + 1) % items.length
+            : (index - 1 + items.length) % items.length;
+    items[next]?.focus();
+  }
 
   // A narrow viewport replaces the list with the section the User chose. Back
   // sits in the fixed head, so it stays in place while the section scrolls; it
@@ -514,7 +576,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   }
 
   return (
-    <div class="dialog-layer">
+    <div class="dialog-layer" ref={layer}>
       <div
         class="dialog settings"
         role="dialog"
@@ -569,29 +631,34 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
         <div class="settings__body">
           <Show when={!props.mobile || props.section === null}>
-            <nav class="settings__nav" aria-label={t("settings.sections")}>
+            <nav class="settings__nav" aria-label={t("settings.sections")} onKeyDown={onNavKeyDown}>
               <For each={groups()}>
-                {(group) => (
-                  <div class="settings__group">
-                    <h2 class="settings__group-title">{t(GROUP_LABEL[group.group])}</h2>
-                    <For each={group.entries}>
-                      {(entry) => (
-                        <button
-                          class={`settings__item${active() === entry.section ? " is-active" : ""}`}
-                          type="button"
-                          data-section={entry.section}
-                          aria-current={active() === entry.section ? "page" : undefined}
-                          onClick={() => openSection(entry.section)}
-                        >
-                          <Icon name={entry.icon} size="sm" />
-                          <span class="settings__item-name">
-                            {t(`settings.section.${entry.section}`)}
-                          </span>
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                )}
+                {(group) => {
+                  const groupId = `settings-group-${group.group}`;
+                  return (
+                    <section class="settings__group" aria-labelledby={groupId}>
+                      <p class="settings__group-title" id={groupId}>
+                        {t(GROUP_LABEL[group.group])}
+                      </p>
+                      <For each={group.entries}>
+                        {(entry) => (
+                          <button
+                            class={`settings__item${active() === entry.section ? " is-active" : ""}`}
+                            type="button"
+                            data-section={entry.section}
+                            aria-current={active() === entry.section ? "page" : undefined}
+                            onClick={() => openSection(entry.section)}
+                          >
+                            <Icon name={entry.icon} size="sm" />
+                            <span class="settings__item-name">
+                              {t(`settings.section.${entry.section}`)}
+                            </span>
+                          </button>
+                        )}
+                      </For>
+                    </section>
+                  );
+                }}
               </For>
             </nav>
           </Show>
@@ -729,6 +796,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 <GeneralSection
                   state={sections.members}
                   shown={shown() === "general"}
+                  account={props.state.account}
+                  isOperator={isOperator()}
+                  deployment={props.state.deployment}
                   welcomeBot={props.state.welcomeBot}
                   standingWorkPaused={standingPaused()}
                   allowPersonalProviders={allowPersonal()}
@@ -740,6 +810,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onWelcomeBot={props.actions.onWelcomeBot}
                   onStandingWorkPaused={chooseStandingWorkPaused}
                   onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
+                  onNote={showNote}
                 />
 
                 <ComputersSection
@@ -765,7 +836,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onNote={showNote}
                 />
 
-                <Show when={shown() === "space-computers" && administers()}>
+                <Show when={shown() === "space-computers" && administers() && hasSpaceComputers()}>
                   <SpaceComputersSection
                     state={sections.spaceComputers}
                     capability={props.state.computersCapability}
@@ -821,30 +892,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onLeaveSpace={props.actions.onLeaveSpace}
                   onRefresh={props.actions.onRefreshPeople}
                   onNote={showNote}
-                />
-
-                {/* Only the Space Owner and the Admins make and revoke invitations,
-                  so no other User reads this section or its navigation row. */}
-                <InvitationsSection
-                  state={sections.invitations}
-                  shown={shown() === "invitations" && administers()}
-                  account={props.state.account}
-                  isOperator={
-                    props.state.members.length > 0
-                      ? props.state.members.some(
-                          (member) =>
-                            member.local_user_id === props.state.account.id && member.is_operator,
-                        )
-                      : props.state.account.role === "owner"
-                  }
-                  deployment={props.state.deployment}
+                  invitationsState={sections.invitations}
+                  canManageInvitations={administers()}
                   invitations={props.state.invitations}
-                  status={props.state.invitationsStatus}
-                  busy={props.state.busy}
-                  onRefresh={props.actions.onRefreshInvitations}
+                  invitationsStatus={props.state.invitationsStatus}
+                  onRefreshInvitations={props.actions.onRefreshInvitations}
                   onInvite={props.actions.onInvite}
                   onRevokeInvitation={props.actions.onRevokeInvitation}
-                  onNote={showNote}
                 />
 
                 <AccountSection

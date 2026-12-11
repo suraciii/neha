@@ -1,6 +1,42 @@
 @layer pages {
-  .settings-vault__empty {
+  .settings-account__block .detail-row__label.panel__subtitle {
+    font-size: var(--text-sm);
+  }
+
+  .settings-section .side-empty {
     padding-inline: 0;
+    padding-block: var(--sp-3);
+  }
+
+  /* Settings panes have no card frame, so footer rows align flush with the
+   content edges instead of carrying the card's 20px horizontal inset. */
+
+  .settings-section .panel__foot {
+    padding: var(--sp-3) 0 0;
+  }
+
+  .settings-section__block {
+    display: grid;
+    gap: var(--sp-3);
+    margin-top: var(--sp-6);
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--line);
+  }
+
+  /* The invitation creation form aligns its label row, 40px controls, and
+   helper hint along shared tracks flush with the pane's left edge. */
+
+  .settings-invite-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: end;
+    gap: var(--sp-2) var(--sp-3);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .settings-invite-form__hint {
+    grid-column: 1 / -1;
   }
 
   .settings-models__usage {
@@ -1314,12 +1350,33 @@
     .model-picker__search {
       font-size: 16px;
     }
+    .model-catalog__line {
+      flex-wrap: wrap;
+      row-gap: var(--sp-1);
+    }
+    .model-catalog__toggle {
+      min-height: 40px;
+      flex-wrap: wrap;
+      row-gap: 2px;
+    }
+    .model-catalog__summary {
+      white-space: normal;
+    }
     .usage-kpis {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 
   @media (max-width: 560px) {
+    .settings-invite-form {
+      grid-template-columns: minmax(0, 1fr);
+      align-items: stretch;
+    }
+
+    .settings-invite-form > .btn {
+      width: 100%;
+    }
+
     /* Model actions move to their own line so the default action and the
        gear stay inside the card. The Provider's wordy expand action becomes
        its chevron alone, with the same accessible name. */

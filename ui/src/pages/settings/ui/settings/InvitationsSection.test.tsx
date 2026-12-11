@@ -130,4 +130,13 @@ describe("InvitationsSection", () => {
 
     await waitFor(() => expect(onInvite).toHaveBeenCalledWith("", 10));
   });
+
+  it("submits the invitation form on Enter", async () => {
+    const onInvite = vi.fn(async () => ({ url: null, invitation }));
+    const view = renderSection({ onInvite });
+    const input = view.getByRole("textbox", { name: /For \(optional\)/ });
+    flush(() => fireEvent.input(input, { target: { value: "Design" } }));
+    flush(() => fireEvent.submit(input.closest("form") as HTMLFormElement));
+    await waitFor(() => expect(onInvite).toHaveBeenCalledWith("Design", 1));
+  });
 });

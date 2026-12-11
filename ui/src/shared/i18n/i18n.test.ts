@@ -604,7 +604,7 @@ describe("i18n", () => {
 
   it("names the moved Settings blocks and states", () => {
     expect(t("settings.preferences.note")).toBe(
-      "Appearance, language, and Run details apply to this browser; Sending applies to every client.",
+      "Appearance, language, and Run details apply to this browser; Sending and Approvals apply to every client.",
     );
     expect(t("settings.devices.title")).toBe("Terminal sign-in");
     expect(t("settings.catalog.title")).toBe("Model catalog");
@@ -618,7 +618,7 @@ describe("i18n", () => {
     );
     flush(() => setLocale("zh-CN"));
     expect(t("settings.preferences.note")).toBe(
-      "外观、语言与运行详情仅影响当前浏览器；发送方式应用于你的全部客户端。",
+      "外观、语言和运行详情仅影响当前浏览器；发送和审批应用于你的全部客户端。",
     );
     expect(t("settings.devices.title")).toBe("终端登录");
     expect(t("settings.catalog.title")).toBe("模型目录");

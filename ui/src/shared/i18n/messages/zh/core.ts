@@ -368,7 +368,7 @@ const core: Record<CoreKey, string> = {
   "settings.devices.commandHint": "在未登录的终端运行此命令。",
   "settings.devices.enter": "输入登录码",
   "settings.devices.title": "终端登录",
-  "settings.members.operator": "Operator",
+  "settings.members.operator": "部署管理员",
   "settings.models.default.none": "未设置默认模型",
   "settings.models.preview.catalogError": "无法读取模型目录信息。",
   "settings.models.preview.clearAll": "清空",

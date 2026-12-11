@@ -9,29 +9,38 @@ interface CheckRowProps {
   name: string;
   checked: boolean;
   status: string;
+  showStatus?: boolean;
   ariaLabel?: string;
   disabled?: boolean;
   onChange?: (checked: boolean) => void;
   children?: JSX.Element;
 }
 
-// One checkbox row: a DetailRow puts the label and its note on the shared left
-// column and the control at the end of the shared right column, so Settings
-// and the Bot details draw the same two-column rhythm.
+// One switch row: a DetailRow puts the label and its note across the readable
+// left column and the monochrome switch end-aligned on the right, so Settings
+// and Bot details share one instant-apply toggle grammar.
 export default function CheckRow(props: CheckRowProps) {
   return (
-    <DetailRow label={props.label} note={props.note} class="check-row">
+    <DetailRow label={props.label} note={props.note} class="detail-row--inline check-row">
       {props.onChange ? (
-        <label class="check">
+        <label class="switch">
           <input
+            class="switch__input"
             type="checkbox"
+            role="switch"
+            aria-checked={props.checked ? "true" : "false"}
             name={props.name}
             aria-label={props.ariaLabel ?? props.label}
             checked={props.checked}
             disabled={props.disabled}
             onChange={(event) => props.onChange?.(event.currentTarget.checked)}
           />
-          <span>{props.status}</span>
+          <span class="switch__track" aria-hidden="true">
+            <span class="switch__thumb" />
+          </span>
+          <Show when={props.showStatus && props.status}>
+            <span class="switch__status">{props.status}</span>
+          </Show>
         </label>
       ) : props.status ? (
         <span class="chip chip--default">{props.status}</span>
