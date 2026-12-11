@@ -54,6 +54,13 @@ pub(crate) const MAX_PENDING_SIGN_INS: usize = 64;
 
 /// A browser sign-in the Space is waiting on.
 pub(crate) struct PendingSignIn {
+    /// The command that started the flow.
+    ///
+    /// A repeat of that command in this process finds its flow here and
+    /// repeats the original answer. The id lives only in memory, so a repeat
+    /// served by another process finds no flow and answers a recoverable
+    /// conflict instead of a dead sign-in.
+    pub command: Id,
     /// The account that started it, and the only account that may read it.
     pub account: Id,
     /// An existing server it attaches a credential to; `None` registers a new
@@ -63,6 +70,8 @@ pub(crate) struct PendingSignIn {
     pub name: Option<String>,
     /// The address the sign-in speaks to.
     pub url: String,
+    /// The first-party bind URL the start command answered with.
+    pub bind_url: String,
     /// Where the credential belongs.
     pub scope: McpScope,
     /// The browser flow the OAuth client planned.
@@ -482,8 +491,15 @@ pub(crate) async fn exchange_and_commit(
 /// case [`neha::surface::CommandCall::McpSignInFinish`] finishes the flow. The plan lives in
 /// memory, so a Space restart drops every sign-in.
 ///
-/// The answer is recorded under the command so a redelivery is answered with
-/// the same sign-in instead of planning a second flow.
+/// The command's result is recorded only as a durable ownership marker: the
+/// sign-in id and bind URL are process memory, so they must not become a
+/// cross-Pod-replayable answer that names a flow another process cannot finish.
+/// A repeat of the command that reaches the process still holding the flow is
+/// answered with the identical sign-in; a repeat served by another process
+/// (or after a restart) is refused with a recoverable Conflict that tells the
+/// client to start again. Cross-Pod replay of a sign-in start is deliberately
+/// unsupported: the flow's plan, nonce, and pending status exist in one process
+/// only.
 pub(super) async fn mcp_sign_in_start(
     context: &CommandContext<'_>,
     account: &Account,
@@ -500,7 +516,7 @@ pub(super) async fn mcp_sign_in_start(
     // network step.
     let _start = context.locks.signin_start().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        return Ok(start_replay(outcome));
+        return sign_in_start_replay(context, account, command_id, outcome).await;
     }
     let McpSignInStart {
         server,
@@ -723,10 +739,12 @@ pub(super) async fn mcp_sign_in_start(
         signins.insert(
             sign_in,
             PendingSignIn {
+                command: command_id,
                 account: account.id,
                 server: target,
                 name,
                 url,
+                bind_url: bind_url.clone(),
                 scope,
                 plan,
                 cli,
@@ -735,15 +753,14 @@ pub(super) async fn mcp_sign_in_start(
             },
         );
     }
-    // Record the answer before it is returned, so a redelivery reads the same
-    // sign-in instead of planning a second flow that could rotate the
-    // credential again. The record also holds the owner a replay checks.
+    // Record the durable marker before returning, so a redelivery can prove it
+    // owns the command and is answered from the flow this process still holds.
+    // The marker deliberately carries no sign-in id or bind URL: those name a
+    // flow that lives in this process's memory, and another process must not
+    // hand them out. The owner field is what `replay_owned` authorizes a replay
+    // through, and recording it immediately keeps the row settled.
     let answer = sign_in_start_answer(sign_in, &bind_url);
-    let stored = json!({
-        "sign_in": sign_in,
-        "url": bind_url,
-        "user": account.id,
-    });
+    let stored = sign_in_start_marker(account.id);
     if let Err(error) = context
         .store
         .record_command_result(command_id, &fingerprint, stored)
@@ -756,19 +773,6 @@ pub(super) async fn mcp_sign_in_start(
         context.signins.lock().await.remove(&sign_in);
         return Err(store_error(error));
     }
-    // A concurrent delivery of this command may have recorded its answer
-    // first: answer that one and drop the flow this delivery planned.
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await?
-        && outcome.result.get("sign_in") != answer.get("sign_in")
-    {
-        context
-            .oauth
-            .forget_nonce(&context.browser_origin, sign_in)
-            .await;
-        context.signins.lock().await.remove(&sign_in);
-        return Ok(start_replay(outcome));
-    }
-
     Ok(Outcome {
         committed: None,
         result: answer,
@@ -782,15 +786,50 @@ fn sign_in_start_answer(sign_in: Id, url: &str) -> Value {
     json!({"sign_in": sign_in, "url": url})
 }
 
-/// Removes the recorded owner from a replayed start answer.
+/// The durable marker a sign-in start records under its command.
 ///
-/// The owner is in the record so a replay is checked against the account; it
-/// is not part of the answer a client reads.
-fn start_replay(mut outcome: Outcome) -> Outcome {
-    if let Some(result) = outcome.result.as_object_mut() {
-        result.remove("user");
-    }
-    outcome
+/// It names the owner a replay is authorized through and that the start ran.
+/// It deliberately carries no sign-in id or bind URL: those are process
+/// memory, and persisting them would let another process hand out a flow it
+/// cannot finish.
+pub(super) fn sign_in_start_marker(user: Id) -> Value {
+    json!({"user": user, "started": true})
+}
+
+/// Answers a repeated sign-in start from the flow this process still holds.
+///
+/// The recorded command result proves only who owns the command: the sign-in
+/// id and bind URL are process memory. A replay therefore looks the flow up by
+/// the command that started it and repeats the identical answer while this
+/// process holds it. No matching flow means another process (or a restart)
+/// cannot serve it, and the client gets a recoverable conflict instead of a
+/// stale id that no process could finish. The recorded answer itself is never
+/// repeated, so the old persisted shape cannot leak either.
+async fn sign_in_start_replay(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    outcome: Outcome,
+) -> Result<Outcome, ApiError> {
+    let answer = {
+        let mut signins = context.signins.lock().await;
+        sweep_sign_ins(&mut signins);
+        signins
+            .iter()
+            .find(|(_, pending)| pending.command == command_id && pending.account == account.id)
+            .map(|(sign_in, pending)| sign_in_start_answer(*sign_in, &pending.bind_url))
+    };
+    let Some(answer) = answer else {
+        return Err(ApiError::conflict(
+            "this sign-in is no longer available; start it again",
+        ));
+    };
+    Ok(Outcome {
+        committed: outcome.committed,
+        result: answer,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
 }
 
 /// The origin a command line's loopback redirect names, when it may receive a

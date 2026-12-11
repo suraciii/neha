@@ -30,6 +30,15 @@ pub(crate) struct RuntimeEphemeralState {
     pub(crate) bot_tokens: HashMap<String, BotToken>,
     /// Hosted Computers whose Workspaces are being reset.
     pub(crate) resetting_computers: HashSet<Id>,
+    /// Hosted Computers whose reset outcome is still unknown to this process.
+    ///
+    /// A Supervisor request may still be clearing the Workspace after the
+    /// original command already answered. The reset mark alone keeps Runs out;
+    /// this marker additionally tells a same-id retry that the recorded row's
+    /// NULL result is an in-doubt outcome, not a failed attempt it may take
+    /// over. It is process-local with the mark it qualifies and is cleared
+    /// when the worker manager resolves the outcome.
+    pub(crate) unknown_resets: HashSet<Id>,
     /// Runs whose Hot resume note this process already put in a Model prompt.
     pub(crate) consumed_resume_notes: HashSet<Id>,
     /// The authoritative Hosted Workspace roots for this process.
@@ -57,14 +66,36 @@ impl RuntimeEphemeralState {
         self.resetting_computers.contains(&computer)
     }
 
+    /// Returns whether a Hosted Computer's reset outcome is still unknown.
+    pub(crate) fn is_unknown_reset(&self, computer: Id) -> bool {
+        self.unknown_resets.contains(&computer)
+    }
+
+    /// Marks a Hosted Computer's reset as started with an unknown outcome.
+    ///
+    /// The mark stays until the worker manager learns whether the Supervisor
+    /// finished, so a retry cannot take the unconfirmed command row over and
+    /// clear the Workspace a second time.
+    pub(crate) fn mark_unknown_reset(&mut self, computer: Id) {
+        self.unknown_resets.insert(computer);
+    }
+
     /// Marks a Hosted Computer's Workspace as being reset.
     pub(crate) fn begin_reset(&mut self, computer: Id) {
         self.resetting_computers.insert(computer);
     }
 
     /// Clears the reset mark once the Workspace is ready again.
+    ///
+    /// Clearing the mark also clears the unknown-outcome marker: every path
+    /// that ends a reset ends its doubt, whether the manager confirmed the
+    /// Supervisor's result or a definite failure released the Computer. The
+    /// command row itself is settled separately when the Space knows the
+    /// answer; a released mark without a settled row is exactly the retryable
+    /// state a replay may take over.
     pub(crate) fn end_reset(&mut self, computer: Id) {
         self.resetting_computers.remove(&computer);
+        self.unknown_resets.remove(&computer);
     }
 
     /// Issues a token bound to one Run and its Chat.
@@ -382,8 +413,16 @@ mod tests {
         runtime.begin_reset(computer);
         runtime.begin_reset(computer);
         assert!(runtime.is_resetting(computer));
+        assert!(!runtime.is_unknown_reset(computer));
+        runtime.mark_unknown_reset(computer);
+        assert!(runtime.is_unknown_reset(computer));
+        assert!(
+            runtime.is_resetting(computer),
+            "an unknown outcome keeps the reset mark held"
+        );
         runtime.end_reset(computer);
         runtime.end_reset(computer);
         assert!(!runtime.is_resetting(computer));
+        assert!(!runtime.is_unknown_reset(computer));
     }
 }
