@@ -128,6 +128,12 @@ function dialogButton(label: string): HTMLButtonElement {
   return control;
 }
 
+// Lets the answers of reads that already started land before counting them.
+async function settle() {
+  for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 // Every Bot the fake Space lists: Scout, Quill, and Sage.
 function threeBots() {
   space.chats = [space.chat, space.otherChat, space.thirdChat];
@@ -170,6 +176,8 @@ describe("App Vault workspace", () => {
 
     flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
     await waitFor(() => expect(dialog()).toBeTruthy());
+    // The form is the one desktop drawer every Vault write uses.
+    expect(dialog().classList.contains("vault-drawer")).toBe(true);
     flush(() => fireEvent.click(dialogButton("SSH key")));
 
     typed(dialog(), "vault_create_label", "Prod bastion");
@@ -325,6 +333,7 @@ describe("App Vault workspace", () => {
 
     flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Edit")));
     await waitFor(() => expect(dialog()).toBeTruthy());
+    expect(dialog().classList.contains("vault-drawer")).toBe(true);
     typed(dialog(), "vault_edit_label", "Prod bastion (new)");
     typed(dialog(), "vault_edit_hint", "Reach the new bastion.");
     typed(dialog(), "vault-edit-field-host", "10.2.2.2");
@@ -341,6 +350,8 @@ describe("App Vault workspace", () => {
       label: "Prod bastion (new)",
       hint: "Reach the new bastion.",
       bots: { chosen: ["b2"] },
+      // A Bots change names the list the form was built from.
+      expected_bots: "all",
       values: { host: "10.2.2.2" },
     });
     await waitFor(() => expect(row(view, "Prod bastion (new)")).toBeTruthy());
@@ -354,6 +365,7 @@ describe("App Vault workspace", () => {
 
     flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Replace value")));
     await waitFor(() => expect(dialog()).toBeTruthy());
+    expect(dialog().classList.contains("vault-drawer")).toBe(true);
     // Every secret input opens empty: a saved secret is never read back.
     expect(field(dialog(), "vault-replace-field-private_key").value).toBe("");
     typed(dialog(), "vault-replace-field-private_key", "-----BEGIN NEW KEY-----");
@@ -436,6 +448,178 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(row(view, "Prod bastion")).toBeTruthy());
   });
 
+  it("keeps a custom row's input mounted and focused while the User types", async () => {
+    space.vaultEntries = [];
+    const view = await openVault();
+    await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
+    flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    flush(() => fireEvent.click(dialogButton("Custom")));
+
+    const key = field(dialog(), "vault_custom_key_1");
+    key.focus();
+    for (const typedSoFar of ["r", "re", "reg", "regi", "regio", "region"]) {
+      fireEvent.input(key, { target: { value: typedSoFar } });
+      flush();
+      // A re-created row would drop the focus and the next character.
+      expect(document.activeElement).toBe(key);
+      expect(field(dialog(), "vault_custom_key_1")).toBe(key);
+    }
+    expect(key.value).toBe("region");
+  });
+
+  it("keeps a public text field's choices and clears them for a secret", async () => {
+    space.vaultEntries = [];
+    const view = await openVault();
+    await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
+    flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    flush(() => fireEvent.click(dialogButton("Custom")));
+
+    typed(dialog(), "vault_custom_key_1", "engine");
+    typed(dialog(), "vault_custom_title_1", "Engine");
+    typed(dialog(), "vault_custom_choices_1", "postgres, mysql");
+    // Editing another property of the row leaves the choices alone.
+    typed(dialog(), "vault_custom_title_1", "Engine type");
+    expect(field(dialog(), "vault_custom_choices_1").value).toBe("postgres, mysql");
+
+    flush(() => fireEvent.click(field(dialog(), "vault_custom_secret_1")));
+    expect(dialog().querySelector('[name="vault_custom_choices_1"]')).toBeNull();
+    flush(() => fireEvent.click(field(dialog(), "vault_custom_secret_1")));
+    // A secret field carries no enum, so the choices are gone on the way back.
+    expect(field(dialog(), "vault_custom_choices_1").value).toBe("");
+  });
+
+  it("fills a custom field's default without typing and accepts a decimal step", async () => {
+    space.vaultEntries = [];
+    const view = await openVault();
+    await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
+    flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    flush(() => fireEvent.click(dialogButton("Custom")));
+
+    typed(dialog(), "vault_create_label", "Ratio credential");
+    typed(dialog(), "vault_create_hint", "Hold a ratio.");
+    typed(dialog(), "vault_custom_key_1", "ratio");
+    typed(dialog(), "vault_custom_title_1", "Ratio");
+    const typeSelect = dialog().querySelector<HTMLSelectElement>(
+      'select[name="vault_custom_type_1"]',
+    );
+    if (!typeSelect) throw new Error("no custom field type control");
+    fireEvent.change(typeSelect, { target: { value: "number" } });
+    flush();
+    typed(dialog(), "vault_custom_default_1", "1.5");
+    flush(() => fireEvent.click(field(dialog(), "vault_custom_required_1")));
+    flush(() => fireEvent.click(dialogButton("Add field")));
+    typed(dialog(), "vault_custom_key_2", "token");
+    typed(dialog(), "vault_custom_title_2", "Token");
+    flush(() => fireEvent.click(field(dialog(), "vault_custom_secret_2")));
+
+    const ratio = dialog().querySelector<HTMLInputElement>('[name="vault-create-field-ratio"]');
+    if (!ratio) throw new Error("no generated ratio field");
+    // The value input is named for the field, and a decimal starts at the
+    // field's declared default.
+    expect(ratio.getAttribute("aria-label")).toBe("Value for Ratio");
+    expect(ratio.getAttribute("step")).toBe("any");
+    expect(ratio.value).toBe("1.5");
+    typed(dialog(), "vault-create-field-token", "s3cret-token");
+
+    flush(() => fireEvent.click(dialogButton("Add credential")));
+    await waitFor(() => expect(space.vaultSets).toHaveLength(1));
+    const sent = space.vaultSets[0]!;
+    expect(sent.values).toEqual({ ratio: 1.5 });
+    expect(sent.schema?.required).toEqual(["ratio"]);
+    expect(sent.schema?.fields[0]).toMatchObject({ key: "ratio", type: "number", default: 1.5 });
+    expect(sent.secrets).toEqual({ token: "s3cret-token" });
+  });
+
+  it("shows a refused removal with the Space's words and keeps the entry", async () => {
+    space.vaultEntries = [{ ...sshEntry }];
+    space.refuse.vault_remove = new ProtocolError("invalid_argument", "the Space refused it");
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+
+    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Remove")));
+    await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Remove entry?")));
+    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+      "There is a problem with that value.",
+    );
+    // The refusal leaves the entry in place and the row armed for another try.
+    expect(row(view, "Prod bastion")).toBeTruthy();
+    expect(space.vaultRemoves).toEqual([]);
+  });
+
+  it("reads the Vault listing once per opening and once per change", async () => {
+    space.vaultEntries = [{ ...sshEntry }];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    await settle();
+    // Only the whole-Vault listing counts: a Chat's Card reads its own
+    // requests with `chat` named, which is a different read.
+    const reads = () =>
+      space.frames.filter(
+        (frame) =>
+          frame.name === "vault_list" &&
+          (frame.args as { chat?: string } | undefined)?.chat === undefined,
+      ).length;
+    expect(reads()).toBe(1);
+
+    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Remove")));
+    await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Remove entry?")));
+    await waitFor(() => expect(rows(view)).toHaveLength(0));
+    await settle();
+    // The record refreshed the shared listing; the page did not read it again.
+    expect(reads()).toBe(2);
+  });
+
+  it("refreshes and shows the Space's message when an edit conflicts", async () => {
+    space.vaultEntries = [{ ...sshEntry }];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    const reads = () =>
+      space.frames.filter(
+        (frame) =>
+          frame.name === "vault_list" &&
+          (frame.args as { chat?: string } | undefined)?.chat === undefined,
+      ).length;
+    const before = reads();
+
+    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Edit")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    typed(dialog(), "vault_edit_label", "Prod bastion (new)");
+    // Another client changed the entry between the read and this write.
+    space.refuse.vault_update = new ProtocolError("conflict", "the entry changed elsewhere");
+    flush(() => fireEvent.click(dialogButton("Save changes")));
+
+    await waitFor(() => expect(dialog().textContent).toContain("the entry changed elsewhere"));
+    // The refusal read the listing again, so the form and rows agree.
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    expect(space.vaultUpdates).toEqual([]);
+  });
+
+  it("follows a delivered entry's last use without a second read", async () => {
+    space.vaultEntries = [{ ...sshEntry }];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    // Let the session's calibration reads finish, so the event lands on a
+    // settled page rather than being replayed over an answer still arriving.
+    await settle();
+    const reads = () =>
+      space.frames.filter(
+        (frame) =>
+          frame.name === "vault_list" &&
+          (frame.args as { chat?: string } | undefined)?.chat === undefined,
+      ).length;
+    const before = reads();
+
+    space.useVault("e1", "b1", "2026-11-01T09:33:00.000Z");
+    await waitFor(() => expect(row(view, "Prod bastion").textContent).toContain("by Scout"));
+    expect(reads()).toBe(before + 1);
+  });
+
   it("persists the open view across a reload and leaves it for a Chat", async () => {
     history.replaceState(null, "");
     mobile();
@@ -450,10 +634,15 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(element(restored, ".vault__head h1").textContent).toBe("Vault"));
     await waitFor(() => expect(rows(restored)).toHaveLength(1));
 
-    // Choosing a Chat leaves the Vault as any other surface hands the main
-    // area over.
-    flush(() => fireEvent.click(rosterRow(restored, "Scout")));
+    // The phone's workspace carries its own Back to the Chat list; the roster
+    // is visible again and a Chat opens from it.
+    const back = element(restored, ".vault__back");
+    expect(back.getAttribute("aria-label")).toBe("Back");
+    flush(() => fireEvent.click(back));
     await waitFor(() => expect(restored.container.querySelector(".vault__head")).toBeNull());
     expect(history.state?.view).toBe("chats");
+    await waitFor(() => expect(rosterRow(restored, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(restored, "Scout")));
+    await waitFor(() => expect(element(restored, ".chat__name-text").textContent).toBe("Scout"));
   });
 });

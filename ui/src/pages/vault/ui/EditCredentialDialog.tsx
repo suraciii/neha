@@ -78,7 +78,10 @@ export default function EditCredentialDialog(props: {
   }
 
   function changed(): VaultUpdate {
-    const input: VaultUpdate = { entry: props.entry.entry };
+    // Every write names the Bots list the form was built from. The Space
+    // refuses a write based on another client's edit, and the page refreshes
+    // before showing that refusal.
+    const input: VaultUpdate = { entry: props.entry.entry, expected_bots: heldBots() };
     if (label().trim() !== (props.entry.label ?? "").trim()) input.label = label().trim();
     if (hint().trim() !== (props.entry.hint ?? "").trim()) input.hint = hint().trim();
     if (!sameVaultBots(nextBots(), heldBots())) input.bots = nextBots();

@@ -234,6 +234,14 @@ export function vaultVariablesFor(
     });
 }
 
+// Whether two Bots choices name the same Bots, in any order.
+function sameBots(left: VaultBots, right: VaultBots): boolean {
+  if (left === "all" || right === "all") return left === right;
+  if (left.chosen.length !== right.chosen.length) return false;
+  const known = new Set(right.chosen);
+  return left.chosen.every((id) => known.has(id));
+}
+
 function chosenBots(bots: VaultBots | null | undefined, bot: string): VaultBots {
   if (bots === undefined) return "all";
   if (bots === null) return "all";
@@ -530,6 +538,15 @@ export function createVaultDomain({
           }
           const entry = space.vaultEntries.find((known) => known.entry === asked.entry);
           if (!entry) throw refuseCommand("not_found", "no such Vault entry");
+          // A write that names the Bots it last read is refused when another
+          // client moved them, so the form can refresh and show the change.
+          if (
+            asked.expected_bots !== undefined &&
+            asked.expected_bots !== null &&
+            !sameBots(asked.expected_bots, entry.bots)
+          ) {
+            throw refuseCommand("conflict", "the Vault entry's Bots changed");
+          }
           // Only the named fields change; an absent one keeps the recorded value.
           if (asked.label !== undefined && asked.label !== null) entry.label = asked.label;
           if (asked.hint !== undefined && asked.hint !== null) entry.hint = asked.hint;

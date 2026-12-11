@@ -93,4 +93,21 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
   }
+
+  /* A background read that failed: the list stands, but a write from it may
+     meet a Space that changed since. Retry sits beside the sentence. */
+
+  .bot-vault__stale {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    color: var(--attention);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .bot-vault__stale svg {
+    flex: none;
+  }
 }

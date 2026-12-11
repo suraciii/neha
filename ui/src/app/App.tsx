@@ -1527,13 +1527,13 @@ export default function App() {
                             <VaultPage
                               open={vaultView}
                               openings={vaultOpenings}
-                              events={vaultEvents}
                               mcpEvents={libraryEvents}
                               commands={commands}
                               bots={() => chatState.bots}
                               entries={() => settingsState.vault}
                               status={() => settingsState.vaultStatus}
                               onRefresh={refreshVault}
+                              onBack={() => selectView("chats")}
                               onOpenPlugins={() => openPluginsTab("added")}
                             />
                             <Show when={showManage()}>

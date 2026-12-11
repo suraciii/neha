@@ -1998,6 +1998,7 @@ const app: Record<AppKey, string> = {
   "vault.error.read": "凭证库刷新失败。",
   "vault.error.text": "没有做任何更改。检查连接后再试一次。",
   "vault.error.title": "没能读取凭证库",
+  "vault.field.ariaValue": "{title}的值",
   "vault.field.bots": "可以使用它的 Bot",
   "vault.field.bots.all": "全部 Bot",
   "vault.field.bots.none": "还没有 Bot 可以使用它。",

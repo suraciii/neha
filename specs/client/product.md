@@ -1031,9 +1031,11 @@ A row shows the entry's label, name, template, hint, readable values, variables,
 
 The User grants an existing entry by choosing it in **Choose an existing entry** and pressing **Add**. The picker lists the User's entries that do not name this Bot yet and whose value the Space can read, and a grant keeps the entry's other Bots.
 
-An entry granted to this Bot alone offers **Revoke**, which asks first and then removes this Bot while keeping the entry and its other Bots. An entry left with no Bot stays in the [Vault workspace](#vault), paused.
+An entry whose Bots are a chosen list offers **Revoke**, which asks first and then removes this Bot while keeping the entry and its other Bots. An entry left with no Bot stays in the [Vault workspace](#vault), paused.
 
 An entry marked **All Bots** is read-only here and offers no per-Bot control. It says `Every Bot can use this entry. To revoke it for this Bot, narrow its Bots on the Vault page.`
+
+An access write that races another client's change is refused. The tab keeps the refusal, rereads the list, and lets the User retry.
 
 A one-Run grant stays in the Credential request Card and ends with the Run; this tab lists no one-Run grant.
 
@@ -1125,11 +1127,13 @@ A row names every Bot, the chosen Bots, or that no Bot MAY use it. An entry that
 | Replace value | Opens a drawer with the entry's secret fields; saving stores them, and the workspace never shows them |
 | Remove | Asks first with an inline confirmation, and a second press removes the entry |
 
-Edit changes no name, template, or schema, and the drawer shows the template read-only. Replace value fills only the fields the User changes and changes no Bots or metadata; an empty optional secret clears it.
+Edit changes the label, hint, readable values, and Bots; the drawer shows the name and template read-only.
 
-**Add credential** opens a drawer that starts from a template: API key, SSH key, Website login, Database, or Custom. The drawer takes a label, an optional hint, the template's fields, and the Bots that MAY use the entry.
+Replace value fills only the fields the User changes and changes no Bots or metadata. A blank optional secret keeps its stored value, and a checked clear control removes it even when the field holds text.
 
-The drawer derives the entry's name from its label, and an advanced control MAY change it before saving. The name never changes after the entry is created.
+**Add credential** opens a drawer that starts from a template: API key, SSH key, Website login, Database, or Custom. The drawer takes a label, a hint, the template's fields, and the Bots that MAY use the entry; the label and hint are required.
+
+The drawer shows the entry's name, which follows its label until the User changes the name. The name never changes after the entry is created.
 
 Custom adds and removes the fields the User declares. Each field names a key, a title, a type, whether it is required, and whether it is secret, and a secret string MAY be multiline.
 

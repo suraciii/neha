@@ -2084,6 +2084,7 @@ const app = {
   "vault.error.read": "The Vault could not be refreshed.",
   "vault.error.text": "Nothing was changed. Check the connection and try again.",
   "vault.error.title": "The Vault could not be read",
+  "vault.field.ariaValue": "Value for {title}",
   "vault.field.bots": "Bots that may use it",
   "vault.field.bots.all": "All Bots",
   "vault.field.bots.none": "No Bot can use it yet.",

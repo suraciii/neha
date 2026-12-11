@@ -48,7 +48,7 @@ With no entry, the workspace says that a Bot can ask for a credential in a Chat 
 
 Choose **Add credential** in the Vault workspace. Choose a template: **API key**, **SSH key**, **Website login**, **Database**, or **Custom**.
 
-The form takes a label, an optional hint, the template's fields, and the Bots that may use the entry. The label becomes the entry's name, which derives its environment variables; an advanced control lets you change the name before you save. The name and the template never change after that.
+The form takes a required label and hint, the template's fields, and the Bots that may use the entry. The name field starts from the label and updates with it until you change the name; the name derives the environment variables. The name and the template never change after you save.
 
 Save the entry, and the workspace lists it. You do not need a Chat or a waiting request to create an entry.
 
@@ -248,7 +248,9 @@ An entry's Bots decide which Bots may use it. Change them in the Vault workspace
 
 To grant a Bot an entry you already hold, open the Bot's details panel from its Chat header and choose its **Vault** tab. Under **Granted access**, choose the entry in **Choose an existing entry**, then choose **Add**. The Bot joins the entry's Bots, and the entry's other Bots stay.
 
-The tab lists the entries that Bot may use. **Revoke** appears on an entry granted to this Bot alone, asks you to confirm, and then removes this Bot while keeping the entry for its other Bots.
+The tab lists the entries that Bot may use. **Revoke** appears on any entry whose Bots are a chosen list, asks you to confirm, and then removes this Bot while keeping the entry and its other Bots.
+
+If another change got there first, the tab refuses the write, reads the list again, and you can try again.
 
 An entry that every Bot may use shows the marker **All Bots** and no Revoke action. Its hint says: *Every Bot can use this entry. To revoke it for this Bot, narrow its Bots on the Vault page.*
 
@@ -303,7 +305,9 @@ You can replace an entry's secret values without changing its name, so its varia
 
 ### In the browser
 
-Choose Replace value on the row in the Vault workspace. A single-value entry shows one field that hides the value. A structured entry shows its secret fields, and you fill only the fields you want to change.
+Choose Replace value on the row in the Vault workspace. A single-value entry shows one field that hides the value. A structured entry shows its secret fields, and you fill only the fields you want to change; a blank optional field keeps its stored value.
+
+Choose an optional field's **Clear** box to remove its stored value. A checked box ignores anything typed in that field, and a required secret field has no clear choice.
 
 Choose Replace, and the next action that carries the entry gets the new values.
 

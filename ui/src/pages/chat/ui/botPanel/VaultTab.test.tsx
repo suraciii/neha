@@ -156,7 +156,11 @@ describe("the Vault tab", () => {
     fireEvent.submit(select.closest("form") as HTMLFormElement);
 
     await waitFor(() => expect(space.vaultUpdates).toHaveLength(1));
-    expect(space.vaultUpdates[0]).toEqual({ entry: "e1", bots: { chosen: ["b2", "b1"] } });
+    expect(space.vaultUpdates[0]).toEqual({
+      entry: "e1",
+      bots: { chosen: ["b2", "b1"] },
+      expected_bots: { chosen: ["b2"] },
+    });
     expect(space.vaultEntries[0]?.bots).toEqual({ chosen: ["b2", "b1"] });
     // The list follows the write: the entry is now one this Bot may use.
     await waitFor(() => expect(row(view, "e1")).toBeTruthy());
@@ -198,6 +202,127 @@ describe("the Vault tab", () => {
     await waitFor(() => expect(row(view, "e1").textContent).toContain("Renamed key"));
   });
 
+  it("keeps the opening read when a change races it and the event read fails", async () => {
+    // The opening read and the read that follows the change are answered only
+    // when the test releases them, so both are in flight at known moments.
+    let releaseOpening: () => void = () => {};
+    let releaseChange: () => void = () => {};
+    space.holds = {
+      vault_list: [
+        new Promise<void>((resolve) => {
+          releaseOpening = resolve;
+        }),
+        new Promise<void>((resolve) => {
+          releaseChange = resolve;
+        }),
+      ],
+    };
+    space.vaultEntries = [entry()];
+    const view = renderTab();
+
+    // A Vault change arrives before the opening read has answered.
+    view.setEvents(1);
+    expect(view.container.textContent).toContain("Loading credentials…");
+    releaseOpening();
+
+    // The opening answer renders the list; the change is followed afterwards.
+    await waitFor(() => expect(row(view, "e1")).toBeTruthy());
+    expect(view.container.textContent).not.toContain("Loading credentials…");
+
+    // That follow-up read fails. The rows the opening answer carried stay, and
+    // the tab is not left in its loading state.
+    space.refuse = { vault_list: new Error("the follow-up read failed") };
+    releaseChange();
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("The Vault could not be refreshed."),
+    );
+    expect(row(view, "e1")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("Loading credentials…");
+    expect(view.container.textContent).not.toContain("The Vault could not be read");
+  });
+
+  it("keeps a picked grant and an armed removal across an unrelated refresh", async () => {
+    space.vaultEntries = [
+      entry({ bots: { chosen: ["b1", "b2"] } }),
+      entry({ entry: "e2", label: "Solo key", bots: { chosen: ["b2"] } }),
+    ];
+    const view = renderTab();
+
+    await waitFor(() => expect(row(view, "e1")).toBeTruthy());
+    const select = view.container.querySelector<HTMLSelectElement>('select[name="vault_grant"]');
+    if (!select) throw new Error("no grant picker");
+    flush(() => fireEvent.change(select, { target: { value: "e2" } }));
+    fireEvent.click(buttonIn(row(view, "e1"), "Revoke"));
+    await waitFor(() => expect(buttonIn(row(view, "e1"), "Cancel")).toBeTruthy());
+
+    // Another Bot used e1: the change reads the list again, but it must not
+    // cancel the answers the reader was already giving.
+    space.useVault("e1", "b2");
+    view.setEvents(1);
+    await waitFor(() => expect(row(view, "e1").textContent).toContain("Last used"));
+    expect(select.value).toBe("e2");
+    expect(buttonIn(row(view, "e1"), "Cancel")).toBeTruthy();
+
+    // The picked grant still names e2, and the same refresh keeps it too.
+    fireEvent.submit(select.closest("form") as HTMLFormElement);
+    await waitFor(() => expect(space.vaultUpdates).toHaveLength(1));
+    expect(space.vaultUpdates[0]).toEqual({
+      entry: "e2",
+      bots: { chosen: ["b2", "b1"] },
+      expected_bots: { chosen: ["b2"] },
+    });
+
+    // The armed removal survived both refreshes and still writes from the list
+    // the Space holds. (The refresh the grant started has to settle first, or
+    // the write is still on its way.)
+    await waitFor(() => expect(row(view, "e2")).toBeTruthy());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fireEvent.click(buttonIn(row(view, "e1"), "Revoke Scout"));
+    await waitFor(() => expect(space.vaultUpdates).toHaveLength(2));
+    expect(space.vaultUpdates[1]).toEqual({
+      entry: "e1",
+      bots: { chosen: ["b2"] },
+      expected_bots: { chosen: ["b1", "b2"] },
+    });
+  });
+
+  it("shows a refused write and reads the list the Space holds", async () => {
+    space.vaultEntries = [entry({ bots: { chosen: ["b2"] } })];
+    const view = renderTab();
+
+    const select = await waitFor(() => {
+      const found = view.container.querySelector<HTMLSelectElement>('select[name="vault_grant"]');
+      expect(found).not.toBeNull();
+      return found as HTMLSelectElement;
+    });
+    flush(() => fireEvent.change(select, { target: { value: "e1" } }));
+    // Another client changed the entry's Bots (and its label) after this tab
+    // read them. The write carries the snapshot it was based on, so the Space
+    // refuses it instead of overwriting the other client's change.
+    space.vaultEntries = [
+      { ...entry({ bots: { chosen: ["b3"] } }), label: "Renamed by another client" },
+    ];
+    fireEvent.submit(select.closest("form") as HTMLFormElement);
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        "the Vault entry's Bots changed",
+      ),
+    );
+    // The refusal stays while the tab reads the Space's answer again.
+    await waitFor(() => expect(view.container.textContent).toContain("Renamed by another client"));
+    expect(space.asked.filter((name) => name === "vault_list").length).toBeGreaterThanOrEqual(2);
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "the Vault entry's Bots changed",
+    );
+    // The write was based on the Bots this tab had read.
+    expect(space.vaultUpdates[0]).toEqual({
+      entry: "e1",
+      bots: { chosen: ["b2", "b1"] },
+      expected_bots: { chosen: ["b2"] },
+    });
+  });
+
   it("revokes this Bot from a chosen entry and keeps the entry", async () => {
     space.vaultEntries = [
       entry({ bots: { chosen: ["b1", "b2"] } }),
@@ -212,7 +337,11 @@ describe("the Vault tab", () => {
     await waitFor(() => expect(buttonIn(row(view, "e2"), "Cancel")).toBeTruthy());
     fireEvent.click(buttonIn(row(view, "e2"), "Revoke Scout"));
     await waitFor(() => expect(space.vaultUpdates).toHaveLength(1));
-    expect(space.vaultUpdates[0]).toEqual({ entry: "e2", bots: { chosen: [] } });
+    expect(space.vaultUpdates[0]).toEqual({
+      entry: "e2",
+      bots: { chosen: [] },
+      expected_bots: { chosen: ["b1"] },
+    });
     expect(space.vaultEntries).toHaveLength(2);
     expect(space.vaultEntries[1]?.bots).toEqual({ chosen: [] });
     await waitFor(() => expect(view.container.querySelector('[data-vault-entry="e2"]')).toBeNull());
@@ -222,7 +351,11 @@ describe("the Vault tab", () => {
     fireEvent.click(buttonIn(row(view, "e1"), "Revoke Scout"));
 
     await waitFor(() => expect(space.vaultUpdates).toHaveLength(2));
-    expect(space.vaultUpdates[1]).toEqual({ entry: "e1", bots: { chosen: ["b2"] } });
+    expect(space.vaultUpdates[1]).toEqual({
+      entry: "e1",
+      bots: { chosen: ["b2"] },
+      expected_bots: { chosen: ["b1", "b2"] },
+    });
     // Both entries stay in the Vault; only this Bot loses them.
     expect(space.vaultEntries).toHaveLength(2);
     expect(space.vaultEntries[0]?.bots).toEqual({ chosen: ["b2"] });

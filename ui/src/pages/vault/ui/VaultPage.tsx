@@ -30,15 +30,17 @@ export interface VaultPageProps {
   open: Accessor<boolean>;
   // Moves each time the roster selects the Vault, so the page reads again.
   openings: Accessor<number>;
-  // Page record events; the Vault's own events refresh the shared listing.
-  events: Accessor<number>;
-  // Library and MCP record events, which move the read-only MCP section.
+  // Library and MCP record events, which move the read-only MCP section. The
+  // Vault's own record events refresh the shared listing in the shell, so the
+  // page does not read it again for the same event.
   mcpEvents: Accessor<number>;
   commands: Commands;
   bots: Accessor<Bot[]>;
   entries: Accessor<VaultEntry[]>;
   status: Accessor<VaultReadStatus>;
   onRefresh: () => Promise<"ready" | "error" | "superseded">;
+  // Leaves the workspace for the Chat list; the narrow header's Back action.
+  onBack: () => void;
   // Opens Plugins, where an MCP server's credential is configured.
   onOpenPlugins: () => void;
 }
@@ -172,7 +174,6 @@ export default function VaultPage(props: VaultPageProps) {
     status: props.status,
     open: props.open,
     openings: props.openings,
-    events: props.events,
     mcpEvents: props.mcpEvents,
     refresh: props.onRefresh,
   });
@@ -245,6 +246,17 @@ export default function VaultPage(props: VaultPageProps) {
     <Show when={props.open()}>
       <header class="vault__head">
         <div class="vault__head-inner">
+          {/* The roster is the phone's home surface, so the workspace carries
+              its own Back there; the wide roster keeps the way out. */}
+          <button
+            class="btn vault__back"
+            type="button"
+            title={t("common.back")}
+            aria-label={t("common.back")}
+            onClick={props.onBack}
+          >
+            <Icon name="chevron-left" size="sm" />
+          </button>
           <h1 class="vault__title">{t("vault.title")}</h1>
           <button class="btn btn--primary" type="button" onClick={openCreate}>
             <Icon name="plus" size="sm" />
@@ -321,6 +333,14 @@ export default function VaultPage(props: VaultPageProps) {
               {t("vault.count", { shown: workspace.visible().length, total: entries().length })}
             </span>
           </div>
+
+          <Show when={dialog() === null ? workspace.error() : null}>
+            {(message) => (
+              <p class="vault__status" role="alert">
+                {message()}
+              </p>
+            )}
+          </Show>
 
           <Show when={workspace.note()}>
             {(note) => (

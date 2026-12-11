@@ -64,6 +64,11 @@ describe("App Vault settings summary", () => {
     expect(summary(view)).toContain("Credentials");
     expect(summary(view)).toContain("2");
     expect(summary(view)).toContain("Need attention");
+    // The needs-attention count is its own number, not merely the word.
+    const attention = Array.from(
+      element(view, "[data-settings-vault]").querySelectorAll<HTMLElement>(".detail-row"),
+    ).find((row) => row.textContent?.includes("Need attention"));
+    expect(attention?.querySelector(".detail-row__value")?.textContent).toBe("1");
     // The section no longer edits an entry: it has no row and no editor.
     expect(view.container.querySelector(".settings__pane .row--vault")).toBeNull();
     expect(view.container.querySelector('[name="vault_value"]')).toBeNull();

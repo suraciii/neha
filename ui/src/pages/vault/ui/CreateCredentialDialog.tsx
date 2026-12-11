@@ -127,7 +127,10 @@ export default function CreateCredentialDialog(props: {
     const out: Record<string, unknown> = {};
     for (const field of schema.fields) {
       const id = byKey.get(field.key);
-      if (id !== undefined) out[field.key] = customValues()[id];
+      if (id === undefined) continue;
+      const typed = customValues()[id];
+      // A field's declared default answers its value until the User types.
+      out[field.key] = typed === undefined ? field.default : typed;
     }
     return out;
   });
@@ -176,16 +179,19 @@ export default function CreateCredentialDialog(props: {
       current.map((row) => {
         if (row.id !== id) return row;
         const next = { ...row, ...patch };
-        // Secret and multi-line only belong to a text field; the type change
-        // clears the shape the new type cannot carry.
+        // A non-text field carries no secret, multi-line, or enum shape; a
+        // secret field carries no enum, and multi-line needs a secret text
+        // field. Choices belong to a public text field, so they survive a
+        // plain edit.
         if (next.type !== "string") {
           next.secret = false;
           next.multiline = false;
           next.choices = "";
         }
-        if (!next.secret) {
-          next.multiline = false;
+        if (next.secret) {
           next.choices = "";
+        } else {
+          next.multiline = false;
         }
         return next;
       }),
@@ -282,7 +288,8 @@ export default function CreateCredentialDialog(props: {
         if (isSecretField(field)) continue;
         const id = byKey.get(field.key);
         if (id === undefined) continue;
-        const value = customValues()[id];
+        const typed = customValues()[id];
+        const value = typed === undefined ? field.default : typed;
         if (value !== undefined && value !== null && value !== "") publicValues[field.key] = value;
       }
       secretValues = {};
@@ -327,6 +334,7 @@ export default function CreateCredentialDialog(props: {
     <DialogShell
       title={t("vault.create.title")}
       closeLabel={t("common.close")}
+      class="vault-drawer"
       busy={props.busy}
       onClose={props.onClose}
       onSubmit={(event) => void submit(event)}
@@ -448,34 +456,36 @@ export default function CreateCredentialDialog(props: {
               <span class="field__label">{t("vault.custom.title")}</span>
               <p class="field__hint">{t("vault.custom.hint")}</p>
             </div>
-            <For each={rows()}>
+            <For each={rows()} keyed={false}>
               {(row, index) => (
-                <fieldset class="vault-builder__row" data-vault-field={row.id}>
+                <fieldset class="vault-builder__row" data-vault-field={row().id}>
                   <legend class="vault-builder__legend">
-                    {t("vault.custom.row", { number: index() + 1 })}
+                    {t("vault.custom.row", { number: index + 1 })}
                   </legend>
                   <div class="field-row">
                     <div class="field">
                       <span class="field__label">{t("vault.custom.key")}</span>
                       <Input
-                        name={`vault_custom_key_${row.id}`}
+                        name={`vault_custom_key_${row().id}`}
                         ariaLabel={t("vault.custom.key")}
-                        value={row.key}
+                        value={row().key}
                         maxlength={32}
                         disabled={props.busy}
-                        ariaInvalid={rowErrors()[row.id] !== undefined}
-                        onInput={(event) => updateRow(row.id, { key: event.currentTarget.value })}
+                        ariaInvalid={rowErrors()[row().id] !== undefined}
+                        onInput={(event) => updateRow(row().id, { key: event.currentTarget.value })}
                       />
                     </div>
                     <div class="field">
                       <span class="field__label">{t("vault.custom.fieldTitle")}</span>
                       <Input
-                        name={`vault_custom_title_${row.id}`}
+                        name={`vault_custom_title_${row().id}`}
                         ariaLabel={t("vault.custom.fieldTitle")}
-                        value={row.title}
+                        value={row().title}
                         maxlength={80}
                         disabled={props.busy}
-                        onInput={(event) => updateRow(row.id, { title: event.currentTarget.value })}
+                        onInput={(event) =>
+                          updateRow(row().id, { title: event.currentTarget.value })
+                        }
                       />
                     </div>
                   </div>
@@ -483,12 +493,12 @@ export default function CreateCredentialDialog(props: {
                     <div class="field">
                       <span class="field__label">{t("vault.custom.type")}</span>
                       <Select
-                        name={`vault_custom_type_${row.id}`}
+                        name={`vault_custom_type_${row().id}`}
                         ariaLabel={t("vault.custom.type")}
-                        value={row.type}
+                        value={row().type}
                         disabled={props.busy}
                         onChange={(event) =>
-                          updateRow(row.id, {
+                          updateRow(row().id, {
                             type: event.currentTarget.value as CustomFieldRow["type"],
                           })
                         }
@@ -498,45 +508,45 @@ export default function CreateCredentialDialog(props: {
                         </For>
                       </Select>
                     </div>
-                    <Show when={!row.secret && row.type === "string"}>
+                    <Show when={!row().secret && row().type === "string"}>
                       <div class="field">
                         <span class="field__label">{t("vault.custom.choices")}</span>
                         <Input
-                          name={`vault_custom_choices_${row.id}`}
+                          name={`vault_custom_choices_${row().id}`}
                           ariaLabel={t("vault.custom.choices")}
-                          value={row.choices}
+                          value={row().choices}
                           disabled={props.busy}
                           onInput={(event) =>
-                            updateRow(row.id, { choices: event.currentTarget.value })
+                            updateRow(row().id, { choices: event.currentTarget.value })
                           }
                         />
                         <span class="field__hint">{t("vault.custom.choices.hint")}</span>
                       </div>
                     </Show>
-                    <Show when={!row.secret}>
+                    <Show when={!row().secret}>
                       <div class="field">
                         <span class="field__label">{t("vault.custom.default")}</span>
                         <Show
-                          when={row.type === "boolean"}
+                          when={row().type === "boolean"}
                           fallback={
                             <Input
-                              name={`vault_custom_default_${row.id}`}
+                              name={`vault_custom_default_${row().id}`}
                               ariaLabel={t("vault.custom.default")}
-                              value={row.defaultValue}
+                              value={row().defaultValue}
                               disabled={props.busy}
                               onInput={(event) =>
-                                updateRow(row.id, { defaultValue: event.currentTarget.value })
+                                updateRow(row().id, { defaultValue: event.currentTarget.value })
                               }
                             />
                           }
                         >
                           <Select
-                            name={`vault_custom_default_${row.id}`}
+                            name={`vault_custom_default_${row().id}`}
                             ariaLabel={t("vault.custom.default")}
-                            value={row.defaultValue}
+                            value={row().defaultValue}
                             disabled={props.busy}
                             onChange={(event) =>
-                              updateRow(row.id, { defaultValue: event.currentTarget.value })
+                              updateRow(row().id, { defaultValue: event.currentTarget.value })
                             }
                           >
                             <option value="">{t("vault.custom.default.none")}</option>
@@ -551,11 +561,11 @@ export default function CreateCredentialDialog(props: {
                     <label class="check">
                       <input
                         type="checkbox"
-                        name={`vault_custom_required_${row.id}`}
-                        checked={row.required}
+                        name={`vault_custom_required_${row().id}`}
+                        checked={row().required}
                         disabled={props.busy}
                         onChange={(event) =>
-                          updateRow(row.id, { required: event.currentTarget.checked })
+                          updateRow(row().id, { required: event.currentTarget.checked })
                         }
                       />
                       <span>{t("vault.custom.required")}</span>
@@ -563,24 +573,24 @@ export default function CreateCredentialDialog(props: {
                     <label class="check">
                       <input
                         type="checkbox"
-                        name={`vault_custom_secret_${row.id}`}
-                        checked={row.secret}
+                        name={`vault_custom_secret_${row().id}`}
+                        checked={row().secret}
                         disabled={props.busy}
                         onChange={(event) =>
-                          updateRow(row.id, { secret: event.currentTarget.checked })
+                          updateRow(row().id, { secret: event.currentTarget.checked })
                         }
                       />
                       <span>{t("vault.custom.secret")}</span>
                     </label>
-                    <Show when={row.secret && row.type === "string"}>
+                    <Show when={row().secret && row().type === "string"}>
                       <label class="check">
                         <input
                           type="checkbox"
-                          name={`vault_custom_multiline_${row.id}`}
-                          checked={row.multiline}
+                          name={`vault_custom_multiline_${row().id}`}
+                          checked={row().multiline}
                           disabled={props.busy}
                           onChange={(event) =>
-                            updateRow(row.id, { multiline: event.currentTarget.checked })
+                            updateRow(row().id, { multiline: event.currentTarget.checked })
                           }
                         />
                         <span>{t("vault.custom.multiline")}</span>
@@ -590,13 +600,13 @@ export default function CreateCredentialDialog(props: {
                       class="btn btn--quiet vault-builder__remove"
                       type="button"
                       disabled={props.busy || rows().length <= 1}
-                      onClick={() => removeRow(row.id)}
+                      onClick={() => removeRow(row().id)}
                     >
                       <Icon name="trash" size="sm" />
                       {t("vault.custom.remove")}
                     </button>
                   </div>
-                  <Show when={rowErrors()[row.id]}>
+                  <Show when={rowErrors()[row().id]}>
                     {(text) => (
                       <p class="field__error" role="alert">
                         {text()}

@@ -3095,9 +3095,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.vault.used") {
-      // A delivery is what the Settings row reports, so it refreshes the list
-      // while the dialog is open; a closed dialog reads the list when it opens.
-      if (settingsOpen()) void refreshVault();
+      // A delivery is what a row's last use reports, so Settings and the open
+      // workspace read the listing again; neither surface reads it on its own.
+      // The record callback runs outside tracking, so the route read is a
+      // deliberate current-value check rather than a reactive dependency.
+      if (settingsOpen() || untrack(() => view() === "vault")) void refreshVault();
       return;
     }
     if (chat && activeId() === chat) {

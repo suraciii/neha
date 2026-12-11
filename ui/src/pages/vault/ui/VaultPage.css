@@ -19,6 +19,18 @@
     padding: 8px 0;
   }
 
+  /* The phone's workspace carries its own Back; the wide layout leaves the
+     roster visible, so its way out is the roster. */
+  .vault__back {
+    display: none;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    border-radius: var(--r-sm);
+    color: var(--ink-2);
+  }
+
   .vault__title {
     flex: 1;
     min-width: 0;
@@ -507,6 +519,14 @@
   @media (max-width: 900px) {
     .vault__head {
       min-height: 52px;
+    }
+
+    .vault__back {
+      display: grid;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      border: 1px solid var(--line);
+      border-radius: 50%;
     }
 
     .vault__body {

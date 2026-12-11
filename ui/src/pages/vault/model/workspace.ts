@@ -15,7 +15,7 @@ import type {
   VaultTemplate,
   VaultUpdate,
 } from "@/shared/api";
-import type { MessageKey } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { vaultValueText } from "./display";
 
@@ -37,9 +37,7 @@ export interface VaultWorkspaceDeps {
   // and every roster press read the Vault again.
   open: Accessor<boolean>;
   openings: Accessor<number>;
-  // Page and library record events. The Vault's own events refresh the shared
-  // listing already; a page change asks for a quiet read as well.
-  events: Accessor<number>;
+  // Library and MCP record events, which move the read-only MCP section.
   mcpEvents: Accessor<number>;
   // Reads the Vault and publishes its status.
   refresh: () => Promise<"ready" | "error" | "superseded">;
@@ -128,17 +126,6 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     },
   );
 
-  // A record event that changed what a page shows asks for a quiet read. The
-  // Vault's own events already refreshed the shared listing; this keeps a
-  // last-use or another client's change visible while the page is open.
-  createEffect(
-    () => ({ open: deps.open(), events: deps.events() }),
-    (state, previous) => {
-      if (!state.open || previous === undefined || previous.events === state.events) return;
-      void deps.refresh();
-    },
-  );
-
   createEffect(
     () => ({ open: deps.open(), events: deps.mcpEvents() }),
     (state, previous) => {
@@ -154,19 +141,31 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     setRepairOnly(false);
   }
 
-  // One write's lifecycle: the dialog stays open on a refusal, and a saved
-  // write reports a failed follow-up read without undoing the save.
+  // A refused write stays in its dialog with the Space's words. A conflict —
+  // another client changed the entry between the read and the write — reads
+  // the listing again before showing the refusal, so the form and the rows
+  // agree on what the Space holds now.
+  function conflictMessage(reason: unknown): string | null {
+    if (reason === null || typeof reason !== "object") return null;
+    if (!("code" in reason) || (reason as { code?: unknown }).code !== "conflict") return null;
+    const message = (reason as { message?: unknown }).message;
+    return typeof message === "string" && message.trim() !== "" ? message : null;
+  }
+
+  // One write's lifecycle. The record refreshes the shared listing on its own
+  // event, so a saved write reads the Vault once, not once per reader.
   async function write(run: () => Promise<unknown>, done: MessageKey): Promise<boolean> {
     setBusy(true);
     setError(null);
     setNote(null);
     try {
       await run();
-      const read = await deps.refresh();
-      setNote(read === "error" ? "settings.vault.write.readFailed" : done);
+      setNote(done);
       return true;
     } catch (reason) {
-      setError(messageFor(reason));
+      const conflict = conflictMessage(reason);
+      if (conflict !== null) await deps.refresh();
+      setError(conflict ?? messageFor(reason));
       return false;
     } finally {
       setBusy(false);

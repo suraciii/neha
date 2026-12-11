@@ -9,6 +9,7 @@ import {
   Show,
 } from "solid-js";
 import type { Bot, BotListEntry, Commands, VaultBots, VaultEntry } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
@@ -33,6 +34,20 @@ interface VaultTabProps {
 }
 
 type ReadState = "idle" | "loading" | "ready" | "error";
+
+// The Space's word for a write it refused. A conflict says the entry's Bots
+// changed under this tab's read, so the Space's own sentence is the useful one;
+// every other refusal takes the shared naming.
+function writeRefusal(reason: unknown): string {
+  if (
+    reason instanceof ProtocolError &&
+    reason.code === "conflict" &&
+    reason.message.trim() !== ""
+  ) {
+    return reason.message;
+  }
+  return messageFor(reason);
+}
 
 // The Bots a chosen entry allows, or an empty list for an entry every Bot may
 // use. The Space keeps the record; the tab only reads it.
@@ -92,10 +107,17 @@ export default function VaultTab(props: VaultTabProps) {
   // The Space's refusal, shown beside the action that asked for the write.
   const [grantError, setGrantError] = createSignal<string | null>(null);
   const [revokeErrors, setRevokeErrors] = createSignal<Record<string, string>>({});
+  // A background read that failed: the rows stand, but a write based on them
+  // may meet a Space that changed since the tab last read.
+  const [syncFailed, setSyncFailed] = createSignal(false);
   // What the last write left behind, and a read that could not follow it.
   const [note, setNote] = createSignal<string | null>(null);
   // The entries that may use this Bot and the entries it still cannot use. A
   // chosen list that already names every entry leaves no grant to make.
+  const isGrantable = (entry: VaultEntry): boolean =>
+    entry.readable !== false &&
+    entry.bots !== "all" &&
+    !chosenBots(entry.bots).includes(props.bot().id);
   const allowed = createMemo(() =>
     entries()
       .filter((entry) => mayUse(entry, props.bot().id))
@@ -105,12 +127,7 @@ export default function VaultTab(props: VaultTabProps) {
   // nothing the Bot can use until the value is replaced.
   const grantable = createMemo(() =>
     entries()
-      .filter(
-        (entry) =>
-          entry.readable !== false &&
-          entry.bots !== "all" &&
-          !chosenBots(entry.bots).includes(props.bot().id),
-      )
+      .filter(isGrantable)
       .sort((left, right) => left.label.localeCompare(right.label)),
   );
   const selectedEntry = createMemo(() => grantable().find((entry) => entry.entry === selected()));
@@ -121,6 +138,11 @@ export default function VaultTab(props: VaultTabProps) {
   // The record change count the tab last read for, so only a later change asks
   // for another read. It starts as the count the tab opened with.
   let synced: number | null = null;
+  // A Vault change that arrived while the opening read was still on its way.
+  // It is followed once that read settles, so a background read can never take
+  // the loading state's place and then fail, discarding the one answer the tab
+  // is waiting to show.
+  let pendingSync = false;
 
   async function load() {
     const request = ++generation;
@@ -128,11 +150,16 @@ export default function VaultTab(props: VaultTabProps) {
     try {
       const answer = await props.commands.command("vault_list", {});
       if (request !== generation) return;
-      adopt(answer.entries ?? []);
+      adopt(answer.entries ?? [], true);
       setRead("ready");
+      setSyncFailed(false);
     } catch {
       if (request !== generation) return;
       setRead("error");
+    } finally {
+      // A newer read owns the state when this one lost its place, so only the
+      // read the tab still follows follows the change that waited for it.
+      if (request === generation) flushPendingSync();
     }
   }
 
@@ -143,25 +170,58 @@ export default function VaultTab(props: VaultTabProps) {
     try {
       const answer = await props.commands.command("vault_list", {});
       if (request !== generation) return;
-      adopt(answer.entries ?? []);
-      // A background read can be the first answer when it superseded the tab's
-      // own load; the list it carries is current, so the tab is ready.
+      adopt(answer.entries ?? [], false);
+      // The list a read carries is current, so it settles any loading state
+      // that is somehow still showing.
       if (read() !== "ready") setRead("ready");
+      setSyncFailed(false);
     } catch {
       if (request !== generation) return;
-      // A background read that fails leaves the list it already shows alone;
-      // the next record change, or a reopened tab, reads again. A read after a
-      // write the reader made says the write stands but the list is stale.
-      if (!background) setNote(t("settings.vault.write.readFailed"));
+      // A background read that fails leaves the list it already shows alone; a
+      // write based on it may meet a Space that changed since. It never leaves
+      // a loading state it did not own: with no answer to show, the read
+      // failure and its retry are the honest state.
+      if (read() === "loading" || read() === "idle") {
+        setRead("error");
+        return;
+      }
+      if (background) setSyncFailed(true);
+      // A read after a write the reader made says the write stands but the list
+      // is stale.
+      else setNote(t("settings.vault.write.readFailed"));
     }
   }
 
-  function adopt(next: VaultEntry[]) {
+  function flushPendingSync() {
+    if (!pendingSync) return;
+    pendingSync = false;
+    void reread(true);
+  }
+
+  function adopt(next: VaultEntry[], initial: boolean) {
     setEntries(next);
-    setSelected("");
-    setArmed(null);
-    setGrantError(null);
-    setRevokeErrors({});
+    if (initial) {
+      setSelected("");
+      setArmed(null);
+      setGrantError(null);
+      setRevokeErrors({});
+      return;
+    }
+    // A refresh keeps what the reader was doing: an unrelated Vault change must
+    // not cancel a picked grant or an armed removal. Only the answers whose
+    // entry the Space no longer offers are dropped.
+    const picked = selected();
+    if (picked !== "" && !next.some((entry) => entry.entry === picked && isGrantable(entry))) {
+      setSelected("");
+      setGrantError(null);
+    }
+    const removing = armed();
+    if (
+      removing !== null &&
+      !next.some((entry) => entry.entry === removing && entry.bots !== "all")
+    ) {
+      setArmed(null);
+    }
   }
 
   // How one entry's Bots are named. A deleted Bot stays in the record as a
@@ -192,11 +252,19 @@ export default function VaultTab(props: VaultTabProps) {
       await props.commands.command("vault_update", {
         entry: entry.entry,
         bots: { chosen: next },
+        // The Bots this tab read. If another client moved them, the Space
+        // refuses the write and the list below reads the change instead of
+        // overwriting it.
+        expected_bots: entry.bots,
       });
       setNote(t("chat.credential.granted"));
       await reread();
     } catch (reason) {
-      setGrantError(messageFor(reason));
+      setGrantError(writeRefusal(reason));
+      // The Space refused the write against the Bots this tab read. Another
+      // client may have changed the entry since, so read the list again and
+      // keep the refusal until the reader answers it.
+      void reread(true);
     } finally {
       setWriting(null);
     }
@@ -221,12 +289,16 @@ export default function VaultTab(props: VaultTabProps) {
       await props.commands.command("vault_update", {
         entry: entry.entry,
         bots: { chosen: remaining },
+        expected_bots: entry.bots,
       });
       setArmed(null);
       setNote(t("settingsGrants.revoke.done"));
       await reread();
     } catch (reason) {
-      setRevokeErrors((errors) => ({ ...errors, [entry.entry]: messageFor(reason) }));
+      setRevokeErrors((errors) => ({ ...errors, [entry.entry]: writeRefusal(reason) }));
+      // Show the Space's refusal beside the row and read the list again, so a
+      // retry starts from the Bots the Space actually holds.
+      void reread(true);
     } finally {
       setWriting(null);
     }
@@ -246,6 +318,7 @@ export default function VaultTab(props: VaultTabProps) {
       setRevokeErrors({});
       setSelected("");
       synced = props.vaultEvents() ?? null;
+      pendingSync = false;
       void load();
     },
   );
@@ -264,6 +337,14 @@ export default function VaultTab(props: VaultTabProps) {
       }
       if (events === synced || shown === "") return;
       synced = events;
+      // The read already under way owns the loading state. A change that
+      // arrived meanwhile waits for it instead of superseding it: if its own
+      // read failed, the generation guard would discard the answer the loading
+      // state is waiting to show and the tab would never leave it.
+      if (read() === "loading" || read() === "idle") {
+        pendingSync = true;
+        return;
+      }
       void reread(true);
     },
   );
@@ -277,6 +358,7 @@ export default function VaultTab(props: VaultTabProps) {
   });
   onCleanup(() => {
     generation += 1;
+    pendingSync = false;
   });
 
   return (
@@ -290,6 +372,19 @@ export default function VaultTab(props: VaultTabProps) {
             {message()}
           </p>
         )}
+      </Show>
+
+      {/* The rows stay, but the Space could not be read again: a grant or
+          removal based on them may meet a Space that changed since. Retry reads
+          again without dropping the list the reader already has. */}
+      <Show when={read() === "ready" && syncFailed()}>
+        <p class="bot-vault__stale" role="status">
+          <Icon name="alert" size="sm" />
+          <span>{t("vault.error.read")}</span>
+          <button class="link-btn" type="button" onClick={() => void reread(true)}>
+            {t("common.retry")}
+          </button>
+        </p>
       </Show>
 
       <Show when={read() === "idle" || read() === "loading"}>
@@ -342,10 +437,13 @@ export default function VaultTab(props: VaultTabProps) {
                   }}
                 >
                   <option value="">{t("vault.field.choose")}</option>
-                  <For each={grantable()}>
+                  {/* keyed={false} keeps the option elements when a
+                      background read answers, so the picker keeps the entry
+                      the reader chose instead of resetting to its placeholder. */}
+                  <For each={grantable()} keyed={false}>
                     {(entry) => (
-                      <option value={entry.entry}>
-                        {entry.label} · {entry.name}
+                      <option value={entry().entry}>
+                        {entry().label} · {entry().name}
                       </option>
                     )}
                   </For>

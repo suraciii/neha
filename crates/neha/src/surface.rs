@@ -1352,6 +1352,10 @@ pub struct VaultUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "Record<string, unknown> | null")]
     pub values: Option<BTreeMap<String, serde_json::Value>>,
+    /// The Bots the caller last read; a write based on another list is
+    /// refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_bots: Option<VaultBots>,
 }
 
 /// The entry a credential request is answered with when the User already holds
