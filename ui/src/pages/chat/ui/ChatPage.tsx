@@ -69,9 +69,7 @@ export interface ChatPageProps {
   groupWaitingOn: string | null | undefined;
   setChat: ChatSetter;
   // What the app shell's route says about the surface on screen.
-  showManage: Accessor<boolean>;
-  libraryView: Accessor<boolean>;
-  boardView: Accessor<boolean>;
+  chatView: Accessor<boolean>;
   showChat: Accessor<boolean>;
   chatSurface: Accessor<boolean>;
   needsSetup: Accessor<boolean>;
@@ -275,8 +273,7 @@ export default function ChatPage(props: ChatPageProps) {
     commands,
     chat,
     setChat,
-    showManage,
-    libraryView,
+    chatView,
     showChat,
     chatSurface,
     needsSetup,
@@ -325,7 +322,7 @@ export default function ChatPage(props: ChatPageProps) {
   } = props;
 
   return (
-    <Show when={!showManage() && !libraryView() && !props.boardView()}>
+    <Show when={chatView()}>
       <For each={panes()}>
         {(pane) => {
           // The values a view renders while it is leaving. The page's

@@ -384,20 +384,16 @@ export default function App() {
     },
   );
 
-  // The library route is cross-page state; the Chat shell derives what that
-  // view means for setup, the conversation, the Bot panel and the frame classes.
+  // The route owns the shell view; the Chat shell derives what that view means
+  // for setup, the conversation, the Bot panel and the frame classes.
   const libraryView = () => view() === "plugins";
-  const boardView = () => view() === "boards" || view() === "all-tasks";
   const boardSection = (): BoardSection | null =>
     view() === "boards" ? "boards" : view() === "all-tasks" ? "all-tasks" : null;
-  const { needsSetup, showChat, showManage, chatSurface, shellClass } = createChatShell({
+  const { needsSetup, showChat, showManage, chatView, chatSurface, shellClass } = createChatShell({
     chat: chatState,
     workspace: () => shellState.workspace,
     hasDefaultModel: () => shellState.models.some((model) => model.is_default),
     view,
-    libraryView,
-    boardView,
-    automationsView: () => view() === "automations",
   });
 
   // The chat runtime: the stores, the route it records into and the shell's
@@ -1424,9 +1420,7 @@ export default function App() {
                               pageEvents={pageEvents()}
                               taskEvents={taskEvents()}
                               threadRequest={threadRequest()}
-                              showManage={showManage}
-                              libraryView={libraryView}
-                              boardView={boardView}
+                              chatView={chatView}
                               panes={panes}
                               leavingChat={leavingChat}
                               chat={chatState}

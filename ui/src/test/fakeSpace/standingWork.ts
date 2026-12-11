@@ -50,9 +50,12 @@ export function standingWorkList(
   state: StandingWorkState,
   args: unknown,
 ): CommandResultMap["standing_work_list"] {
-  const asked = args as { bot: string };
+  const asked = args as { bot?: string | null } | undefined;
+  const bot = asked?.bot ?? null;
   return JSON.parse(
-    JSON.stringify(state.standingWork.filter((work) => work.bot === asked.bot)),
+    JSON.stringify(
+      bot === null ? state.standingWork : state.standingWork.filter((work) => work.bot === bot),
+    ),
   ) satisfies CommandResultMap["standing_work_list"];
 }
 
