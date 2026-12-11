@@ -79,6 +79,8 @@ High-frequency multi-step operations SHOULD consolidate into a bounded batch too
 
 The SSH end of a `transfer_file` checks no folder fence, so the approval card is the boundary there; the other Computer's access still applies. A read-only SSH Computer refuses a file written to it.
 
+`process_start`, `process_read`, `process_write`, `process_stop`, and `process_list` run and steer a long-running process or PTY terminal session on a Computer. A start is approved as the `shell` command it runs, and the other four ask no second card. A Subagent MAY use all five.
+
 A tool that takes the optional `computer` argument MUST resolve an exact id first, then a name that names exactly one Computer the Run MAY use. An ambiguous name MUST fail with the candidates named.
 
 A tool the target Computer cannot serve MUST refuse with that reason instead of asking for an approval. A pixel screen tool on a Local Computer and app control on a Hosted one are such tools.

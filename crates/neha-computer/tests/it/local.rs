@@ -4575,3 +4575,76 @@ mod read_isolation {
         }
     }
 }
+
+/// A terminal session inside a Hosted sandbox keeps the controlling terminal
+/// the daemon gave it: the sandbox's `--dev /dev` provides `/dev/tty`, the
+/// session reads what the caller writes, and bubblewrap does not start a fresh
+/// session that would drop the terminal.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_terminal_session_reads_its_input_and_opens_dev_tty() {
+    use neha_computer::local::{ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest};
+
+    let Some((_directory, runtime)) = hosted_runtime() else {
+        return;
+    };
+    let manager = ProcessManager::new();
+    let owner = ProcessOwner {
+        bot: "bot-1",
+        run: "run-1",
+    };
+    let started = manager
+        .start(
+            &runtime,
+            ProcessStartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: "echo READY; read line; echo GOT:$line; \
+                          exec 3</dev/tty && echo TTY_OK || echo TTY_FAIL",
+                pty: true,
+                wait: Duration::from_secs(5),
+                env: &[],
+                secret_files: &[],
+            },
+        )
+        .await
+        .expect("the terminal session starts");
+    assert!(started.pty, "the session runs on a terminal");
+    manager
+        .write(owner, &started.session, Some("hello\n"), None)
+        .await
+        .expect("the session receives input");
+    let mut cursors = ProcessCursors {
+        stdout: started.stdout.next_cursor,
+        stderr: started.stderr.next_cursor,
+    };
+    let mut text = started.stdout.text.clone() + &started.stderr.text;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !text.contains("TTY_OK") && tokio::time::Instant::now() < deadline {
+        let reply = manager
+            .read(owner, &started.session, cursors, Duration::from_secs(5))
+            .await
+            .expect("the session reads");
+        cursors = ProcessCursors {
+            stdout: reply.stdout.next_cursor,
+            stderr: reply.stderr.next_cursor,
+        };
+        text.push_str(&reply.stdout.text);
+        text.push_str(&reply.stderr.text);
+        if reply.exited {
+            break;
+        }
+    }
+    assert!(
+        text.contains("GOT:hello"),
+        "the session reads what it was written: {text:?}"
+    );
+    assert!(
+        text.contains("TTY_OK"),
+        "the sandbox's /dev/tty is the session's controlling terminal: {text:?}"
+    );
+    manager
+        .stop(owner, &started.session, cursors)
+        .await
+        .expect("the session stops");
+}
