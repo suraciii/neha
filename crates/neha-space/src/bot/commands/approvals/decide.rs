@@ -591,13 +591,9 @@ fn check_lasting_grant(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let bot = state
-            .bots
-            .get(&view.bot)
-            .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
         let computer = state
             .computers
-            .get(&bot.computer)
+            .get(&view.computer)
             .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
         if computer.kind != "local" {
             return Err(ApiError::invalid_argument(

@@ -186,10 +186,11 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
         .map(|bot| run.computer.unwrap_or(bot.computer));
     view.actions.iter().any(|action| {
         action.server.is_some()
-            || match action.computer {
-                Some(computer) => computer != target,
-                None => home.is_none_or(|home| home != target),
-            }
+            || (is_computer_action_tool(&action.tool)
+                && match action.computer {
+                    Some(computer) => computer != target,
+                    None => home.is_none_or(|home| home != target),
+                })
     })
 }
 
@@ -202,6 +203,25 @@ pub(crate) fn is_execution_or_write(tool: &str) -> bool {
     matches!(
         tool,
         "shell" | "write_file" | "run_skill_script" | "transfer_file"
+    ) || tool.starts_with("app_")
+}
+
+/// Whether one tool name runs as a Computer action.
+///
+/// A Record tool (`list_computers`, memory, plan, Vault, a Question) reaches no
+/// Computer and cannot taint one, even though its Event names no target.
+#[must_use]
+pub(crate) fn is_computer_action_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "shell"
+            | "read_file"
+            | "write_file"
+            | "list_files"
+            | "run_skill_script"
+            | "screenshot"
+            | "screen_act"
+            | "transfer_file"
     ) || tool.starts_with("app_")
 }
 

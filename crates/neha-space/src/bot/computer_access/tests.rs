@@ -258,6 +258,15 @@ fn taint_tracks_mcp_and_other_computers() {
     view.actions.push(action(None, Some(Id::new())));
     run = view.clone();
     assert!(tainted_outside_computer(&state, &run, laptop));
+
+    // A Record call reaches no Computer and never taints one.
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    let mut listing = action(None, None);
+    listing.tool = "list_computers".to_owned();
+    view.actions.push(listing);
+    run = view.clone();
+    assert!(!tainted_outside_computer(&state, &run, laptop));
 }
 
 #[test]

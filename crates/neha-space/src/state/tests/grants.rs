@@ -103,7 +103,22 @@ fn a_foreign_user_cannot_grant() {
 fn an_exclusive_computer_refuses_a_second_user() {
     let owner = Id::new();
     let mut state = State::default();
-    let first = create_computer(&mut state, owner, "hosted", 1);
+    let first = Id::new();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": first,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/exclusive",
+                "name": "Exclusive",
+                "sharing": "exclusive",
+            }),
+            1,
+        ))
+        .unwrap();
     let other = create_computer(&mut state, owner, "local", 2);
     let home_bot = create_bot(&mut state, owner, first, 3);
     let guest = create_bot(&mut state, owner, other, 4);

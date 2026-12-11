@@ -978,7 +978,11 @@ pub(crate) async fn computer_reset(
                         && state
                             .bots
                             .get(&run.bot)
-                            .is_some_and(|bot| bot.computer == computer)))
+                            .is_some_and(|bot| bot.computer == computer))
+                    || run
+                        .actions
+                        .iter()
+                        .any(|action| action.computer == Some(computer)))
         });
         if busy {
             return Err(ApiError::conflict(
@@ -1507,10 +1511,14 @@ pub(crate) async fn computer_stop(
             .map_err(|_| ApiError::internal("state lock"))?;
         let busy = state.runs.values().any(|run| {
             run.status.is_active()
-                && run
+                && (run
                     .computer
                     .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
                     == Some(computer)
+                    || run
+                        .actions
+                        .iter()
+                        .any(|action| action.computer == Some(computer)))
         });
         if busy {
             return Err(ApiError::invalid_argument(
@@ -1791,6 +1799,17 @@ async fn computer_delete_with_space(
         if bots_on(&state, computer) > 0 {
             return Err(ApiError::invalid_argument(
                 "move its Bots off the Desktop before deleting it",
+            ));
+        }
+        if state.runs.values().any(|run| {
+            run.status.is_active()
+                && run
+                    .actions
+                    .iter()
+                    .any(|action| action.computer == Some(computer))
+        }) {
+            return Err(ApiError::invalid_argument(
+                "a granted Run is acting on this Desktop; wait for it to finish and delete again",
             ));
         }
     };

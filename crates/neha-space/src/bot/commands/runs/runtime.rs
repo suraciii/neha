@@ -863,9 +863,20 @@ impl RedactingRuntime<'_> {
         if target == self.computer {
             return None;
         }
-        let state = self.state.read().ok()?;
-        let run = state.runs.get(&self.run)?;
-        let bot = state.bots.get(&run.bot)?;
+        // Fail closed: a state lock or a missing Run/Bot must stop the action,
+        // never read as "the Grant is still there".
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        let run = match state.runs.get(&self.run) {
+            Some(run) => run,
+            None => return Some("the run is gone".to_owned()),
+        };
+        let bot = match state.bots.get(&run.bot) {
+            Some(bot) => bot,
+            None => return Some("the Bot is gone".to_owned()),
+        };
         match crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target) {
             Ok(crate::bot::computer_access::ComputerUseKind::Granted) => None,
             Ok(crate::bot::computer_access::ComputerUseKind::Home) => None,
@@ -1209,9 +1220,33 @@ impl RedactingRuntime<'_> {
                 if access.cwd_writable && log.cwd.is_some() && to == home {
                     roots.extend(log.cwd.clone());
                 }
-                if !roots
-                    .iter()
-                    .any(|root| crate::bot::approval::under_root_for(&call.to_path, root, style))
+                // The Bot's own directory inside the Computer's Workspace is
+                // always writable and is not a grant.
+                if let Ok(state) = self.state.read()
+                    && let Some(computer) = state.computers.get(&to)
+                    && !computer.workspace.is_empty()
+                {
+                    let separator = if style == neha::folder::PathStyle::Windows {
+                        '\\'
+                    } else {
+                        '/'
+                    };
+                    roots.push(format!(
+                        "{}{separator}{}",
+                        computer.workspace.trim_end_matches(['/', '\\']),
+                        self.bot
+                    ));
+                }
+                // A relative destination resolves inside the Bot's Workspace,
+                // which the daemon already allows; only an absolute path needs
+                // the roots comparison.
+                let absolute = call.to_path.starts_with('/')
+                    || call.to_path.starts_with('\\')
+                    || call.to_path.get(1..2) == Some(":");
+                if absolute
+                    && !roots.iter().any(|root| {
+                        crate::bot::approval::under_root_for(&call.to_path, root, style)
+                    })
                 {
                     return Ok(neha_computer::ActionResult::failed(
                         "the destination path is outside what this Bot may write on that Computer",

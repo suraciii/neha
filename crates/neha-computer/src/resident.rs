@@ -269,6 +269,7 @@ pub fn open_delivery(
     runtimes: &Runtimes,
     bot: &str,
     full_access: bool,
+    write_roots: &[String],
     worker: bool,
 ) -> Result<LocalRuntime, String> {
     if worker {
@@ -288,7 +289,7 @@ pub fn open_delivery(
             full_access,
         )
         .and_then(|base| {
-            base.with_machine_access(false, &[], None)
+            base.with_machine_access(full_access, write_roots, None)
                 .map_err(|error| error.to_string())
         })
     }
