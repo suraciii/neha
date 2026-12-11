@@ -65,9 +65,10 @@ tracing-opentelemetry = { version = "0.34", default-features = false, features =
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# Bump the CI profile cache keys (`test-profile-v*` / `rust-checks-v*` /
-# `macos-intel-v*` / `msrv-v*` / `canary-v*` / `release-profile-v*`)
-# in `.github/workflows/` when changing optimization settings below.
+# Bump the CI profile cache keys (`test-profile-v*` / `rust-lint-v*` /
+# `rust-build-v*` / `macos-intel-v*` / `msrv-v*` / `canary-v*` /
+# `release-profile-v*`) in `.github/workflows/` when changing optimization
+# settings below.
 # Keep Cargo's default parallel codegen units (16) so ThinLTO optimizes across
 # units in parallel instead of serializing every crate on one core.
 [profile.release]

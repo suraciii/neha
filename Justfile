@@ -162,8 +162,14 @@ check-ci-changes:
 # Documentation, Python, and CI classifier hygiene; needs no Rust, Node, or Java.
 checks-docs: check-python-cache check-python check-specs check-ci-changes check-chaos-baseline
 
+# Fast Rust formatting, dependency policy, and clippy lint checks.
+checks-rust-lint: fmt deny clippy
+
+# Rust feature-matrix build check, wire type drift check, and rustdoc check.
+checks-rust-build: check-postgres-build wire-types doc
+
 # Rust static checks; fail-fast formatting and policy checks run before compiles.
-checks-rust: fmt deny check-postgres-build clippy wire-types doc
+checks-rust: checks-rust-lint checks-rust-build
 
 # Fast Android shell checks (web syntax, Java 8 rules, release version contract).
 checks-android: android-lint check-android-release
