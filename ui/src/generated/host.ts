@@ -431,7 +431,12 @@ groups_needing_successor: number, };
 /**
  * The Deployment's public configuration, and the signed-in Account when one exists.
  */
-export type DeploymentConfig = { initialized: boolean, ux_mode: string, address_mode: string, mode?: string, require_email: boolean, email_delivery: boolean, email_otp_enabled: boolean, registration_mode: RegistrationMode, default_space_quota: number, passkey_enabled: boolean, default_space_id: string | null, 
+export type DeploymentConfig = { initialized: boolean, ux_mode: string, address_mode: string, mode?: string, require_email: boolean, email_delivery: boolean, email_otp_enabled: boolean, registration_mode: RegistrationMode, default_space_quota: number, 
+/**
+ * Whether the deployment grants a new Account an initial credit once it
+ * verifies its email. Optional on the wire so an N-1 client still decodes.
+ */
+initial_credit_enabled?: boolean, passkey_enabled: boolean, default_space_id: string | null, 
 /**
  * The default Space's readable name, when one exists.
  */
@@ -786,6 +791,15 @@ export type HostSpaceMembersResponse = { members: Array<HostSpaceMemberView>, };
  * The Operator's Account invitation listing.
  */
 export type InvitationsResponse = { invitations: Array<HostInvitation>, };
+
+/**
+ * The answer to an Operator's mail-delivery test.
+ */
+export type MailTestResponse = { 
+/**
+ * Whether the gateway accepted the message.
+ */
+sent: boolean, };
 
 /**
  * One passkey as the client lists it.
