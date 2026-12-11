@@ -1,0 +1,76 @@
+@layer pages {
+  /* One channel's mark shares the 30px sunken square the Settings choices use,
+     so the section keeps the dialog's existing rhythm. */
+
+  .channels-section__icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-3);
+  }
+
+  /* The target Bot is one selectable value on a row. It takes the width it can
+     and never pushes the row past the pane at a narrow viewport. */
+
+  .channels-section__target {
+    width: min(100%, 240px);
+  }
+
+  .channels-section__value {
+    max-width: 100%;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  /* The proactive-window warning stays a hairline row like the rest of the
+     section; only the bell carries the attention mark. */
+
+  .channels-section__notice {
+    color: var(--attention);
+  }
+
+  .channels-scan {
+    display: grid;
+    justify-items: center;
+    gap: var(--sp-4);
+  }
+
+  .channels-scan__notes {
+    display: grid;
+    gap: var(--sp-2);
+    width: 100%;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: start;
+  }
+
+  .channels-scan__status {
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    text-align: center;
+  }
+
+  .channels-scan__expired {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    min-height: 200px;
+    padding: var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-3);
+    text-align: center;
+  }
+
+  @media (max-width: 560px) {
+    .channels-section__target {
+      width: 100%;
+    }
+  }
+}

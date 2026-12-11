@@ -76,6 +76,7 @@ export type SettingsSection =
   | "members"
   | "invitations"
   | "notifications"
+  | "channels"
   | "account";
 
 // A phone can keep a section name written by an older client. Read the name it
@@ -96,6 +97,7 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
     value === "vault" ||
     value === "members" ||
     value === "notifications" ||
+    value === "channels" ||
     value === "account"
     ? value
     : null;

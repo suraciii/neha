@@ -249,6 +249,8 @@ describe("i18n", () => {
       "Spaces",
       "Bot",
       "Bots",
+      "ClawBot",
+      "Vault",
       "Canvas",
       "Workspace",
       "Workspaces",

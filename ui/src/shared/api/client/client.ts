@@ -24,6 +24,11 @@ import type {
   Account,
   ApiErrorBody,
   AuthenticatorSetup,
+  ChannelAuthPoll,
+  ChannelAuthStarted,
+  ChannelSummary,
+  ChannelSyncMode,
+  ChannelsResponse,
   FileSummary,
   PushStatus,
   PushSubscriptionBody,
@@ -532,4 +537,21 @@ export const api = {
       method: "DELETE",
       body: JSON.stringify({ endpoint }),
     }),
+  // The signed-in User's Chat channels. The Space reads and writes only their
+  // own connection; the bot token never crosses this boundary.
+  channels: () => apiRequest<ChannelsResponse>("/api/channels"),
+  startChannelAuth: (body: { target_bot_id?: string } = {}) =>
+    apiRequest<ChannelAuthStarted>("/api/channels/weixin/auth/start", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  pollChannelAuth: (authId: string) =>
+    apiRequest<ChannelAuthPoll>(`/api/channels/weixin/auth/${encodeURIComponent(authId)}`),
+  patchChannel: (kind: string, body: { target_bot_id?: string; sync_mode?: ChannelSyncMode }) =>
+    apiRequest<ChannelSummary>(`/api/channels/${encodeURIComponent(kind)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  disconnectChannel: (kind: string) =>
+    apiRequestVoid(`/api/channels/${encodeURIComponent(kind)}`, { method: "DELETE" }),
 };

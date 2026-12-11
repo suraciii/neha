@@ -3,7 +3,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { formatBytes, type MemoryEntry, type PlanEntry, type Rule } from "@/shared/api";
+import { api, formatBytes, type MemoryEntry, type PlanEntry, type Rule } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf, space, usageOf } from "@/test/fakeSpace";
 import {
@@ -18,6 +18,7 @@ import {
   record,
   renderApp,
   rosterRow,
+  settingsSection,
   useView,
 } from "@/test/view";
 
@@ -321,6 +322,33 @@ describe("the Bot details panel", () => {
     expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain(
       "Space default",
     );
+  });
+
+  it("links the Bot's Info tab to Channels when it is the WeChat target", async () => {
+    const view = await openChat();
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [
+        {
+          kind: "weixin",
+          connected: true,
+          status: "active",
+          sync_mode: "smart",
+          target_bot_id: space.bot.id,
+          target_bot_name: space.bot.name,
+          proactive_window_active: true,
+          last_inbound_at: null,
+          last_error: null,
+        },
+      ],
+    });
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+
+    await waitFor(() => expect(tabText(view, "Identity")).toContain("Connected to WeChat"));
+    flush(() => fireEvent.click(button(view, "Open channel settings")));
+    await waitFor(() => expect(panelText(view, "Channels")).toBeTruthy());
+    expect(settingsSection(view, "Channels", "channels").getAttribute("aria-current")).toBe("page");
   });
 
   it("opens Added from the owner's quiet Manage plugins link", async () => {

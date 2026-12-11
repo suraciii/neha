@@ -1,0 +1,482 @@
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import {
+  api,
+  type Bot,
+  type ChannelAuthPoll,
+  type ChannelSummary,
+  type ChannelSyncMode,
+} from "@/shared/api";
+import { t } from "@/shared/i18n";
+import DialogShell from "@/shared/ui/DialogShell";
+import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
+import QrCode from "../QrCode";
+import "./ChannelsSection.css";
+
+// The QR login lives for five minutes in the Space; the browser stops asking
+// when that window closes and offers a fresh code instead.
+const AUTH_POLL_MS = 2_000;
+const AUTH_TIMEOUT_MS = 5 * 60 * 1_000;
+
+type ReadState = "idle" | "loading" | "ready" | "error";
+
+interface Scan {
+  authId: string;
+  content: string;
+  status: ChannelAuthPoll["status"];
+  targetBotId: string | null;
+}
+
+function pillOf(connection: ChannelSummary): { label: string; tone: string } {
+  if (connection.status === "reauth_required") {
+    return { label: t("settings.channels.state.reauth"), tone: "state-pill--attention" };
+  }
+  if (connection.status === "disabled") {
+    return { label: t("settings.channels.state.disabled"), tone: "" };
+  }
+  if (connection.status === "paused") {
+    return { label: t("settings.channels.state.paused"), tone: "state-pill--attention" };
+  }
+  if (!connection.proactive_window_active) {
+    return { label: t("settings.channels.state.dormant"), tone: "state-pill--attention" };
+  }
+  return { label: t("settings.channels.state.connected"), tone: "state-pill--connected" };
+}
+
+function syncModeOf(connection: ChannelSummary): ChannelSyncMode {
+  return connection.sync_mode === "wechat_only" ? "wechat_only" : "smart";
+}
+
+// Settings → Personal → Channels. One WeChat account is the User's own trust
+// zone: the connection posts to one Bot, and the target and sync mode change
+// without another scan. The component owns the channel read and QR poll because
+// both belong to this one section and stop when it leaves the screen.
+export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) {
+  const [read, setRead] = createSignal<ReadState>("idle");
+  const [loaded, setLoaded] = createSignal(false);
+  const [enabled, setEnabled] = createSignal(true);
+  const [connection, setConnection] = createSignal<ChannelSummary | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [connecting, setConnecting] = createSignal(false);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+  const [armedDisconnect, setArmedDisconnect] = createSignal(false);
+  const [scan, setScan] = createSignal<Scan | null>(null);
+
+  let mounted = true;
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let deadline = 0;
+  let polling = false;
+
+  function stopPolling() {
+    if (pollTimer !== undefined) {
+      clearInterval(pollTimer);
+      pollTimer = undefined;
+    }
+  }
+
+  function closeScan() {
+    stopPolling();
+    setScan(null);
+  }
+
+  onCleanup(() => {
+    mounted = false;
+    stopPolling();
+  });
+
+  async function load() {
+    setRead("loading");
+    setActionError(null);
+    try {
+      const answer = await api.channels();
+      if (!mounted) return;
+      setEnabled(answer.enabled);
+      setConnection(answer.channels.find((channel) => channel.connected) ?? null);
+      setLoaded(true);
+      setRead("ready");
+    } catch {
+      if (!mounted) return;
+      setRead("error");
+    }
+  }
+
+  // The channel belongs to one section, so its read starts when the section
+  // shows and a phone's Back tears the poll down with the pane.
+  createEffect(
+    () => props.shown,
+    (shown) => {
+      if (shown) void load();
+      else {
+        setArmedDisconnect(false);
+        closeScan();
+      }
+    },
+  );
+
+  function expireScan() {
+    stopPolling();
+    setScan((current) =>
+      current && current.status !== "confirmed" ? { ...current, status: "expired" } : current,
+    );
+  }
+
+  async function poll(id: string) {
+    if (polling || !mounted) return;
+    if (Date.now() >= deadline) {
+      expireScan();
+      return;
+    }
+    polling = true;
+    try {
+      const answer = await api.pollChannelAuth(id);
+      if (!mounted || scan()?.authId !== id) return;
+      if (answer.status === "confirmed") {
+        stopPolling();
+        setScan(null);
+        if (answer.connection) {
+          setConnection(answer.connection);
+          setRead("ready");
+          setLoaded(true);
+        } else {
+          void load();
+        }
+        return;
+      }
+      if (answer.status === "expired") {
+        stopPolling();
+      }
+      setScan((current) => (current ? { ...current, status: answer.status } : current));
+    } catch {
+      // A refused poll is a read failure, not a lost login: keep asking until
+      // the Space answers or the five-minute window closes.
+    } finally {
+      polling = false;
+    }
+  }
+
+  async function beginAuth(targetBotId: string | null = null) {
+    if (connecting()) return;
+    closeScan();
+    setConnecting(true);
+    setActionError(null);
+    try {
+      const started = await api.startChannelAuth(
+        targetBotId === null ? {} : { target_bot_id: targetBotId },
+      );
+      // The User may leave the section while the QR is being created; a hidden
+      // pane never starts a poll it would not show.
+      if (!mounted || !props.shown) return;
+      setScan({
+        authId: started.auth_id,
+        content: started.qrcode_content,
+        status: "wait",
+        targetBotId,
+      });
+      deadline = Date.now() + AUTH_TIMEOUT_MS;
+      pollTimer = setInterval(() => {
+        if (Date.now() >= deadline) {
+          expireScan();
+          return;
+        }
+        const id = scan()?.authId;
+        if (id) void poll(id);
+      }, AUTH_POLL_MS);
+    } catch {
+      if (mounted) setActionError(t("settings.channels.error.connect"));
+    } finally {
+      if (mounted) setConnecting(false);
+    }
+  }
+
+  async function patchChannel(values: { target_bot_id?: string; sync_mode?: ChannelSyncMode }) {
+    const current = connection();
+    if (!current || busy()) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const updated = await api.patchChannel(current.kind, values);
+      if (mounted) setConnection(updated);
+    } catch {
+      if (mounted) setActionError(t("settings.channels.error.save"));
+    } finally {
+      if (mounted) setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    const current = connection();
+    if (!current) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api.disconnectChannel(current.kind);
+      if (!mounted) return;
+      setConnection(null);
+      setArmedDisconnect(false);
+    } catch {
+      // Keeping the confirmation armed lets the User press the same action
+      // again instead of re-arming it one step away.
+      if (mounted) setActionError(t("settings.channels.error.disconnect"));
+    } finally {
+      if (mounted) setBusy(false);
+    }
+  }
+
+  const targetId = () => connection()?.target_bot_id ?? null;
+  const targetInList = () => props.bots.some((bot) => bot.id === targetId());
+  const targetName = () => connection()?.target_bot_name ?? t("settings.channels.target.none");
+  const statusText = (current: Scan) =>
+    current.status === "scanned"
+      ? t("settings.channels.scan.scanned")
+      : t("settings.channels.scan.waiting");
+
+  return (
+    <Show when={props.shown}>
+      <section
+        class="settings-section channels-section"
+        aria-busy={read() === "loading" ? "true" : "false"}
+      >
+        <h2 class="settings-section__title">{t("settings.section.channels")}</h2>
+
+        <Show when={read() === "error"}>
+          <div class="rows">
+            <div class="row">
+              <div class="row__text">
+                <span class="row__name">{t("settings.channels.load.error")}</span>
+              </div>
+              <button class="btn btn--quiet" type="button" onClick={() => void load()}>
+                {t("settings.channels.retry")}
+              </button>
+            </div>
+          </div>
+        </Show>
+
+        <Show when={!loaded() && read() !== "error"}>
+          <p class="panel__note" role="status">
+            {t("settings.channels.loading")}
+          </p>
+        </Show>
+
+        <Show when={loaded()}>
+          <Show
+            when={enabled()}
+            fallback={
+              <div class="rows">
+                <div class="row">
+                  <span class="channels-section__icon">
+                    <Icon name="message" size="sm" />
+                  </span>
+                  <div class="row__text">
+                    <span class="row__name">{t("settings.channels.weixin.name")}</span>
+                    <span class="row__meta">{t("settings.channels.disabled")}</span>
+                  </div>
+                </div>
+              </div>
+            }
+          >
+            <Show
+              when={connection()}
+              fallback={
+                <div class="rows">
+                  <div class="row">
+                    <span class="channels-section__icon">
+                      <Icon name="message" size="sm" />
+                    </span>
+                    <div class="row__text">
+                      <span class="row__name">{t("settings.channels.weixin.name")}</span>
+                      <span class="row__meta">{t("settings.channels.weixin.intro")}</span>
+                      <span class="row__meta">{t("settings.channels.scan.requirement")}</span>
+                    </div>
+                    <button
+                      class="btn btn--primary"
+                      type="button"
+                      disabled={connecting()}
+                      onClick={() => void beginAuth()}
+                    >
+                      {connecting()
+                        ? t("settings.channels.scan.connecting")
+                        : t("settings.channels.connect")}
+                    </button>
+                  </div>
+                </div>
+              }
+            >
+              {(current) => (
+                <div class="rows">
+                  <div class="row">
+                    <span class="channels-section__icon">
+                      <Icon name="message" size="sm" />
+                    </span>
+                    <div class="row__text">
+                      <span class="row__name">{t("settings.channels.weixin.name")}</span>
+                    </div>
+                    <span class={`state-pill ${pillOf(current()).tone}`}>
+                      <span class="state-pill__dot" />
+                      {pillOf(current()).label}
+                    </span>
+                  </div>
+
+                  <Show when={!current().proactive_window_active}>
+                    <div class="row channels-section__notice" role="status">
+                      <Icon name="bell" size="sm" />
+                      <span class="row__meta">{t("settings.channels.proactive.dormant")}</span>
+                    </div>
+                  </Show>
+
+                  <Show when={current().last_error}>
+                    {(message) => (
+                      <div class="row">
+                        <span class="row__meta">
+                          {t("settings.channels.lastError", { message: message() })}
+                        </span>
+                      </div>
+                    )}
+                  </Show>
+
+                  <div class="row">
+                    <div class="row__text">
+                      <span class="row__name">{t("settings.channels.target.label")}</span>
+                      <span class="row__meta">{t("settings.channels.target.note")}</span>
+                    </div>
+                    <Show
+                      when={props.bots.length > 0}
+                      fallback={<span class="channels-section__value">{targetName()}</span>}
+                    >
+                      <select
+                        class="input channels-section__target"
+                        name="channel_target_bot"
+                        aria-label={t("settings.channels.target.label")}
+                        value={targetId() ?? ""}
+                        disabled={busy()}
+                        onChange={(event) => {
+                          const chosen = event.currentTarget.value;
+                          if (chosen !== "" && chosen !== targetId()) {
+                            void patchChannel({ target_bot_id: chosen });
+                          }
+                        }}
+                      >
+                        <Show when={targetId() === null}>
+                          <option value="">{t("settings.channels.target.placeholder")}</option>
+                        </Show>
+                        <Show when={targetId() !== null && !targetInList()}>
+                          <option value={targetId() ?? ""}>{targetName()}</option>
+                        </Show>
+                        <For each={props.bots}>
+                          {(bot) => <option value={bot.id}>{bot.name}</option>}
+                        </For>
+                      </select>
+                    </Show>
+                  </div>
+
+                  <div class="row">
+                    <div class="row__text">
+                      <span class="row__name">{t("settings.channels.sync.label")}</span>
+                      <span class="row__meta">{t("settings.channels.sync.note")}</span>
+                    </div>
+                    <SegmentedControl
+                      items={[
+                        { value: "smart", label: t("settings.channels.sync.smart") },
+                        { value: "wechat_only", label: t("settings.channels.sync.wechat") },
+                      ]}
+                      value={syncModeOf(current())}
+                      label={t("settings.channels.sync.label")}
+                      onChange={(value) => {
+                        if (value !== syncModeOf(current())) {
+                          void patchChannel({ sync_mode: value });
+                        }
+                      }}
+                    />
+                  </div>
+
+                  <div class="row">
+                    <div class="row__actions">
+                      <button
+                        class="btn btn--quiet"
+                        type="button"
+                        disabled={busy()}
+                        onClick={() => void beginAuth(current().target_bot_id ?? null)}
+                      >
+                        {t("settings.channels.rescan")}
+                      </button>
+                      <InlineConfirm
+                        armed={armedDisconnect()}
+                        label={t("settings.channels.disconnect")}
+                        confirmLabel={t("settings.channels.disconnect.confirm")}
+                        hint={t("settings.channels.disconnect.hint")}
+                        disabled={busy()}
+                        working={busy()}
+                        onArm={() => {
+                          setActionError(null);
+                          setArmedDisconnect(true);
+                        }}
+                        onCancel={() => {
+                          setActionError(null);
+                          setArmedDisconnect(false);
+                        }}
+                        onConfirm={disconnect}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </Show>
+          </Show>
+        </Show>
+
+        <Show when={actionError()}>
+          {(message) => (
+            <p class="field__error" role="alert">
+              {message()}
+            </p>
+          )}
+        </Show>
+      </section>
+
+      <Show when={scan()}>
+        {(current) => (
+          <DialogShell
+            title={t("settings.channels.scan.title")}
+            closeLabel={t("settings.channels.scan.close")}
+            size="sm"
+            onClose={closeScan}
+            footer={{
+              cancel: {
+                label: t("settings.channels.scan.close"),
+                onClick: closeScan,
+              },
+              confirm:
+                current().status === "expired"
+                  ? {
+                      label: t("settings.channels.scan.refresh"),
+                      disabled: connecting(),
+                      onClick: () => void beginAuth(current().targetBotId),
+                    }
+                  : undefined,
+            }}
+          >
+            <div class="channels-scan">
+              <div class="channels-scan__notes">
+                <p>{t("settings.channels.scan.requirement")}</p>
+                <p>{t("settings.channels.scan.privacy")}</p>
+              </div>
+              <Show
+                when={current().status !== "expired"}
+                fallback={
+                  <p class="channels-scan__expired" role="status">
+                    {t("settings.channels.scan.expired")}
+                  </p>
+                }
+              >
+                <QrCode value={current().content} label={t("settings.channels.scan.qr")} />
+                <p class="channels-scan__status" role="status">
+                  {statusText(current())}
+                </p>
+              </Show>
+            </div>
+          </DialogShell>
+        )}
+      </Show>
+    </Show>
+  );
+}

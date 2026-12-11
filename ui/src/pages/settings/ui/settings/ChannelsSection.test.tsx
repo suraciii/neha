@@ -1,0 +1,255 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Bot, ChannelSummary } from "@/shared/api";
+import { api } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { botUsageOf } from "@/test/fakeSpace";
+import ChannelsSection from "./ChannelsSection";
+
+function botOf(id: string, name: string): Bot {
+  return {
+    id,
+    owner: "u1",
+    name,
+    computer: `c-${id}`,
+    chat: `h-${id}`,
+    created: "2026-01-01T00:00:00.000Z",
+    access: { kind: "owner_only" },
+    manage_bots: false,
+    full_access: false,
+    grants: [],
+    read_grants: [],
+    thinking: null,
+    model: null,
+    response_mode: "mentions",
+    usage: botUsageOf(),
+    skills: [],
+    mcps: [],
+  };
+}
+
+const bots = [botOf("b1", "Scout"), botOf("b2", "Quill")];
+
+function connected(overrides: Partial<ChannelSummary> = {}): ChannelSummary {
+  return {
+    kind: "weixin",
+    connected: true,
+    status: "active",
+    sync_mode: "smart",
+    target_bot_id: "b1",
+    target_bot_name: "Scout",
+    proactive_window_active: true,
+    last_inbound_at: null,
+    last_error: null,
+    ...overrides,
+  };
+}
+
+function renderSection(overrides: { bots?: Bot[] } = {}) {
+  return render(() => <ChannelsSection shown bots={overrides.bots ?? bots} />);
+}
+
+beforeEach(() => {
+  setLocale("en-US");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("the WeChat channel section", () => {
+  it("offers the connection when no WeChat account is linked", async () => {
+    const read = vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+    const view = renderSection();
+
+    await waitFor(() => expect(view.getByText("WeChat (ClawBot)")).toBeTruthy());
+    expect(
+      view.getByText(
+        "Message your Bot, send and receive files, and answer approvals directly in WeChat.",
+      ),
+    ).toBeTruthy();
+    expect(
+      view.getByText("Requires WeChat 8.0.70 or later with WeChat ClawBot enabled."),
+    ).toBeTruthy();
+    expect(view.getByRole("button", { name: "Connect WeChat" })).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("states that the Space does not enable the channel", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: false, channels: [] });
+    const view = renderSection();
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("WeChat is not enabled for this Space."),
+    );
+    expect(view.queryByRole("button", { name: "Connect WeChat" })).toBeNull();
+  });
+
+  it("offers a retry when the channel read fails", async () => {
+    const read = vi
+      .spyOn(api, "channels")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ enabled: true, channels: [] });
+    const view = renderSection();
+
+    await waitFor(() =>
+      expect(view.getByText("The WeChat channel could not be read.")).toBeTruthy(),
+    );
+    fireEvent.click(view.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.getByRole("button", { name: "Connect WeChat" })).toBeTruthy());
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the QR code and waits for the scan", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+    const start = vi.spyOn(api, "startChannelAuth").mockResolvedValue({
+      auth_id: "a1",
+      qrcode_content: "weixin://qr/a1",
+      expires_in: 300_000_000,
+    });
+    const poll = vi.spyOn(api, "pollChannelAuth").mockResolvedValue({
+      status: "wait",
+      connection: null,
+    });
+    const view = renderSection();
+
+    const connect = await waitFor(() => view.getByRole("button", { name: "Connect WeChat" }));
+    fireEvent.click(connect);
+
+    await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
+    expect(start).toHaveBeenCalledWith({});
+    expect(document.body.textContent).toContain(
+      "Requires WeChat 8.0.70 or later with WeChat ClawBot enabled.",
+    );
+    expect(document.body.textContent).toContain(
+      "Messages and files pass through Tencent's WeChat servers. Vault keys are never sent through WeChat.",
+    );
+    const qr = document.querySelector('svg[role="img"][aria-label="WeChat connection QR code"]');
+    expect(qr).toBeTruthy();
+    // The first poll follows the two-second interval, not the start request.
+    expect(poll).not.toHaveBeenCalled();
+  });
+
+  it("shows a connected channel with its target Bot and sync mode", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
+    const patch = vi
+      .spyOn(api, "patchChannel")
+      .mockImplementation(async (_kind, values) => connected(values));
+    const view = renderSection();
+
+    await waitFor(() => expect(view.container.textContent).toContain("Connected"));
+    const target = view.container.querySelector<HTMLSelectElement>(
+      'select[name="channel_target_bot"]',
+    );
+    if (!target) throw new Error("no target Bot select");
+    expect(target.value).toBe("b1");
+
+    fireEvent.change(target, { target: { value: "b2" } });
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { target_bot_id: "b2" }));
+    // A save keeps the row busy until the answer lands; the next change waits
+    // for that same row to accept input again.
+    await waitFor(() =>
+      expect(
+        view.container.querySelector<HTMLSelectElement>('select[name="channel_target_bot"]')
+          ?.disabled,
+      ).toBe(false),
+    );
+
+    const only = view.getByRole<HTMLButtonElement>("button", { name: "WeChat only" });
+    fireEvent.click(only);
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { sync_mode: "wechat_only" }));
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "WeChat only" }).getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+  });
+
+  it("stops polling the login when the QR dialog closes", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+    vi.spyOn(api, "startChannelAuth").mockResolvedValue({
+      auth_id: "a1",
+      qrcode_content: "weixin://qr/a1",
+      expires_in: 300_000_000,
+    });
+    vi.spyOn(api, "pollChannelAuth").mockResolvedValue({ status: "wait", connection: null });
+    const view = renderSection();
+
+    fireEvent.click(await waitFor(() => view.getByRole("button", { name: "Connect WeChat" })));
+    await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
+
+    const close = document.querySelector<HTMLButtonElement>(".dialog__close");
+    if (!close) throw new Error("no close control on the QR dialog");
+    const clear = vi.spyOn(globalThis, "clearInterval");
+    fireEvent.click(close);
+
+    await waitFor(() => expect(document.body.textContent).not.toContain("Waiting for scan…"));
+    expect(clear).toHaveBeenCalled();
+  });
+
+  it("disarms a pending disconnect when the section leaves the screen", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
+    const [shown, setShown] = createSignal(true);
+    const view = render(() => <ChannelsSection shown={shown()} bots={bots} />);
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Disconnect" })).toBeTruthy());
+    fireEvent.click(view.getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(view.getByText(/Disconnect WeChat\?/)).toBeTruthy());
+
+    flush(() => setShown(false));
+    flush(() => setShown(true));
+    await waitFor(() => expect(view.getByRole("button", { name: "Disconnect" })).toBeTruthy());
+    expect(view.queryByText(/Disconnect WeChat\?/)).toBeNull();
+  });
+
+  it("shows the current target Bot read-only when the Bot list is unavailable", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
+    const view = renderSection({ bots: [] });
+
+    await waitFor(() => expect(view.container.textContent).toContain("Scout"));
+    expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
+  });
+
+  it("marks a dormant proactive window and says how to reopen it", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [connected({ proactive_window_active: false })],
+    });
+    const view = renderSection();
+
+    await waitFor(() => expect(view.container.textContent).toContain("Proactive push asleep"));
+    expect(view.container.textContent).toContain(
+      "Proactive push is asleep: send any message in WeChat to restore delivery for the next 24 hours.",
+    );
+  });
+
+  it("names the last error the Space recorded", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [connected({ last_error: "the token was rejected" })],
+    });
+    const view = renderSection();
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Last error: the token was rejected"),
+    );
+  });
+
+  it("confirms before disconnecting and returns to the connect action", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
+    const disconnect = vi.spyOn(api, "disconnectChannel").mockResolvedValue(undefined);
+    const view = renderSection();
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Disconnect" })).toBeTruthy());
+    fireEvent.click(view.getByRole("button", { name: "Disconnect" }));
+
+    await waitFor(() => expect(view.getByText(/Disconnect WeChat\?/)).toBeTruthy());
+    expect(disconnect).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(disconnect).toHaveBeenCalledWith("weixin"));
+    await waitFor(() => expect(view.getByRole("button", { name: "Connect WeChat" })).toBeTruthy());
+  });
+});
