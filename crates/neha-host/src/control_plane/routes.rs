@@ -26,7 +26,8 @@ use neha_space::identity::SessionClient;
 use super::mail::{MailLocale, MailTestError};
 use super::{
     AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminSpaceCreditDetail, ControlPlane,
-    EmailChangeOutcome, EmailOtpOutcome, HostAccount, HostSession, HostSpace, HostingError,
+    EmailChangeOutcome, EmailOtpOutcome, ExternalCallback, ExternalStart, ExternalStep,
+    HostAccount, HostOrigin, HostOriginKind, HostSession, HostSpace, HostingError,
     SpaceInvitationRegistration,
 };
 
@@ -40,6 +41,14 @@ pub(crate) fn router(hosting: Arc<ControlPlane>) -> Router {
         .route("/api/host/login/code/request", post(request_email_otp))
         .route("/api/host/login/code/verify", post(verify_email_otp))
         .route("/api/host/register", post(register_open))
+        .route(
+            "/api/host/oauth/{provider}/start",
+            get(start_external_sign_in),
+        )
+        .route(
+            "/api/host/oauth/{provider}/callback",
+            get(external_sign_in_callback),
+        )
         .route("/api/host/passkeys", get(list_passkeys))
         .route(
             "/api/host/passkeys/register/start",
@@ -530,6 +539,21 @@ impl From<HostingError> for HostApiError {
                 code: "account_directory_unavailable",
                 message: "the Account Space directory is unavailable; try again".to_owned(),
             },
+            HostingError::PasswordLoginDisabled => Self {
+                status: StatusCode::FORBIDDEN,
+                code: "password_login_disabled",
+                message: "this deployment signs Users in through an external provider".to_owned(),
+            },
+            HostingError::ExternalSignInUnavailable | HostingError::ExternalRefused(_) => Self {
+                status: StatusCode::FORBIDDEN,
+                code: "external_sign_in_refused",
+                message: error.to_string(),
+            },
+            HostingError::IdentityTaken => Self {
+                status: StatusCode::CONFLICT,
+                code: "identity_taken",
+                message: "that external account is already linked to another Account".to_owned(),
+            },
             other => {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -906,9 +930,9 @@ pub use neha_host_api::routes::{
     AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
     CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
-    EmailChangeResponse, HostMe, HostSpaceMemberView, HostSpaceMembersResponse,
-    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete,
-    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+    EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
+    HostSpaceMembersResponse, InvitationsResponse, MailTestResponse, SessionView,
+    SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 
 pub(crate) fn account_json(account: &HostAccount) -> Value {
@@ -1066,6 +1090,22 @@ async fn config(
         ),
         connect_enabled: Some(hosting.connect_origin().is_some()),
         email_verification: hosting.verification_required(),
+        password_login: hosting.password_login(),
+        external_providers: hosting
+            .external_providers()
+            .iter()
+            .map(|provider| ExternalProviderView {
+                id: provider.id.clone(),
+                kind: match provider.kind {
+                    neha_space::config::ExternalProviderKind::Google => "google",
+                    neha_space::config::ExternalProviderKind::GitHub => "github",
+                    neha_space::config::ExternalProviderKind::Microsoft => "microsoft",
+                    neha_space::config::ExternalProviderKind::Oidc => "oidc",
+                }
+                .to_owned(),
+                display_name: provider.brand_display_name().to_owned(),
+            })
+            .collect(),
         account,
     }))
 }
@@ -1077,6 +1117,114 @@ fn passkey_enabled(origin: &str) -> bool {
     crate::passkey::ceremony_origin(&url)
 }
 
+/// Refuses a password endpoint on a deployment that signs Users in elsewhere.
+fn require_password_login(hosting: &ControlPlane) -> Result<(), HostApiError> {
+    if hosting.password_login() {
+        return Ok(());
+    }
+    Err(HostingError::PasswordLoginDisabled.into())
+}
+
+#[derive(Deserialize)]
+struct ExternalStartQuery {
+    #[serde(default)]
+    return_to: Option<String>,
+    #[serde(default)]
+    invite: Option<String>,
+    #[serde(default)]
+    space_invite: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ExternalCallbackQuery {
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// Resolves the origin this request reached, falling back to the deployment's
+/// public origin for a request that names no Host.
+fn external_origin(hosting: &ControlPlane, headers: &HeaderMap) -> HostOrigin {
+    hosting.request_origin(headers).unwrap_or_else(|| {
+        let origin = hosting.public_origin().trim_end_matches('/').to_owned();
+        let secure = origin.starts_with("https://");
+        HostOrigin {
+            kind: HostOriginKind::Local,
+            origin,
+            secure,
+            cookie_name: hosting.session_cookie_name(),
+        }
+    })
+}
+
+/// Sends the browser on to the provider, or back to the sign-in page.
+async fn start_external_sign_in(
+    State(hosting): State<Arc<ControlPlane>>,
+    AxumPath(provider): AxumPath<String>,
+    Query(query): Query<ExternalStartQuery>,
+    headers: HeaderMap,
+) -> Result<Response, HostApiError> {
+    let origin = external_origin(&hosting, &headers);
+    let step = hosting
+        .external_start(
+            &provider,
+            &headers,
+            &origin,
+            ExternalStart {
+                return_to: query.return_to,
+                invite: query.invite,
+                space_invite: query.space_invite,
+            },
+        )
+        .await?;
+    Ok(redirect_step(step))
+}
+
+/// Finishes one external sign-in the provider answered.
+async fn external_sign_in_callback(
+    State(hosting): State<Arc<ControlPlane>>,
+    AxumPath(provider): AxumPath<String>,
+    Query(query): Query<ExternalCallbackQuery>,
+    headers: HeaderMap,
+) -> Result<Response, HostApiError> {
+    let origin = external_origin(&hosting, &headers);
+    let step = hosting
+        .external_callback(
+            &provider,
+            &headers,
+            &origin,
+            ExternalCallback {
+                state: query.state,
+                code: query.code,
+                error: query.error,
+            },
+        )
+        .await?;
+    Ok(redirect_step(step))
+}
+
+/// Turns one external sign-in step into a redirect response.
+fn redirect_step(step: ExternalStep) -> Response {
+    let mut response = StatusCode::FOUND.into_response();
+    let head = response.headers_mut();
+    head.insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    if let Ok(location) = HeaderValue::from_str(&step.location) {
+        head.insert(axum::http::header::LOCATION, location);
+    }
+    for cookie in step.cookies {
+        if let Ok(value) = HeaderValue::from_str(&cookie) {
+            head.append(SET_COOKIE, value);
+        }
+    }
+    response
+}
+
 async fn login(
     State(hosting): State<Arc<ControlPlane>>,
     ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
@@ -1085,6 +1233,7 @@ async fn login(
     OriginalUri(uri): OriginalUri,
     Json(request): Json<LoginRequest>,
 ) -> Result<Response, HostApiError> {
+    require_password_login(&hosting)?;
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     let identifier = request
@@ -1663,6 +1812,7 @@ async fn request_password_reset(
     OriginalUri(uri): OriginalUri,
     Json(request): Json<RequestPasswordReset>,
 ) -> Result<Json<Value>, HostApiError> {
+    require_password_login(&hosting)?;
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
@@ -1676,6 +1826,7 @@ async fn reset_password(
     headers: HeaderMap,
     Json(request): Json<ResetPassword>,
 ) -> Result<Response, HostApiError> {
+    require_password_login(&hosting)?;
     require_origin(&headers, &hosting)?;
     let result = hosting
         .reset_password(&request.email, &request.code, &request.password)
@@ -1699,6 +1850,7 @@ async fn change_password(
     authed: HostAuthed,
     Json(request): Json<ChangePasswordRequest>,
 ) -> Result<Response, HostApiError> {
+    require_password_login(&hosting)?;
     require_origin(&headers, &hosting)?;
     let result = hosting
         .change_password(
@@ -1957,6 +2109,7 @@ async fn register_open(
     OriginalUri(uri): OriginalUri,
     Json(request): Json<OpenRegisterRequest>,
 ) -> Result<Response, HostApiError> {
+    require_password_login(&hosting)?;
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     let registered = hosting
@@ -2399,6 +2552,7 @@ async fn redeem_invitation(
     Json(request): Json<RedeemInvitationRequest>,
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting)?;
+    require_password_login(&hosting)?;
     let (account, token) = hosting
         .redeem_invitation(
             &request.token,
@@ -2470,6 +2624,7 @@ async fn register_space_invitation(
     Json(request): Json<RegisterSpaceInvitationRequest>,
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting)?;
+    require_password_login(&hosting)?;
     let (display_name, local_name) = if hosting.policy.security.require_email {
         (
             request.display_name.clone().unwrap_or_default(),

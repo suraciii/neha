@@ -30,6 +30,8 @@ const config: DeploymentConfig = {
   domain: "neha.test",
   origin: "https://neha.test",
   email_verification: false,
+  password_login: true,
+  external_providers: [],
   account: null,
 };
 const owner: SpaceMember = {

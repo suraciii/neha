@@ -253,6 +253,8 @@ const host = {
   "host.join.create": "Create account",
   "host.join.creating": "Creating account…",
   "host.join.current": "Signed in as {email}",
+  "host.join.external_hint":
+    "This Deployment signs people in with an identity provider. Choose yours to accept this invitation.",
   "host.join.hint": "This invitation can add Spaces to an Account on this deployment.",
   "host.join.login_hint":
     "Sign in with your existing deployment account to accept this invitation.",

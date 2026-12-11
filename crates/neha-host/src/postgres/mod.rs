@@ -19,7 +19,7 @@ use sqlx::postgres::PgPool;
 pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
 #[cfg(test)]
 pub(crate) use schema::{HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES};
-pub(crate) use schema::{host_v11_schema_present, host_v12_schema_present};
+pub(crate) use schema::{host_v12_schema_present, host_v13_schema_present};
 pub use schema::{initialize, initialize_connection};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -72,11 +72,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
     )
     .await?;
     if supported == current {
-        let v11_ready =
-            found != current - 2 || schema::host_v11_schema_present(&mut connection).await?;
-        if !v11_ready || !schema::host_v12_schema_present(&mut connection).await? {
+        let previous_ready =
+            found != current - 2 || schema::host_v12_schema_present(&mut connection).await?;
+        if !previous_ready || !schema::host_v13_schema_present(&mut connection).await? {
             return Err(PostgresError::Config(format!(
-                "host_schema schema version {found} has no Host schema 11/12 objects; run migrate-schema --expand before startup"
+                "host_schema schema version {found} has no Host schema 12/13 objects; run migrate-schema --expand before startup"
             )));
         }
     }

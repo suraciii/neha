@@ -1,0 +1,1538 @@
+//! End-to-end external sign-in through a loopback OpenID Connect provider.
+
+use super::*;
+
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use axum::extract::{Form, State};
+use axum::response::{IntoResponse as _, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use jsonwebtoken::{Algorithm, EncodingKey, Header as JwtHeader, encode};
+use neha::id::Id;
+use neha_space::config::{AuthConfig, ExternalProvider, ExternalProviderKind};
+use rsa::pkcs1::EncodeRsaPrivateKey as _;
+use rsa::traits::PublicKeyParts as _;
+use serde::Deserialize;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+/// The one provider every test configures.
+const PROVIDER: &str = "corp";
+
+/// The client identifier the fake provider issues tokens for.
+const CLIENT_ID: &str = "neha-test-client";
+
+/// The client secret the fake provider requires at its token endpoint.
+const CLIENT_SECRET: &str = "test-client-secret";
+
+/// The authorization code the fake provider exchanges.
+const TEST_CODE: &str = "test-authorization-code";
+
+/// The stable subject the fake provider reports for its one User.
+const SUBJECT: &str = "external-user-1";
+
+/// The address that User proves.
+const MEMBER_EMAIL: &str = "member@example.com";
+
+/// The callback the provider is asked to redirect to.
+fn redirect_uri() -> String {
+    format!("{ORIGIN}/api/host/oauth/{PROVIDER}/callback")
+}
+
+/// Starts a Hosted deployment that offers the given sign-in methods and has
+/// finished Operator setup.
+///
+/// The deployment reaches loopback, so the fake provider beside it stands in
+/// for a real issuer. Setup runs first because an external sign-in never
+/// creates the first Account of all: the deployment would otherwise be left
+/// unable to claim its first Operator.
+async fn fixture_with(auth: AuthConfig) -> Fixture {
+    fixture_with_operator(auth).await.0
+}
+
+/// Starts a Hosted deployment that offers the given sign-in methods, has
+/// finished Operator setup, and returns that Operator's Session cookie.
+///
+/// The deployment reaches loopback, so the fake provider beside it stands in
+/// for a real issuer. Setup runs first because an external sign-in never
+/// creates the first Account of all: the deployment would otherwise be left
+/// unable to claim its first Operator.
+async fn fixture_with_operator(auth: AuthConfig) -> (Fixture, String) {
+    let fixture = uninitialized_fixture_with(auth).await;
+    let operator = set_up(&fixture).await;
+    (fixture, operator)
+}
+
+/// Starts a Hosted deployment that offers the given sign-in methods but has
+/// not created its first Account yet.
+///
+/// Only the tests that exercise what a deployment does before Operator setup
+/// use this; everywhere else [`fixture_with`] is the starting state.
+async fn uninitialized_fixture_with(auth: AuthConfig) -> Fixture {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let ui = directory.path().join("ui");
+    std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
+    std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>")
+        .expect("the client entry point");
+    std::fs::write(ui.join("assets/app.js"), "console.log('neha')").expect("a client asset");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    let config = Config {
+        root: directory.path().to_path_buf(),
+        storage: Storage::Local,
+        domain: DOMAIN.to_owned(),
+        origin: ORIGIN.to_owned(),
+        external_origin: None,
+        ui: Some(ui),
+        multi_space: false,
+        worker_config: None,
+        mailer: None,
+    };
+    let running = Hosting::start_for_test_with_auth(
+        config,
+        listener,
+        neha_space::config::DeploymentMode::Standalone,
+        auth,
+    )
+    .await
+    .expect("the deployment starts");
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client");
+
+    Fixture {
+        _directory: directory,
+        _running: running,
+        base,
+        client,
+    }
+}
+
+/// Finishes the deployment's one-time Operator setup through the real route
+/// and returns the Operator's Session cookie.
+///
+/// A Hosted single-Space deployment prints its one-time token in the setup URL
+/// rather than writing `host/operator-token`, which only a multi-Space
+/// deployment uses.
+async fn set_up(fixture: &Fixture) -> String {
+    let setup_url = fixture
+        ._running
+        .setup_url()
+        .expect("an uninitialized deployment offers a setup URL");
+    let token = reqwest::Url::parse(setup_url)
+        .expect("a setup URL")
+        .fragment()
+        .expect("the one-time token in the setup URL")
+        .to_owned();
+    let response = fixture
+        .post(
+            "/api/host/setup",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    let status = response.status();
+    let cookie = cookie_header(&response, "__Host-neha_host");
+    let body = response.text().await.expect("the setup response");
+    assert_eq!(status, StatusCode::OK, "the deployment setup: {body}");
+    cookie_pair(&cookie.expect("the Operator Session cookie"))
+}
+
+/// The provider configuration every test starts from.
+fn provider(idp: &MockIdp) -> ExternalProvider {
+    ExternalProvider {
+        id: PROVIDER.to_owned(),
+        kind: ExternalProviderKind::Oidc,
+        display_name: "Corp SSO".to_owned(),
+        client_id: CLIENT_ID.to_owned(),
+        client_secret: CLIENT_SECRET.to_owned(),
+        issuer: Some(idp.issuer()),
+        tenant: None,
+        scopes: vec![
+            "openid".to_owned(),
+            "email".to_owned(),
+            "profile".to_owned(),
+        ],
+        allowed_email_domains: Vec::new(),
+        allow_sign_up: None,
+        trust_unverified_email: false,
+    }
+}
+
+/// A sign-in configuration that keeps the password form.
+fn auth(provider: ExternalProvider) -> AuthConfig {
+    AuthConfig {
+        password_login: true,
+        providers: vec![provider],
+    }
+}
+
+/// Stores one admission mode without going through an Operator token.
+async fn set_registration_mode(fixture: &Fixture, mode: crate::RegistrationMode) {
+    let store = &fixture._running.hosting.cp.store;
+    let mut config = store
+        .deployment_config()
+        .await
+        .expect("the deployment configuration");
+    config.registration_mode = Some(mode);
+    config.updated_at = neha::time::Timestamp::now().as_microseconds();
+    store
+        .set_deployment_config(&config)
+        .await
+        .expect("the admission settings");
+}
+
+/// Creates one Account whose address is verified, as a password Account would
+/// be after following its verification link.
+async fn create_verified_account(fixture: &Fixture, email: &str) -> HostAccount {
+    let store = &fixture._running.hosting.cp.store;
+    let account = store
+        .create_account(email, "Member", "unused-password-hash", false, 0)
+        .await
+        .expect("an account");
+    let code = store
+        .create_email_code("account", email, Duration::from_secs(60))
+        .await
+        .expect("an email code");
+    let verified = store
+        .verify_account_email(account.id, email, &code)
+        .await
+        .expect("the verification")
+        .expect("a verified account");
+    assert!(verified.email_verified);
+    verified
+}
+
+/// Every Account the deployment holds.
+async fn accounts(fixture: &Fixture) -> Vec<HostAccount> {
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .all_accounts()
+        .await
+        .expect("the accounts")
+}
+
+/// The SingleOrigin default Space that Operator setup creates.
+async fn default_space(fixture: &Fixture) -> Id {
+    fixture
+        ._running
+        .hosting
+        .cp
+        .default_space_id()
+        .await
+        .expect("the deployment store")
+        .expect("the default Space Setup created")
+}
+
+/// Creates one Space invitation through the real route and returns its bearer
+/// token, which only the invitation URL's fragment carries.
+async fn space_invitation_token(fixture: &Fixture, operator: &str, space_id: Id) -> String {
+    let created = fixture
+        .create_space_invitation(operator, &space_id.to_string())
+        .await;
+    let url = created["url"].as_str().expect("the invitation URL");
+    assert!(
+        url.starts_with(&format!("{ORIGIN}/space-invite#")),
+        "the invitation URL carries its token in the fragment: {url}"
+    );
+    url.split_once('#')
+        .map(|(_, token)| token.to_owned())
+        .expect("the invitation token")
+}
+
+/// One started authorization: the values the browser carries back.
+struct StartedSignIn {
+    /// The one-time state the callback must present.
+    state: String,
+    /// The one-time nonce the identity token must repeat.
+    nonce: String,
+    /// The browser-binding cookie pair the callback must present.
+    binding: String,
+    /// The full `Set-Cookie` value that bound this browser.
+    binding_header: String,
+}
+
+/// Starts one sign-in and returns what the browser would carry away.
+///
+/// The response is the real 302 the provider would receive; the test reads the
+/// provider's authorize address and its query exactly as a browser would.
+async fn begin(fixture: &Fixture, idp: &MockIdp) -> StartedSignIn {
+    begin_with(fixture, idp, "").await
+}
+
+/// Starts one sign-in carrying the given query, as an invitation page would.
+async fn begin_with(fixture: &Fixture, idp: &MockIdp, query: &str) -> StartedSignIn {
+    let response = fixture
+        .get(
+            &format!("/api/host/oauth/{PROVIDER}/start{query}"),
+            DOMAIN,
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .expect("the provider redirect");
+    let url = reqwest::Url::parse(location).expect("the provider redirect");
+    assert!(
+        location.starts_with(&format!("{}/authorize?", idp.issuer())),
+        "the browser leaves for the provider's authorize endpoint: {location}"
+    );
+    assert_eq!(query_value(&url, "response_type").as_deref(), Some("code"));
+    assert_eq!(query_value(&url, "client_id").as_deref(), Some(CLIENT_ID));
+    assert_eq!(
+        query_value(&url, "redirect_uri").as_deref(),
+        Some(redirect_uri().as_str())
+    );
+    assert_eq!(
+        query_value(&url, "scope").as_deref(),
+        Some("openid email profile")
+    );
+    assert_eq!(
+        query_value(&url, "code_challenge_method").as_deref(),
+        Some("S256")
+    );
+    let state = query_value(&url, "state").expect("a state");
+    assert_eq!(state.len(), 43, "the state carries 32 random bytes");
+    let nonce = query_value(&url, "nonce").expect("an OIDC nonce");
+    assert_eq!(nonce.len(), 43, "the nonce carries 32 random bytes");
+    let binding_header =
+        cookie_header(&response, "__Host-neha_oauth").expect("the browser-binding cookie");
+    let binding = cookie_pair(&binding_header);
+    assert!(
+        binding.len() == "__Host-neha_oauth=".len() + 43,
+        "the binding carries 32 random bytes: {binding}"
+    );
+
+    StartedSignIn {
+        state,
+        nonce,
+        binding,
+        binding_header,
+    }
+}
+
+/// Answers one provider callback the way the browser would.
+async fn callback(
+    fixture: &Fixture,
+    sign_in: &StartedSignIn,
+    code: Option<&str>,
+    error: Option<&str>,
+    binding: Option<&str>,
+) -> reqwest::Response {
+    let mut path = format!(
+        "/api/host/oauth/{PROVIDER}/callback?state={}",
+        sign_in.state
+    );
+    if let Some(code) = code {
+        path.push_str("&code=");
+        path.push_str(code);
+    }
+    if let Some(error) = error {
+        path.push_str("&error=");
+        path.push_str(error);
+    }
+    fixture.get(&path, DOMAIN, binding).await
+}
+
+/// Asserts one callback signed a new Account in and returns its Session cookie.
+///
+/// A new Account joins the SingleOrigin default Space, so its browser lands on
+/// the deployment's shared origin.
+fn assert_signed_in(response: &reqwest::Response) -> String {
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(response), ORIGIN);
+    signed_in_cookie(response)
+}
+
+/// Asserts one callback signed an existing Account in and returns its Session
+/// cookie.
+///
+/// An Account that already existed has nothing to onboard, so its browser lands
+/// on the root page.
+fn assert_signed_in_at_root(response: &reqwest::Response) -> String {
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(response), "/");
+    signed_in_cookie(response)
+}
+
+/// The Session cookie one signed-in callback sets.
+fn signed_in_cookie(response: &reqwest::Response) -> String {
+    let cookie = cookie_header(response, "__Host-neha_host").expect("a Session cookie");
+    cookie_pair(&cookie)
+}
+
+/// Asserts one callback refused and sent the browser back to the sign-in page.
+fn assert_refused(response: &reqwest::Response, reason: &str) {
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(response), format!("/login?oauth_error={reason}"));
+    assert!(
+        cookie_header(response, "__Host-neha_host").is_none(),
+        "a refused sign-in sets no Session cookie"
+    );
+}
+
+/// The `Location` one redirect carries.
+fn location(response: &reqwest::Response) -> String {
+    response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .expect("a redirect location")
+        .to_owned()
+}
+
+/// One full `Set-Cookie` value, matched by name.
+fn cookie_header(response: &reqwest::Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|cookie| cookie.starts_with(&format!("{name}=")))
+        .map(str::to_owned)
+}
+
+/// The `name=value` pair of one `Set-Cookie` value, without attributes.
+fn cookie_pair(cookie: &str) -> String {
+    cookie
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// One query parameter of a URL.
+fn query_value(url: &reqwest::Url, name: &str) -> Option<String> {
+    url.query_pairs()
+        .find(|(key, _)| key.as_ref() == name)
+        .map(|(_, value)| value.into_owned())
+}
+
+/// The signed-in Account the Session cookie names.
+async fn me(fixture: &Fixture, cookie: &str) -> Value {
+    let response = fixture.get("/api/host/me", DOMAIN, Some(cookie)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response
+        .json::<Value>()
+        .await
+        .expect("the signed-in account")
+}
+
+/// A test Authenticator code, computed without waiting for a wall-clock step.
+fn totp_code(secret: &str, steps: u64) -> String {
+    let seed = data_encoding::BASE32_NOPAD
+        .decode(secret.as_bytes())
+        .expect("a base32 seed");
+    crate::authenticator::code(
+        &seed,
+        crate::authenticator::unix_now() + steps * crate::authenticator::PERIOD_SECS,
+    )
+}
+
+/// The state one scripted fake provider holds.
+struct MockState {
+    /// The base URL the discovery document and endpoints are published under.
+    base: String,
+    /// The signing keys the provider publishes.
+    jwks: Value,
+    /// The token answer the next code exchange receives.
+    token: Value,
+    /// The UserInfo answer the next profile request receives.
+    userinfo: Value,
+    /// The token requests the provider received, oldest first.
+    token_requests: Vec<TokenForm>,
+}
+
+/// One request the fake token endpoint received.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct TokenForm {
+    grant_type: Option<String>,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    redirect_uri: Option<String>,
+    code: Option<String>,
+    code_verifier: Option<String>,
+}
+
+/// The fake provider's shared state.
+type SharedState = Arc<Mutex<MockState>>;
+
+/// A loopback OpenID Connect provider whose answers one test scripts.
+struct MockIdp {
+    state: SharedState,
+    task: JoinHandle<()>,
+    base: String,
+}
+
+impl MockIdp {
+    /// Starts the provider on a fresh loopback port.
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a fake provider listener");
+        let address = listener.local_addr().expect("a fake provider address");
+        let base = format!("http://{address}");
+        let state: SharedState = Arc::new(Mutex::new(MockState {
+            base: base.clone(),
+            jwks: json!({ "keys": [test_key().jwk.clone()] }),
+            token: json!({}),
+            userinfo: json!({}),
+            token_requests: Vec::new(),
+        }));
+        let router = Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                get(openid_configuration),
+            )
+            .route("/authorize", get(authorize))
+            .route("/jwks", get(jwks))
+            .route("/token", post(token))
+            .route("/userinfo", get(userinfo))
+            .with_state(Arc::clone(&state));
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        Self { state, task, base }
+    }
+
+    /// The issuer identifier this provider publishes.
+    fn issuer(&self) -> String {
+        self.base.clone()
+    }
+
+    /// Scripts the identity one token endpoint answer proves.
+    ///
+    /// An absent email leaves the claim out of the identity token, so the
+    /// deployment must read the UserInfo endpoint instead.
+    fn issue_identity(&self, nonce: &str, email: Option<&str>, email_verified: Option<bool>) {
+        let id_token = identity_token(&self.issuer(), nonce, email, email_verified);
+        self.state.lock().expect("the fake provider state").token = json!({
+            "id_token": id_token,
+            "access_token": "test-access-token",
+            "token_type": "Bearer",
+        });
+    }
+
+    /// Scripts the UserInfo answer.
+    fn set_userinfo(&self, userinfo: Value) {
+        self.state.lock().expect("the fake provider state").userinfo = userinfo;
+    }
+
+    /// The token requests this provider received.
+    fn token_requests(&self) -> Vec<TokenForm> {
+        self.state
+            .lock()
+            .expect("the fake provider state")
+            .token_requests
+            .clone()
+    }
+}
+
+impl Drop for MockIdp {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// The provider discovery document.
+async fn openid_configuration(State(state): State<SharedState>) -> Response {
+    let base = state.lock().expect("the fake provider state").base.clone();
+    axum::Json(json!({
+        "issuer": base,
+        "authorization_endpoint": format!("{base}/authorize"),
+        "token_endpoint": format!("{base}/token"),
+        "jwks_uri": format!("{base}/jwks"),
+        "userinfo_endpoint": format!("{base}/userinfo"),
+    }))
+    .into_response()
+}
+
+/// The provider's authorization page is never served: the browser stops at the
+/// redirect, so touching this route means a test took the wrong path.
+async fn authorize() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the authorization page must not be requested",
+    )
+        .into_response()
+}
+
+/// The provider's published signing keys.
+async fn jwks(State(state): State<SharedState>) -> Response {
+    axum::Json(state.lock().expect("the fake provider state").jwks.clone()).into_response()
+}
+
+/// The provider's code exchange.
+async fn token(State(state): State<SharedState>, Form(form): Form<TokenForm>) -> Response {
+    let expected_redirect = redirect_uri();
+    let (accepted, body) = {
+        let mut state = state.lock().expect("the fake provider state");
+        let accepted = form.grant_type.as_deref() == Some("authorization_code")
+            && form.client_id.as_deref() == Some(CLIENT_ID)
+            && form.client_secret.as_deref() == Some(CLIENT_SECRET)
+            && form.redirect_uri.as_deref() == Some(expected_redirect.as_str())
+            && form.code.as_deref() == Some(TEST_CODE)
+            && form
+                .code_verifier
+                .as_deref()
+                .is_some_and(|verifier| verifier.len() == 43);
+        let body = state.token.clone();
+        state.token_requests.push(form);
+        (accepted, body)
+    };
+    if accepted {
+        axum::Json(body).into_response()
+    } else {
+        (StatusCode::BAD_REQUEST, "invalid_grant").into_response()
+    }
+}
+
+/// The provider's UserInfo endpoint.
+async fn userinfo(State(state): State<SharedState>) -> Response {
+    axum::Json(
+        state
+            .lock()
+            .expect("the fake provider state")
+            .userinfo
+            .clone(),
+    )
+    .into_response()
+}
+
+/// One signing key the fake provider publishes.
+struct TestKey {
+    kid: &'static str,
+    encoding: EncodingKey,
+    jwk: Value,
+}
+
+/// The RSA-2048 key every test signs with.
+///
+/// One key is enough: every fake provider publishes it as `rsa-1`, and no test
+/// depends on the key changing.
+fn test_key() -> &'static TestKey {
+    static KEY: OnceLock<TestKey> = OnceLock::new();
+
+    KEY.get_or_init(|| {
+        let private = rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("a test RSA key");
+        let der = private.to_pkcs1_der().expect("a PKCS#1 key");
+
+        TestKey {
+            kid: "rsa-1",
+            encoding: EncodingKey::from_rsa_der(der.as_bytes()),
+            jwk: json!({
+                "kty": "RSA",
+                "use": "sig",
+                "alg": "RS256",
+                "kid": "rsa-1",
+                "n": URL_SAFE_NO_PAD.encode(private.n_bytes()),
+                "e": URL_SAFE_NO_PAD.encode(private.e_bytes()),
+            }),
+        }
+    })
+}
+
+/// One signed identity token for this test's provider.
+fn identity_token(
+    issuer: &str,
+    nonce: &str,
+    email: Option<&str>,
+    email_verified: Option<bool>,
+) -> String {
+    let mut claims = json!({
+        "iss": issuer,
+        "aud": CLIENT_ID,
+        "sub": SUBJECT,
+        "exp": neha::time::Timestamp::now().as_microseconds() / 1_000_000 + 300,
+        "nonce": nonce,
+    });
+    if let Some(email) = email {
+        claims["email"] = json!(email);
+    }
+    if let Some(email_verified) = email_verified {
+        claims["email_verified"] = json!(email_verified);
+    }
+    let mut header = JwtHeader::new(Algorithm::RS256);
+    header.kid = Some(test_key().kid.to_owned());
+    encode(&header, &claims, &test_key().encoding).expect("a signed identity token")
+}
+
+#[tokio::test]
+async fn an_open_deployment_creates_a_passwordless_account_at_first_external_sign_in() {
+    let idp = MockIdp::start().await;
+    let fixture = fixture_with(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+    let before = accounts(&fixture).await.len();
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    let cookie = assert_signed_in(&response);
+
+    let account = me(&fixture, &cookie).await;
+    assert_eq!(account["email"], json!(MEMBER_EMAIL));
+    assert_eq!(account["email_verified"], json!(true));
+    assert_eq!(account["has_password"], json!(false));
+
+    // The code reached the real token endpoint with its PKCE verifier.
+    let requests = idp.token_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].grant_type.as_deref(),
+        Some("authorization_code")
+    );
+    assert_eq!(requests[0].client_id.as_deref(), Some(CLIENT_ID));
+    assert_eq!(requests[0].client_secret.as_deref(), Some(CLIENT_SECRET));
+    assert_eq!(requests[0].code.as_deref(), Some(TEST_CODE));
+    assert_eq!(requests[0].code_verifier.as_deref().map(str::len), Some(43));
+    assert_eq!(
+        requests[0].redirect_uri.as_deref(),
+        Some(redirect_uri().as_str())
+    );
+
+    let after = accounts(&fixture).await;
+    assert_eq!(
+        after.len(),
+        before + 1,
+        "the external sign-in creates one Account"
+    );
+    let member = after
+        .iter()
+        .find(|account| account.email.as_deref() == Some(MEMBER_EMAIL))
+        .expect("the Account the verified address proves");
+    assert!(member.email_verified);
+    assert!(!member.is_operator);
+    let identities = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .identities(member.id)
+        .await
+        .expect("the linked identities");
+    assert_eq!(identities.len(), 1);
+    assert_eq!(identities[0].provider_id, PROVIDER);
+    assert_eq!(identities[0].subject, SUBJECT);
+}
+
+#[tokio::test]
+async fn a_provider_that_admits_its_users_creates_an_account_on_an_invite_only_deployment() {
+    let idp = MockIdp::start().await;
+    let mut provider = provider(&idp);
+    provider.allow_sign_up = Some(true);
+    let fixture = fixture_with(auth(provider)).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::InviteOnly).await;
+    let before = accounts(&fixture).await.len();
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    let cookie = assert_signed_in(&response);
+
+    let account = me(&fixture, &cookie).await;
+    assert_eq!(account["email"], json!(MEMBER_EMAIL));
+    assert_eq!(account["email_verified"], json!(true));
+    assert_eq!(account["has_password"], json!(false));
+    let after = accounts(&fixture).await;
+    assert_eq!(
+        after.len(),
+        before + 1,
+        "the provider's admission creates one Account"
+    );
+    assert!(
+        after
+            .iter()
+            .any(|account| account.email.as_deref() == Some(MEMBER_EMAIL)),
+        "the Account carries the address the provider proved"
+    );
+}
+
+#[tokio::test]
+async fn an_invite_only_deployment_refuses_a_provider_that_does_not_admit_new_users() {
+    let idp = MockIdp::start().await;
+    let mut provider = provider(&idp);
+    provider.allow_sign_up = Some(false);
+    let fixture = fixture_with(auth(provider)).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::InviteOnly).await;
+    let before = accounts(&fixture).await.len();
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+
+    assert_refused(&response, "allows_no_sign_up");
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        before,
+        "the refused sign-in creates no Account"
+    );
+}
+
+#[tokio::test]
+async fn a_verified_address_links_the_external_identity_to_the_existing_account() {
+    let idp = MockIdp::start().await;
+    let fixture = fixture_with(auth(provider(&idp))).await;
+    let original = create_verified_account(&fixture, MEMBER_EMAIL).await;
+    let before = accounts(&fixture).await.len();
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    let cookie = assert_signed_in_at_root(&response);
+
+    let account = me(&fixture, &cookie).await;
+    assert_eq!(account["id"], json!(original.id.to_string()));
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        before,
+        "the address links instead of duplicating"
+    );
+    let identities = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .identities(original.id)
+        .await
+        .expect("the linked identities");
+    assert_eq!(identities.len(), 1);
+    assert_eq!(identities[0].account_id, original.id);
+    assert_eq!(identities[0].provider_id, PROVIDER);
+    assert_eq!(identities[0].subject, SUBJECT);
+}
+
+#[tokio::test]
+async fn an_unverified_account_with_the_same_address_must_be_verified_first() {
+    let idp = MockIdp::start().await;
+    let fixture = fixture_with(auth(provider(&idp))).await;
+    let existing = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .create_account(MEMBER_EMAIL, "Member", "unused-password-hash", false, 0)
+        .await
+        .expect("an unverified account");
+    assert!(!existing.email_verified);
+    let before = accounts(&fixture).await.len();
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+
+    assert_refused(&response, "verify_first");
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        before,
+        "no second Account is created"
+    );
+    let identities = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .identities(existing.id)
+        .await
+        .expect("the linked identities");
+    assert!(identities.is_empty(), "an unverified address links nothing");
+}
+
+#[tokio::test]
+async fn an_unverified_provider_address_is_refused_unless_the_provider_is_trusted() {
+    let idp = MockIdp::start().await;
+    idp.set_userinfo(json!({"sub": SUBJECT, "email": MEMBER_EMAIL}));
+
+    // The identity token names no address, so the deployment reads the
+    // UserInfo answer, which says nothing about verification.
+    let untrusted = fixture_with(auth(provider(&idp))).await;
+    set_registration_mode(&untrusted, crate::RegistrationMode::Open).await;
+    let before = accounts(&untrusted).await.len();
+    let sign_in = begin(&untrusted, &idp).await;
+    idp.issue_identity(&sign_in.nonce, None, None);
+    let response = callback(
+        &untrusted,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    assert_refused(&response, "unverified");
+    assert_eq!(
+        accounts(&untrusted).await.len(),
+        before,
+        "the refused sign-in creates no Account"
+    );
+
+    let mut trusted = provider(&idp);
+    trusted.trust_unverified_email = true;
+    let fixture = fixture_with(auth(trusted)).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+    let before = accounts(&fixture).await.len();
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, None, None);
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+
+    let cookie = assert_signed_in(&response);
+    let account = me(&fixture, &cookie).await;
+    assert_eq!(account["email"], json!(MEMBER_EMAIL));
+    let after = accounts(&fixture).await;
+    assert_eq!(
+        after.len(),
+        before + 1,
+        "the trusted provider's address creates one Account"
+    );
+    assert!(
+        after
+            .iter()
+            .any(|account| account.email.as_deref() == Some(MEMBER_EMAIL)),
+        "the Account carries the address the provider reported"
+    );
+}
+
+#[tokio::test]
+async fn an_address_outside_the_providers_allowed_domains_is_refused() {
+    let idp = MockIdp::start().await;
+    let mut provider = provider(&idp);
+    provider.allowed_email_domains = vec!["acme.com".to_owned()];
+    let fixture = fixture_with(auth(provider)).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+    let before = accounts(&fixture).await.len();
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some("bob@other.com"), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    assert_refused(&response, "domain");
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        before,
+        "the refused sign-in creates no Account"
+    );
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some("bob@acme.com"), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    let cookie = assert_signed_in(&response);
+    let account = me(&fixture, &cookie).await;
+    assert_eq!(account["email"], json!("bob@acme.com"));
+    let after = accounts(&fixture).await;
+    assert_eq!(
+        after.len(),
+        before + 1,
+        "the admitted address creates one Account"
+    );
+    assert!(
+        after
+            .iter()
+            .any(|account| account.email.as_deref() == Some("bob@acme.com")),
+        "the Account carries the admitted address"
+    );
+}
+
+#[tokio::test]
+async fn a_callback_without_the_binding_cookie_is_expired() {
+    let idp = MockIdp::start().await;
+    let fixture = fixture_with(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+    let before = accounts(&fixture).await.len();
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(&fixture, &sign_in, Some(TEST_CODE), None, None).await;
+
+    assert_refused(&response, "expired");
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        before,
+        "no Account is created"
+    );
+    let cleared = cookie_header(&response, "__Host-neha_oauth").expect("the cleared binding");
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+}
+
+#[tokio::test]
+async fn a_replayed_callback_state_is_expired() {
+    let idp = MockIdp::start().await;
+    let fixture = fixture_with(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+    let before = accounts(&fixture).await.len();
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    assert_signed_in(&response);
+    let signed_in = accounts(&fixture).await.len();
+    assert_eq!(
+        signed_in,
+        before + 1,
+        "the first callback signs one Account in"
+    );
+
+    let replay = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    assert_refused(&replay, "expired");
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        signed_in,
+        "the replay signs in no one"
+    );
+}
+
+#[tokio::test]
+async fn a_provider_cancellation_returns_to_the_sign_in_page() {
+    let idp = MockIdp::start().await;
+    let fixture = fixture_with(auth(provider(&idp))).await;
+    let before = accounts(&fixture).await.len();
+
+    let sign_in = begin(&fixture, &idp).await;
+    let response = callback(
+        &fixture,
+        &sign_in,
+        None,
+        Some("access_denied"),
+        Some(&sign_in.binding),
+    )
+    .await;
+
+    assert_refused(&response, "cancelled");
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        before,
+        "the cancelled sign-in creates no Account"
+    );
+}
+
+#[tokio::test]
+async fn an_account_with_an_authenticator_signs_in_through_the_provider_without_a_code() {
+    let idp = MockIdp::start().await;
+    let fixture = fixture_with(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    let cookie = assert_signed_in(&response);
+
+    let started = fixture
+        .post(
+            "/api/host/authenticator/start",
+            DOMAIN,
+            Some(&cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("the Authenticator setup");
+    let secret = started["secret"]
+        .as_str()
+        .expect("the one-time seed")
+        .to_owned();
+    let confirmed = fixture
+        .post(
+            "/api/host/authenticator/confirm",
+            DOMAIN,
+            Some(&cookie),
+            json!({"code": totp_code(&secret, 0)}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::NO_CONTENT);
+
+    // The Authenticator guards password sign-in; the provider answer is
+    // admission enough, so the callback delivers the Session directly.
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    let cookie = assert_signed_in_at_root(&response);
+    let account = me(&fixture, &cookie).await;
+    assert_eq!(account["has_authenticator"], json!(true));
+    assert_eq!(account["email"], json!(MEMBER_EMAIL));
+}
+
+#[tokio::test]
+async fn a_deployment_without_password_sign_in_refuses_every_password_route() {
+    let idp = MockIdp::start().await;
+    let mut provider = provider(&idp);
+    provider.allow_sign_up = Some(true);
+    let fixture = fixture_with(AuthConfig {
+        password_login: false,
+        providers: vec![provider],
+    })
+    .await;
+    set_registration_mode(&fixture, crate::RegistrationMode::InviteOnly).await;
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    let cookie = assert_signed_in(&response);
+
+    let attempts = [
+        (
+            "/api/host/login",
+            json!({"email": MEMBER_EMAIL, "password": "correct horse battery"}),
+        ),
+        (
+            "/api/host/register",
+            json!({"email": "newcomer@example.com", "password": "correct horse battery"}),
+        ),
+        ("/api/host/password/request", json!({"email": MEMBER_EMAIL})),
+        (
+            "/api/host/password/reset",
+            json!({
+                "email": MEMBER_EMAIL,
+                "code": "123456",
+                "password": "correct horse battery",
+            }),
+        ),
+    ];
+    for (path, body) in attempts {
+        let response = fixture.post(path, DOMAIN, None, body).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        let refused: Value = response.json().await.expect("the refusal");
+        assert_eq!(refused["code"], json!("password_login_disabled"), "{path}");
+    }
+    let changed = fixture
+        .post(
+            "/api/host/password/change",
+            DOMAIN,
+            Some(&cookie),
+            json!({"current": "old password", "new": "new password"}),
+        )
+        .await;
+    assert_eq!(changed.status(), StatusCode::FORBIDDEN);
+    let refused: Value = changed.json().await.expect("the refusal");
+    assert_eq!(refused["code"], json!("password_login_disabled"));
+
+    let config = fixture
+        .get("/api/host/config", DOMAIN, None)
+        .await
+        .json::<Value>()
+        .await
+        .expect("the deployment configuration");
+    assert_eq!(config["password_login"], json!(false));
+}
+
+#[tokio::test]
+async fn the_configuration_names_the_providers_in_display_order() {
+    let idp = MockIdp::start().await;
+
+    let bare = fixture_with(AuthConfig::default()).await;
+    let config = bare
+        .get("/api/host/config", DOMAIN, None)
+        .await
+        .json::<Value>()
+        .await
+        .expect("the deployment configuration");
+    assert_eq!(config["password_login"], json!(true));
+    assert_eq!(config["external_providers"], json!([]));
+
+    let second = ExternalProvider {
+        id: "hub".to_owned(),
+        kind: ExternalProviderKind::GitHub,
+        display_name: "Code Hub".to_owned(),
+        client_id: "github-client".to_owned(),
+        client_secret: "github-secret".to_owned(),
+        issuer: None,
+        tenant: None,
+        scopes: vec!["read:user".to_owned()],
+        allowed_email_domains: Vec::new(),
+        allow_sign_up: None,
+        trust_unverified_email: false,
+    };
+    let fixture = fixture_with(AuthConfig {
+        password_login: false,
+        providers: vec![provider(&idp), second],
+    })
+    .await;
+    let config = fixture
+        .get("/api/host/config", DOMAIN, None)
+        .await
+        .json::<Value>()
+        .await
+        .expect("the deployment configuration");
+    assert_eq!(config["password_login"], json!(false));
+    assert_eq!(
+        config["external_providers"],
+        json!([
+            {"id": "corp", "kind": "oidc", "display_name": "Corp SSO"},
+            {"id": "hub", "kind": "github", "display_name": "Code Hub"},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn the_external_sign_in_cookies_carry_their_security_attributes() {
+    let idp = MockIdp::start().await;
+    let fixture = fixture_with(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+
+    let sign_in = begin(&fixture, &idp).await;
+    let binding = sign_in.binding_header.clone();
+    assert!(binding.starts_with("__Host-neha_oauth="), "{binding}");
+    assert!(binding.contains("; Path=/"), "{binding}");
+    assert!(binding.contains("; HttpOnly"), "{binding}");
+    assert!(binding.contains("; SameSite=Lax"), "{binding}");
+    assert!(binding.contains("; Max-Age=600"), "{binding}");
+    assert!(binding.ends_with("; Secure"), "{binding}");
+
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let session = cookie_header(&response, "__Host-neha_host").expect("the Session cookie");
+    assert!(session.starts_with("__Host-neha_host="), "{session}");
+    assert!(session.contains("; HttpOnly"), "{session}");
+    assert!(session.contains("; SameSite=Strict"), "{session}");
+    assert!(session.contains("; Secure"), "{session}");
+
+    let sign_in = begin(&fixture, &idp).await;
+    let refused = callback(&fixture, &sign_in, Some(TEST_CODE), None, None).await;
+    let cleared = cookie_header(&refused, "__Host-neha_oauth").expect("the cleared binding");
+    assert!(cleared.starts_with("__Host-neha_oauth=;"), "{cleared}");
+    assert!(cleared.contains("; Max-Age=0"), "{cleared}");
+    assert!(cleared.ends_with("; Secure"), "{cleared}");
+}
+
+#[tokio::test]
+async fn an_external_sign_in_never_creates_the_first_account() {
+    let idp = MockIdp::start().await;
+    let fixture = uninitialized_fixture_with(auth(provider(&idp))).await;
+    // Even an open deployment refuses: registration mode never hands out the
+    // first Account, because Operator setup is what claims it.
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+
+    // Operator setup claims the first Account and refuses once one exists, so
+    // an external sign-in that got there first would lock the deployment out.
+    assert_refused(&response, "setup_required");
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        0,
+        "the refused sign-in creates no Account"
+    );
+
+    // The deployment is still claimable, which is the point of refusing.
+    set_up(&fixture).await;
+    let accounts = accounts(&fixture).await;
+    assert_eq!(accounts.len(), 1);
+    assert!(accounts[0].is_operator);
+    assert_eq!(accounts[0].email.as_deref(), Some("owner@example.com"));
+}
+
+#[tokio::test]
+async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
+    let idp = MockIdp::start().await;
+    let mut provider = provider(&idp);
+    // The invitation is the admission, so self sign-up stays closed.
+    provider.allow_sign_up = Some(false);
+    let (fixture, operator) = fixture_with_operator(auth(provider)).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::InviteOnly).await;
+    let space = default_space(&fixture).await;
+    let token = space_invitation_token(&fixture, &operator, space).await;
+    let before = accounts(&fixture).await.len();
+
+    let sign_in = begin_with(&fixture, &idp, &format!("?space_invite={token}")).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    // The Account is already a Member, so it lands in the Space it joined,
+    // whose SingleOrigin origin is the deployment origin.
+    assert_eq!(location(&response), ORIGIN);
+    let cookie = signed_in_cookie(&response);
+
+    let account = me(&fixture, &cookie).await;
+    assert_eq!(account["email"], json!(MEMBER_EMAIL));
+    assert_eq!(account["email_verified"], json!(true));
+    assert_eq!(account["has_password"], json!(false));
+    let account_id: Id = account["id"]
+        .as_str()
+        .expect("the Account id")
+        .parse()
+        .expect("a valid Account id");
+
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        before + 1,
+        "the invitation creates one Account"
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store
+            .space_role(space, account_id)
+            .await
+            .expect("the Space role")
+            .as_deref(),
+        Some("member"),
+        "the new Account joined the invited Space as a Member"
+    );
+    let invitation = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .space_invitation(&token)
+        .await
+        .expect("the Space invitation")
+        .expect("the Space invitation");
+    assert_eq!(invitation.use_count, 1);
+    assert_eq!(invitation.used_by, Some(account_id));
+    assert!(
+        invitation.used_at.is_some(),
+        "the single-use invitation is spent"
+    );
+
+    // The Membership is usable only once the Space itself opens this Account:
+    // its authenticated endpoint resolves the Host session to the pairwise
+    // Subject and answers with the Member it provisioned. An unauthenticated
+    // request is refused, so this 200 is the Space, not an open route.
+    assert_eq!(
+        fixture.get("/api/me", DOMAIN, None).await.status(),
+        StatusCode::UNAUTHORIZED,
+        "the Space endpoint refuses an unauthenticated caller"
+    );
+    let space_me = fixture.get("/api/me", DOMAIN, Some(&cookie)).await;
+    assert_eq!(
+        space_me.status(),
+        StatusCode::OK,
+        "the Space opens the Account that joined through the invitation"
+    );
+    let space_me: Value = space_me.json().await.expect("the Space Account");
+    assert_eq!(space_me["display_name"], account["display_name"]);
+    assert_eq!(space_me["role"], json!("member"));
+    assert_eq!(space_me["is_admin"], json!(false));
+    let space_account: Id = space_me["id"]
+        .as_str()
+        .expect("the Space-local Account id")
+        .parse()
+        .expect("a valid Space-local Account id");
+
+    // The Space-local row names this Account's pairwise Subject, which is what
+    // the Space authentication above matched on.
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(
+        fixture
+            ._running
+            .hosting
+            .space_path(space)
+            .join("db/neha.sqlite3"),
+    );
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("the Space database");
+    let member: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT i.subject, a.display_name, a.role FROM account_identities i \
+         JOIN accounts a ON a.id = i.account_id WHERE a.id = ?",
+    )
+    .bind(space_account.to_string())
+    .fetch_optional(&pool)
+    .await
+    .expect("the Space-local member");
+    pool.close().await;
+    let (subject, display_name, role) = member.expect("the Space-local delegated Member row");
+    assert_eq!(
+        subject,
+        fixture._running.hosting.cp.subject(space, account_id),
+        "the Space row carries this Account's pairwise Subject"
+    );
+    assert_eq!(display_name, "member");
+    assert_eq!(role, "member");
+}
+
+#[tokio::test]
+async fn an_existing_account_from_a_space_invitation_lands_on_its_invitation_page() {
+    let idp = MockIdp::start().await;
+    let (fixture, operator) = fixture_with_operator(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+
+    // The first sign-in creates the Account and links the external identity.
+    let sign_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    let cookie = assert_signed_in(&response);
+    let account = me(&fixture, &cookie).await;
+    let account_id = account["id"].as_str().expect("the Account id").to_owned();
+    let before = accounts(&fixture).await.len();
+
+    let space = default_space(&fixture).await;
+    let token = space_invitation_token(&fixture, &operator, space).await;
+
+    // The same identity comes back carrying the invitation.
+    let sign_in = begin_with(&fixture, &idp, &format!("?space_invite={token}")).await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    // The Account already exists, so the page completes the join; the callback
+    // hands it the token it came with.
+    assert_eq!(location(&response), format!("/space-invite#{token}"));
+    let cookie = signed_in_cookie(&response);
+    let again = me(&fixture, &cookie).await;
+    assert_eq!(again["id"], json!(account_id), "the same Account signs in");
+    assert_eq!(
+        accounts(&fixture).await.len(),
+        before,
+        "no Account is created"
+    );
+    let invitation = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .space_invitation(&token)
+        .await
+        .expect("the Space invitation")
+        .expect("the Space invitation");
+    assert_eq!(
+        invitation.use_count, 0,
+        "the callback leaves acceptance to the page"
+    );
+    assert!(invitation.used_at.is_none());
+}

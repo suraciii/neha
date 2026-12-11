@@ -1,0 +1,900 @@
+//! Signing in through an external identity provider.
+//!
+//! One browser authorization is two requests: it starts here, leaves for the
+//! provider, and comes back to the callback with a `code`. Everything the
+//! callback needs to finish is held in the deployment's transient
+//! authentication state, so a Cluster replica that did not serve the start can
+//! serve the return.
+//!
+//! The policy lives here and nowhere else: which providers exist, which
+//! addresses they admit, whether a verified provider address may sign in the
+//! Account that already owns it, and whether a new Account is created. The
+//! protocol layer underneath only speaks to the provider.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use neha_space::config::{ExternalProvider, ExternalProviderKind};
+use subtle::ConstantTimeEq as _;
+
+use std::time::Duration;
+
+use super::*;
+use crate::oauth::{
+    AuthorizeRequest, GitHubEndpoints, IdTokenRules, Identity, OidcEndpoints, PendingSignIn,
+    ProtocolError, TokenSet, authorize_url, discover, exchange_code, github_authorize_url,
+    github_exchange_code, github_primary_verified_email, github_user, pkce_pair, random_token,
+    verify_id_token,
+};
+
+/// How long a started authorization stays usable.
+const PENDING_TTL: Duration = Duration::from_secs(600);
+
+/// The transient-state kind one in-flight authorization lives under.
+const PENDING_KIND: &str = "host-oauth";
+
+/// The browser's query when it starts an external sign-in.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ExternalStart {
+    /// The same-origin path to land on after a successful sign-in.
+    pub(crate) return_to: Option<String>,
+    /// An Account invitation token to redeem with a new Account.
+    pub(crate) invite: Option<String>,
+    /// A Space invitation token to redeem with a new Account.
+    pub(crate) space_invite: Option<String>,
+}
+
+/// The browser's query when the provider returns.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ExternalCallback {
+    /// The one-time value this deployment issued.
+    pub(crate) state: Option<String>,
+    /// The authorization code the provider issued.
+    pub(crate) code: Option<String>,
+    /// The error the provider reported, when it refused.
+    pub(crate) error: Option<String>,
+}
+
+/// Where the browser goes next, and the cookies that answer it.
+#[derive(Clone, Debug)]
+pub(crate) struct ExternalStep {
+    /// One same-origin path, or one absolute provider or Space URL.
+    pub(crate) location: String,
+    /// The `Set-Cookie` values the response carries.
+    pub(crate) cookies: Vec<String>,
+}
+
+impl ExternalStep {
+    /// A refusal that returns the browser to the page the sign-in started from.
+    ///
+    /// An invitation page explains a failed sign-in in place, so the User does
+    /// not lose the invitation they were opening.
+    fn refused(secure: bool, reason: &str, page: &str, return_to: Option<&str>) -> Self {
+        let mut location = format!("{page}?oauth_error={reason}");
+        if let Some(return_to) = return_to.filter(|value| is_safe_return_to(value)) {
+            location.push_str("&return_to=");
+            location.push_str(&urlencode(return_to));
+        }
+        Self {
+            location,
+            cookies: vec![clear_binding_cookie(secure)],
+        }
+    }
+}
+
+/// The page a refusal belongs to.
+fn refusal_page(invite: Option<&str>, space_invite: Option<&str>) -> &'static str {
+    if space_invite.is_some() {
+        "/space-invite"
+    } else if invite.is_some() {
+        "/invite"
+    } else {
+        "/login"
+    }
+}
+
+impl ControlPlane {
+    /// Refuses external sign-in on a deployment that cannot offer it.
+    ///
+    /// A Local deployment never serves these routes, so it answers the same
+    /// `invalid_argument` every other Local-only refusal carries rather than
+    /// claiming the provider does not exist.
+    fn require_external_sign_in_supported(&self) -> Result<(), HostingError> {
+        if self.proxy.deployment() == neha_space::config::DeploymentMode::Local {
+            return Err(HostingError::Message(
+                "a Local deployment does not offer external sign-in".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the deployment admits a password sign-in.
+    pub(crate) fn password_login(&self) -> bool {
+        self.auth.password_login
+    }
+
+    /// The providers the sign-in page offers, in display order.
+    pub(crate) fn external_providers(&self) -> &[ExternalProvider] {
+        &self.auth.providers
+    }
+
+    /// Starts one external sign-in and answers where the browser goes.
+    ///
+    /// A provider this deployment does not configure is an ordinary 404. A
+    /// provider that cannot be reached answers a refusal the sign-in page can
+    /// explain, because the caller is a browser navigation rather than a
+    /// script that reads status codes.
+    pub(crate) async fn external_start(
+        &self,
+        provider_id: &str,
+        headers: &axum::http::HeaderMap,
+        origin: &HostOrigin,
+        request: ExternalStart,
+    ) -> Result<ExternalStep, HostingError> {
+        self.require_external_sign_in_supported()?;
+        let provider = self
+            .auth
+            .provider(provider_id)
+            .ok_or(HostingError::NotFound("no such sign-in provider"))?;
+        let transport = self
+            .external
+            .as_ref()
+            .ok_or(HostingError::ExternalSignInUnavailable)?;
+        let return_to = request
+            .return_to
+            .as_deref()
+            .filter(|value| is_safe_return_to(value))
+            .map(str::to_owned);
+        let page = refusal_page(request.invite.as_deref(), request.space_invite.as_deref());
+        let redirect_uri = provider.redirect_uri(&origin.origin);
+        let (verifier, challenge) = pkce_pair();
+        let state = random_token();
+        let nonce = (provider.kind != ExternalProviderKind::GitHub).then(random_token);
+        let binding = random_token();
+
+        let endpoints = match self.oidc_endpoints(transport, provider).await {
+            Ok(endpoints) => endpoints,
+            Err(error) => {
+                trace_provider_failure(provider, &error);
+                return Ok(ExternalStep::refused(
+                    origin.secure,
+                    refusal_reason(&error),
+                    page,
+                    return_to.as_deref(),
+                ));
+            }
+        };
+        let authorization_endpoint = endpoints.as_ref().map_or_else(
+            || GitHubEndpoints::default().authorize,
+            |oidc| oidc.authorization_endpoint.clone(),
+        );
+        let request_url = AuthorizeRequest {
+            authorization_endpoint: &authorization_endpoint,
+            client_id: &provider.client_id,
+            redirect_uri: &redirect_uri,
+            scopes: &provider.scopes,
+            state: &state,
+            nonce: nonce.as_deref(),
+            code_challenge: &challenge,
+        };
+        let location = match provider.kind {
+            ExternalProviderKind::GitHub => {
+                github_authorize_url(&request_url, &GitHubEndpoints::default()).await
+            }
+            _ => authorize_url(&request_url),
+        };
+        let location = match location {
+            Ok(location) => location,
+            Err(error) => {
+                trace_provider_failure(provider, &error);
+                return Ok(ExternalStep::refused(
+                    origin.secure,
+                    "failed",
+                    page,
+                    return_to.as_deref(),
+                ));
+            }
+        };
+
+        let pending = PendingSignIn {
+            provider_id: provider.id.clone(),
+            binding: URL_SAFE_NO_PAD.encode(store::hash_token(&binding)),
+            verifier,
+            nonce,
+            return_to,
+            invite: request.invite,
+            space_invite: request.space_invite,
+        };
+        let expires_at = auth_state_now() + i64::try_from(PENDING_TTL.as_micros()).unwrap_or(0);
+        self.auth_state
+            .put(
+                PENDING_KIND,
+                &state,
+                serde_json::to_vec(&pending).map_err(|_| {
+                    HostingError::Message("the sign-in could not be started".to_owned())
+                })?,
+                expires_at,
+            )
+            .await
+            .map_err(|_| HostingError::Message("the sign-in could not be started".to_owned()))?;
+
+        let _ = headers;
+        Ok(ExternalStep {
+            location,
+            cookies: vec![binding_cookie(origin.secure, &binding)],
+        })
+    }
+
+    /// Finishes one external sign-in the provider just answered.
+    pub(crate) async fn external_callback(
+        &self,
+        provider_id: &str,
+        headers: &axum::http::HeaderMap,
+        origin: &HostOrigin,
+        request: ExternalCallback,
+    ) -> Result<ExternalStep, HostingError> {
+        self.require_external_sign_in_supported()?;
+        let Some(provider) = self.auth.provider(provider_id) else {
+            return Ok(ExternalStep::refused(
+                origin.secure,
+                "failed",
+                refusal_page(None, None),
+                None,
+            ));
+        };
+        let Some(transport) = self.external.as_ref() else {
+            return Ok(ExternalStep::refused(
+                origin.secure,
+                "failed",
+                refusal_page(None, None),
+                None,
+            ));
+        };
+
+        // The state is spent before anything else so a replayed callback
+        // reaches no provider, and so two callbacks with one state earn one
+        // sign-in.
+        let Some(state) = request.state.as_deref() else {
+            return Ok(ExternalStep::refused(
+                origin.secure,
+                "expired",
+                refusal_page(None, None),
+                None,
+            ));
+        };
+        let Some(raw) = self
+            .auth_state
+            .consume(PENDING_KIND, state)
+            .await
+            .ok()
+            .flatten()
+        else {
+            return Ok(ExternalStep::refused(
+                origin.secure,
+                "expired",
+                refusal_page(None, None),
+                None,
+            ));
+        };
+        let Ok(pending) = serde_json::from_slice::<PendingSignIn>(&raw) else {
+            return Ok(ExternalStep::refused(
+                origin.secure,
+                "expired",
+                refusal_page(None, None),
+                None,
+            ));
+        };
+        let return_to = pending.return_to.clone();
+        let page = refusal_page(pending.invite.as_deref(), pending.space_invite.as_deref());
+        if pending.provider_id != provider.id {
+            return Ok(ExternalStep::refused(
+                origin.secure,
+                "expired",
+                page,
+                return_to.as_deref(),
+            ));
+        }
+        // The browser that started the trip must be the browser that finishes
+        // it, so a leaked callback URL signs in no one.
+        let presented = cookie_token(headers, binding_cookie_name(origin.secure))
+            .map(store::hash_token)
+            .unwrap_or([0_u8; 32]);
+        if presented
+            .ct_eq(&decode_binding(&pending.binding))
+            .unwrap_u8()
+            != 1
+        {
+            return Ok(ExternalStep::refused(
+                origin.secure,
+                "expired",
+                page,
+                return_to.as_deref(),
+            ));
+        }
+        if let Some(error) = request.error.as_deref() {
+            let reason = if error == "access_denied" {
+                "cancelled"
+            } else {
+                "refused"
+            };
+            return Ok(ExternalStep::refused(
+                origin.secure,
+                reason,
+                page,
+                return_to.as_deref(),
+            ));
+        }
+        let Some(code) = request.code.as_deref() else {
+            return Ok(ExternalStep::refused(
+                origin.secure,
+                "failed",
+                page,
+                return_to.as_deref(),
+            ));
+        };
+
+        let redirect_uri = provider.redirect_uri(&origin.origin);
+        let identity = match self
+            .read_identity(transport, provider, &redirect_uri, code, &pending)
+            .await
+        {
+            Ok(identity) => identity,
+            Err(reason) => {
+                return Ok(ExternalStep::refused(
+                    origin.secure,
+                    reason,
+                    page,
+                    return_to.as_deref(),
+                ));
+            }
+        };
+        match self
+            .resolve_external_account(provider, identity, &pending, headers)
+            .await
+        {
+            // The binding is spent either way, and a finished sign-in leaves
+            // no reason for the cookie to stay in the browser.
+            Ok(mut step) => {
+                step.cookies.push(clear_binding_cookie(origin.secure));
+                Ok(step)
+            }
+            Err(reason) => Ok(ExternalStep::refused(
+                origin.secure,
+                reason,
+                page,
+                return_to.as_deref(),
+            )),
+        }
+    }
+
+    /// Reads the provider's answer as the identity facts this deployment uses.
+    async fn read_identity(
+        &self,
+        transport: &crate::oauth::ExternalSignIn,
+        provider: &ExternalProvider,
+        redirect_uri: &str,
+        code: &str,
+        pending: &PendingSignIn,
+    ) -> Result<Identity, &'static str> {
+        let endpoints = self
+            .oidc_endpoints(transport, provider)
+            .await
+            .map_err(|error| {
+                trace_provider_failure(provider, &error);
+                refusal_reason(&error)
+            })?;
+        let egress = transport.egress();
+        match provider.kind {
+            ExternalProviderKind::GitHub => {
+                let github = GitHubEndpoints::default();
+                let access_token = github_exchange_code(
+                    transport.client(),
+                    &github,
+                    &provider.client_id,
+                    &provider.client_secret,
+                    redirect_uri,
+                    code,
+                    &pending.verifier,
+                    egress,
+                )
+                .await
+                .map_err(|error| {
+                    trace_provider_failure(provider, &error);
+                    "unavailable"
+                })?;
+                // The numeric account identifier never changes, while the
+                // login name does, so the identifier is the identity.
+                let profile = github_user(transport.client(), &github, &access_token, egress)
+                    .await
+                    .map_err(|error| {
+                        trace_provider_failure(provider, &error);
+                        "unavailable"
+                    })?;
+                let email = github_primary_verified_email(
+                    transport.client(),
+                    &github,
+                    &access_token,
+                    egress,
+                )
+                .await
+                .map_err(|error| {
+                    trace_provider_failure(provider, &error);
+                    "unavailable"
+                })?;
+                Ok(Identity {
+                    subject: profile.subject,
+                    // GitHub answers only addresses it reports as verified,
+                    // and a noreply address is a real identity.
+                    email_verified: email.as_ref().map(|_| true),
+                    email,
+                    name: profile.name,
+                })
+            }
+            _ => {
+                let endpoints = endpoints.ok_or("failed")?;
+                let tokens = exchange_code(
+                    transport.client(),
+                    &endpoints,
+                    &provider.client_id,
+                    &provider.client_secret,
+                    redirect_uri,
+                    code,
+                    &pending.verifier,
+                    egress,
+                )
+                .await
+                .map_err(|error| {
+                    trace_provider_failure(provider, &error);
+                    "unavailable"
+                })?;
+                let TokenSet {
+                    id_token,
+                    access_token,
+                } = tokens;
+                let Some(id_token) = id_token else {
+                    return Err("refused");
+                };
+                let rules = IdTokenRules {
+                    expected_issuer: &expected_issuer(provider),
+                    audience: &provider.client_id,
+                    nonce: pending.nonce.as_deref(),
+                    microsoft_multi_tenant: provider.kind == ExternalProviderKind::Microsoft
+                        && !matches!(
+                            provider.tenant.as_deref(),
+                            Some(tenant) if !matches!(tenant, "common" | "organizations" | "consumers")
+                        ),
+                    now: neha::time::Timestamp::now().as_microseconds() / 1_000_000,
+                };
+                verify_id_token(
+                    transport.client(),
+                    &endpoints,
+                    &id_token,
+                    &rules,
+                    access_token.as_deref(),
+                    egress,
+                )
+                .await
+                .map_err(|error| {
+                    trace_provider_failure(provider, &error);
+                    refusal_reason(&error)
+                })
+            }
+        }
+    }
+
+    /// Resolves one proved identity to an Account and signs it in.
+    async fn resolve_external_account(
+        &self,
+        provider: &ExternalProvider,
+        identity: Identity,
+        pending: &PendingSignIn,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<ExternalStep, &'static str> {
+        let Some(raw_email) = identity.email.as_deref() else {
+            return Err("refused");
+        };
+        let email = store::normalize_email(raw_email).map_err(|_| "refused")?;
+        if !admits_domain(provider, &email) {
+            return Err("domain");
+        }
+        // A provider that proves the address is trusted to have proved it. One
+        // that says nothing about verification is trusted only when the
+        // Operator said so for that provider.
+        let proved = identity.email_verified == Some(true) || provider.trust_unverified_email;
+        if !proved {
+            return Err("unverified");
+        }
+        let email_verified_by_provider = identity.email_verified == Some(true);
+        let client = neha_space::identity::SessionClient::new(BROWSER_CLIENT_KIND, "");
+        let store = &self.store;
+        let kind = client.kind.as_str();
+        let name = client.name.as_str();
+
+        // 1. The identity already signs in an Account.
+        if let Some(account) = store
+            .identity_account(&provider.id, &identity.subject)
+            .await
+            .map_err(|_| "failed")?
+        {
+            let token = store::random_token();
+            let (account, _session) = store
+                .sign_in_with_identity(
+                    account.id,
+                    &provider.id,
+                    &identity.subject,
+                    Some(&email),
+                    kind,
+                    name,
+                    &store::hash_token(&token),
+                )
+                .await
+                .map_err(|_| "failed")?;
+            return Ok(self.signed_in_with_invitation(account, token, pending, headers));
+        }
+
+        // 2. A verified address that already belongs to an Account links to
+        //    it, but only when the Account proved that same address too.
+        let admission = self.admission_settings().await.map_err(|_| "failed")?;
+        if let Some((account, _hash)) =
+            store.account_by_email(&email).await.map_err(|_| "failed")?
+        {
+            if !account.email_verified || !email_verified_by_provider {
+                return Err("verify_first");
+            }
+            if account.status != "active" {
+                return Err("refused");
+            }
+            let token = store::random_token();
+            let (account, _session) = store
+                .sign_in_with_identity(
+                    account.id,
+                    &provider.id,
+                    &identity.subject,
+                    Some(&email),
+                    kind,
+                    name,
+                    &store::hash_token(&token),
+                )
+                .await
+                .map_err(|error| match error {
+                    crate::store::HostError::IdentityTaken => "taken",
+                    _ => "failed",
+                })?;
+            return Ok(self.signed_in_with_invitation(account, token, pending, headers));
+        }
+
+        // 3. A new Account needs an admission: an invitation, an open
+        //    deployment, or a provider that admits its own Users. The first
+        //    Account of all comes from Operator setup, because claiming it
+        //    later is refused, so an external sign-in never takes that place.
+        if !self.store.has_accounts().await.map_err(|_| "failed")? {
+            return Err("setup_required");
+        }
+        let token = store::random_token();
+        let session_hash = store::hash_token(&token);
+        let display_name = new_account_display_name(&identity, &email);
+        if let Some(invite) = pending.invite.as_deref() {
+            let account = store
+                .redeem_account_invitation(
+                    invite,
+                    &email,
+                    &display_name,
+                    // An external sign-in leaves the Account passwordless.
+                    "",
+                    &session_hash,
+                    None,
+                    false,
+                    Some((&provider.id, &identity.subject)),
+                )
+                .await
+                .map_err(|error| admission_refusal(&error))?;
+            return Ok(self.signed_in(account, token, pending, headers));
+        }
+        if let Some(space_invite) = pending.space_invite.as_deref() {
+            let (account, session, space_id) = store
+                .register_space_account(
+                    space_invite,
+                    &email,
+                    &display_name,
+                    "",
+                    &session_hash,
+                    None,
+                    false,
+                    Some((&provider.id, &identity.subject)),
+                )
+                .await
+                .map_err(|error| admission_refusal(&error))?;
+            // The Membership is committed, but entering the Space is a separate
+            // handoff: a Space subdomain opens the Account there, and a name
+            // collision sends the User back to the invitation page that can
+            // change it.
+            let joined = self.enter_joined_space(&account, &session, space_id).await;
+            let target = pending.return_to.clone().unwrap_or_else(|| {
+                joined.unwrap_or_else(|| format!("/space-invite#{}", urlencode(space_invite)))
+            });
+            return Ok(ExternalStep {
+                location: target,
+                cookies: vec![self.session_cookie(headers, &token)],
+            });
+        }
+        // An invitation is admission enough; without one the deployment must
+        // be open or the provider must admit its own Users.
+        if !self.auth.allows_sign_up(
+            provider,
+            admission.registration_mode == crate::RegistrationMode::Open,
+        ) {
+            return Err("allows_no_sign_up");
+        }
+        let (account, session) = store
+            .create_identity_account(
+                &provider.id,
+                &identity.subject,
+                &email,
+                &display_name,
+                admission.default_space_quota,
+                kind,
+                name,
+                &session_hash,
+            )
+            .await
+            .map_err(|error| admission_refusal(&error))?;
+        let space_url = match self.space_control() {
+            Ok(control) => control.complete_open_onboarding(&account, &session).await,
+            Err(_) => None,
+        };
+        let target = match (pending.return_to.clone(), space_url) {
+            (Some(return_to), _) => return_to,
+            (None, Some(url)) => url,
+            (None, None) => "/".to_owned(),
+        };
+        Ok(ExternalStep {
+            location: target,
+            cookies: vec![self.session_cookie(headers, &token)],
+        })
+    }
+
+    /// Signs one new Member into the Space it just joined.
+    ///
+    /// A committed Membership is not yet a Space Session: the Space opens the
+    /// Account through the same handoff the password invitation path uses. A
+    /// name collision or a Space still opening returns the invitation page,
+    /// which already knows how to finish.
+    async fn enter_joined_space(
+        &self,
+        account: &HostAccount,
+        session: &HostSession,
+        space_id: Id,
+    ) -> Option<String> {
+        let control = self.space_control().ok()?;
+        if !self.proxy.deployment().is_cluster() {
+            let space = self.store.space(space_id).await.ok().flatten()?;
+            control.ensure_space_open(&space.address).await.ok()?;
+        }
+        match control
+            .enter_space_named(account, session, space_id, None)
+            .await
+        {
+            Ok(url) => Some(url),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.oauth.space_join_incomplete",
+                    space = %space_id,
+                    account = %account.id,
+                    error = %error,
+                    "The Account and Membership were saved; the invitation page can finish the entry"
+                );
+                None
+            }
+        }
+    }
+
+    /// Answers one signed-in Account, continuing the invitation it carried.
+    ///
+    /// The invitation page reads its token from the fragment, which never
+    /// reaches the server, so the redirect restores it and the signed-in page
+    /// accepts the invitation through the route that already does.
+    fn signed_in_with_invitation(
+        &self,
+        account: HostAccount,
+        token: String,
+        pending: &PendingSignIn,
+        headers: &axum::http::HeaderMap,
+    ) -> ExternalStep {
+        let mut step = self.signed_in(account, token, pending, headers);
+        if let Some(space_invite) = pending.space_invite.as_deref() {
+            step.location = format!("/space-invite#{}", urlencode(space_invite));
+        } else if let Some(invite) = pending.invite.as_deref() {
+            step.location = format!("/invite#{}", urlencode(invite));
+        }
+        step
+    }
+
+    /// Answers one signed-in Account with its Session cookie.
+    ///
+    /// The Account itself is not read again: the Session cookie is the whole
+    /// answer, and the next request resolves the Account from it.
+    fn signed_in(
+        &self,
+        _account: HostAccount,
+        token: String,
+        pending: &PendingSignIn,
+        headers: &axum::http::HeaderMap,
+    ) -> ExternalStep {
+        ExternalStep {
+            location: pending.return_to.clone().unwrap_or_else(|| "/".to_owned()),
+            cookies: vec![self.session_cookie(headers, &token)],
+        }
+    }
+
+    /// The endpoints one provider's protocol needs, when it speaks OIDC.
+    async fn oidc_endpoints(
+        &self,
+        transport: &crate::oauth::ExternalSignIn,
+        provider: &ExternalProvider,
+    ) -> Result<Option<OidcEndpoints>, ProtocolError> {
+        if provider.kind == ExternalProviderKind::GitHub {
+            return Ok(None);
+        }
+        discover(
+            transport.client(),
+            &expected_issuer(provider),
+            transport.egress(),
+        )
+        .await
+        .map(Some)
+    }
+}
+
+/// Signs an external identity in as a browser.
+const BROWSER_CLIENT_KIND: &str = "browser";
+
+/// The issuer one provider's discovery document must name.
+fn expected_issuer(provider: &ExternalProvider) -> String {
+    match provider.kind {
+        ExternalProviderKind::Google => "https://accounts.google.com".to_owned(),
+        ExternalProviderKind::Microsoft => format!(
+            "https://login.microsoftonline.com/{}/v2.0",
+            provider.tenant.as_deref().unwrap_or("common")
+        ),
+        ExternalProviderKind::Oidc => provider.issuer.clone().unwrap_or_default(),
+        ExternalProviderKind::GitHub => String::new(),
+    }
+}
+
+/// Whether one proved address belongs to a domain this provider admits.
+fn admits_domain(provider: &ExternalProvider, email: &str) -> bool {
+    if provider.allowed_email_domains.is_empty() {
+        return true;
+    }
+    let Some((_, domain)) = email.rsplit_once('@') else {
+        return false;
+    };
+    provider
+        .allowed_email_domains
+        .iter()
+        .any(|allowed| allowed == domain)
+}
+
+/// Derives the display name a new Account shows.
+///
+/// The provider's own name is the Account's name when it asserts one, and the
+/// address's local part is the fallback every other registration uses.
+fn new_account_display_name(identity: &Identity, email: &str) -> String {
+    let candidate = identity
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| email.split('@').next().unwrap_or(""));
+    candidate
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(neha_space::identity::MAX_DISPLAY_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Maps a rejected admission to the reason the sign-in page explains.
+fn admission_refusal(error: &crate::store::HostError) -> &'static str {
+    match error {
+        crate::store::HostError::IdentityTaken => "taken",
+        crate::store::HostError::EmailTaken
+        | crate::store::HostError::AccountExists
+        | crate::store::HostError::UsernameTaken => "taken",
+        crate::store::HostError::Invitation(_) | crate::store::HostError::InvitationNotPending => {
+            "invitation"
+        }
+        _ => "failed",
+    }
+}
+
+/// The reason code a protocol failure answers.
+fn refusal_reason(error: &ProtocolError) -> &'static str {
+    match error {
+        ProtocolError::Unreachable => "unavailable",
+        ProtocolError::Refused(_) => "refused",
+    }
+}
+
+/// Records one provider failure without any code, token, or address.
+fn trace_provider_failure(provider: &ExternalProvider, error: &ProtocolError) {
+    let class = match error {
+        ProtocolError::Unreachable => "unreachable",
+        ProtocolError::Refused(_) => "refused",
+    };
+    tracing::warn!(
+        target: "neha::hosting",
+        event = "hosting.oauth.failed",
+        provider = %provider.id,
+        class,
+        "an external sign-in failed"
+    );
+}
+
+/// Returns whether a value is a same-origin path this deployment may send a
+/// browser to after signing in.
+fn is_safe_return_to(value: &str) -> bool {
+    value.starts_with('/')
+        && !value.starts_with("//")
+        && !value.contains('\\')
+        && !value.chars().any(char::is_control)
+        && value.len() <= 2048
+}
+
+/// Percent-encodes one query value.
+fn urlencode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// The name of the cookie that binds a callback to the browser that started it.
+fn binding_cookie_name(secure: bool) -> &'static str {
+    if secure {
+        "__Host-neha_oauth"
+    } else {
+        "neha_oauth"
+    }
+}
+
+/// The cookie a started authorization sets.
+fn binding_cookie(secure: bool, value: &str) -> String {
+    format!(
+        "{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        binding_cookie_name(secure),
+        PENDING_TTL.as_secs(),
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+/// The cookie a finished or refused authorization clears.
+fn clear_binding_cookie(secure: bool) -> String {
+    format!(
+        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}",
+        binding_cookie_name(secure),
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+/// Decodes one stored binding digest.
+fn decode_binding(encoded: &str) -> [u8; 32] {
+    let mut digest = [0_u8; 32];
+    if let Ok(decoded) = URL_SAFE_NO_PAD.decode(encoded)
+        && decoded.len() == digest.len()
+    {
+        digest.copy_from_slice(&decoded);
+    }
+    digest
+}
+
+/// The deployment's wall clock in Unix microseconds.
+fn auth_state_now() -> i64 {
+    neha_space::auth_state::unix_micros_now()
+}

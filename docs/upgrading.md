@@ -66,7 +66,7 @@ A Local Computer is not part of this home. On its machine, back up its pairing f
 
 | Component | This preview writes | Compatibility |
 | --- | --- | --- |
-| Host database schema | 12 | A newer Host database refuses an older build |
+| Host database schema | 13 | A newer Host database refuses an older build |
 | Space record schema | 40 | A newer record refuses an older build |
 | Client-Space Protocol | 28 | The client and the Space must match exactly |
 | Computer channel | 12 | The Space accepts version 12 and version 11 from a Computer |

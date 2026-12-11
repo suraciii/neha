@@ -33,6 +33,8 @@ const config: DeploymentConfig = {
   domain: "example.test",
   origin: "http://localhost:3000",
   email_verification: false,
+  password_login: true,
+  external_providers: [],
   account,
 };
 

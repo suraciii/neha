@@ -69,10 +69,12 @@ import {
   ConnectView,
   fragmentToken,
   LoginView,
+  normalizeDeviceCode,
   ResetView,
   returnToFromLocation,
   SetupView,
   SpaceInviteView,
+  safeReturnTo,
 } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -849,7 +851,8 @@ export default function App() {
         : undefined,
     (code) => {
       if (code === undefined) return;
-      const target = `/device${code === null ? "" : `?code=${encodeURIComponent(code)}`}`;
+      const normalized = code === null ? "" : normalizeDeviceCode(code);
+      const target = `/device${normalized === "" ? "" : `?code=${encodeURIComponent(normalized)}`}`;
       history.replaceState(null, "", `/login?return_to=${encodeURIComponent(target)}`);
       setPendingDeviceCode(undefined);
       setAuthMode("login");
@@ -1300,6 +1303,16 @@ export default function App() {
   // and nothing on this route may run while the workspace is the one on screen.
   // The code is read once: the page keeps the one it was opened with, and a
   // later history change is a different visit.
+  // A device sign-in that leaves for an identity provider comes back through
+  // the provider's redirect, which carries `return_to` but not the code, so the
+  // approval page writes the code into that path whenever nothing else names it.
+  function deviceLoginReturnTo(): string {
+    const known = returnToFromLocation();
+    if (known !== "") return known;
+    const code = normalizeDeviceCode(pendingDeviceCode() ?? "");
+    return code === "" ? "" : safeReturnTo(`/device?code=${encodeURIComponent(code)}`);
+  }
+
   function DeviceRoute() {
     return (
       <Show
@@ -1308,7 +1321,7 @@ export default function App() {
           <LoginView
             config={deployment()}
             deviceCode={untrack(() => pendingDeviceCode() ?? null)}
-            returnTo={returnToFromLocation()}
+            returnTo={deviceLoginReturnTo()}
             onAuthed={afterAuthed}
           />
         }

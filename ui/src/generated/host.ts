@@ -455,7 +455,19 @@ deployment_mode?: string,
  * Whether this Deployment offers Browser connect. A server that predates
  * the field sends none, and the client offers nothing.
  */
-connect_enabled?: boolean, email_verification: boolean, account: HostAccount | null, };
+connect_enabled?: boolean, email_verification: boolean, 
+/**
+ * Whether the deployment admits password sign-in. A server that predates
+ * the field sends none, which reads as `true` so every earlier client
+ * keeps offering the form it always offered.
+ */
+password_login: boolean, 
+/**
+ * The external identity providers this deployment configured, in the
+ * order the sign-in page lists them. Empty means the deployment offers no
+ * external sign-in, and the client shows nothing about it.
+ */
+external_providers: Array<ExternalProviderView>, account: HostAccount | null, };
 
 /**
  * The Account a terminal device code was approved for.
@@ -474,6 +486,23 @@ sent: boolean,
  * The updated Account when the address changed at once.
  */
 account: HostAccount | null, };
+
+/**
+ * One external identity provider the deployment offers.
+ */
+export type ExternalProviderView = { 
+/**
+ * The provider identifier its sign-in routes and links use.
+ */
+id: string, 
+/**
+ * `google`, `github`, `microsoft`, or `oidc`.
+ */
+kind: string, 
+/**
+ * The name the sign-in button shows.
+ */
+display_name: string, };
 
 /**
  * One account of the deployment.

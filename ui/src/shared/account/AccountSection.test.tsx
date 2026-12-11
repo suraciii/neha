@@ -28,6 +28,8 @@ const deployment: DeploymentConfig = {
   domain: "neha.test",
   origin: "http://neha.test",
   email_verification: true,
+  password_login: true,
+  external_providers: [],
   account: null,
 };
 

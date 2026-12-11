@@ -55,6 +55,8 @@ export function createJoinFlow(deps: JoinFlowDeps) {
         domain: "",
         origin: window.location.origin,
         email_verification: false,
+        password_login: true,
+        external_providers: [],
         account: null,
       }),
       initialized: true,

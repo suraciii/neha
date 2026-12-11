@@ -21,6 +21,7 @@ bytes.workspace = true
 data-encoding.workspace = true
 futures-util.workspace = true
 hmac.workspace = true
+jsonwebtoken.workspace = true
 lettre.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
 neha-channel = { path = "../neha-channel" }
@@ -45,6 +46,8 @@ webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger
 neha-computer = { path = "../neha-computer" }
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
 neha-space = { path = "../neha-space", features = ["test-support"] }
+p256 = "0.14"
+rsa = "0.10"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tokio-tungstenite.workspace = true

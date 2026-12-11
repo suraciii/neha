@@ -83,6 +83,10 @@ _Avoid_: host server, identity service, deployment root
 A User's sign-in identity in a Deployment's Control Plane. One Account signs in to every Space the User belongs to, and Hosted Deployments identify it by email while Local Deployments identify it by username.
 _Avoid_: login, profile, credential
 
+**External identity provider**:
+An identity service a Deployment's Operator configures so a User signs in with an account it already holds. It belongs to the Deployment's Control Plane and never to a Space, and [Identity](specs/identity/product.md#signing-in) states how it signs a User in.
+_Avoid_: social login, SSO provider, sign-in Plugin
+
 **Username**:
 The case-insensitive sign-in identifier of a Local Account. Its ASCII letters are folded for uniqueness, and it supplies the Account's initial display name by default.
 _Avoid_: login, nickname, handle

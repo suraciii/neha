@@ -153,6 +153,38 @@
     flex-direction: column;
   }
 
+  /* External sign-in is one quiet group under the form's primary action: each
+     provider is a full-width row with its mark at the start, and a long custom
+     display name wraps inside the 440px card instead of overflowing it. */
+  .auth__providers {
+    display: grid;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+
+  /* The callback's reason can land above a page that has no form yet (an
+     invitation the redirect could not carry), so it keeps its own spacing. */
+  .auth__oauth-error {
+    margin: 0 0 var(--sp-4);
+  }
+
+  .auth .auth__provider {
+    justify-content: flex-start;
+    gap: var(--sp-3);
+    padding: 0 14px;
+    white-space: normal;
+    text-align: left;
+  }
+
+  .auth__provider-mark {
+    flex: none;
+  }
+
+  .auth__provider-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   .auth__link {
     display: inline-flex;
     align-items: center;

@@ -30,6 +30,7 @@ mod billing;
 mod channel;
 mod dual_origin;
 mod email_change;
+mod external;
 mod identity;
 mod invitations;
 mod mail_smtp;

@@ -58,7 +58,34 @@ pub struct DeploymentConfig {
     #[ts(optional)]
     pub connect_enabled: Option<bool>,
     pub email_verification: bool,
+    /// Whether the deployment admits password sign-in. A server that predates
+    /// the field sends none, which reads as `true` so every earlier client
+    /// keeps offering the form it always offered.
+    #[serde(default = "password_login_default")]
+    pub password_login: bool,
+    /// The external identity providers this deployment configured, in the
+    /// order the sign-in page lists them. Empty means the deployment offers no
+    /// external sign-in, and the client shows nothing about it.
+    #[serde(default)]
+    pub external_providers: Vec<ExternalProviderView>,
     pub account: Option<HostAccount>,
+}
+
+/// The default for a server that predates the `password_login` field.
+fn password_login_default() -> bool {
+    true
+}
+
+/// One external identity provider the deployment offers.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ExternalProviderView {
+    /// The provider identifier its sign-in routes and links use.
+    pub id: String,
+    /// `google`, `github`, `microsoft`, or `oidc`.
+    pub kind: String,
+    /// The name the sign-in button shows.
+    pub display_name: String,
 }
 
 /// The answer to an Operator's mail-delivery test.

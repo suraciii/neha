@@ -38,7 +38,7 @@ kind stays opaque.
 | --- | --- | --- |
 | Model protocol adapter | `ProviderProtocol`: Chat Completions, Responses, Anthropic Messages | [Model](../model/product.md) |
 | Bot tool | the built-in tool table (shell, file, skill, subagent, task, and so on); the MCP tools an installed Plugin contributes are data | [Bot](../bot/product.md) |
-| Sign-in method | the methods the Deployment offers: a passkey, a password, an email code, an external provider an Admin added as a Plugin, and an Authenticator | [Identity](../identity/product.md) |
+| Sign-in method | the methods the Deployment offers: a passkey, a password, an email code, an external identity provider its Operator configured, and an Authenticator | [Identity](../identity/product.md) |
 | Record event | `EventData`, matched exhaustively by the state reducer | [Space](../space/design.md#storage) |
 | Card kind | the kinds this build renders; an unknown kind stays opaque, so a reader shows a placeholder and still replays the record | [Message](../messaging/message/product.md) |
 
@@ -215,6 +215,8 @@ A server that is not declared, has no configured client, and is not marked by a 
 A `stdio` server's call launches without the server's credential. A server credential attached to it reaches the process as `NEHA_MCP_TOKEN`.
 
 ## OAuth
+
+An MCP OAuth sign-in is a Bot's connection to a tool provider, separate from a User's sign-in to the Control Plane. The two flows share no credential or Vault slot.
 
 An MCP server MAY name an authorization server in its protected resource metadata. The Space runs the authorization code flow with PKCE S256 and binds the code to the server's canonical URL as the RFC 8707 resource.
 

@@ -31,6 +31,8 @@ describe("an unreachable Space", () => {
       domain: "neha.test",
       origin: location.origin,
       email_verification: false,
+      password_login: true,
+      external_providers: [],
       account: null,
     });
     vi.spyOn(api, "me")
@@ -64,6 +66,8 @@ describe("an unreachable Space", () => {
       domain: "neha.test",
       origin: location.origin,
       email_verification: false,
+      password_login: true,
+      external_providers: [],
       deployment_mode: "local",
       account: null,
     });

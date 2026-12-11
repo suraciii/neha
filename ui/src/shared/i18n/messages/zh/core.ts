@@ -4,6 +4,27 @@ import type { CoreKey } from "../en/core";
 const core: Record<CoreKey, string> = {
   "approval.caution.notUndoable": "这一步无法撤销",
   "auth.displayName": "显示名称",
+  "auth.external.allowsNoSignUp":
+    "该部署未开放自行注册。请联系管理员获取邀请，或使用已有账号登录。",
+  "auth.external.cancelled": "登录已取消。请重试。",
+  "auth.external.continueWith": "使用 {provider} 继续",
+  "auth.external.domain": "该邮箱后缀不在允许范围内。请改用工作账号，或联系管理员添加该后缀。",
+  "auth.external.expired": "登录已超时，请重试。另一个标签页可能已完成这次登录。",
+  "auth.external.failed": "登录未完成。请重试，或改用其他方式登录。",
+  "auth.external.hint": "此部署通过身份提供方登录。",
+  "auth.external.invitation": "邀请已失效或已被使用。请索取新的邀请链接。",
+  "auth.external.noneAvailable":
+    "此部署没有可用的登录方式。请联系管理员启用密码登录、邮箱验证码、身份提供方或通行密钥。",
+  "auth.external.passkeyUnavailable":
+    "此部署已启用通行密钥，当前浏览器无法使用。请换一个浏览器，或通过身份提供方登录。",
+  "auth.external.refused": "该身份提供方拒绝了这次登录。请换一个账号或改用其他方式登录。",
+  "auth.external.setupRequired": "该部署尚未完成设置。请打开设置页面创建首位管理员。",
+  "auth.external.signInWith": "使用 {provider} 登录",
+  "auth.external.taken": "该外部账号已关联到另一个账号。请用那个账号登录，或先在那里解除关联。",
+  "auth.external.unavailable": "暂时无法连接身份提供方，请稍后重试。",
+  "auth.external.unverified": "身份提供方尚未确认你的邮箱地址。请先在提供方完成确认，再重试。",
+  "auth.external.verifyFirst":
+    "该邮箱已属于一个尚未验证的账号。请先用原有方式登录并验证邮箱，再到账户页关联这个身份提供方。",
   "auth.headline": "把工作交给一支你看得见的团队。",
   "auth.identifier.any": "邮箱或用户名",
   "auth.identifier.email": "邮箱",
@@ -59,6 +80,7 @@ const core: Record<CoreKey, string> = {
   "auth.spaceInvite.back": "返回 Neha",
   "auth.spaceInvite.createAccount": "创建账号",
   "auth.spaceInvite.expired": "这个邀请已过期，请索取新链接。",
+  "auth.spaceInvite.externalOnly": "此部署通过身份提供方登录。请选择身份提供方加入这个 Space。",
   "auth.spaceInvite.haveAccount": "我已有账号",
   "auth.spaceInvite.hint": "继续之前，请确认 Space 和邀请信息。",
   "auth.spaceInvite.invalid": "这个邀请无效，请索取新链接。",

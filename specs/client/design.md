@@ -366,12 +366,16 @@ Every client reads `GET /api/host/config` for Deployment capabilities. The clien
 | `email_delivery` | Whether the Deployment can send verification and reset codes |
 | `initial_credit_enabled` | Whether the Deployment's configured one-time initial credit is nonzero; verification unlocks it when email delivery is configured |
 | `passkey_enabled` | Whether the authentication origin supports passkey ceremonies |
+| `external_providers` | The configured external identity providers, each with `id`, `kind`, and `display_name`; empty on a Local Deployment |
+| `password_login` | Whether the Deployment offers password sign-in |
 | `default_space_id` | The default Space identifier, or `null` when none exists |
 | `space_name` | The default Space's readable name, when one exists |
 | `root_origin` | The Control Plane's authentication origin |
 | `external_origin` | The canonical external HTTPS origin; absent when remote access is off, and never present on a Hosted Deployment |
 | `deployment_mode` | `local`, `standalone`, or `cluster`; absent means a Hosted Deployment |
 | `connect_enabled` | Whether the Deployment can name a stable `/connect` origin; absent means no |
+
+The sign-in view MUST render one provider button for each `external_providers` entry, in the answer's order. An empty list MUST render no external control, and `password_login` false MUST hide the password form, the registration form, and the forgot-password link.
 
 `root_origin` and `origin` name the origin the request reached, so a remote client never receives the loopback listener's address. A link meant to be shared, including an invitation or a Space listing, names the external origin when the Deployment serves one.
 

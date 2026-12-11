@@ -3,6 +3,35 @@
 const core = {
   "approval.caution.notUndoable": "This can't be undone",
   "auth.displayName": "Display name",
+  "auth.external.allowsNoSignUp":
+    "This Deployment does not offer self sign-up. Ask its Operator for an invitation, or sign in with an existing Account.",
+  "auth.external.cancelled": "Sign-in was cancelled before it finished. Try again.",
+  "auth.external.continueWith": "Continue with {provider}",
+  "auth.external.domain":
+    "That email domain is not allowed for this provider. Use your work account, or ask the Operator to add the domain.",
+  "auth.external.expired":
+    "Sign-in timed out. Try again — another tab may have finished this sign-in.",
+  "auth.external.failed": "Sign-in did not finish. Try again, or use another way to sign in.",
+  "auth.external.hint": "This Deployment signs people in with an identity provider.",
+  "auth.external.invitation":
+    "The invitation is no longer valid or was already used. Ask for a new invitation link.",
+  "auth.external.noneAvailable":
+    "This Deployment has no sign-in method available. Ask its Operator to enable password sign-in, an email sign-in code, an identity provider, or a passkey.",
+  "auth.external.passkeyUnavailable":
+    "Passkeys are enabled for this Deployment, but this browser cannot use them. Try another browser, or sign in with an identity provider.",
+  "auth.external.refused":
+    "The identity provider refused this sign-in. Use another account, or another way to sign in.",
+  "auth.external.setupRequired":
+    "This Deployment has not finished setup. Open its setup page to create the first Operator.",
+  "auth.external.signInWith": "Sign in with {provider}",
+  "auth.external.taken":
+    "This external account is already linked to another Account. Sign in with that Account, or unlink it there first.",
+  "auth.external.unavailable":
+    "The identity provider cannot be reached right now. Try again in a moment.",
+  "auth.external.unverified":
+    "The identity provider has not confirmed your email address. Confirm it with the provider, then try again.",
+  "auth.external.verifyFirst":
+    "That email already belongs to an Account that has not verified it. Sign in the way you did before, verify the email, then link this provider from Account.",
   "auth.headline": "Put work in the hands of a team you can see.",
   "auth.identifier.any": "Email or username",
   "auth.identifier.email": "Email",
@@ -61,6 +90,8 @@ const core = {
   "auth.spaceInvite.back": "Back to Neha",
   "auth.spaceInvite.createAccount": "Create Account",
   "auth.spaceInvite.expired": "This invitation has expired. Ask for a new link.",
+  "auth.spaceInvite.externalOnly":
+    "This Deployment signs people in with an identity provider. Choose one to join this Space.",
   "auth.spaceInvite.haveAccount": "I already have an Account",
   "auth.spaceInvite.hint": "Check the Space and the invitation before you continue.",
   "auth.spaceInvite.invalid": "This invitation is not valid. Ask for a new link.",
