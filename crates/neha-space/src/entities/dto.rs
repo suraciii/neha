@@ -1095,7 +1095,8 @@ copy_dto!(StandingWorkDto, StandingWorkView {
 
 /// The stable database name of an entity kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum EntityKindName {
+#[doc(hidden)]
+pub enum EntityKindName {
     SpaceSettings,
     User,
     Bot,
@@ -1775,7 +1776,8 @@ fn validate_mcp_scope(
 
 /// A DTO could not be encoded or decoded as trustworthy cache data.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
-pub(crate) enum EntityDtoError {
+#[doc(hidden)]
+pub enum EntityDtoError {
     #[error("entity {kind:?} {entity_id} has invalid JSON: {message}")]
     Json {
         kind: EntityKindName,

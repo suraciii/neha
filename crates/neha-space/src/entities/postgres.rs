@@ -20,7 +20,8 @@ const RUN_SCOPE_PREFIX_DELETE_SQL: &str = "DELETE FROM space_entities \
        AND (space_entities.entity_id COLLATE \"C\") >= ranges.prefix \
        AND (space_entities.entity_id COLLATE \"C\") < ranges.upper";
 
-pub(crate) async fn write_entities(
+#[doc(hidden)]
+pub async fn write_entities(
     transaction: &mut PgConnection,
     space_id: Id,
     mutations: &[EntityMutation],

@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 use super::schema::SPACE_TABLES;
 
-pub(crate) enum Target<'a> {
+#[doc(hidden)]
+pub enum Target<'a> {
     Pool(&'a PgPool),
     Connection(&'a mut PgConnection),
 }

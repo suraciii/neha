@@ -191,7 +191,7 @@ pub(super) async fn create_invitation(
                 request.label.as_deref(),
                 request
                     .max_uses
-                    .unwrap_or(crate::hosting::DEFAULT_SPACE_INVITATION_MAX_USES),
+                    .unwrap_or(crate::seam::DEFAULT_SPACE_INVITATION_MAX_USES),
                 request_id.as_deref(),
             )
             .await

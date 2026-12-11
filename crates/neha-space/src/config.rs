@@ -101,19 +101,6 @@ impl DeploymentMode {
 /// The address one deployment gives its only Space when it hosts one.
 pub const DEFAULT_SPACE_ADDRESS: &str = "default";
 
-pub use neha_host_api::RegistrationMode;
-
-/// Reads `NEHA_REGISTRATION_MODE`; an unset value defaults to `invite_only`.
-pub fn registration_mode_from_env() -> Result<RegistrationMode, ConfigError> {
-    let Some(value) = std::env::var_os("NEHA_REGISTRATION_MODE") else {
-        return Ok(RegistrationMode::default());
-    };
-    let value = value
-        .to_str()
-        .ok_or_else(|| ConfigError::Invalid("NEHA_REGISTRATION_MODE is not UTF-8".to_owned()))?;
-    RegistrationMode::parse(value).map_err(|message| ConfigError::Invalid(message.to_owned()))
-}
-
 /// Reads the optional `NEHA_DEFAULT_SPACE_QUOTA` environment default for open registration.
 pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
     let Some(value) = std::env::var_os("NEHA_DEFAULT_SPACE_QUOTA") else {
@@ -290,7 +277,8 @@ impl DeploymentPolicy {
 /// missing variable can only narrow the policy at the callers that know the
 /// Worker configuration.
 #[must_use]
-pub(crate) fn containerized_space() -> bool {
+#[doc(hidden)]
+pub fn containerized_space() -> bool {
     std::env::var("NEHA_CONTAINERIZED").is_ok_and(|value| value == "1")
 }
 

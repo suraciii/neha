@@ -14,7 +14,8 @@ use crate::store::StoreError;
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_BINDS: usize = 999;
 
-pub(crate) async fn write_sqlite_marker(
+#[doc(hidden)]
+pub async fn write_sqlite_marker(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,
     seq: Seq,
 ) -> Result<(), StoreError> {
@@ -32,7 +33,8 @@ pub(crate) async fn write_sqlite_marker(
     Ok(())
 }
 
-pub(crate) async fn invalidate_sqlite_marker(
+#[doc(hidden)]
+pub async fn invalidate_sqlite_marker(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,
 ) -> Result<(), StoreError> {
     sqlx::query("DELETE FROM meta WHERE key IN ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')")
@@ -41,7 +43,8 @@ pub(crate) async fn invalidate_sqlite_marker(
     Ok(())
 }
 
-pub(crate) async fn reset_sqlite_projections(
+#[doc(hidden)]
+pub async fn reset_sqlite_projections(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,
 ) -> Result<(), StoreError> {
     // The invalidation is committed before any rebuild batch. Once this
@@ -61,7 +64,8 @@ pub(crate) async fn reset_sqlite_projections(
     Ok(())
 }
 
-pub(crate) async fn write_projections(
+#[doc(hidden)]
+pub async fn write_projections(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,
     mutations: &[ProjectionMutation],
 ) -> Result<(), StoreError> {

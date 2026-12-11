@@ -227,7 +227,8 @@ pub(super) async fn shell_recovery(State(server): State<Arc<SpaceServer>>) -> Re
 }
 
 /// Returns how long a browser may keep a served client file.
-pub(crate) fn cache_control(root: &Path, target: &Path) -> &'static str {
+#[doc(hidden)]
+pub fn cache_control(root: &Path, target: &Path) -> &'static str {
     let relative = target.strip_prefix(root).unwrap_or(target);
     if relative.starts_with("assets") {
         // Vite names every built asset after its content.
@@ -343,7 +344,7 @@ impl FromRequestParts<Arc<SpaceServer>> for Authed {
                         )
                     })?
             }
-            Err(()) => {
+            Err(_) => {
                 return Err(ApiError::new(
                     StatusCode::UNAUTHORIZED,
                     ErrorCode::Unauthorized,

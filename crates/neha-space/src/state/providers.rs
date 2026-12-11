@@ -15,7 +15,8 @@ use super::*;
 /// Such a reader knows the five levels before `off` and reads an empty list as
 /// "every level", so a mapping that accepts all five sends nothing while one
 /// that accepts fewer names them.
-pub(crate) fn legacy_thinking_levels(
+#[doc(hidden)]
+pub fn legacy_thinking_levels(
     thinking: Option<&neha::surface::Thinking>,
 ) -> Vec<neha::surface::ThinkingLevel> {
     let Some(thinking) = thinking else {
