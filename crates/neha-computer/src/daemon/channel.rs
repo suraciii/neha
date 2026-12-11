@@ -1232,6 +1232,10 @@ fn read_isolation_report(
             .collect(),
         system: isolation.system().iter().map(|path| text(path)).collect(),
         denied: denied_roots,
+        // APFS folds case, so `/Users/alice/.SSH` names the same store as
+        // `/Users/alice/.ssh`. Windows is already case-insensitive through
+        // its path style; reporting the flag there would be redundant.
+        case_insensitive: cfg!(target_os = "macos"),
     })
 }
 

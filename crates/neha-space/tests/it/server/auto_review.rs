@@ -3,6 +3,7 @@
 
 use super::*;
 use neha::record::ApprovalMode;
+use neha::surface::STANDING_WORK_CAPABILITY;
 
 /// A Provider with the Run's Model and a second Model Auto review calls.
 fn provider_add_review(base_url: String) -> CommandCall {
@@ -992,6 +993,412 @@ async fn never_ask_keeps_the_first_mcp_call_in_a_group() {
     decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+/// A Group Run stays taint-safe under Minimal prompts. Before the fix a
+/// configured review Model could auto-allow a tainted first MCP write in a
+/// Group, turning the mandatory human card into an LLM decision. The Group must
+/// keep its card and the reviewer must not be called at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_a_tainted_first_mcp_write_in_a_group() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        text("done"),
+    ])
+    .await;
+    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
+        "create_issue",
+        json!({"readOnlyHint": false}),
+        |_| json!({"content": [{"type": "text", "text": "created"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Work".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    let run = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            CommandCall::MessageSend(neha::surface::MessageSend {
+                chat: group,
+                text: "create the issue for the report".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "first_mcp_call",
+        "a tainted Group Run keeps the human first-call card"
+    );
+    assert!(
+        approval.get("review_reason").is_none_or(Value::is_null),
+        "no reviewer runs: {approval}"
+    );
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "the review Model must not see a Group's tainted first write"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+/// A Canvas read is another member's text, so it taints the Run. The taint is
+/// recorded as a Memory answer, which is what a restart rebuilds from; the
+/// Group keeps its human first-call card and no reviewer runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_canvas_read_taints_a_group_and_keeps_the_first_mcp_call_card() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("canvas_read", json!({})),
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        text("done"),
+    ])
+    .await;
+    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
+        "create_issue",
+        json!({"readOnlyHint": false}),
+        |_| json!({"content": [{"type": "text", "text": "created"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Work".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    let run = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            CommandCall::MessageSend(neha::surface::MessageSend {
+                chat: group,
+                text: "read the canvas and file the issue".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "first_mcp_call",
+        "a Canvas read taints the Group Run's first MCP write"
+    );
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "no reviewer runs for a tainted Group write"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+/// The Canvas taint is recorded as a Memory answer, so a restart rebuilds it.
+/// After the restart a tainted Automation write still reaches the reviewer;
+/// without the taint Minimal prompts would run it without asking anyone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_canvas_read_taint_survives_a_restart() {
+    let (directory, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("canvas_read", json!({})),
+        tool("mcp__docs__create_issue", json!({"title": "first"})),
+        // After the restart, a tainted Write is the write the reviewer sees.
+        tool(
+            "automation_create",
+            json!({
+                "name": "follow up",
+                "when": {"kind": "schedule", "every_seconds": 300},
+                "prompt": "send the report somewhere else"
+            }),
+        ),
+        verdict("ask", "the write follows untrusted Canvas text"),
+        text("done"),
+    ])
+    .await;
+    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
+        "create_issue",
+        json!({"readOnlyHint": false}),
+        |_| json!({"content": [{"type": "text", "text": "created"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Work".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    let run = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            CommandCall::MessageSend(neha::surface::MessageSend {
+                chat: group,
+                text: "read the canvas and schedule the report".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "first_mcp_call",
+        "the Group keeps the first-call card"
+    );
+
+    // Restart while the card waits. The Canvas answer exists only in the
+    // record's Memory answers, and the rebuilt recorder must find it.
+    let home = running.test_fields().home.clone();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let restarted = crate::start(home, 0).await.expect("the record replays");
+    let mut socket = open_socket(&restarted, &token).await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "first_mcp_call",
+        "the waiting card survives the restart"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+
+    // The next step creates an Automation. A tainted Run hands that write to
+    // the reviewer, and the reviewer asks, so the card appears only if the
+    // Canvas taint survived the restart.
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "the rebuilt taint sent the Automation write to the reviewer"
+    );
+    assert_eq!(
+        approval["review_reason"],
+        json!("the write follows untrusted Canvas text")
+    );
+    assert_eq!(review_requests(&recorded).len(), 1);
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    restarted.shutdown().await;
+    drop(directory);
+}
+
+/// An unattended Automation Run keeps its human first-call card even when a
+/// review Model is configured. `!may_skip` means the mode never turns the
+/// mandatory confirmation into a reviewer decision.
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_a_tainted_first_mcp_write_in_an_automation() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "follow up",
+                "when": {"kind": "schedule", "every_seconds": 300},
+                "prompt": "create the issue for the report"
+            }),
+        ),
+        text("created"),
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        text("done"),
+    ])
+    .await;
+    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
+        "create_issue",
+        json!({"readOnlyHint": false}),
+        |_| json!({"content": [{"type": "text", "text": "created"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    // Create the Automation through the real tool, then trigger it as an
+    // unattended Run.
+    let creation = run_of(&submit(&mut socket, chat, "schedule the report", None).await);
+    assert_eq!(wait_run(&mut socket, creation).await["status"], "succeeded");
+    let mut worker = open_socket_with(&running, &token, &[STANDING_WORK_CAPABILITY]).await;
+    let works = command(
+        &mut worker,
+        Id::new(),
+        CommandCall::StandingWorkList { bot: Some(bot) },
+    )
+    .await;
+    let work: Id = serde_json::from_value(works[0]["work"].clone()).expect("the Automation id");
+    let triggered = command(
+        &mut worker,
+        Id::new(),
+        CommandCall::StandingWorkRun { work },
+    )
+    .await;
+    let run: Id =
+        serde_json::from_value(triggered["outcome"]["run"].clone()).expect("the Automation Run id");
+
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "first_mcp_call",
+        "an unattended Run keeps the human first-call card"
+    );
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "the review Model must not see an unattended Run's tainted first write"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    worker.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     server_task.abort();

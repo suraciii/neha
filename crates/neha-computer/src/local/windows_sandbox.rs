@@ -1,12 +1,16 @@
 //! Windows write fence for the managed Local Computer runtime.
 //!
-//! The fence follows the DSH Windows ACL sandbox: a `WRITE_RESTRICTED` token
-//! whose restricting SIDs are the logon SID, Everyone, and one deterministic
-//! capability SID per writable root. Each root receives the capability ACE, an
-//! ambient-delete deny, and a Low no-write-up label in one security-descriptor
-//! write. The token is lowered to Low and its default DACL names the capability
-//! SID so anonymous pipes and other objects it creates pass the second access
-//! check.
+//! The fence is a restricted token with a restricting SID list, not the
+//! legacy `WRITE_RESTRICTED` flag: an ordinary restricted token performs the
+//! restricting check on reads as well, which is what keeps the machine user's
+//! profile unreadable. The list names the logon SID, `Everyone`,
+//! `BUILTIN\Users` (system directories grant it), `RESTRICTED`, Authenticated
+//! Users, and one deterministic capability SID per writable root, per
+//! toolchain read root, and per standing read-only grant. Each writable root
+//! receives the capability ACE, an ambient-delete deny, and a Low no-write-up
+//! label in one security-descriptor write. The token is lowered to Low and its
+//! default DACL names the workspace capability SID so anonymous pipes and
+//! other objects it creates pass the second access check.
 //!
 //! Process creation stays in the daemon. `CreateProcessAsUserW` starts the
 //! child suspended with anonymous pipes; the caller assigns the shared Job and
@@ -137,6 +141,22 @@ pub fn temp_write_sid(path: &Path) -> String {
     sid_from_digest(&digest.finalize(), Some(1))
 }
 
+/// Derives the capability SID of one standing read-only grant.
+///
+/// A read grant is a gesture the owner can revoke, so it gets its own
+/// capability SID instead of the Workspace's. Only the grants still present in
+/// the action's current list enter the token's restricting list: a token built
+/// after a restart or an offline revocation simply does not carry the revoked
+/// grant's SID, whatever ACE an earlier run left on the directory.
+pub fn read_grant_sid(bot: &Path, folder: &Path) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"read\0");
+    digest.update(bot.file_name().unwrap_or_default().as_encoded_bytes());
+    digest.update(b"\0");
+    digest.update(folder.to_string_lossy().to_ascii_lowercase().as_bytes());
+    sid_from_digest(&digest.finalize(), Some(4))
+}
+
 fn sid_from_digest(digest: &[u8], third: Option<u32>) -> String {
     let first =
         u32::from_le_bytes(digest[0..4].try_into().expect("SHA-256 length")) % 0x3fff_ffff + 1;
@@ -189,6 +209,7 @@ impl WindowsSandbox {
         temporary: &Path,
         extra: Vec<ExtraRoot>,
         hidden: &[PathBuf],
+        read_grants: &[PathBuf],
     ) -> Result<Self, Win32Error> {
         // The pure toolchain directories a developer's shells run from are
         // inside the user profile, which the read-restricted token cannot read
@@ -206,7 +227,7 @@ impl WindowsSandbox {
         {
             toolchain.push(directory);
         }
-        Self::new_with(root, temporary, extra, hidden, &toolchain)
+        Self::new_with(root, temporary, extra, hidden, &toolchain, read_grants)
     }
 
     /// Applies one fence with an explicit toolchain read list.
@@ -219,6 +240,7 @@ impl WindowsSandbox {
         extra: Vec<ExtraRoot>,
         hidden: &[PathBuf],
         toolchain: &[PathBuf],
+        read_grants: &[PathBuf],
     ) -> Result<Self, Win32Error> {
         let _guard = ACL_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let expected_root_parent = root.parent().ok_or_else(|| {
@@ -279,6 +301,14 @@ impl WindowsSandbox {
         // grant. Neither is granted read on the user profile.
         let authenticated = well_known_sid(WinAuthenticatedUserSid)?;
         let restricted_code = well_known_sid(WinRestrictedCodeSid)?;
+        // A read-only grant the owner still holds is a capability of its own:
+        // its SID enters this token only while the action's current grant list
+        // names the folder. That is what makes a restart or an offline
+        // revocation effective even if an ACE from an earlier run survives.
+        let read_grant_sids = read_grants
+            .iter()
+            .map(|folder| parse_sid(&read_grant_sid(&root.path, folder)))
+            .collect::<Result<Vec<_>, _>>()?;
         let ambient = if extra.is_empty() {
             None
         } else {
@@ -421,6 +451,7 @@ impl WindowsSandbox {
             &root_sid,
             &temporary_sid,
             &extras,
+            &read_grant_sids,
             &low,
             &world,
             &users,
@@ -564,7 +595,7 @@ pub fn probe_sandbox(
     }
     // The probe passes no toolchain roots: it may not write an access-control
     // entry into the machine user's real home just to prove the fence.
-    let sandbox = WindowsSandbox::new_with(root, temporary, Vec::new(), hidden, &[])?;
+    let sandbox = WindowsSandbox::new_with(root, temporary, Vec::new(), hidden, &[], &[])?;
     warnings.extend(sandbox.warnings().iter().cloned());
     let mut read_hidden = sandbox.read_hiding_complete() && markers.len() == hidden.len();
 
@@ -996,6 +1027,7 @@ impl RestrictedToken {
         root_sid: &OwnedSid,
         temporary_sid: &OwnedSid,
         extras: &[grants::SelectedRoot],
+        read_grant_sids: &[OwnedSid],
         low: &SidBuffer,
         world: &SidBuffer,
         users: &SidBuffer,
@@ -1050,6 +1082,10 @@ impl RestrictedToken {
             ];
             restricting.extend(extras.iter().map(|root| SID_AND_ATTRIBUTES {
                 Sid: root.sid.as_ptr(),
+                Attributes: 0,
+            }));
+            restricting.extend(read_grant_sids.iter().map(|sid| SID_AND_ATTRIBUTES {
+                Sid: sid.as_ptr(),
                 Attributes: 0,
             }));
             // SAFETY: `current` is the live daemon token, every restricting SID
@@ -2749,6 +2785,7 @@ mod tests {
             Vec::new(),
             &[],
             std::slice::from_ref(&toolchain),
+            &[],
         )
         .unwrap();
         let capture = sandbox.capture(&read_probe_script(&file)).unwrap();

@@ -132,8 +132,8 @@ fn machine(
             &access.write_roots,
             &access.read_roots,
             working_dir,
-            access.current_grants.as_deref().unwrap_or_default(),
-            access.current_read_grants.as_deref().unwrap_or_default(),
+            access.current_grants.as_deref(),
+            access.current_read_grants.as_deref(),
         )
         .map_err(|error| error.to_string())?;
 

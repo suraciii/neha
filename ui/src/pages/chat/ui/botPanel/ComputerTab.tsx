@@ -31,6 +31,8 @@ interface ComputerTabProps {
   fullWanted: Accessor<boolean | null>;
   // BotPanel draft().grant: the folder path being added.
   grant: Accessor<string>;
+  // BotPanel draft().readGrant: the read-only folder path being added.
+  readGrant: Accessor<string>;
   // BotPanel.patch: updates the one draft owned by the panel.
   patch: (write: Partial<Draft>) => void;
   // BotPanel.move: confirms and sends the selected Computer move.
@@ -41,8 +43,12 @@ interface ComputerTabProps {
   fullAccess: (on: boolean) => void | Promise<void>;
   // BotPanel.grant: adds the drafted folder.
   addGrant: () => void | Promise<void>;
+  // BotPanel.readGrant: adds the drafted read-only folder.
+  addReadGrant: () => void | Promise<void>;
   // BotPanelProps.onGrantRemove: revokes one folder.
   onGrantRemove: (path: string) => void | Promise<void>;
+  // BotPanelProps.onReadGrantRemove: revokes one read-only folder.
+  onReadGrantRemove: (path: string) => void | Promise<void>;
 }
 
 // A Hosted Computer works only in its own Workspace, so it takes no grant and
@@ -258,6 +264,7 @@ export default function ComputerTab(props: ComputerTabProps) {
             </Show>
 
             <h3 class="bot-section__sub">{t("bot.folders.title")}</h3>
+            <h4 class="bot-section__sub">{t("bot.folders.readWrite")}</h4>
             <Show
               when={props.bot().grants.length > 0}
               fallback={<p class="rows__empty">{t("bot.folders.empty")}</p>}
@@ -313,6 +320,65 @@ export default function ComputerTab(props: ComputerTabProps) {
                   </button>
                 </div>
                 <span class="field__hint">{t("bot.folders.hint")}</span>
+              </form>
+            </Show>
+
+            {/* A read-only grant lets the Bot read and list the folder without
+                changing it. Its list and add form sit apart from the
+                read-write one so the two access levels cannot be confused. */}
+            <h4 class="bot-section__sub">{t("bot.folders.readOnly")}</h4>
+            <Show
+              when={(props.bot().read_grants?.length ?? 0) > 0}
+              fallback={<p class="rows__empty">{t("bot.folders.readOnlyEmpty")}</p>}
+            >
+              <div class="rows">
+                <For each={props.bot().read_grants}>
+                  {(path) => (
+                    <div class="row">
+                      <Icon name="folder" size="sm" />
+                      <span class="row__text mono">{path}</span>
+                      <button
+                        class="row__remove"
+                        type="button"
+                        aria-label={t("bot.folders.removeRead", { path })}
+                        title={t("bot.folders.removeRead", { path })}
+                        disabled={props.busy()}
+                        onClick={() => void props.onReadGrantRemove(path)}
+                      >
+                        <Icon name="x" size="sm" />
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show when={grantsOpen()}>
+              <form
+                class="field"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void props.addReadGrant();
+                }}
+              >
+                <span class="field__label">{t("bot.folders.addRead")}</span>
+                <div class="field-row">
+                  <input
+                    class="input mono"
+                    name="read_grant_path"
+                    aria-label={t("bot.folders.addRead")}
+                    placeholder={t("bot.folders.placeholder")}
+                    value={props.readGrant()}
+                    onInput={(event) => props.patch({ readGrant: event.currentTarget.value })}
+                  />
+                  <button
+                    class="btn btn--quiet"
+                    type="submit"
+                    disabled={props.busy() || props.readGrant().trim() === ""}
+                  >
+                    {props.busy() ? t("bot.folders.adding") : t("common.add")}
+                  </button>
+                </div>
+                <span class="field__hint">{t("bot.folders.readHint")}</span>
               </form>
             </Show>
           </Show>

@@ -3730,6 +3730,7 @@ fn read_isolation() -> neha_computer::channel::ReadIsolationReport {
             "/home/ada/.ssh".to_owned(),
             "/home/ada/.config/neha".to_owned(),
         ],
+        case_insensitive: false,
     }
 }
 

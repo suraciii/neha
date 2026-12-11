@@ -435,6 +435,39 @@ describe("App management", () => {
     await waitFor(() => expect(anyPanelText(view, "What it may do")).toContain("/data/project"));
   });
 
+  it("keeps read-only grants in their own list and can revoke them", async () => {
+    space.bot.grants = ["/data"];
+    space.bot.read_grants = ["/data/reference"];
+    const view = await openBots();
+
+    // The two access levels are named apart, so a reader cannot mistake a
+    // read-only grant for a write grant.
+    const panel = anyPanelText(view, "What it may do");
+    expect(panel).toContain("Read & write folders");
+    expect(panel).toContain("Read-only folders");
+    expect(panel).toContain("/data/reference");
+
+    const remove = element<HTMLButtonElement>(
+      view,
+      '[aria-label="Remove read-only access to /data/reference"]',
+    );
+    flush(() => fireEvent.click(remove));
+    await waitFor(() => expect(space.updates).toHaveLength(1));
+    expect(space.updates[0]).toMatchObject({
+      bot: "b1",
+      read_grant_remove: "/data/reference",
+    });
+
+    type(view, "read_grant_path", "/data/docs");
+    const form = field<HTMLInputElement>(view, "read_grant_path").closest("form");
+    const add = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+    if (!add) throw new Error("no read-only grant add control");
+    await waitFor(() => expect(add.disabled).toBe(false));
+    flush(() => fireEvent.click(add));
+    await waitFor(() => expect(space.updates).toHaveLength(2));
+    expect(space.updates[1]).toMatchObject({ bot: "b1", read_grant_add: "/data/docs" });
+  });
+
   it("asks twice before it lets a Bot write everywhere", async () => {
     const view = await openBots();
     const fullAccess = field<HTMLInputElement>(view, "full_access");
