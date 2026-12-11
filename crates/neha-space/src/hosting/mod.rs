@@ -17,12 +17,14 @@
 //! directory through `SpaceBackend` and never reads its Vault or File bytes.
 
 pub mod address;
+mod connect;
 mod control;
 mod control_plane;
 mod credits;
 mod delegated_models;
 mod directory;
 mod key;
+pub(crate) mod mail;
 mod membership;
 mod providers;
 mod recovery;
@@ -48,13 +50,11 @@ use axum::response::{IntoResponse, Response};
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::Duration;
 use tower::ServiceExt as _;
-use ts_rs::TS;
 
 use crate::auth_state::{self, AuthStateBackend};
 use crate::blobs::Blobs;
@@ -65,7 +65,7 @@ use crate::proxy::ProxyConfig;
 use crate::server::ServerError;
 use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
 
-pub(crate) use control_plane::ControlPlane;
+pub(crate) use control_plane::{ControlPlane, HostOriginKind};
 pub(crate) use runtime::SpaceRuntime;
 pub use runtime::local_domain;
 pub(crate) use transport::SharedTransport;
@@ -86,10 +86,12 @@ pub use routes::{
     AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
     AdminModelUpdatedResponse, AdminModelsResponse, AdminPreviewModelsResponse,
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
-    AuthenticatorSetup, BillingConfigResponse, CreatedInvitation, CreatedSpaceInvitation,
-    CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe, HostSpaceMemberView,
-    HostSpaceMembersResponse, InvitationsResponse, SessionView, SpaceInvitationComplete,
-    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+    AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
+    BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe,
+    HostSpaceMemberView, HostSpaceMembersResponse, InvitationsResponse, MailTestResponse,
+    SessionView, SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse,
+    UrlResponse,
 };
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
@@ -229,6 +231,10 @@ pub struct Config {
     pub domain: String,
     /// The root domain's origin, such as `https://neha.surac.cloud`.
     pub origin: String,
+    /// The external HTTPS origin a Local Space also serves, when its operator
+    /// put a trusted TLS proxy in front of it. Always `None` for Hosted
+    /// deployments, whose `origin` already is their public origin.
+    pub external_origin: Option<String>,
     /// The built browser client directory.
     pub ui: Option<PathBuf>,
     /// Whether this process serves a multi-Space deployment.
@@ -250,19 +256,7 @@ pub struct Mailer {
     pub from: String,
 }
 
-/// The public facts a Space invitation reveals before it is accepted.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct SpaceInvitationInfo {
-    /// The Space's readable name.
-    pub space_name: String,
-    /// The Space's subdomain prefix.
-    pub space_address: String,
-    /// The inviting Owner's display name.
-    pub inviter: String,
-    /// The role the invitation grants.
-    pub role: String,
-}
+pub use neha_host_api::{AdmissionSettings, SpaceInvitationInfo};
 
 /// The result of registering and joining through a Space invitation.
 #[derive(Clone, Debug)]
@@ -294,16 +288,6 @@ pub enum SpaceInvitationRegistration {
         /// The root Session token to set in the browser cookie.
         session_token: String,
     },
-}
-
-/// Resolved Deployment admission settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct AdmissionSettings {
-    /// Whether new Accounts require an invitation (`invite_only`) or may self-register (`open`).
-    pub registration_mode: crate::config::RegistrationMode,
-    /// Space quota granted to self-registered Accounts (`0` in single-Space Deployments).
-    pub default_space_quota: u32,
 }
 
 /// The outcome of completing a one-time Email code sign-in or open sign-up.

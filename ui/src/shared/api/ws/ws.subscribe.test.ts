@@ -29,9 +29,26 @@ class FakeSocket {
   static capabilities: string[] = ["subscribe_tail"];
   // When set, the Space refuses this page's protocol and names its own build.
   static outdated: string | null = null;
+  // When true, the Space opens the socket but never answers hello, so a test
+  // can model a connection that is OPEN but not greeted.
+  static holdHello = false;
+  // Runs once a hello frame is sent, before the fake Space answers it, for a
+  // test that must act while the greeting is still in flight.
+  static onHelloSent: (() => void) | null = null;
+  // When true, a command write throws the way a browser refuses a write to a
+  // socket that is closing. The failed frame is not recorded as sent.
+  static failCommandSends = false;
+  // A command name an older Space cannot decode: it answers the frame with a
+  // protocol_error that names no request id.
+  static refuseCommand: string | null = null;
+  // When true, a command the fake Space accepts answers with an empty result.
+  static answerCommands = false;
 
   readyState = FakeSocket.CONNECTING;
   readonly sent: Array<Record<string, unknown>> = [];
+  // The exact wire text of each frame in `sent`, for tests that must prove a
+  // repeated frame was not re-serialized from mutated arguments.
+  readonly sentRaw: string[] = [];
   private listeners = new Map<string, Set<Listener>>();
 
   constructor() {
@@ -69,8 +86,14 @@ class FakeSocket {
 
   send(raw: string) {
     const frame = JSON.parse(raw) as Record<string, unknown>;
+    if (FakeSocket.failCommandSends && frame.type === "command") {
+      throw new Error("the socket is closing");
+    }
     this.sent.push(frame);
+    this.sentRaw.push(raw);
     if (frame.type === "hello") {
+      queueMicrotask(() => FakeSocket.onHelloSent?.());
+      if (FakeSocket.holdHello) return;
       queueMicrotask(() => {
         if (FakeSocket.outdated !== null) {
           this.message({
@@ -101,6 +124,18 @@ class FakeSocket {
         queueMicrotask(() => this.message({ type: "snapshot", cursor: page.cursor, events: [] }));
       }
     }
+    if (frame.type === "command") {
+      const command = frame.command as { name?: string } | undefined;
+      if (FakeSocket.refuseCommand !== null && command?.name === FakeSocket.refuseCommand) {
+        queueMicrotask(() =>
+          this.message({ type: "protocol_error", message: "the frame is not valid JSON" }),
+        );
+        return;
+      }
+      if (FakeSocket.answerCommands) {
+        queueMicrotask(() => this.message({ type: "confirmed", id: frame.id, result: {} }));
+      }
+    }
   }
 
   closeLater() {
@@ -121,8 +156,17 @@ class FakeSocket {
   }
 }
 
+// Carries the client through the microtasks of a command's connect, hello, and
+// send steps. Fake timers keep the real microtask queue, so awaiting is enough;
+// `advanceTimersByTimeAsync(0)` also flushes promises a fired timer created.
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   FakeSocket.instances = [];
   FakeSocket.pages = [{ cursor: "5" }];
   FakeSocket.accepts = SERVER_PROTOCOL_VERSION;
@@ -131,6 +175,11 @@ afterEach(() => {
   FakeSocket.release = null;
   FakeSocket.capabilities = ["subscribe_tail"];
   FakeSocket.outdated = null;
+  FakeSocket.holdHello = false;
+  FakeSocket.onHelloSent = null;
+  FakeSocket.failCommandSends = false;
+  FakeSocket.refuseCommand = null;
+  FakeSocket.answerCommands = false;
   document.querySelector('meta[name="neha-build"]')?.remove();
 });
 
@@ -528,18 +577,26 @@ describe("record subscription", () => {
       vi.stubGlobal("WebSocket", FakeSocket);
       const commands = new Commands();
       const changes: boolean[] = [];
+      const states: boolean[] = [];
       commands.onConnectionChange = (connected) => changes.push(connected);
+      commands.onConnectionState = (connected) => states.push(connected);
 
       await commands.subscribe({ onSnapshot: vi.fn() });
+      expect(commands.isConnected()).toBe(true);
       await Promise.resolve();
       const first = FakeSocket.instances[0]!;
       first.close();
       expect(changes).toEqual([true, false]);
+      expect(states).toEqual([true, false]);
+      expect(commands.isConnected()).toBe(false);
 
       await vi.advanceTimersByTimeAsync(1_000);
       await vi.advanceTimersByTimeAsync(0);
       expect(changes).toEqual([true, false, true]);
+      expect(states).toEqual([true, false, true]);
+      expect(commands.isConnected()).toBe(true);
       await commands.close();
+      expect(commands.isConnected()).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -622,6 +679,122 @@ describe("record subscription", () => {
   });
 });
 
+describe("recovering from an unknown command", () => {
+  it("keeps the record subscription and resubscribes after an older Space rejects a command", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.refuseCommand = "attention_list";
+      FakeSocket.answerCommands = true;
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const handlers: SubscriptionHandlers = {
+        onSnapshot: vi.fn(),
+        onEvent: vi.fn(),
+      };
+      const commands = new Commands();
+      await commands.subscribe(handlers);
+      await settle();
+      const first = FakeSocket.instances[0]!;
+      expect(first.sent.some((frame) => frame.type === "subscribe")).toBe(true);
+
+      const rejected = commands
+        .command("attention_list", undefined, undefined, undefined, { certainOnFrameError: true })
+        .catch((reason: unknown) => reason);
+      await settle();
+      await expect(rejected).resolves.toMatchObject({ code: "protocol", certain: true });
+
+      // The command frame failed, not the subscription: the follower stays,
+      // the close reconnects, and the new socket resumes from the cursor.
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settle();
+      const second = FakeSocket.instances[1];
+      expect(second).toBeDefined();
+      expect(second!.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
+        cursor: "5",
+      });
+      await settle();
+      expect(handlers.onSnapshot).toHaveBeenCalledTimes(2);
+      second!.message({
+        type: "event",
+        event: {
+          seq: "6",
+          kind: "neha.approval.requested",
+          version: 1,
+          at: "2026-01-01T00:00:00.000Z",
+          author: { kind: "bot", id: "b1" },
+          data: { approval: "a1", chat: "c1", run: "r1", bot: "b1", acting: "u1" },
+        },
+      });
+      await settle();
+      expect(handlers.onEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ seq: "6", kind: "neha.approval.requested" }),
+      );
+
+      // The next calibration's legacy read goes over the recovered socket.
+      FakeSocket.refuseCommand = null;
+      await expect(commands.command("approval_list", {})).resolves.toEqual({});
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails only the probe certainly and keeps a concurrent write repeatable", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.refuseCommand = "attention_list";
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      await settle();
+      const first = FakeSocket.instances[0]!;
+
+      const write = commands
+        .command("bot_sharing", { bot: "b1", access: { kind: "owner_only" } })
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        );
+      const probe = commands
+        .command("attention_list", undefined, undefined, undefined, { certainOnFrameError: true })
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        );
+      await settle();
+      const writeFrame = first.sent.find(
+        (frame) =>
+          frame.type === "command" && (frame.command as { name?: string })?.name === "bot_sharing",
+      );
+      expect(writeFrame).toBeDefined();
+
+      first.message({ type: "protocol_error", message: "the frame is not valid JSON" });
+      await settle();
+      await expect(probe).resolves.toMatchObject({
+        ok: false,
+        error: { code: "protocol", certain: true },
+      });
+      // The write has not failed certainly: it is still repeatable under its
+      // original id, so a caller must not retry it as a safe no-op.
+      expect(await Promise.race([write, settle().then(() => "pending")])).toBe("pending");
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settle();
+      const second = FakeSocket.instances[1];
+      expect(second).toBeDefined();
+      const repeated = second!.sent.find(
+        (frame) => frame.type === "command" && frame.id === writeFrame?.id,
+      );
+      expect(repeated?.command).toEqual(writeFrame?.command);
+      second!.message({ type: "confirmed", id: writeFrame?.id, result: {} });
+      await settle();
+      expect(await write).toEqual({ ok: true, value: {} });
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("command delivery", () => {
   it("knows a command that never left the client was not delivered", async () => {
     // The session closes before it opens, so the command is never dispatched
@@ -639,10 +812,12 @@ describe("command delivery", () => {
     await commands.close();
   });
 
-  it("marks a dispatched command whose answer never came as uncertain", async () => {
+  it("marks a dispatched command the client cannot repeat as uncertain", async () => {
     vi.stubGlobal("WebSocket", FakeSocket);
     const commands = new Commands();
-    const answer = commands.command("provider_list");
+    const answer = commands.command("chat_read", { chat: "c1" }, 20_000, undefined, {
+      idempotent: false,
+    });
     const socket = await vi.waitFor(() => {
       const found = FakeSocket.instances[0];
       expect(found?.sent.some((frame) => frame.type === "command")).toBe(true);
@@ -695,5 +870,344 @@ describe("command delivery", () => {
     await expect(answer).rejects.toMatchObject({ code: "unauthorized", certain: true });
     expect(refused).not.toHaveBeenCalled();
     await commands.close();
+  });
+});
+
+describe("connections lost in flight", () => {
+  it("resends an idempotent command with its original id and arguments after hello", async () => {
+    vi.useFakeTimers();
+    try {
+      // Full jitter is deterministic here: the first retry lands at 250ms.
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+
+      const answer = commands.command("chat_read", { chat: "c1" });
+      await settle();
+      const sent = first.sent.find((frame) => frame.type === "command");
+      expect(sent).toMatchObject({
+        command: { name: "chat_read", args: { chat: "c1" } },
+      });
+
+      first.close();
+      await vi.advanceTimersByTimeAsync(250);
+      await settle();
+      const second = FakeSocket.instances[1]!;
+      const resent = second.sent.find((frame) => frame.type === "command");
+      expect(resent).toEqual(sent);
+      // The new subscription must exist before a resent command can emit
+      // events, or the Space would send them where nobody reads.
+      const subscribeAt = second.sent.findIndex((frame) => frame.type === "subscribe");
+      const commandAt = second.sent.findIndex((frame) => frame.type === "command");
+      expect(subscribeAt).toBeGreaterThanOrEqual(0);
+      expect(subscribeAt).toBeLessThan(commandAt);
+
+      second.message({ type: "confirmed", id: sent?.id, result: [] });
+      await expect(answer).resolves.toEqual([]);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resends the exact frame bytes even when the caller reuses its arguments object", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+      const args = { chat: "c1" };
+
+      const answer = commands.command("chat_read", args);
+      await settle();
+      const sentAt = first.sent.findIndex((frame) => frame.type === "command");
+      const sent = first.sent[sentAt];
+      const sentRaw = first.sentRaw[sentAt];
+      expect(sent).toMatchObject({ command: { name: "chat_read", args: { chat: "c1" } } });
+
+      // The caller reuses its object after dispatch; the pending command keeps
+      // the bytes it was dispatched with.
+      args.chat = "mutated";
+      first.close();
+      await vi.advanceTimersByTimeAsync(250);
+      await settle();
+      const second = FakeSocket.instances[1]!;
+      const resentAt = second.sent.findIndex((frame) => frame.type === "command");
+      expect(second.sentRaw[resentAt]).toBe(sentRaw);
+      expect(second.sent[resentAt]).toMatchObject({
+        command: { name: "chat_read", args: { chat: "c1" } },
+      });
+
+      second.message({ type: "confirmed", id: sent?.id, result: [] });
+      await expect(answer).resolves.toEqual([]);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects a command whose first write throws and never replays it", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+      FakeSocket.failCommandSends = true;
+
+      const answer = commands.command("chat_read", { chat: "c1" });
+      const outcome = answer.then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+      await settle();
+      // The write threw before the command left, so its failure is certain.
+      expect(await outcome).toMatchObject({ code: "closed", certain: true });
+
+      // The failed command left no pending entry, so the reconnect after the
+      // write recovers repeats nothing.
+      FakeSocket.failCommandSends = false;
+      first.close();
+      await vi.advanceTimersByTimeAsync(250);
+      await settle();
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(FakeSocket.instances[1]?.sent.some((frame) => frame.type === "command")).toBe(false);
+      await commands.close();
+    } finally {
+      FakeSocket.failCommandSends = false;
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends a resumed session when replaying a command throws and retries it next time", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+      const answer = commands.command("chat_read", { chat: "c1" });
+      const outcome = answer.then(
+        (value) => value,
+        (reason: unknown) => reason,
+      );
+      await settle();
+      const sent = first.sent.find((frame) => frame.type === "command");
+
+      // The next socket accepts the subscription but refuses the repeated
+      // command, as a socket closing during the handoff would.
+      FakeSocket.failCommandSends = true;
+      first.close();
+      await vi.advanceTimersByTimeAsync(250);
+      await settle();
+      expect(FakeSocket.instances).toHaveLength(2);
+      // The lost hello did not mark the session connected; the close scheduled
+      // the next attempt.
+      expect(commands.isConnected()).toBe(false);
+
+      FakeSocket.failCommandSends = false;
+      await vi.advanceTimersByTimeAsync(250);
+      await settle();
+      const third = FakeSocket.instances[2]!;
+      const resent = third.sent.find((frame) => frame.type === "command");
+      expect(resent).toEqual(sent);
+      third.message({ type: "confirmed", id: sent?.id, result: [] });
+      await expect(outcome).resolves.toEqual([]);
+      await commands.close();
+    } finally {
+      FakeSocket.failCommandSends = false;
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps an idempotent command's original timeout across the reconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+
+      const answer = commands.command("chat_read", { chat: "c1" }, 1_000);
+      let settled = false;
+      void answer.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      await settle();
+      first.close();
+      await vi.advanceTimersByTimeAsync(250);
+      await settle();
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(FakeSocket.instances[1]?.sent.some((frame) => frame.type === "command")).toBe(true);
+
+      // The resend did not restart the clock: the command still expires one
+      // second after it was first dispatched.
+      await vi.advanceTimersByTimeAsync(749);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(answer).rejects.toMatchObject({ code: "timeout", certain: false });
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not resend a command whose original timeout expired while disconnected", async () => {
+    vi.useFakeTimers();
+    try {
+      // The retry waits 500ms, past the command's 200ms budget.
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+
+      const answer = commands.command("chat_read", { chat: "c1" }, 200);
+      const outcome = answer.then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+      await settle();
+      expect(first.sent.some((frame) => frame.type === "command")).toBe(true);
+
+      first.close();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await outcome).toMatchObject({ code: "timeout", certain: false });
+
+      // The reconnect lands later, and the expired command is not in its queue.
+      await vi.advanceTimersByTimeAsync(300);
+      await settle();
+      const second = FakeSocket.instances[1]!;
+      expect(second.sent.some((frame) => frame.type === "command")).toBe(false);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails a non-idempotent command as uncertain and never resends it", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+
+      const answer = commands.command("chat_read", { chat: "c1" }, 20_000, undefined, {
+        idempotent: false,
+      });
+      const outcome = answer.then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+      await settle();
+      expect(first.sent.some((frame) => frame.type === "command")).toBe(true);
+
+      first.close();
+      expect(await outcome).toMatchObject({ code: "closed", certain: false });
+      await vi.advanceTimersByTimeAsync(250);
+      await settle();
+      const second = FakeSocket.instances[1]!;
+      expect(second.sent.some((frame) => frame.type === "command")).toBe(false);
+      expect(second.sent.some((frame) => frame.type === "subscribe")).toBe(true);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails a command waiting on a hello the closing socket never answered", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.holdHello = true;
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      let answer: Promise<unknown> | null = null;
+      FakeSocket.onHelloSent = () => {
+        // The socket is OPEN but the Space has not answered hello; a command
+        // called now must not hang when this socket closes.
+        answer = commands.command("bot_list");
+      };
+      const subscribed = commands.subscribe({ onSnapshot: vi.fn() });
+      subscribed.catch(() => {});
+      await settle();
+      const socket = FakeSocket.instances[0]!;
+      expect(socket.sent.some((frame) => frame.type === "hello")).toBe(true);
+      const waiting = answer;
+      if (waiting === null) throw new Error("the command did not start");
+
+      socket.close();
+      await expect(waiting).rejects.toMatchObject({ code: "closed", certain: true });
+      await expect(subscribed).rejects.toBeInstanceOf(Error);
+      await commands.close();
+    } finally {
+      FakeSocket.holdHello = false;
+      FakeSocket.onHelloSent = null;
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off exponentially and probes the session once per scheduled attempt", async () => {
+    vi.useFakeTimers();
+    try {
+      // With the jitter pinned high, each attempt waits its full base delay.
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      FakeSocket.failsToOpen = true;
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const commands = new Commands();
+      await expect(commands.subscribe({ onSnapshot: vi.fn() })).rejects.toBeInstanceOf(Error);
+
+      // The first attempt is short, and the session probe rides it instead of
+      // firing on the close itself.
+      expect(fetchMock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(499);
+      await settle();
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(FakeSocket.instances).toHaveLength(2);
+
+      // Each further failure doubles the wait: 1s, 2s, 4s, 8s, 16s.
+      for (let step = 0; step < 5; step += 1) {
+        const wait = 1_000 * 2 ** step;
+        const attempts = FakeSocket.instances.length;
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        await settle();
+        expect(FakeSocket.instances).toHaveLength(attempts);
+        expect(fetchMock).toHaveBeenCalledTimes(attempts - 1);
+        await vi.advanceTimersByTimeAsync(1);
+        await settle();
+        expect(FakeSocket.instances).toHaveLength(attempts + 1);
+        expect(fetchMock).toHaveBeenCalledTimes(attempts);
+      }
+
+      // The next base would be 32s; the cap holds it at 30s for every attempt.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const attempts = FakeSocket.instances.length;
+        await vi.advanceTimersByTimeAsync(29_999);
+        await settle();
+        expect(FakeSocket.instances).toHaveLength(attempts);
+        await vi.advanceTimersByTimeAsync(1);
+        await settle();
+        expect(FakeSocket.instances).toHaveLength(attempts + 1);
+        expect(fetchMock).toHaveBeenCalledTimes(attempts);
+      }
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use axum::http::HeaderMap;
 use neha::id::Id;
 
+use super::super::mail::{self, MailLocale, MailPurpose};
 use super::super::*;
 
 impl ControlPlane {
@@ -74,7 +75,7 @@ impl ControlPlane {
             .create_account_invitation(operator.id, quota, INVITATION_TTL)
             .await?;
         Ok((
-            format!("{}/invite#{}", self.config.origin, token),
+            format!("{}/invite#{}", self.sharing_origin(), token),
             invitation,
         ))
     }
@@ -85,6 +86,7 @@ impl ControlPlane {
         source: IpAddr,
         token: &str,
         email: &str,
+        locale: MailLocale,
     ) -> Result<(), HostingError> {
         if !store::canonical_invitation_token(token)
             || self.store.live_invitation_quota(token).await?.is_none()
@@ -102,14 +104,8 @@ impl ControlPlane {
             .store
             .create_email_code("invite", &email, EMAIL_CODE_TTL)
             .await?;
-        self.send_mail(
-            &email,
-            "Your Neha invitation code",
-            &format!(
-                "Use this code to verify your email address for your Neha invitation:\n\n{code}\n\nThe code expires in 5 minutes."
-            ),
-        )
-        .await
+        self.send_mail(&email, MailPurpose::Invite, locale, &code)
+            .await
     }
 
     /// Sends a one-time code that binds a Space invitation to a new email.
@@ -119,6 +115,7 @@ impl ControlPlane {
         source: IpAddr,
         token: &str,
         email: &str,
+        locale: MailLocale,
     ) -> Result<bool, HostingError> {
         if !store::canonical_invitation_token(token) {
             return Err(HostingError::NotFound(
@@ -150,14 +147,8 @@ impl ControlPlane {
                 EMAIL_CODE_TTL,
             )
             .await?;
-        self.send_mail(
-            &email,
-            "Space invitation code",
-            &format!(
-                "Use this code to join this Neha Space with your email address:\n\n{code}\n\nThe code expires in 5 minutes."
-            ),
-        )
-        .await?;
+        self.send_mail(&email, MailPurpose::SpaceInvite, locale, &code)
+            .await?;
         Ok(true)
     }
 
@@ -166,6 +157,7 @@ impl ControlPlane {
         &self,
         source: IpAddr,
         account: &HostAccount,
+        locale: MailLocale,
     ) -> Result<(), HostingError> {
         if !self.verification_required() {
             return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
@@ -179,14 +171,8 @@ impl ControlPlane {
             .store
             .create_email_code("account", email, EMAIL_CODE_TTL)
             .await?;
-        self.send_mail(
-            email,
-            "Your Neha email verification code",
-            &format!(
-                "Use this code to verify your Neha Account email address:\n\n{code}\n\nThe code expires in 5 minutes."
-            ),
-        )
-        .await
+        self.send_mail(email, MailPurpose::Account, locale, &code)
+            .await
     }
 
     /// Verifies an existing Account's email with a one-time code.
@@ -292,6 +278,7 @@ impl ControlPlane {
         self: &Arc<Self>,
         source: IpAddr,
         email: &str,
+        locale: MailLocale,
     ) -> Result<(), HostingError> {
         if !self.policy.security.require_email {
             return Err(HostingError::Message(
@@ -320,24 +307,12 @@ impl ControlPlane {
             .await?;
         let hosting = Arc::clone(self);
         tokio::spawn(async move {
-            let delivery = hosting
-                .send_mail(
-                    &email,
-                    "Your Neha sign-in code",
-                    &format!(
-                        "Use this code to sign in to Neha:\n\n{code}\n\nThe code expires in 5 minutes."
-                    ),
-                )
+            // `send_mail` records the one structured failure event; the caller
+            // still answers cleanly so neither status nor timing reveals
+            // whether the address exists.
+            let _ = hosting
+                .send_mail(&email, MailPurpose::EmailOtp, locale, &code)
                 .await;
-            if let Err(error) = delivery {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.email.failed",
-                    purpose = EMAIL_OTP_PURPOSE,
-                    error = %error,
-                    "failed to deliver Email code"
-                );
-            }
         });
         Ok(())
     }
@@ -577,33 +552,69 @@ impl ControlPlane {
         })
     }
 
-    /// Delivers one message through the configured HTTP gateway.
-    async fn send_mail(&self, to: &str, subject: &str, text: &str) -> Result<(), HostingError> {
+    /// Renders one 6-digit code and delivers it through the configured gateway.
+    ///
+    /// A failed delivery is recorded once by the shared logger and reported to
+    /// the caller as the unchanged public refusal.
+    async fn send_mail(
+        &self,
+        to: &str,
+        purpose: MailPurpose,
+        locale: MailLocale,
+        code: &str,
+    ) -> Result<(), HostingError> {
         let mailer = self
             .config
             .mailer
             .as_ref()
             .ok_or_else(|| HostingError::Message(EMAIL_UNCONFIGURED.to_owned()))?;
-        let mut request = self.mail_http.post(&mailer.url).json(&json!({
-            "from": mailer.from,
-            "to": to,
-            "subject": subject,
-            "text": text,
-        }));
-        if let Some(token) = mailer.token.as_deref().filter(|token| !token.is_empty()) {
-            request = request.bearer_auth(token);
-        }
-        let response = request
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
-        if !response.status().is_success() {
+        let message = mail::code_message(purpose, locale, &self.config.domain, code);
+        if let Err(failure) = mail::deliver(&self.mail_http, mailer, to, &message).await {
+            mail::log_failure(purpose, to, Some(code), mailer.token.as_deref(), &failure);
             return Err(HostingError::Message(
                 "the email could not be sent".to_owned(),
             ));
         }
         Ok(())
+    }
+
+    /// Sends the Operator connectivity test. The caller gates Operator
+    /// authority; validation and rate limiting follow an ordinary code request,
+    /// and only a gateway failure reports upstream detail.
+    pub(crate) async fn send_test_mail(
+        &self,
+        _operator: &HostAccount,
+        source: IpAddr,
+        to: &str,
+        locale: MailLocale,
+    ) -> Result<(), mail::MailTestError> {
+        let Some(mailer) = self.config.mailer.as_ref() else {
+            return Err(mail::MailTestError::Unconfigured);
+        };
+        let email = store::normalize_email(to).map_err(HostingError::from)?;
+        self.reserve_code_request(source, &email).await?;
+        let message = mail::test_message(locale, &self.config.domain);
+        match mail::deliver(&self.mail_http, mailer, &email, &message).await {
+            Ok(()) => Ok(()),
+            Err(failure) => {
+                mail::log_failure(
+                    MailPurpose::Test,
+                    &email,
+                    None,
+                    mailer.token.as_deref(),
+                    &failure,
+                );
+                Err(mail::MailTestError::Gateway {
+                    status: failure.status(),
+                    detail: mail::redact_secrets(
+                        failure.detail(),
+                        &email,
+                        None,
+                        mailer.token.as_deref(),
+                    ),
+                })
+            }
+        }
     }
 
     /// Returns every Account invitation for an Operator.
@@ -827,6 +838,7 @@ impl ControlPlane {
         self: &Arc<Self>,
         source: IpAddr,
         email: &str,
+        locale: MailLocale,
     ) -> Result<(), HostingError> {
         if !self.verification_required() {
             return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
@@ -845,23 +857,12 @@ impl ControlPlane {
             .await?;
         let hosting = Arc::clone(self);
         tokio::spawn(async move {
-            if let Err(error) = hosting
-                .send_mail(
-                    &email,
-                    "Your Neha password reset code",
-                    &format!(
-                        "Use this code to reset your Neha password:\n\n{code}\n\nThe code expires in 5 minutes."
-                    ),
-                )
-                .await
-            {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.email.failed",
-                    error = %error,
-                    "a password reset email could not be sent"
-                );
-            }
+            // `send_mail` records the one structured failure event; the caller
+            // still answers cleanly so neither status nor timing reveals
+            // whether the Account exists.
+            let _ = hosting
+                .send_mail(&email, MailPurpose::Reset, locale, &code)
+                .await;
         });
         Ok(())
     }
@@ -1219,41 +1220,51 @@ impl ControlPlane {
         Ok(())
     }
 
-    /// Returns the cookie attributes a host session uses.
+    /// Returns the cookie attributes a host session uses for one request.
+    ///
+    /// The name and `Secure` attribute follow the origin the request reached:
+    /// a Local Space's loopback origin and its external HTTPS origin hold
+    /// separate cookies, so neither can borrow the other's session.
     #[must_use]
-    pub fn session_cookie(&self, token: &str) -> String {
-        let secure = if self.public_origin().starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
-        let same_site = if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
-            "Strict"
-        } else {
-            "Lax"
-        };
+    pub fn session_cookie(&self, headers: &axum::http::HeaderMap, token: &str) -> String {
+        let origin = self.request_origin(headers);
+        let secure = origin.as_ref().is_some_and(|origin| origin.secure);
+        let name = origin
+            .map(|origin| origin.cookie_name)
+            .unwrap_or_else(|| self.session_cookie_name());
         format!(
-            "{}={token}; Path=/; HttpOnly; SameSite={same_site}; Max-Age=34560000{secure}",
-            self.session_cookie_name()
+            "{}={token}; Path=/; HttpOnly; SameSite={}; Max-Age=34560000{}",
+            name,
+            self.cookie_same_site(secure),
+            if secure { "; Secure" } else { "" }
         )
     }
 
-    /// Returns the cookie that clears the root session.
+    /// Returns the cookie that clears the root session of one request.
     #[must_use]
-    pub fn clear_session_cookie(&self) -> String {
-        let secure = if self.public_origin().starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
-        let same_site = if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
-            "Strict"
-        } else {
-            "Lax"
-        };
+    pub fn clear_session_cookie(&self, headers: &axum::http::HeaderMap) -> String {
+        let origin = self.request_origin(headers);
+        let secure = origin.as_ref().is_some_and(|origin| origin.secure);
+        let name = origin
+            .map(|origin| origin.cookie_name)
+            .unwrap_or_else(|| self.session_cookie_name());
         format!(
-            "{}=; Path=/; HttpOnly; SameSite={same_site}; Max-Age=0{secure}",
-            self.session_cookie_name()
+            "{}=; Path=/; HttpOnly; SameSite={}; Max-Age=0{}",
+            name,
+            self.cookie_same_site(secure),
+            if secure { "; Secure" } else { "" }
         )
+    }
+
+    /// Returns the `SameSite` policy a root cookie uses.
+    fn cookie_same_site(&self, secure: bool) -> &'static str {
+        // A development HTTP deployment reaches its root from a Space
+        // subdomain as a different site, so Lax keeps the handoff return
+        // working; HTTPS deployments keep Strict.
+        if !secure && matches!(self.policy.address_mode, AddressMode::Subdomain { .. }) {
+            "Lax"
+        } else {
+            "Strict"
+        }
     }
 }

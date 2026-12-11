@@ -30,6 +30,16 @@ On a viewport 900 CSS pixels or narrower, the sign-in view is the reference's ce
 
 Bot pictures float above the mark and below the form as decoration hidden from assistive technology, and reduced motion stops them. A viewport too short to hold them drops the pictures, so the form keeps its room. The join and missing-invitation views keep their words and states.
 
+## Browser connect
+
+`/connect` is a signed-out page on the Space, like `/device`: one centred column without the workspace shell. It reads nothing from the workspace and appears before it loads, and a browser with a valid Host Session goes to `/` instead.
+
+The page shows one Connect action, then the eight-character code and a countdown. It polls while it waits, offers Retry when the request ends, and offers the `/login` path when the User wants a password instead.
+
+An approved phone finishes signed in on the Space. The client then offers a dismissible **Add to Home Screen** hint for full-screen use and notifications, including the iOS Share path, unless the page already runs as an installed app or notifications are granted.
+
+A page that cannot reach its Local Space shows the offline-or-asleep state that [the installed client](#the-installed-client) states.
+
 ## The deployment entry
 
 The Space entry point serves the browser client. In a SingleOrigin Deployment, the same origin and entry point also serve the Control Plane's setup, sign-in, invitation, device approval, and Account views.
@@ -227,7 +237,17 @@ Closing the window MUST hide it and keep the Local Space and Local Computer runn
 
 **Quit when window closes** MUST quit the app when the User closes the window. The choice is off by default and persists across launches.
 
-The menu bar status item MUST show the Local Computer state and offer **Show Neha**, **Stop Local Computer**, and **Quit Neha**. **Quit Neha** and `Cmd+Q` MUST stop the Local Space and Local Computer before the app exits.
+The menu bar status item MUST show the Local Computer state and offer **Show Neha**, **Stop Local Computer**, and **Quit Neha**; **Quit Neha** and `Cmd+Q` MUST stop the Local Space and Local Computer before the app exits.
+
+While a paired Space runs an Action on this Local Computer, the status item MUST say that the computer is in use and name that Space. Its Stop action MUST stay available.
+
+The menu bar also holds one **Remote Access** menu. It MUST show `Remote access: Off` or `Remote access: On (127.0.0.1:<port>)` and offer **Remote access settings…**, **Connect phone…**, and **Turn off Remote Access**; the last two are enabled only while Remote Access is on.
+
+### Windows tray
+
+The Windows app keeps a tray icon while it runs. Closing the window MUST hide it and keep the Local Space and Local Computer running; the tray icon MUST show the window again.
+
+The tray menu MUST show the Local Computer state with its stop actions, the same Remote Access state and actions as the macOS menu, and **Quit Neha**. **Quit Neha** MUST stop the Local Space and Local Computer before the app exits.
 
 The shell archives data from an older desktop alpha whose Admin was created
 automatically with an unknown generated password; it never silently signs that
@@ -245,6 +265,18 @@ The footer shows download progress or offers **Download vX** with **Release note
 
 The footer also has a **Receive Beta previews** switch. A Beta package starts with it on and a Stable package starts with it off; turning it off never downgrades the app and returns it to the Stable track with the next Stable release.
 
+## Remote access
+
+The desktop app's trusted windows configure Remote access for the one Local Space. A Space page neither reads nor changes these settings.
+
+Remote access is off by default. Turning it on needs a canonical external HTTPS origin that names no loopback host, and a loopback port from 1024 to 65535.
+
+The settings window tests the external origin and reports the round-trip time. A failure names its cause: an invalid address, an invalid certificate, a proxy that did not pass the original `Host`, a timeout, or an address that does not answer.
+
+A start that cannot bind the chosen port says the port is in use and asks for another. The app MUST NOT fall back to a random port.
+
+While Remote access is on, the menu shows the state and offers **Remote access settings…**, **Connect phone…**, and **Turn off Remote Access**. Connect phone opens the Local Space's Account settings and its QR dialog. The app keeps the computer from suspending while the User leaves that choice on.
+
 ## The Android entry
 
 The Android app is a shell around the browser client. It loads the Space's own
@@ -260,6 +292,10 @@ jar but gets no native interface.
 On first launch the app asks for a Space address. It takes an `https://`
 address or a Space invitation link, and it opens that route so the Space's own join
 or sign-in view receives the Space invitation secret.
+
+The chooser also offers **Scan QR code** beside the address field. Tapping it asks for the camera and opens a full-screen scanner for a QR code.
+
+A scanned Space address, invitation, or connect link opens exactly as a typed one would, including its path and query. Refusing the camera leaves typed entry unchanged.
 
 A loopback `http://` address is accepted for development. The app remembers up
 to 20 Spaces in the order they were added, one entry per hostname because the
@@ -414,7 +450,7 @@ The browser client installs from its Space's public origin as a web app. An inst
 
 An installed client respects the device's safe areas and keeps the composer above the on-screen keyboard. On a phone, the system Back action closes an open viewer or sheet before it closes an open Chat and leaves the client.
 
-An installed client keeps its shell when the Space cannot be reached and offers to retry. The shell holds no copy of the record.
+An installed client keeps its shell when the Space cannot be reached and offers to retry. A Local Space that cannot be reached says the computer MAY be offline or asleep rather than a network fault. The shell holds no copy of the record.
 
 An installed browser client can receive a system notification when a Bot finishes or fails a run or waits on a request Card; [Notification](../messaging/notification/product.md#what-starts-a-notification) lists those requests. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite.
 
@@ -436,31 +472,39 @@ The client stops reporting when its window is no longer visible and focused, the
 
 The Space decides whether the lease suppresses a push. [Notification](../messaging/notification/product.md#desktop-activity) owns the suppression rules and the lease's boundaries.
 
-A new build of the client takes effect the next time the client opens. A page still on an older build than the one the Space serves says so and offers a reload; it never reloads on its own.
+A new build of the client takes effect the next time the client opens. A page still on an older build that the Space still accepts keeps working silently; it never reloads for the build change.
 
 ## First run
 
 A single-Space Deployment's setup creates the first Account and default Space in one step and opens first run. A multi-Space Deployment's Operator creates a Space from Your Spaces before its Owner opens first run.
 
-A new Space has no Provider and no default Model. The main area then shows Provider setup. Setup is the Provider step alone: it never asks the User to name the first Bot.
+A new Space has no Provider and no default Model. When First Bot is on, the Space offers Neha as the User's Primary Bot on join or first connection.
+
+The client opens Neha's real Chat directly and runs Provider onboarding inline while the real composer stays locked in place. On a phone with no restored history, first entry opens Neha's Chat the same way.
+
+When First Bot is off or the User deleted Neha leaving no Chats or Groups, the main area falls back to standalone Provider setup. Setup is the Provider step alone and never asks the User to name the first Bot.
 
 A Space with a default Model is not first run, even when it has no Chat yet: the client shows the roster and the no-selection state, not setup.
 
-A User who joins such a Space receives Neha when First Bot is on, and the client opens its Chat on a wide viewport.
+A User who joins a Space receives Neha when First Bot is on, and the client opens its Chat directly.
 
-When First Bot is off or no Bot appears, the User can create a Bot from the roster; the client never returns to setup for a missing Bot.
+When First Bot is off or no Bot appears, the User can create a Bot from the roster once a default Model exists; the client never returns to setup for a missing Bot.
 
-The client shows setup only after it read the workspace's Providers, Models, Bots, Chats, Groups, and Users successfully. A failed read is a read failure with Retry; it never looks like a new Space.
+The client shows setup or in-chat model onboarding only after it read the workspace's Providers, Models, Bots, Chats, Groups, and Users successfully. A failed read is a read failure with Retry; it never looks like a new Space.
 
 The Bot list says the read failed rather than that the Space has no Bots. A failed reread keeps the last successful lists and offers Retry where the User is.
 
-The shell remains during first run. On a viewport 900 CSS pixels or narrower, the Provider step fills the main area.
+The shell remains during first run. On a viewport 900 CSS pixels or narrower, Neha's Chat (or the fallback Provider setup when no Chat exists) fills the main area, and Back returns to the roster.
 
-An Admin connects a Provider through the same catalog/custom card as [Settings → Space → Models](#models). The write is the first-run trigger: when it establishes a default Model, the client reads the workspace again and opens Neha's Chat on a wide viewport when First Bot created one. A phone keeps its roster.
+An Admin connects a Provider through the same catalog/custom card as [Settings → Space → Models](#models). Connecting inside Neha's Chat refreshes the workspace in place without leaving the Chat.
 
-When First Bot is on and the Space has a default Model, the Space creates Neha for a User who has none. The client opens Neha's Chat on a wide viewport. The User does not create the first Bot by hand.
+The non-persisted onboarding prompt then clears to a brief ready confirmation, and the real composer unlocks and focuses immediately. From the fallback setup page, establishing a default Model reloads the workspace and opens Neha's Chat on a wide viewport when First Bot created one.
 
-A User who is not an Admin sees that an Admin MUST connect the Provider. The client creates no Bot before the Space has a default Model. The Provider form's field help lives in the page's help control; first run shows one Connect action and no visible hint copy under its fields.
+A Member sees in Neha's Chat that an Admin MUST connect a Provider before Space-wide Bots can work. When Personal Providers are enabled and the Chat's Bot is strictly private to that User, the prompt also offers connecting a Personal Provider.
+
+Connecting that Personal Provider automatically binds its default Model to that Bot so it unlocks in place. The client creates no new Bot from the roster before the Space has a default Model.
+
+When an existing Chat's configured Model becomes unavailable (removed, disabled, or its Provider paused), its Message history stays readable while the composer stays locked. A non-persisted inline prompt offers switching Models for the Bot's owner when another enabled Model exists, and opening Settings → Models for an Admin.
 
 When a User creates a Bot by hand, the client opens the new Chat on every viewport.
 
@@ -472,15 +516,17 @@ Updates have two independent layers. The Space layer replaces the browser client
 
 The Space serves the built client. Each build carries a release identity in its entry point, and the Space reports the identity of the entry point it serves when it opens a session. A page compares its own identity with the Space's.
 
-When both identities are known and differ, and the Space accepted the page's protocol, the page keeps working.
+When both identities are known and differ, and the Space accepted the page's protocol, the page keeps working silently. It opens no prompt or dialog and does not reload for the build change; the build it runs keeps talking to the Space for as long as the Space accepts that build's protocol.
 
-It says the Space version changed and offers Reload and Not now. Not now keeps this page on its own build for that Space build; a later Space build asks again, and a Space that returns to the page's build withdraws the prompt. Nothing reloads without the User's action.
+A failed dynamic import is the one automatic reload. An installed page that asks for an asset the Space no longer serves reloads itself once to load the current entry point. The client records that reload in the tab, so a chunk that stays broken cannot reload the page more than once in ten seconds.
 
-Reload loads the build the Space serves now. The page reads the entry point from a route the client's worker does not answer, verifies it, and only then leaves the page. A failed read keeps the page and offers Retry.
+That reload drops the worker's cached shell entry first, so it cannot reopen the build that asked for the missing asset. Nothing else reloads without the User's action.
+
+When the User reloads, the page loads the build the Space serves now. The page reads the entry point from a route the client's worker does not answer, verifies it, and only then leaves the page. A failed read keeps the page.
 
 When the Space refuses the page's protocol, the page cannot talk to it at all. It replaces the client with one state that says the page needs a reload; that reload loads the Space's build. It never shows first-run setup for a Space it could not read, and it does not reconnect on its own.
 
-A page that loaded before this rule existed cannot show it until it next loads. A fixed page that meets a Space without a release identity keeps working and shows no update prompt.
+A page that meets a Space without a release identity keeps working.
 
 ### Client shell updates
 
@@ -519,7 +565,7 @@ Reloading a Space page MUST NOT cancel a shell download or installation. A shell
 
 The Chat list is the roster of Bots: one row for each Bot the User owns or can use. The User's Primary Bot is first and carries a **Primary** mark. The other Bots follow by Bot id.
 
-On a wide viewport, the client opens the Primary Bot's Chat when no Chat is selected and no link names one. Without a Primary Bot Chat, it opens the first Chat. A phone restores its history instead.
+On a wide viewport, the client opens the Primary Bot's Chat when no Chat is selected and no link names one. Without a Primary Bot Chat, it opens the first Chat. A phone restores its history instead, except on a first entry with no restored history and no default Model, where it opens the Primary Bot's Chat for in-chat onboarding.
 
 The owner sets the Primary Bot from the Bot row's menu as well as from Info; [Primary Bot](../bot/product.md#primary-bot) owns the slot.
 
@@ -540,7 +586,7 @@ The menu draws Delete last, apart from the other items.
 
 A row shows the Bot's picture and name, the time of the latest Message, and one line under the name. That line is the Chat's state when one applies, and otherwise the latest Message's preview.
 
-The row states the state in words; a corner dot marks a wait, an unread answer, or a block. The picture itself is the still chosen for the Bot, not a state animation. A row never stacks a state line and a preview line, so it keeps two lines.
+The row states the state in words; a corner dot marks a wait, an unread answer, a block, or a Bot without a usable Model (`Needs a model` or `Model unavailable`). The picture stays still, and a row never stacks a state line with a preview line.
 
 The row of the Chat on screen is a filled pill. The roster draws no rule between rows.
 
@@ -648,6 +694,10 @@ A waiting Question Card renders the Bot's recorded Question:
 
 The Card draws the Question Message itself, so the stream shows one copy of the question rather than a text bubble and a Card that repeats it. The supporting text explains how to answer: it leaves once the Question is answered, skipped, expired, or closed, while the Card keeps the question and the answer it recorded.
 
+An Approval names the Computer whose Action it covers: its name, its kind, and whether the Action runs there. A lasting answer names that Computer too, so a later Run on another Computer never inherits it.
+
+The cross-boundary card says the Run read outside the Computer it now asks to change, offers Allow once and Deny only, and never offers a lasting answer.
+
 An Approval for a server's tool names the server and the tool.
 
 The Approval Card, the Question Card, the Credential request Card, and the activity row share one shell: a raised surface with a hairline border. An answer Card uses an ink primary control, a quiet secondary where one applies, and a danger-outlined denial where one applies. A File card stays inside the Message bubble.
@@ -713,6 +763,10 @@ A failed Run leaves a Bot Message that states the failure. The Chat keeps the Me
 ### The Computer panel
 
 On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a collapsible third column beside the roster and the conversation. The panel states the Computer's name, kind, online state, sharing, and its Workspace when the Space knows one.
+
+When its Bot MAY use more than its Home Computer, the panel offers one selector above its details: the Home Computer and each granted Local Computer, with online state. It follows the Computer of the Run's latest Action, and a User who chooses one keeps it selected until they choose again.
+
+The preview and Screen remain the Home Computer's; selecting a granted machine shows its details and online state.
 
 The User hides the panel with its Close control and restores it from the Chat header's panel control.
 
@@ -819,9 +873,19 @@ When the reason names the Model or Provider layer, the reader offers **Open Mode
 
 ## Needs attention
 
-The client has no Needs attention view. A waiting Question, Approval, or Credential request shows on the Bot's roster row and in the Chat header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
+The client has no Needs attention view, no attention icon, and no separate Inbox surface. A waiting Question, Approval, Credential request, or screen takeover request shows on the Bot's roster row and, for a Group wait, on that Group's roster row.
+
+It also shows in the Chat or Group header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
 
 When a Chat has both active work and a waiting request, the waiting state takes precedence over working across the roster row and Chat header.
+
+Opening the client calibrates one authoritative list from `attention_list`. A wait in a Chat or Group the reader has not opened therefore still counts: its roster row shows Waiting with the request's summary, even on the first paint after a reload. The list covers every kind — Approvals, Questions, Credential requests, and takeover requests — in Chats and in Groups.
+
+Only requests the User MAY answer are counted. In a Group, an Approval or Question counts for a member with `Post`, except a Space management Approval, which belongs only to the acting User or the Bot's owner. A Credential request counts only for the acting User and is never shown to another member, even in a Group.
+
+Every kind also needs the account's current access to the Conversation and its Bot. A lost `Post` role removes an ordinary Group Approval or Question; a Space management Approval keeps its own rule.
+
+The roster's waiting-Bot count derives from that same list. So do the desktop shell's count for an unopened Space and the window title's `({n})` prefix. One Bot with several waiting requests counts once, and an entry the page cannot place still counts because its Bot is behind it.
 
 ## Bots
 
@@ -921,6 +985,8 @@ For a Bot on a Local Computer, the Computer tab shows the folders it can write a
 Turning full access on states the risk and asks the owner to confirm, as the CLI does at a terminal. [Computer](../computer/product.md#what-a-bot-can-do) owns the access model.
 
 The Rules & memory tab lists the Bot's Ask and Allow rules under **Approval rules**, and the owner removes them there. The panel adds Approval rules for Actions the Bot's Computer runs on either Computer kind; on a Hosted Computer an Ask rule makes the sandbox ask.
+
+A rule that names a granted Local Computer shows that Computer's name beside its tool. While the Bot MAY use more than its Home Computer, the add form takes the Computer the rule covers; it covers the Home Computer when the User names no other.
 
 For a Bot on a Hosted Computer, Rules & memory still lists and removes Approval rules for calls the Space answers — a Skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what an Approval rule covers.
 
@@ -1095,7 +1161,7 @@ Sending a Message never stops a Run. The Sending subsection states that only Sto
 
 The Approvals subsection chooses how often the signed-in User's Bots ask before acting. Standard, the default, asks for the actions [Bot](../bot/product.md#asking-before-an-action) names.
 
-Minimal prompts skips routine cards in an attended private Chat only. It keeps deletion, permission changes, folder grants, the User's Ask rules, and every boundary [Bot](../bot/product.md#asking-before-an-action) names. A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its durable writes.
+Minimal prompts skips routine cards in an attended private Chat only. It keeps deletion, permission changes, folder grants, the User's Ask rules, and every boundary [Bot](../bot/product.md#asking-before-an-action) names. A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its Standing Work creation or update.
 
 Auto review lets the Space's review Model judge a routine external write. The card names that Model's reason when it asks, and a Space with no review Model keeps Standard behavior.
 
@@ -1196,6 +1262,14 @@ In a SingleOrigin Deployment, the Account section's quiet action opens that page
 
 A signed-out browser shows sign-in with one line naming the pending code and returns to approval after sign-in. The Account section keeps the CommandSnippet and a quiet action that opens `/device`; it holds no code field or approval control.
 
+The Account section shows **Connect phone** while the Deployment reports that it can name a connect origin: a Local Space with an external origin, or a Hosted single-Space Deployment on its public origin.
+
+The dialog shows the QR code, the phone's name and code while one waits, and Approve and Deny controls. It also accepts a code the User types, for a phone that started without the QR link.
+
+A Local Deployment without an external origin says remote access is off and names `neha serve --domain <host>` and the desktop app as the ways to turn it on.
+
+After the phone connects, the dialog says the phone is signed in and points to the Sessions list.
+
 The Account security component lists the clients signed in as the User. Each Session shows its kind, name, sign-in time, last activity, and current-client marker. The list records no address, and revoking one closes its open Space sockets at once.
 
 The Sessions list distinguishes loading, a successful response with an empty list, and a failed read. Loading and the ready-empty state each replace the rows with their own message. A failed read offers Retry and keeps the Account section open.
@@ -1288,7 +1362,7 @@ A switch on the row pauses or enables that Model. A paused Model stays listed, l
 
 The default Model's switch stays disabled; the Space refuses to pause it.
 
-Each card filters its list by **All (N)** or **Enabled (M)**, and offers **Enable all** and **Keep only default** for one batched write. The default Model stays enabled in every batch.
+Each card filters its list by **All (N)** or **Enabled (M)** (defaulting to **Enabled (M)** when some Models are paused), and offers **Enable all** and **Keep only default** for one batched write. The default Model stays enabled in every batch.
 
 A custom Provider adds Models in place or removes one Model, with a confirmation. Add Model can fetch the endpoint's Model list with the saved key and append selected new names; manual identifiers remain the fallback. A removed Model cannot be the Space default, and the Provider MUST keep at least one Model that can call tools.
 
@@ -1306,7 +1380,7 @@ The default Model's tools switch stays disabled and explains that the default Mo
 
 When the Space has Deployment hosted Models, the section lists them above Space Providers with their read-only prices and the remaining Deployment credit. A Deployment Model is read-only in Settings; only the Operator changes it.
 
-**Quick add a Provider** shows the catalog's connectable Providers as a searchable grid of cards, each with its name and Model count, beside one **Custom endpoint** card. A search names the rest of the directory.
+**Quick add a Provider** shows the catalog's connectable Providers as a searchable grid of cards beside one **Custom endpoint** card. A search names the rest of the directory.
 
 Choosing a catalog vendor opens the shared connection card with that vendor already chosen; Custom endpoint opens it in custom mode. [First run](#first-run) shares the same connection card.
 
@@ -1314,9 +1388,11 @@ Choosing a catalog vendor opens the shared connection card with that vendor alre
 
 Catalog mode leads with the connectable vendors as cards and a search field. Once a vendor is chosen, one summary line carries that vendor and **Change Provider**.
 
-Choosing a catalog vendor reads `catalog_show` and shows a folded, read-only summary before connection: the Model count and default Model, with the full list of display names, limits, capabilities, thinking levels, and deprecated status behind **View Models**.
+Entering an API key for a catalog vendor previews its live `/models` list through `provider_preview` with exact catalog metadata enrichment. When the endpoint exposes no readable listing, it falls back to the catalog list.
 
-It sends no API key, makes no network request to the vendor, and writes nothing.
+The summary line names the discovered Model count and default Model beside a collapsed **Choose Models** control.
+
+Expanding **Choose Models** lets the Admin search and choose which discovered Models to enable. Unselected Models are recorded as disabled (`enabled = false`) via `enabled_models`, so they stay out of pickers and remain disabled across refresh. Leaving **Choose Models** untouched enables every discovered chat Model.
 
 Catalog mode takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. The empty thinking choice reads `Medium (default)`; the Space then runs at Medium.
 
@@ -1334,7 +1410,7 @@ When the address matches a catalog vendor's official address, Advanced says so a
 
 An endpoint without a readable `/models` listing is reported as connected but unsupported, not as a failure. The form then offers the manual Model path, and the entered key stays.
 
-The Admin narrows the list with search, selects all or none, and chooses which Models to connect. The submit action then reads **Connect the N selected Models** and sends `provider_add` with `discover: true` and only those names; there is no second confirmation step.
+The Admin narrows the list with search, selects all or keeps only the default, and chooses which Models to enable. Connecting with a subset sends `provider_add` with `discover: true` and `enabled_models` (recording unselected Models as disabled); connecting with all selected enables every discovered Model. There is no second confirmation step.
 
 The manual Model path remains available behind **Enter Model IDs manually**; it accepts one or more identifiers separated by commas or line breaks. It sends sparse declarations; Advanced limits become overrides only after the Admin changes them.
 
@@ -1469,7 +1545,7 @@ Counts use the same translated term, such as 聊天 for Chat. Dates follow the a
 
 Every surface distinguishes loading, empty, ready, and failed. An error states what failed and what the User can do next.
 
-A failed command keeps the record the client already shows. The client retries nothing on its own.
+A failed command keeps the record the client already shows. An idempotent command that loses its connection is resent with the same command id, so the Space returns the original result instead of running it twice. A command that is not idempotent, and any terminal error, is not retried silently.
 
 ## Gaps
 

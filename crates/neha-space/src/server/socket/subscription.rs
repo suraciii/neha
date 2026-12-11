@@ -945,6 +945,8 @@ mod tests {
             EventKind::ComputerUpdated,
             EventKind::ComputerRenamed,
             EventKind::ComputerDeleted,
+            EventKind::ComputerGrantAdded,
+            EventKind::ComputerGrantRemoved,
             EventKind::ChatCreated,
             EventKind::GroupCreated,
             EventKind::GroupMemberAdded,
@@ -1090,6 +1092,19 @@ mod tests {
                 .map(|group| group.id)
                 .collect(),
             known_groups: state.groups.keys().copied().collect(),
+            group_bots: state
+                .groups
+                .values()
+                .flat_map(|group| {
+                    group
+                        .members
+                        .iter()
+                        .filter_map(|member| match member.member {
+                            neha::record::GroupMemberRef::Bot { id } => Some((group.id, id)),
+                            neha::record::GroupMemberRef::User { .. } => None,
+                        })
+                })
+                .collect(),
             approval_conversations: state
                 .approvals
                 .iter()

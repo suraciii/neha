@@ -97,14 +97,19 @@ async fn command_with_id(socket: &mut Socket, id: Id, command: CommandCall) -> V
 }
 
 async fn try_command(socket: &mut Socket, command: CommandCall) -> Result<Value, ErrorCode> {
+    try_command_with_id(socket, Id::new(), command).await
+}
+
+async fn try_command_with_id(
+    socket: &mut Socket,
+    id: Id,
+    command: CommandCall,
+) -> Result<Value, ErrorCode> {
     socket
         .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Command {
-                id: Id::new(),
-                command,
-            })
-            .unwrap()
-            .into(),
+            serde_json::to_string(&ClientFrame::Command { id, command })
+                .unwrap()
+                .into(),
         ))
         .await
         .unwrap();
@@ -487,6 +492,33 @@ async fn fake_supervisor_with_reset(
                             )
                                 .into_response();
                         }
+                        // A definite refusal the Space may release the
+                        // Computer from: the first attempt answers a final
+                        // conflict, a retry with the same command succeeds.
+                        if reset_state == "conflict-then-complete"
+                            && reset_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                        {
+                            recorded.lock().unwrap().push(Call {
+                                path: format!("/v1/workers/{computer}/reset"),
+                                authorization: headers
+                                    .get("authorization")
+                                    .and_then(|value| value.to_str().ok())
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                epoch: headers
+                                    .get("x-neha-epoch")
+                                    .and_then(|value| value.to_str().ok())
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                query: uri.query().unwrap_or_default().to_owned(),
+                                body: None,
+                            });
+                            return (
+                                axum::http::StatusCode::CONFLICT,
+                                Json(json!({"error": "workspace is busy"})),
+                            )
+                                .into_response();
+                        }
                         if reset_state == "delayed-accept" || reset_state == "retry-then-delayed" {
                             gates.reset_post_received.notify_one();
                             gates.release_reset_post.notified().await;
@@ -561,6 +593,8 @@ async fn fake_supervisor_with_reset(
                             "delayed-accept" => ("complete", generation),
                             "retry-then-delayed" if generation == 0 => ("none", generation),
                             "retry-then-delayed" => ("complete", generation),
+                            "conflict-then-complete" if generation == 0 => ("none", generation),
+                            "conflict-then-complete" => ("complete", generation),
                             "post-502-then-complete" if generation == 0 => ("none", generation),
                             "post-502-then-complete" => ("complete", generation),
                             "delayed-conflict" => ("none", generation),
@@ -884,6 +918,7 @@ async fn a_worker_is_created_and_started_on_demand() {
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
@@ -1043,18 +1078,11 @@ async fn a_worker_removed_outside_the_manager_is_created_again() {
     )
     .await
     .unwrap();
+    // Signing in creates Ada's initial Neha Bot and hosted Space Computer,
+    // which is the single always-on Worker the fake supervisor gates observe.
     let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
-    let mut socket = open_socket(&running.url(), &token).await;
-
-    command(
-        &mut socket,
-        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
-            name: "Worker".to_owned(),
-            sharing: neha::record::ComputerSharing::Shared,
-        }),
-    )
-    .await;
+    let _socket = open_socket(&running.url(), &token).await;
 
     // The first start is refused, as when the container was removed while the
     // Space was running. The manager forgets its provisioning and creates the
@@ -1185,8 +1213,13 @@ async fn desktops_have_a_lifecycle() {
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(capabilities["used"], 1);
     let listed = command(&mut socket, CommandCall::ComputerList).await;
-    assert_eq!(listed.as_array().unwrap().len(), 1);
-    assert_eq!(listed[0]["asleep"], true);
+    let desktop = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(computer))
+        .expect("the created Desktop is listed");
+    assert_eq!(desktop["asleep"], true);
     // Wake before the manager has created the worker: the hold makes the
     // manager create and start it, so the command itself cannot race a start
     // of a container that does not exist yet.
@@ -1254,7 +1287,13 @@ async fn desktops_have_a_lifecycle() {
     assert_eq!(deleted_worker.epoch, "0");
     assert!(deleted_worker.query.is_empty());
     let listed = command(&mut socket, CommandCall::ComputerList).await;
-    assert!(listed.as_array().unwrap().is_empty());
+    assert!(
+        !listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(computer))
+    );
     assert!(!workspace.exists());
     assert!(!workspaces_root.exists());
 
@@ -1311,9 +1350,11 @@ async fn an_unknown_reset_result_keeps_the_computer_reserved() {
     )
     .await;
     let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let command_id = Id::new();
+    let reset = || CommandCall::ComputerReset { computer };
 
     assert!(
-        try_command(&mut socket, CommandCall::ComputerReset { computer },)
+        try_command_with_id(&mut socket, command_id, reset())
             .await
             .is_err()
     );
@@ -1321,10 +1362,208 @@ async fn an_unknown_reset_result_keeps_the_computer_reserved() {
         running.is_resetting_for_test(computer),
         "an unknown Supervisor result must keep Runs out"
     );
+    // While the outcome is unknown, a same-id retry must not take the claimed
+    // row over and clear the Workspace again: it gets a transient Conflict.
     assert_eq!(
-        try_command(&mut socket, CommandCall::ComputerReset { computer },).await,
+        try_command_with_id(&mut socket, command_id, reset()).await,
         Err(ErrorCode::Conflict)
     );
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovered_unknown_reset_settles_its_command_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, _gates) =
+        fake_supervisor_with_reset(false, "invalid-then-complete").await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Recovered".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let command_id = Id::new();
+    let reset = || CommandCall::ComputerReset { computer };
+
+    assert!(
+        try_command_with_id(&mut socket, command_id, reset())
+            .await
+            .is_err()
+    );
+    // The manager confirms the unknown outcome as completed. It must settle
+    // the command row before releasing the Computer: once Runs may write again,
+    // an unsettled row would let a same-id retry clear the new work.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running.is_resetting_for_test(computer) {
+        assert!(
+            Instant::now() < deadline,
+            "the manager did not recover the unknown reset"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let recorded = running
+        .test_fields()
+        .store
+        .command(command_id)
+        .await
+        .unwrap()
+        .expect("the reset command row exists")
+        .result
+        .expect("recovery settled the command row before releasing the Computer");
+    assert_eq!(recorded["computer"], json!(computer));
+    // A same-id retry now replays that answer instead of clearing the
+    // Workspace a second time.
+    let replayed = command_with_id(&mut socket, command_id, reset()).await;
+    assert_eq!(replayed, recorded);
+    let resets = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| {
+            call.path == format!("/v1/workers/{computer}/reset") && !call.epoch.is_empty()
+        })
+        .count();
+    assert_eq!(
+        resets, 1,
+        "the replayed command does not ask the Supervisor to clear again"
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_definite_reset_failure_leaves_the_command_id_retryable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, _gates) =
+        fake_supervisor_with_reset(false, "conflict-then-complete").await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Retryable".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let command_id = Id::new();
+    let reset = || CommandCall::ComputerReset { computer };
+
+    // The Supervisor refuses the first attempt definitively: the Computer is
+    // released, but the command row stays NULL. A same-id retry must take it
+    // over and run the reset again instead of answering a permanent Conflict.
+    assert_eq!(
+        try_command_with_id(&mut socket, command_id, reset()).await,
+        Err(ErrorCode::Unavailable)
+    );
+    assert!(
+        !running.is_resetting_for_test(computer),
+        "a definite failure releases the Computer"
+    );
+    let retried = command_with_id(&mut socket, command_id, reset()).await;
+    assert_eq!(retried["computer"], json!(computer));
+    assert_eq!(
+        running
+            .test_fields()
+            .store
+            .command(command_id)
+            .await
+            .unwrap()
+            .expect("the reset command row exists")
+            .result
+            .as_ref()
+            .map(|result| result["computer"].clone()),
+        Some(json!(computer)),
+        "the retry records the reset result under the same command id"
+    );
+
+    // A further replay answers from the record; it does not reset again.
+    assert_eq!(
+        command_with_id(&mut socket, command_id, reset()).await,
+        retried
+    );
+    let resets = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| {
+            call.path == format!("/v1/workers/{computer}/reset") && !call.epoch.is_empty()
+        })
+        .count();
+    assert_eq!(resets, 2, "one refused attempt and one retry; no replay");
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_same_id_retry_waits_for_the_reset_it_repeats() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) =
+        fake_supervisor_with_reset(false, "delayed-accept").await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Waited".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let command_id = Id::new();
+
+    // The first delivery waits on its Supervisor POST; the same command id
+    // then arrives on another connection and must wait for that delivery.
+    let first = tokio::spawn(async move {
+        command_with_id(
+            &mut socket,
+            command_id,
+            CommandCall::ComputerReset { computer },
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), gates.reset_post_received.notified())
+        .await
+        .expect("the reset POST reached the Supervisor");
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut second_socket = open_socket(&running.url(), &token).await;
+    let mut duplicate = tokio::spawn(async move {
+        command_with_id(
+            &mut second_socket,
+            command_id,
+            CommandCall::ComputerReset { computer },
+        )
+        .await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut duplicate)
+            .await
+            .is_err(),
+        "a same-id retry must wait for the in-flight reset, not answer Conflict"
+    );
+    gates.release_reset_post.notify_one();
+    let first = first.await.expect("the first delivery finishes");
+    let duplicate = duplicate.await.expect("the retry finishes");
+    assert_eq!(
+        duplicate, first,
+        "the waiting retry repeats the first delivery's result"
+    );
+    assert!(!running.is_resetting_for_test(computer));
+    let resets = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| {
+            call.path == format!("/v1/workers/{computer}/reset") && !call.epoch.is_empty()
+        })
+        .count();
+    assert_eq!(resets, 1, "the retry does not clear the Workspace again");
 
     running.shutdown().await;
 }
@@ -1535,6 +1774,7 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
@@ -1654,6 +1894,7 @@ async fn a_failed_reset_wakes_the_run_it_queued() {
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
@@ -1833,7 +2074,12 @@ async fn a_desktop_with_a_bot_is_not_deleted() {
         .expect_err("a Desktop with a Bot cannot be deleted");
     assert_eq!(error, ErrorCode::InvalidArgument);
     let bots = command(&mut socket, CommandCall::BotList).await;
-    assert_eq!(bots.as_array().unwrap().len(), 1);
+    assert!(
+        bots.as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "Scout" && row["computer"] == json!(computer))
+    );
 
     running.shutdown().await;
 }
@@ -2126,6 +2372,8 @@ async fn admin_inventory_lists_every_managed_computer() {
         supports_cwd: true,
         path_style: Default::default(),
         sandboxed: None,
+        granted_bots: Vec::new(),
+        home_bots: Vec::new(),
     };
     running
         .test_fields()
@@ -2137,7 +2385,8 @@ async fn admin_inventory_lists_every_managed_computer() {
 
     let inventory = command(&mut socket, CommandCall::ComputerAdminInventory).await;
     let rows = inventory["computers"].as_array().unwrap();
-    assert_eq!(rows.len(), 3);
+    // Ada's Space Computer, Eve's Space Computer, Ada Box, and Eve Box (local Computer excluded).
+    assert_eq!(rows.len(), 4);
     let row = |name: &str| {
         rows.iter()
             .find(|row| row["name"] == name)
@@ -2149,10 +2398,16 @@ async fn admin_inventory_lists_every_managed_computer() {
     assert!(ada_box.get("workspace").is_none());
     let space_row = rows
         .iter()
-        .find(|row| row["space"] == true)
+        .find(|row| row["space"] == true && row["owner_name"] == "Ada")
         .expect("the owner's Space Computer is listed");
     assert_eq!(space_row["owner_name"], "Ada");
-    assert_eq!(space_row["bots"], json!([{"id": home, "name": "Ada Home"}]));
+    assert!(
+        space_row["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["id"] == json!(home) && bot["name"] == "Ada Home")
+    );
     let eve_box = row("Eve Box");
     assert_eq!(eve_box["owner_name"], "Eve");
     assert_eq!(eve_box["bots"], json!([{"id": quill, "name": "Quill"}]));
@@ -2416,6 +2671,8 @@ async fn desktops_can_be_renamed() {
         supports_cwd: true,
         path_style: Default::default(),
         sandboxed: None,
+        granted_bots: Vec::new(),
+        home_bots: Vec::new(),
     };
     running
         .test_fields()
@@ -2685,6 +2942,8 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         supports_cwd: true,
         path_style: Default::default(),
         sandboxed: None,
+        granted_bots: Vec::new(),
+        home_bots: Vec::new(),
     }
 }
 
@@ -4171,6 +4430,7 @@ async fn a_drained_always_on_computer_fails_new_queued_runs() {
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
@@ -4287,6 +4547,7 @@ async fn a_draining_computer_waits_for_its_pending_action() {
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,

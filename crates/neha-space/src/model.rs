@@ -10,6 +10,14 @@ const MAX_ATTEMPTS: u32 = 5;
 const BASE_DELAY: Duration = Duration::from_millis(500);
 const MAX_DELAY: Duration = Duration::from_secs(10);
 
+/// The longest one Model attempt may take: the client timeout of a single
+/// Provider call.
+///
+/// A Pod drain waits at most this long for a Run's in-flight attempt to
+/// finish, so the drain budget is derived from this constant rather than
+/// configured separately.
+pub(crate) const MODEL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use neha::error::ErrorCode;
@@ -32,6 +40,7 @@ mod responses;
 
 pub(crate) use discovery::{
     DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
+    is_likely_chat_model, is_unsupported_listing,
 };
 pub use loop_model::SpaceModel;
 
@@ -207,6 +216,17 @@ pub struct ChatRequest<'a> {
     pub continuation: Option<neha_loop::Continuation>,
     /// Whether an empty reply is valid.
     pub allow_empty: bool,
+    /// The stable cache-affinity key this Conversation sends, when a Protocol
+    /// accepts one.
+    ///
+    /// The key is opaque: an adapter forwards it only where its Provider
+    /// defines it, so a compatible gateway never receives an unknown field.
+    pub cache_key: Option<String>,
+    /// Whether the Protocol should offer the tools but forbid calling them.
+    ///
+    /// The tools stay in the request so the cached prefix keeps them; only
+    /// the Model's choice is disabled.
+    pub disable_tools: bool,
 }
 
 impl ChatRequest<'_> {
@@ -260,7 +280,7 @@ impl ModelClient {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
-            .timeout(Duration::from_secs(120));
+            .timeout(MODEL_ATTEMPT_TIMEOUT);
         if !security.allow_private_endpoints && !private_endpoints_for_test() {
             builder = builder
                 .no_proxy()
@@ -483,6 +503,23 @@ impl ModelClient {
             } else {
                 None
             };
+            // The billing reservation can wait on the ledger. A guard that now
+            // refuses (a drained Pod, a spent Run budget) stops before the
+            // Provider request, with the same outcome as the top check.
+            if let Some(guard) = guard
+                && let Err(message) = guard()
+            {
+                drop(reservation);
+                let error = ModelError::BudgetExceeded(message);
+                return Err(if reported == Usage::default() {
+                    error
+                } else {
+                    ModelError::Retried {
+                        usage: reported,
+                        source: Box::new(error),
+                    }
+                });
+            }
             match self.attempt(request).await {
                 Ok(mut reply) => {
                     if let Some(meter) = meter {
@@ -511,6 +548,23 @@ impl ModelClient {
                             model_error_kind(&error),
                         );
                         reported += attempt_usage;
+                        // A guard that refuses the next attempt (an exhausted
+                        // Run budget, a draining Pod, or a closed Space) stops
+                        // the retry now instead of sleeping toward a refusal
+                        // the next iteration would report.
+                        if let Some(guard) = guard
+                            && let Err(message) = guard()
+                        {
+                            let error = ModelError::BudgetExceeded(message);
+                            return Err(if reported == Usage::default() {
+                                error
+                            } else {
+                                ModelError::Retried {
+                                    usage: reported,
+                                    source: Box::new(error),
+                                }
+                            });
+                        }
                         let delay = error.retry_after().unwrap_or_else(|| self.backoff(attempt));
                         tokio::time::sleep(delay.min(self.policy.max_delay)).await;
                         attempt += 1;
@@ -1073,6 +1127,72 @@ fn body_says_input_too_long(body: &str) -> bool {
     serde_json::from_str::<Value>(body).is_ok_and(|value| says_input_too_long(&value))
 }
 
+/// Whether one error text says a parameter is not accepted.
+///
+/// The phrases are the protocol's own refusals. A body that merely mentions a
+/// parameter is not a rejection: an unrelated error that quotes the field name
+/// must keep the request as it is.
+pub(super) fn rejects_parameter(text: &str) -> bool {
+    [
+        "unsupported",
+        "unknown field",
+        "unknown parameter",
+        "unknown_parameter",
+        "unknown_field",
+        "unsupported_parameter",
+        "unrecognized",
+        "not supported",
+        "does not support",
+        "invalid parameter",
+        "extra inputs",
+        "extra_forbidden",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
+/// Whether a rejected request says the Provider does not accept one field.
+///
+/// Only the protocol's own error fields are read. A structured `param` names
+/// the field authoritatively, so a sibling such as `reasoning.summary_format`
+/// never triggers a fallback meant for `reasoning.summary`; a prose error must
+/// name the field and one of the protocol's rejection phrases.
+pub(super) fn rejects_named_field(error: &ModelError, field: &str) -> bool {
+    let ModelError::Request { body, .. } = error else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        let body = body.to_ascii_lowercase();
+        return body.contains(field) && rejects_parameter(&body);
+    };
+    for base in ["/error", "/response/error", ""] {
+        let Some(error) = value.pointer(base) else {
+            continue;
+        };
+        let texts: Vec<String> = ["code", "type", "message"]
+            .iter()
+            .filter_map(|name| error.get(*name).and_then(Value::as_str))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let names_field = texts.iter().any(|text| text.contains(field));
+        let rejected = texts.iter().any(|text| rejects_parameter(text));
+        if let Some(param) = error.get("param").and_then(Value::as_str)
+            && !param.is_empty()
+        {
+            // A structured parameter is authoritative: only the exact field,
+            // never a sibling that shares a prefix.
+            if param == field {
+                return true;
+            }
+            continue;
+        }
+        if names_field && rejected {
+            return true;
+        }
+    }
+    false
+}
+
 /// A Model call failed.
 /// Names a Provider protocol for a metric label.
 fn protocol_label(protocol: ProviderProtocol) -> &'static str {
@@ -1487,6 +1607,8 @@ mod tests {
             thinking_map: None,
             continuation: None,
             allow_empty: false,
+            cache_key: None,
+            disable_tools: false,
         }
     }
 
@@ -1578,6 +1700,127 @@ mod tests {
 
         assert!(matches!(error, Err(ModelError::StreamEnded { .. })));
         assert_eq!(attempts.load(Ordering::SeqCst), 5);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_guard_that_refuses_the_next_attempt_stops_retrying() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::INTERNAL_SERVER_ERROR, "provider unavailable").into_response()
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        // The Pod begins draining while the first attempt is in flight: the
+        // guard refuses the retry, so the Provider is asked exactly once and
+        // the Run stops at this attempt instead of sleeping toward a refusal.
+        let seen = Arc::clone(&attempts);
+        let guard = move || {
+            if seen.load(Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                Err("the Pod is draining".to_owned())
+            }
+        };
+
+        let error = client
+            .chat_with_guard(request(&base, "sk-test"), &guard)
+            .await;
+
+        assert!(
+            error.is_err_and(|error| error.is_budget_exceeded()),
+            "the refusal is the call's outcome"
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_guard_that_refuses_during_the_billing_reservation_starts_no_provider_attempt() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use crate::billing::{BoxMeterFuture, CallEstimate, ReservationGuard, UsageMeter};
+
+        /// A meter whose quota reservation is where the Pod starts draining.
+        struct DrainingDuringBilling {
+            draining: Arc<AtomicBool>,
+        }
+
+        impl UsageMeter for DrainingDuringBilling {
+            fn scope(&self) -> neha::usage::ProviderScope {
+                neha::usage::ProviderScope::Space
+            }
+
+            fn begin_attempt(
+                &self,
+                _estimate: CallEstimate,
+            ) -> BoxMeterFuture<'_, Result<Option<ReservationGuard>, String>> {
+                self.draining.store(true, Ordering::SeqCst);
+                Box::pin(async { Ok(None) })
+            }
+
+            fn record_attempt(
+                &self,
+                _attempt: u32,
+                _usage: neha::usage::Usage,
+                _reported_cost_micro_usd: Option<u64>,
+            ) -> BoxMeterFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    event_stream(sse(&[json!({"choices":[{"delta":{"content":"unused"}}]})]))
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let draining = Arc::new(AtomicBool::new(false));
+        let meter = DrainingDuringBilling {
+            draining: Arc::clone(&draining),
+        };
+        let guard_draining = Arc::clone(&draining);
+        let guard = move || {
+            if guard_draining.load(Ordering::SeqCst) {
+                Err("the Pod is draining".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+
+        let error = client
+            .chat_with_controls(request(&base, "sk-test"), Some(&guard), Some(&meter))
+            .await;
+
+        assert!(
+            error.is_err_and(|error| error.is_budget_exceeded()),
+            "the refusal is the call's outcome"
+        );
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            0,
+            "a drain that begins during billing starts no Provider request"
+        );
         task.abort();
     }
 
@@ -2085,8 +2328,9 @@ mod tests {
         };
 
         assert_eq!(kind, TransportKind::ConnectionRefused);
+        let lower = detail.to_ascii_lowercase();
         assert!(
-            detail.to_ascii_lowercase().contains("connection refused"),
+            lower.contains("connection refused") || lower.contains("actively refused"),
             "{detail}"
         );
         assert!(!detail.contains(&address.to_string()), "{detail}");

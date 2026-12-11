@@ -465,8 +465,8 @@ describe("App with credential requests", () => {
     ];
     const view = await openChat();
     // The filling path names the entry it would update, but the reuse path is
-    // still one click away.
-    expect(card(view)).toContain("Bastion key");
+    // still one click away. The Vault read lands with the waiting Card.
+    await waitFor(() => expect(card(view)).toContain("Bastion key"));
     expect(view.container.querySelector('input[name="vault_save"]')).toBeNull();
     await waitFor(() => expect(button(view, "Use an existing entry")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Use an existing entry")));

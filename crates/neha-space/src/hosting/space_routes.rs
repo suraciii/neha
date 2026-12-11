@@ -132,7 +132,7 @@ async fn setup(
         };
         hosting.ensure_default_space(&account).await?;
         let mut response = Json(account_json(&account)).into_response();
-        set_cookie(&mut response, hosting.cp.session_cookie(&token));
+        set_cookie(&mut response, hosting.cp.session_cookie(&headers, &token));
         return Ok(response);
     }
     let (account, token) = hosting
@@ -146,7 +146,7 @@ async fn setup(
         )
         .await?;
     let mut response = Json(account_json(&account)).into_response();
-    set_cookie(&mut response, hosting.cp.session_cookie(&token));
+    set_cookie(&mut response, hosting.cp.session_cookie(&headers, &token));
     Ok(response)
 }
 
@@ -227,7 +227,7 @@ async fn spaces(
             .space_role(space.id, authed.account.id)
             .await?;
         views.push(SpaceView {
-            url: hosting.cp.space_origin(&space.address),
+            url: hosting.cp.shared_space_origin(&space.address),
             role,
             space,
         });
@@ -529,9 +529,22 @@ async fn static_file(
             .get(axum::http::header::HOST)
             .and_then(|value| value.to_str().ok())
             .unwrap_or(&hosting.cp.config.domain);
+        let hsts = hosting
+            .cp
+            .external_origin()
+            .is_some_and(|external| crate::server::same_authority(external, host, "https"))
+            || hosting.cp.config.origin.starts_with("https://");
         crate::server::add_space_security_headers(
             &mut response,
-            Some(&hosting.cp.config.origin),
+            Some(if hsts {
+                hosting
+                    .cp
+                    .external_origin()
+                    .unwrap_or(&hosting.cp.config.origin)
+            } else {
+                &hosting.cp.config.origin
+            }),
+            hsts,
             host,
         );
         return response;

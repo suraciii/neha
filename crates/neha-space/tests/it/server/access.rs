@@ -578,8 +578,10 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
-            current_grants: None,
-            current_read_grants: None,
+            // Every Local Action carries the Bot's current lists: the owner
+            // cleared the grants while this run waited.
+            current_grants: Some(Vec::new()),
+            current_read_grants: Some(Vec::new()),
             full_access: false,
             // The pinned grant, then the one-time grant that answers the
             // card for the action the User allowed.
@@ -599,8 +601,8 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
-            current_grants: None,
-            current_read_grants: None,
+            current_grants: Some(Vec::new()),
+            current_read_grants: Some(Vec::new()),
             full_access: true,
             write_roots: Vec::new(),
             read_roots: Vec::new(),
@@ -693,8 +695,8 @@ async fn a_restored_run_replays_its_pinned_access() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
-            current_grants: None,
-            current_read_grants: None,
+            current_grants: Some(vec!["/data/shared".to_owned()]),
+            current_read_grants: Some(Vec::new()),
             full_access: false,
             write_roots: vec!["/data/shared".to_owned(), "/tmp".to_owned()],
             read_roots: Vec::new(),
@@ -1269,13 +1271,27 @@ async fn a_recorded_directory_that_ends_in_a_space_keeps_its_identity() {
     );
     assert_eq!(working_dir.as_deref(), Some(spaced));
     assert_eq!(access.write_roots, vec![spaced.to_owned()]);
-    {
-        let state = running.test_fields().state.read().unwrap();
-        assert!(
-            state.runs[&folder].approval.is_none(),
-            "a write in the run's directory asks no card"
-        );
+    // The hot projection applies deltas after the action was already sent,
+    // so a loaded machine can answer the action before the Run is visible
+    // here. Wait for the projection instead of indexing it immediately.
+    let mut seen = false;
+    for _ in 0..300 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            if let Some(run) = state.runs.get(&folder) {
+                assert!(
+                    run.approval.is_none(),
+                    "a write in the run's directory asks no card"
+                );
+                seen = true;
+            }
+        }
+        if seen {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+    assert!(seen, "run {folder} never reached the hot projection");
     assert_eq!(
         wait_run(&mut local.socket, folder).await["status"],
         "succeeded"
@@ -1535,6 +1551,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let first = command(&mut socket, command_id, update.clone()).await;
     assert_eq!(first["full_access"], json!(true));
@@ -1591,6 +1608,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -1659,6 +1677,7 @@ async fn turning_full_access_on_needs_the_current_answer() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
 
@@ -1756,6 +1775,7 @@ async fn a_read_only_grant_is_recorded_apart_from_write_grants() {
             manage_bots: None,
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
 
@@ -1792,6 +1812,7 @@ async fn a_read_only_grant_is_recorded_apart_from_write_grants() {
         manage_bots: None,
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let refused = try_command(&mut local.socket, Id::new(), write_add).await;
     assert!(
@@ -1843,6 +1864,7 @@ async fn a_bot_owner_renames_its_bot() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
 
@@ -1928,6 +1950,7 @@ async fn a_bot_owner_renames_its_bot() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -2013,6 +2036,7 @@ async fn only_a_bots_owner_renames_it() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -2054,6 +2078,7 @@ async fn only_a_bots_owner_renames_it() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;

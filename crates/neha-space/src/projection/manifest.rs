@@ -29,9 +29,11 @@ use crate::schema;
 /// once so the new field exists.
 ///
 /// Version 15 adds the schema-shaped Vault fields an entry, request, and
-/// update hold: the template, schema, public values, card defaults, one-off
-/// run, and granted entry. Upgraded Spaces holding version 14 or earlier
-/// rebuild once so the new fields exist.
+/// update hold (template, schema, public values, card defaults, one-off run,
+/// and granted entry), the per-Computer file access a Bot carries, the
+/// Computer a lasting rule covers, and the Computer every projected action
+/// ran on. An upgraded Space holding version 14 or earlier rebuilds once so
+/// the new fields exist.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
 /// version 14 as soon as its schema 38 expansion includes every additive

@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/api";
+import type { Computer, FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { failureLooksLikeModel } from "@/shared/lib/runFailure";
 import { toolDisplayName } from "@/shared/lib/toolNames";
@@ -29,6 +29,38 @@ interface ActivityCardProps {
   // A failed Run that looks like a Model or Provider problem offers the
   // Settings → Models shortcut beside its reason.
   onOpenSettingsModels?: () => void;
+  // The Computers the Chat knows, so an action on another machine names it.
+  // Without one of these sources a row stays as it was: a single-machine Chat
+  // adds no noise, and the page that has not wired names shows no wrong one.
+  computers?: Computer[];
+  computerNames?: Record<string, string>;
+  // The Bot's Home Computer id. Acting there is the everyday case and carries
+  // no prefix; only an action elsewhere says where it went.
+  homeComputer?: string | null;
+}
+
+// The live projection carries the Computer an action ran on, as the record
+// spells it. A record written before a Run could reach more than one Computer
+// replays it as absent, which reads as Home.
+type LocatedAction = ToolAction & { computer?: string | null };
+
+// The name the page knows for a Computer. A full record names it best; a
+// caller with only names still labels it; an id the map does not know is shown
+// whole, because a time-ordered identifier's leading part is shared by
+// Computers paired close together.
+function computerNameOf(
+  id: string,
+  computers: Computer[] | undefined,
+  names: Record<string, string> | undefined,
+): string | null {
+  // A page that has told this component nothing about Computers keeps its old
+  // rows: an id alone is not a name a reader can use.
+  if (computers === undefined && names === undefined) return null;
+  const known = computers?.find((computer) => computer.id === id);
+  if (known) return known.name;
+  const named = names?.[id];
+  if (named !== undefined && named.trim() !== "") return named;
+  return id.trim() === "" ? null : id;
 }
 
 // How one action ended, in the reader's language.
@@ -90,6 +122,16 @@ export default function ActivityCard(props: ActivityCardProps) {
   // Settings → Models; a failed tool has its own explanation here.
   const needsModelsSettings = () => failureLooksLikeModel(reason());
   const usage = () => (hasUsage(props.activity.usage) ? props.activity.usage : null);
+
+  // The machine one action ran on, when it is not Home. A Chat whose page has
+  // not said where Home is leaves the row alone: prefixing every Computer
+  // action would put a machine name back on the everyday line.
+  const actionComputer = (action: ToolAction): string | null => {
+    const home = props.homeComputer;
+    const target = (action as LocatedAction).computer;
+    if (!home || !target || target === home) return null;
+    return computerNameOf(target, props.computers, props.computerNames);
+  };
 
   return (
     <article
@@ -182,6 +224,13 @@ export default function ActivityCard(props: ActivityCardProps) {
                 <span class="activity__step-no">
                   {t("chat.activity.step", { count: action.step })}
                 </span>
+                <Show when={actionComputer(action)}>
+                  {(computer) => (
+                    <span class="activity__computer">
+                      {t("chatActions.action.computer", { computer: computer() })}
+                    </span>
+                  )}
+                </Show>
                 <span class="activity__tool">
                   {toolDisplayName(action.tool, action.server != null)}
                 </span>

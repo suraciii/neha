@@ -71,6 +71,8 @@ export default function ComputersSection(
     onReset: (computer: string) => Promise<boolean>;
     onAdd: (code: string) => Promise<boolean>;
     onRevoke: (computer: string) => Promise<boolean>;
+    onGrantBot: (computer: string, bot: string) => Promise<boolean>;
+    onRevokeBotGrant: (computer: string, bot: string) => Promise<boolean>;
   },
 ) {
   const {
@@ -133,6 +135,45 @@ export default function ComputersSection(
   // Local Computer's access belongs to its Bots, so this is where the summary
   // lives; the Bot's own page is where it changes.
   const botsOn = (computer: Computer) => props.bots.filter((bot) => bot.computer === computer.id);
+  // The owner's Bots are the ones a grant can name; a Bot the User reads but
+  // does not own belongs to its owner's Computer.
+  const ownedBots = (computer: Computer) =>
+    props.bots.filter((bot) => bot.owner === computer.owner);
+  // The Bots that live on one Computer, as its own roster names them. A Space
+  // that predates the roster names them through each Bot's Home Computer.
+  const homeBotsOf = (computer: Computer): Bot[] => {
+    const ids = computer.home_bots;
+    if (ids === undefined) {
+      return ownedBots(computer).filter((bot) => bot.computer === computer.id);
+    }
+    const byId = new Map(ownedBots(computer).map((bot) => [bot.id, bot]));
+    return ids.map((id) => byId.get(id)).filter((bot): bot is Bot => bot !== undefined);
+  };
+  // A Computer Grant lets another of the owner's Bots use this Local Computer.
+  // The cards keep the two rosters apart so a reader can tell their own Bots
+  // from the ones they let in.
+  const grantedBotsOf = (computer: Computer): Bot[] => {
+    const byId = new Map(ownedBots(computer).map((bot) => [bot.id, bot]));
+    return (computer.granted_bots ?? [])
+      .map((id) => byId.get(id))
+      .filter((bot): bot is Bot => bot !== undefined);
+  };
+  // A grant only names a Bot that does not already run there and does not hold
+  // it yet. An exclusive Computer stays limited to one Bot across both rosters,
+  // which matches what the Space refuses.
+  const grantCandidatesOf = (computer: Computer): Bot[] => {
+    const home = new Set(homeBotsOf(computer).map((bot) => bot.id));
+    const granted = new Set(computer.granted_bots ?? []);
+    return ownedBots(computer).filter((bot) => !home.has(bot.id) && !granted.has(bot.id));
+  };
+  const grantBlocked = (computer: Computer): boolean =>
+    computer.sharing === "exclusive" &&
+    homeBotsOf(computer).length + grantedBotsOf(computer).length > 0;
+  const grantHintOf = (computer: Computer): string => {
+    if (grantBlocked(computer)) return t("settingsGrants.grant.exclusive");
+    if (ownedBots(computer).length === 0) return t("settingsGrants.grant.noneBots");
+    return t("settingsGrants.grant.none");
+  };
   // Only a Hosted Computer the User created or received has a Workspace the
   // Space may reset. The Default Computer (the Space Computer) is shared and
   // offers no reset, and a Local Computer belongs to its machine.
@@ -198,8 +239,14 @@ export default function ComputersSection(
   const [connecting, setConnecting] = createSignal(false);
   const [connected, setConnected] = createSignal(false);
   const [connectFailed, setConnectFailed] = createSignal(false);
+  // One Computer opens its grant picker at a time: the owner chooses a Bot,
+  // then grants it. The picker closes on success and stays retryable on a
+  // refused write.
+  const [grantComputer, setGrantComputer] = createSignal<string | null>(null);
+  const grantTriggers = new Map<string, HTMLButtonElement>();
   let renameInput: HTMLInputElement | undefined;
   let renameForm: HTMLFieldSetElement | undefined;
+  let firstGrant: HTMLButtonElement | undefined;
   let dialog: HTMLElement | null = null;
 
   createEffect(
@@ -427,6 +474,44 @@ export default function ComputersSection(
     }
   }
 
+  function beginGrant(computer: string) {
+    firstGrant = undefined;
+    setGrantComputer(computer);
+    queueMicrotask(() => {
+      if (firstGrant?.isConnected) firstGrant.focus();
+    });
+  }
+
+  // Closing the picker puts the keyboard back on the control that opened it,
+  // the way the row menus do.
+  function focusGrantTrigger(computer: string) {
+    queueMicrotask(() => {
+      const trigger = grantTriggers.get(computer);
+      if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+    });
+  }
+
+  function cancelGrant() {
+    const computer = grantComputer();
+    setGrantComputer(null);
+    if (computer !== null) focusGrantTrigger(computer);
+  }
+
+  async function grantBot(computer: string, bot: string) {
+    if (props.busy) return;
+    props.onNote(null);
+    if (await props.onGrantBot(computer, bot)) {
+      cancelGrant();
+      props.onNote("settingsGrants.grant.done");
+    }
+  }
+
+  async function revokeBotGrant(computer: string, bot: string) {
+    if (props.busy) return;
+    props.onNote(null);
+    if (await props.onRevokeBotGrant(computer, bot)) props.onNote("settingsGrants.revoke.done");
+  }
+
   async function reset(computer: string) {
     if (props.busy) return;
     if (await props.onReset(computer)) {
@@ -566,43 +651,178 @@ export default function ComputersSection(
                         {permissionSummary(computer.permissions ?? [])}
                       </span>
                     </Show>
-                    <span class="chips">
-                      <Show when={computer.space}>
-                        <span class="chip">{t("computer.default")}</span>
-                      </Show>
-                      <Show
-                        when={botsOn(computer).length > 0}
-                        fallback={<span class="chip">{t("settings.computers.bots.none")}</span>}
-                      >
-                        <For each={botsOn(computer)}>
-                          {(bot) => (
-                            <Show
-                              when={computerOffersScreen(computer)}
-                              fallback={
-                                <span class="chip">
-                                  {bot.name} · {accessOf(bot, computer)}
-                                </span>
-                              }
-                            >
+                    {/* Who lives on this Computer and who a Computer Grant lets
+                        use it. The two lines stay apart so an owner can tell
+                        their own Bots from the ones they let in; the granted
+                        line is absent until a grant exists. */}
+                    <div class="panel__form">
+                      <div class="chips">
+                        <span class="row__meta">{t("settingsGrants.home")}</span>
+                        <Show when={computer.space}>
+                          <span class="chip">{t("computer.default")}</span>
+                        </Show>
+                        <Show
+                          when={homeBotsOf(computer).length > 0}
+                          fallback={<span class="chip">{t("settings.computers.bots.none")}</span>}
+                        >
+                          <For each={homeBotsOf(computer)}>
+                            {(known) => (
+                              <Show
+                                when={computerOffersScreen(computer)}
+                                fallback={
+                                  <span class="chip">
+                                    {known.name} · {accessOf(known, computer)}
+                                  </span>
+                                }
+                              >
+                                <button
+                                  class="chip chip--button"
+                                  type="button"
+                                  disabled={props.busy}
+                                  aria-label={t("settings.computers.openDesktop", {
+                                    name: known.name,
+                                  })}
+                                  title={t("settings.computers.openDesktop", {
+                                    name: known.name,
+                                  })}
+                                  onClick={() => props.onOpenDesktop(known.id)}
+                                >
+                                  {known.name} · {accessOf(known, computer)}
+                                </button>
+                              </Show>
+                            )}
+                          </For>
+                        </Show>
+                      </div>
+                      <Show when={grantedBotsOf(computer).length > 0}>
+                        <div class="chips">
+                          <span class="row__meta">{t("settingsGrants.granted")}</span>
+                          <For each={grantedBotsOf(computer)}>
+                            {(known) => (
                               <button
                                 class="chip chip--button"
                                 type="button"
                                 disabled={props.busy}
-                                aria-label={t("settings.computers.openDesktop", {
-                                  name: bot.name,
+                                aria-label={t("settingsGrants.revoke.label", {
+                                  name: known.name,
+                                  computer: displayName(computer),
                                 })}
-                                title={t("settings.computers.openDesktop", {
-                                  name: bot.name,
+                                title={t("settingsGrants.revoke.label", {
+                                  name: known.name,
+                                  computer: displayName(computer),
                                 })}
-                                onClick={() => props.onOpenDesktop(bot.id)}
+                                onClick={() => void revokeBotGrant(computer.id, known.id)}
                               >
-                                {bot.name} · {accessOf(bot, computer)}
+                                {known.name}
+                                <Icon name="x" size="sm" />
                               </button>
-                            </Show>
-                          )}
-                        </For>
+                            )}
+                          </For>
+                        </div>
                       </Show>
-                    </span>
+                      {/* Only a Local Computer takes a grant, and an exclusive one
+                          keeps its single Bot until it is made shared. */}
+                      <Show when={computer.kind === "local"}>
+                        <Show
+                          when={grantComputer() === computer.id}
+                          fallback={
+                            <div class="chips">
+                              <button
+                                class="btn btn--quiet btn--sm"
+                                type="button"
+                                ref={(element) => grantTriggers.set(computer.id, element)}
+                                disabled={
+                                  props.busy ||
+                                  grantBlocked(computer) ||
+                                  grantCandidatesOf(computer).length === 0
+                                }
+                                onClick={() => beginGrant(computer.id)}
+                              >
+                                <Icon name="plus" size="sm" />
+                                {t("settingsGrants.grant.open")}
+                              </button>
+                              <Show
+                                when={
+                                  grantBlocked(computer) || grantCandidatesOf(computer).length === 0
+                                }
+                              >
+                                <span class="row__meta">{grantHintOf(computer)}</span>
+                              </Show>
+                            </div>
+                          }
+                        >
+                          <div class="chips">
+                            <span class="row__meta">{t("settingsGrants.grant.choose")}</span>
+                            <For each={grantCandidatesOf(computer)}>
+                              {(known) => (
+                                <button
+                                  ref={(element) => {
+                                    firstGrant ??= element;
+                                  }}
+                                  class="chip chip--button"
+                                  type="button"
+                                  disabled={props.busy}
+                                  aria-label={t("settingsGrants.grant.label", {
+                                    name: known.name,
+                                    computer: displayName(computer),
+                                  })}
+                                  title={t("settingsGrants.grant.label", {
+                                    name: known.name,
+                                    computer: displayName(computer),
+                                  })}
+                                  onClick={() => void grantBot(computer.id, known.id)}
+                                >
+                                  {known.name}
+                                </button>
+                              )}
+                            </For>
+                            <button
+                              class="btn btn--quiet btn--sm"
+                              type="button"
+                              disabled={props.busy}
+                              onClick={() => cancelGrant()}
+                            >
+                              {t("common.cancel")}
+                            </button>
+                          </div>
+                        </Show>
+                      </Show>
+                    </div>
+                    {/* The Bot's own page edits grants; this inventory shows
+                        every granted path with its access level so an owner can
+                        see what the machine allows without opening each Bot. */}
+                    <Show
+                      when={
+                        computer.kind === "local" &&
+                        botsOn(computer).some(
+                          (bot) => bot.grants.length + (bot.read_grants?.length ?? 0) > 0,
+                        )
+                      }
+                    >
+                      <For each={botsOn(computer)}>
+                        {(bot) => (
+                          <Show when={bot.grants.length + (bot.read_grants?.length ?? 0) > 0}>
+                            <span class="row__meta mono">
+                              {t("settings.computers.access.paths", {
+                                name: bot.name,
+                                write:
+                                  bot.grants.length > 0
+                                    ? t("settings.computers.access.readWriteList", {
+                                        paths: bot.grants.join(", "),
+                                      })
+                                    : t("settings.computers.access.noPaths"),
+                                read:
+                                  (bot.read_grants?.length ?? 0) > 0
+                                    ? t("settings.computers.access.readOnlyList", {
+                                        paths: (bot.read_grants ?? []).join(", "),
+                                      })
+                                    : t("settings.computers.access.noPaths"),
+                              })}
+                            </span>
+                          </Show>
+                        )}
+                      </For>
+                    </Show>
                   </span>
                   <Show when={renaming() === computer.id}>
                     <fieldset

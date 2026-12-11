@@ -139,6 +139,16 @@ pub const SCREENSHOT: &str = "screenshot";
 pub const SCREEN_ACT: &str = "screen_act";
 /// The tool that asks the User to take control of the Bot's screen.
 pub const REQUEST_TAKEOVER: &str = "request_takeover";
+/// The tool that lists the Computers this Run may act on.
+pub const LIST_COMPUTERS: &str = "list_computers";
+/// The tool that copies one file between two Computers.
+pub const TRANSFER_FILE: &str = "transfer_file";
+
+/// The largest file `transfer_file` moves, in bytes.
+///
+/// It sits inside the channel's frame limit, so one transfer is one bounded
+/// pair of frames rather than a stream the Space has to reassemble.
+pub const MAX_TRANSFER_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
 /// Creates an Automation for the acting User.
@@ -171,7 +181,7 @@ pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 53] = [
+pub const NAMES: [&str; 55] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -225,6 +235,8 @@ pub const NAMES: [&str; 53] = [
     APP_NAMES[4],
     APP_NAMES[5],
     LOAD_MCP_TOOLS,
+    LIST_COMPUTERS,
+    TRANSFER_FILE,
 ];
 
 /// Whether a built-in name is a Board Task operation.
@@ -1280,6 +1292,94 @@ pub fn takeover_spec() -> ToolSpec {
     }
 }
 
+/// The tools a Run sees only while it may act on a granted Computer.
+#[must_use]
+pub fn multi_computer_specs() -> Vec<ToolSpec> {
+    vec![list_computers_spec(), transfer_file_spec()]
+}
+
+/// Returns whether one built-in Computer tool takes the optional `computer`
+/// argument when the Run has more than one Computer.
+#[must_use]
+pub fn offers_computer_parameter(name: &str) -> bool {
+    matches!(
+        name,
+        SHELL | READ_FILE | WRITE_FILE | LIST_FILES | RUN_SKILL_SCRIPT
+    )
+}
+
+/// Adds the optional `computer` argument to one Computer tool.
+///
+/// A Run with one Computer never calls this, so its schemas stay byte for byte
+/// what they always were.
+pub fn with_computer_parameter(spec: &mut ToolSpec) {
+    let Some(properties) = spec
+        .parameters
+        .get_mut("properties")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    properties.insert(
+        "computer".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Optional target Computer name or ID. Omit to use your Home Computer."
+        }),
+    );
+}
+
+/// Returns the tool that lists the Run's Home and granted Computers.
+#[must_use]
+pub fn list_computers_spec() -> ToolSpec {
+    ToolSpec {
+        name: LIST_COMPUTERS.to_owned(),
+        description: "List the Computers this Chat may act on, with their kind, live status, \
+                      and which capabilities each offers. Read-only and approval-free."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// Returns the tool that copies one file between two Computers.
+#[must_use]
+pub fn transfer_file_spec() -> ToolSpec {
+    ToolSpec {
+        name: TRANSFER_FILE.to_owned(),
+        description: "Copy one file between Computers' separate filesystems. Both ends are \
+                      checked against the Bot's read and write access before anything is read \
+                      or written."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "from_computer": {
+                    "type": "string",
+                    "description": "Optional source Computer name or ID. Omit for the Home Computer."
+                },
+                "from_path": {
+                    "type": "string",
+                    "description": "The source file's path on its Computer."
+                },
+                "to_computer": {
+                    "type": "string",
+                    "description": "Optional destination Computer name or ID. Omit for the Home Computer."
+                },
+                "to_path": {
+                    "type": "string",
+                    "description": "The destination file's path on its Computer."
+                }
+            },
+            "required": ["from_path", "to_path"],
+            "additionalProperties": false
+        }),
+    }
+}
+
 /// The most MCP tools one `load_mcp_tools` call loads.
 const MAX_LOAD_TOOLS: usize = 16;
 
@@ -1723,6 +1823,10 @@ pub fn plan_output(entries: &[PlanEntry]) -> String {
 /// action: it reads what the Space holds, or runs a script it delivers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpaceCall {
+    /// Lists the Computers this Run may act on.
+    ListComputers,
+    /// Copies one file between two Computers.
+    TransferFile(TransferFileCall),
     /// Loads the body of a skill the Bot has.
     Skill {
         /// The skill's name.
@@ -1780,6 +1884,19 @@ pub struct ScreenBatch {
     pub commands: Vec<ScreenCommand>,
     /// Whether the Space takes a fresh picture after the last action.
     pub observe: bool,
+}
+
+/// One `transfer_file` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferFileCall {
+    /// The source Computer, or the Home Computer when absent.
+    pub from_computer: Option<String>,
+    /// The source path.
+    pub from_path: String,
+    /// The destination Computer, or the Home Computer when absent.
+    pub to_computer: Option<String>,
+    /// The destination path.
+    pub to_path: String,
 }
 
 /// One Board tool operation.
@@ -1867,6 +1984,18 @@ struct ScriptArguments {
 #[serde(deny_unknown_fields)]
 struct TakeoverArguments {
     reason: String,
+}
+
+/// The arguments of a `transfer_file` call.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct TransferFileArguments {
+    #[serde(default)]
+    from_computer: Option<String>,
+    from_path: String,
+    #[serde(default)]
+    to_computer: Option<String>,
+    to_path: String,
 }
 
 /// Parses the arguments of a `handoff_to_bot` call.
@@ -1967,7 +2096,25 @@ const MAX_SCRIPT_CALL_BYTES: usize = 300 * 1024;
 
 /// Turns one raw tool call into what it asks for.
 pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
+    // The optional target Computer is read by the Space before it parses the
+    // call as the action the Computer receives.
+    let stripped = offers_computer_parameter(name).then(|| without_computer(arguments));
+    let arguments = stripped.as_deref().unwrap_or(arguments);
     match name {
+        LIST_COMPUTERS => Ok(Call::Space(SpaceCall::ListComputers)),
+        TRANSFER_FILE => {
+            let arguments: TransferFileArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            if arguments.from_path.trim().is_empty() || arguments.to_path.trim().is_empty() {
+                return Err("transfer_file names a source and a destination path".to_owned());
+            }
+            Ok(Call::Space(SpaceCall::TransferFile(TransferFileCall {
+                from_computer: arguments.from_computer,
+                from_path: arguments.from_path,
+                to_computer: arguments.to_computer,
+                to_path: arguments.to_path,
+            })))
+        }
         _ if is_space_management(name) => space_management::parse(name, arguments)
             .map(|call| Call::Space(SpaceCall::SpaceManagement(call))),
         SKILL => {
@@ -2311,6 +2458,15 @@ pub fn vault(name: &str, arguments: &str) -> Result<VaultCall, String> {
 
 /// Turns one raw tool call into a Computer action.
 pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
+    // The optional `computer` argument selects a target before dispatch; it is
+    // not part of the action the target Computer receives. A tool that does not
+    // take it keeps refusing the extra key.
+    let arguments = if offers_computer_parameter(name) {
+        without_computer(arguments)
+    } else {
+        std::borrow::Cow::Borrowed(arguments)
+    };
+    let arguments = arguments.as_ref();
     if APP_NAMES.contains(&name) {
         return apps::action(name, arguments);
     }
@@ -2368,6 +2524,21 @@ pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
         }
         SCREEN_ACT => Err("screen_act is a Space call, not a Computer action".to_owned()),
         _ => Err(format!("there is no tool named {name}")),
+    }
+}
+
+/// Removes the target Computer from one Computer tool's arguments.
+fn without_computer(arguments: &str) -> std::borrow::Cow<'_, str> {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return std::borrow::Cow::Borrowed(arguments);
+    };
+    let removed = value
+        .as_object_mut()
+        .is_some_and(|object| object.remove("computer").is_some());
+    if removed {
+        std::borrow::Cow::Owned(value.to_string())
+    } else {
+        std::borrow::Cow::Borrowed(arguments)
     }
 }
 
@@ -2553,13 +2724,14 @@ fn screen_command(index: usize, action: ScreenActionArguments) -> Result<ScreenC
 fn remember(arguments: &str) -> Result<MemoryCall, String> {
     let arguments: RememberArguments =
         serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-    if arguments.text.trim().is_empty() {
+    let text = arguments.text.trim();
+    if text.is_empty() {
         return Err("the remember tool needs text".to_owned());
     }
     Ok(MemoryCall::Remember {
         kind: arguments.kind,
         scope: arguments.scope,
-        text: arguments.text,
+        text: text.to_owned(),
         replaces: arguments.replaces,
     })
 }
@@ -2568,7 +2740,10 @@ fn remember(arguments: &str) -> Result<MemoryCall, String> {
 fn forget(arguments: &str) -> Result<MemoryCall, String> {
     let arguments: ForgetArguments =
         serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-    let text = arguments.text.filter(|text| !text.trim().is_empty());
+    let text = arguments
+        .text
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
     if arguments.ids.is_empty() && text.is_none() {
         return Err("the forget tool needs ids or text".to_owned());
     }
@@ -3104,21 +3279,22 @@ mod tests {
     use neha_computer::screen_driver::{Pointer, ScreenCommand};
 
     use super::{
-        ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST, AUTOMATION_PAUSE,
-        AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ, CREDENTIAL_NAMES, Call,
-        CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL,
-        GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor,
-        LIST_CREDENTIALS, LOAD_MCP_TOOLS, ListedCredential, LoadMcpToolsCall,
-        MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
-        MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
-        READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
-        ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SKILL, ScreenBatch,
-        SearchHistoryCall, SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST,
-        TASK_RELEASE, VaultCall, action, granted_output, is_automation, is_builtin, is_computer,
-        is_credential, is_load_mcp_tools, is_memory, is_plan, is_question, is_screen,
-        is_space_management, is_takeover, list_output, load_mcp_tools_spec, observes_screen, parse,
-        plan_output, request_output, screen_specs, space_management_specs, specs, takeover_spec,
-        vault,
+        APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST,
+        AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ,
+        CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
+        DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
+        HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES,
+        LOAD_MCP_TOOLS, ListedCredential, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
+        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS,
+        MemoryCall, NAMES, PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES,
+        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT,
+        SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall,
+        SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE,
+        TRANSFER_FILE, VaultCall, WRITE_FILE, action, granted_output, is_automation, is_builtin,
+        is_computer, is_credential, is_load_mcp_tools, is_memory, is_plan, is_question, is_screen,
+        is_space_management, is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs,
+        observes_screen, parse, plan_output, request_output, screen_specs, space_management_specs,
+        specs, takeover_spec, vault,
     };
 
     #[test]
@@ -3128,6 +3304,7 @@ mod tests {
         declared.extend(screen_specs().into_iter().map(|spec| spec.name));
         declared.extend(super::app_specs().into_iter().map(|spec| spec.name));
         declared.extend(std::iter::once(load_mcp_tools_spec()).map(|spec| spec.name));
+        declared.extend(multi_computer_specs().into_iter().map(|spec| spec.name));
         assert_eq!(declared, NAMES, "every built-in tool has a schema");
 
         for name in NAMES {
@@ -3178,6 +3355,8 @@ mod tests {
                         | TASK_LIST
                         | TASK_RELEASE
                         | TASK_FAIL
+                        | LIST_COMPUTERS
+                        | TRANSFER_FILE
                 ),
             ];
             assert_eq!(
@@ -3908,7 +4087,7 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            53,
+            55,
             "a rename keeps every built-in slot; the loader and screen_act differ from the plan's count"
         );
         let declared = specs();
@@ -5109,5 +5288,31 @@ mod tests {
                 "Its secret values never enter this conversation.",
             )
         );
+    }
+
+    #[test]
+    fn the_target_computer_is_not_part_of_the_action() {
+        // The target travels beside the action for the Space's router; each
+        // tool parses the arguments it always parsed.
+        for (name, arguments) in [
+            (SHELL, r#"{"computer":"cmp_1","command":"pwd"}"#),
+            (READ_FILE, r#"{"computer":"cmp_1","path":"/tmp/a"}"#),
+            (
+                WRITE_FILE,
+                r#"{"computer":"cmp_1","path":"/tmp/a","content":"x"}"#,
+            ),
+            (LIST_FILES, r#"{"computer":"cmp_1","path":"/tmp"}"#),
+        ] {
+            assert!(action(name, arguments).is_ok(), "{name}");
+        }
+        let script = parse(
+            RUN_SKILL_SCRIPT,
+            r#"{"computer":"cmp_1","skill":"s","script":"a.sh","arguments":[]}"#,
+        );
+        assert!(script.is_ok(), "{script:?}");
+        // A tool that does not take a target keeps refusing the extra key.
+        assert!(action(APP_NAMES[0], r#"{"computer":"cmp_1"}"#).is_err());
+        assert!(action(SCREENSHOT, r#"{"computer":"cmp_1"}"#).is_err());
+        assert!(action(REQUEST_TAKEOVER, r#"{"computer":"cmp_1","reason":"x"}"#).is_err());
     }
 }

@@ -8,6 +8,7 @@ import {
   type Session,
   type User,
 } from "@/shared/api";
+import { createResendCooldown } from "@/shared/authentication";
 import { type BridgeResult, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
@@ -16,6 +17,7 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import AccountAuthenticator from "./AccountAuthenticator";
 import AccountPasskeys from "./AccountPasskeys";
 import { roleLabel } from "./labels";
+import PhoneConnectSection from "./PhoneConnectSection";
 import type { createAccountSectionState, SessionsStatus } from "./state";
 import TerminalLoginSection from "./TerminalLoginSection";
 
@@ -75,6 +77,8 @@ export default function AccountSection(props: {
   onSignOut: () => void;
   onSessionExpired: () => void;
   onEnterDeviceCode: () => void;
+  // A shell request to open the Connect phone dialog when this pane is shown.
+  autoOpenPhoneConnect?: boolean;
   onSignOutEverywhere: () => Promise<boolean>;
   onChangePassword: (current: string, next: string) => Promise<boolean>;
 }) {
@@ -104,6 +108,7 @@ export default function AccountSection(props: {
   const [verifyCode, setVerifyCode] = createSignal("");
   const [verifyError, setVerifyError] = createSignal<string | null>(null);
   const [verifyBusy, setVerifyBusy] = createSignal(false);
+  const verifyCooldown = createResendCooldown(60);
 
   async function refreshHostIdentity(): Promise<void> {
     try {
@@ -127,6 +132,7 @@ export default function AccountSection(props: {
     try {
       await api.requestEmailVerification();
       setVerifyRequested(true);
+      verifyCooldown.start();
     } catch {
       setVerifyError(t("host.verify.failed"));
     } finally {
@@ -386,18 +392,34 @@ export default function AccountSection(props: {
                   class="input"
                   inputmode="numeric"
                   autocomplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxlength={6}
                   value={verifyCode()}
-                  onInput={(event) => setVerifyCode(event.currentTarget.value)}
+                  onInput={(event) =>
+                    setVerifyCode(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
+                  }
                 />
               </label>
-              <button
-                class="btn btn--primary"
-                type="button"
-                disabled={verifyBusy() || verifyCode().trim() === ""}
-                onClick={() => void confirmEmailVerification()}
-              >
-                {t("host.verify.action")}
-              </button>
+              <div class="row__actions">
+                <button
+                  class="btn btn--primary"
+                  type="button"
+                  disabled={verifyBusy() || verifyCode().trim() === ""}
+                  onClick={() => void confirmEmailVerification()}
+                >
+                  {t("host.verify.action")}
+                </button>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={verifyBusy() || verifyCooldown.active()}
+                  onClick={() => void requestEmailVerification()}
+                >
+                  {verifyCooldown.active()
+                    ? `${t("host.verify.resend")} (${verifyCooldown.remaining()}s)`
+                    : t("host.verify.resend")}
+                </button>
+              </div>
             </Show>
             <Show when={verifyError()}>
               <p class="form__error" role="alert">
@@ -500,6 +522,10 @@ export default function AccountSection(props: {
             <div class="panel__foot panel__foot--end">{signOutControls()}</div>
           </div>
           <div class="settings-account__block">
+            <PhoneConnectSection
+              deployment={props.deployment}
+              autoOpen={props.autoOpenPhoneConnect}
+            />
             <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
           </div>
         </Show>

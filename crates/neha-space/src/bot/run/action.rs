@@ -784,14 +784,16 @@ async fn read(
                 }
             };
             // An `around_seq` read stays in the Thread that holds the
-            // anchor, so concurrent Group Threads never interleave. An
-            // anchor the snapshot does not hold answers an empty window
-            // instead of widening to every Thread.
+            // anchor, so concurrent Group Threads never interleave. When the
+            // cursor names a Group Memory entry of this Bot instead of a
+            // Message, resolve its originating Message or Run Thread so
+            // concurrent Group Threads still stay apart; an anchor the
+            // snapshot does not hold answers an empty window.
             let (thread, empty) = match *around_seq {
                 None => (thread, false),
                 Some(seq) if seq > scope.cutoff => (thread, true),
                 Some(seq) if scope.group && thread.is_none() => {
-                    match anchor_thread(store, scope.chat, seq, scope.cutoff).await? {
+                    match anchor_thread(store, state, scope, seq, scope.cutoff).await? {
                         Some(thread) => (Some(thread), false),
                         None => (None, true),
                     }
@@ -835,17 +837,20 @@ async fn read(
     }
 }
 
-/// The Thread that holds one Message, when the projection holds it.
+/// The Thread that holds the anchor Message, or the originating Thread of a
+/// Group Memory entry at `seq` so `read_history(around_seq=<memory.seq>)`
+/// stays inside that entry's Thread without widening arbitrary cursors.
 async fn anchor_thread(
     store: &Store,
-    chat: Id,
+    state: crate::state::StateRef<'_>,
+    scope: &HistoryScope,
     seq: Seq,
     max_seq: Seq,
 ) -> Result<Option<Id>, LoopError> {
     let messages = store
         .reader()
         .read_conversation_window(HistoryWindowRequest {
-            chat,
+            chat: scope.chat,
             thread: None,
             around_seq: Some(seq),
             after_seq: None,
@@ -855,9 +860,71 @@ async fn anchor_thread(
         })
         .await
         .map_err(|error| LoopError::Record(format!("history anchor: {error}")))?;
+    if let Some(exact) = messages.iter().find(|message| message.seq == seq) {
+        return Ok(exact.thread_id);
+    }
+    let memory_source = {
+        let state = state
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        state
+            .active_memories_of(scope.bot)
+            .into_iter()
+            .find(|entry| {
+                entry.scope == neha::memory::MemoryScope::Group
+                    && entry.scope_id == Some(scope.chat)
+                    && entry.seq == seq
+            })
+            .map(|entry| {
+                let hot_thread = if entry.source_kind == neha::memory::MemorySourceKind::Run {
+                    state
+                        .runs
+                        .get(&entry.source)
+                        .and_then(|run| state.run_thread_id(run))
+                } else {
+                    None
+                };
+                (entry.source_kind, entry.source, hot_thread)
+            })
+    };
+    let Some((source_kind, source, hot_thread)) = memory_source else {
+        return Ok(None);
+    };
+    match source_kind {
+        neha::memory::MemorySourceKind::Message => {
+            let found = store
+                .reader()
+                .steer_messages(scope.chat, vec![source])
+                .await
+                .map_err(|error| LoopError::Record(format!("history memory anchor: {error}")))?;
+            if let Some(message) = found
+                .messages
+                .get(&source)
+                .filter(|message| message.seq <= max_seq)
+            {
+                return Ok(message.thread_id);
+            }
+        }
+        neha::memory::MemorySourceKind::Run => {
+            if let Some(thread) = hot_thread {
+                return Ok(Some(thread));
+            }
+            if let Some(run) = store
+                .reader()
+                .run_identity(source)
+                .await
+                .map_err(|error| LoopError::Record(format!("history memory run anchor: {error}")))?
+                .filter(|run| run.chat == scope.chat && run.seq <= max_seq)
+                && let Some(thread) = run.thread
+            {
+                return Ok(Some(thread));
+            }
+        }
+        neha::memory::MemorySourceKind::Command => {}
+    }
     Ok(messages
         .into_iter()
-        .find(|message| message.seq == seq)
+        .next()
         .and_then(|message| message.thread_id))
 }
 
@@ -2739,6 +2806,95 @@ mod group_tests {
         assert!(
             other["preview"].as_str().unwrap().len() <= THREAD_PREVIEW_BYTES,
             "a Group read clips its preview"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_history_around_seq_resolves_group_memory_cursor_to_originating_thread() {
+        let space = group_space().await;
+        // Record a Group Memory entry AFTER `space.other_root` (Thread B),
+        // whose provenance `source` is `space.root` (Thread A). Calling
+        // `read_history(around_seq=<memory.seq>)` without naming a Thread
+        // must lock onto Thread A (its originating Message's Thread), not the
+        // nearer Thread B.
+        let memory_id = Id::new();
+        let memory_seq = space
+            .projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "test:group-memory-anchor".to_owned(),
+                vec![
+                    draft(
+                        EventKind::MemoryAdded,
+                        Author::Bot(space.bot),
+                        json!({
+                            "memory": memory_id,
+                            "bot": space.bot,
+                            "kind": "note",
+                            "scope": "group",
+                            "scope_id": space.group,
+                            "author": space.bot,
+                            "author_bot": true,
+                            "acting": space.owner,
+                            "source": space.root,
+                            "source_kind": "message",
+                            "text": "Decision from Thread A",
+                            "replaces": [],
+                        }),
+                    )
+                    .acting(space.owner),
+                ],
+            ))
+            .await
+            .unwrap()
+            .events[0]
+            .seq;
+
+        let mut s = scope(&space, true);
+        s.cutoff = Seq::from_i64(memory_seq.as_i64() + 1).unwrap();
+        let window = ask_at(
+            &space,
+            s,
+            MemoryCall::ReadHistory(ReadHistoryCall::Window {
+                around_seq: Some(memory_seq),
+                after_seq: None,
+                before_seq: None,
+                thread: None,
+                limit: 10,
+            }),
+        )
+        .await;
+        let messages = window["messages"].as_array().unwrap();
+        assert!(
+            !messages.is_empty(),
+            "a Group Memory cursor resolves to its originating Thread: {window}"
+        );
+        assert!(
+            messages
+                .iter()
+                .all(|message| message["thread"].as_str() == Some(&space.root.to_string())),
+            "resolved Thread must be Thread A (space.root), not Thread B: {window}"
+        );
+
+        // An arbitrary non-Message cursor that is not a Group Memory entry
+        // answers an empty window instead of widening to an arbitrary Thread.
+        let unrelated_seq = Seq::from_i64(memory_seq.as_i64() + 1).unwrap();
+        let empty = ask_at(
+            &space,
+            s,
+            MemoryCall::ReadHistory(ReadHistoryCall::Window {
+                around_seq: Some(unrelated_seq),
+                after_seq: None,
+                before_seq: None,
+                thread: None,
+                limit: 10,
+            }),
+        )
+        .await;
+        assert_eq!(
+            empty["messages"].as_array().unwrap().len(),
+            0,
+            "an unrelated non-Message cursor must stay empty: {empty}"
         );
     }
 }

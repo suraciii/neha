@@ -255,20 +255,46 @@ function layout() {
   const active = ctx.liveView(ctx.activeView());
   if (active) active.setBounds({ x: 0, y: 0, width, height });
   if (ctx.pickerOpen && ctx.liveView(ctx.pickerView)) {
+    // Cover the whole window with a transparent overlay so clicking anywhere
+    // outside the floating panel dismisses it, and desktop windows keep their
+    // true viewport width instead of tripping phone breakpoints.
+    ctx.pickerView.setBounds({ x: 0, y: 0, width, height });
     const bounds = ctx.pickerBounds(width, height);
-    ctx.pickerView.setBounds(bounds);
+    ctx.pickerView.webContents.send(CHANNELS.spacesLayout, bounds);
   }
 }
 
 function pickerBounds(width, height) {
   const anchor = ctx.pickerAnchor;
-  const panelHeight = Math.min(ctx.PICKER_HEIGHT, height - 16);
-  // Where the panel's own corner goes, then the view that holds it.
-  const panelX = anchor ? anchor.x - 4 : Math.round((width - 320) / 2);
+  const margin = ctx.PICKER_MARGIN;
+  const panelWidth = Math.min(ctx.PICKER_WIDTH, Math.max(240, width - margin * 2));
+  const panelX = anchor ? anchor.x - 4 : Math.round((width - panelWidth) / 2);
   const panelY = anchor ? anchor.y + anchor.height + ctx.PICKER_GAP : 56;
-  const x = Math.max(0, Math.min(panelX - ctx.PICKER_MARGIN, width - ctx.PICKER_WIDTH));
-  const y = Math.max(0, Math.min(panelY - ctx.PICKER_MARGIN, height - panelHeight));
-  return { x, y, width: ctx.PICKER_WIDTH, height: panelHeight };
+  const x = Math.max(margin, Math.min(panelX, Math.max(margin, width - panelWidth - margin)));
+  const y = Math.max(margin, Math.min(panelY, Math.max(margin, height - 220)));
+  const maxHeight = Math.min(ctx.PICKER_HEIGHT, Math.max(180, height - y - margin));
+  return { x, y, width: panelWidth, height: maxHeight };
+}
+
+const SUPPORTED_PICKER_LOCALES = new Set(["en-US", "zh-CN"]);
+
+function validPickerLocale(value) {
+  return typeof value === "string" && SUPPORTED_PICKER_LOCALES.has(value) ? value : null;
+}
+
+function pickerPageUrl(bounds, locale) {
+  const url = new URL(ctx.SPACES_URL);
+  if (bounds) {
+    url.searchParams.set("x", String(bounds.x));
+    url.searchParams.set("y", String(bounds.y));
+    url.searchParams.set("w", String(bounds.width));
+    url.searchParams.set("h", String(bounds.height));
+  }
+  const safeLocale = validPickerLocale(locale);
+  if (safeLocale !== null) {
+    url.searchParams.set("locale", safeLocale);
+  }
+  return url.toString();
 }
 
 function liveView(view) {
@@ -318,6 +344,29 @@ function showLauncher() {
   ctx.log("loading the Space chooser");
   ctx.attach(ctx.launcherView);
   void ctx.launcherView.webContents.loadURL(ctx.LAUNCHER_URL);
+  ctx.mainWindow.setTitle("Neha");
+  ctx.installMenu();
+  ctx.maybeCapture();
+}
+
+/**
+ * Shows the trusted launcher with the Remote Access section focused.
+ *
+ * The launcher page reads `?remote-access=1` after it loads and scrolls to
+ * its section. Only a trusted `neha:` page can receive this URL; a Space page
+ * keeps its own address and bridge.
+ */
+function showRemoteAccessSettings() {
+  // A window hidden in the Dock or behind another app comes forward before
+  // the page it shows changes.
+  ctx.showMainWindow();
+  if (!ctx.mainWindow || ctx.mainWindow.isDestroyed()) return;
+  if (!ctx.liveView(ctx.launcherView)) ctx.launcherView = ctx.createView(ctx.LAUNCHER_URL);
+  ctx.rootActive = false;
+  ctx.activeKey = ctx.LAUNCHER_KEY;
+  ctx.log("loading the Space chooser at Remote Access settings");
+  ctx.attach(ctx.launcherView);
+  void ctx.launcherView.webContents.loadURL(`${ctx.LAUNCHER_URL}?remote-access=1`);
   ctx.mainWindow.setTitle("Neha");
   ctx.installMenu();
   ctx.maybeCapture();
@@ -375,8 +424,31 @@ async function returnToRootSpace() {
   await ctx.showSpace(ctx.rootReturnKey, null, true);
 }
 
+/**
+ * The URL a Space view's first load uses, carrying at most one startup
+ * fragment.
+ *
+ * A fresh Local Space opens `/setup` with a one-time bootstrap token in its
+ * own fragment; replacing that fragment with `#connect-phone` would lose the
+ * token, so setup comes first. The fragment otherwise rides the first
+ * navigation, where the client reads it at mount, rather than a second
+ * same-document navigation Chromium may not treat as a load.
+ */
+function initialLoadUrl(url, fragment) {
+  if (typeof fragment !== "string" || fragment === "") return url;
+  let target;
+  try {
+    target = new URL(String(url));
+  } catch {
+    return url;
+  }
+  if (target.pathname === "/setup" || target.hash !== "") return url;
+  target.hash = fragment;
+  return target.href;
+}
+
 /** Shows the Space `key` names, loading it when no live view holds it. */
-async function showSpace(key, handoffUrl = null, fromRoot = false) {
+async function showSpace(key, handoffUrl = null, fromRoot = false, options = {}) {
   if (!ctx.mainWindow) throw new Error("the desktop window is not open");
   const returningFromRoot = fromRoot || ctx.rootActive;
   const handoff = handoffUrl === null ? null : selection.rememberedRemoteUrl(handoffUrl);
@@ -435,9 +507,12 @@ async function showSpace(key, handoffUrl = null, fromRoot = false) {
   // Space whose last load failed is the exception: coming back is the retry.
   if (fresh || !entry.online || handoff !== null) {
     entry.loading = true;
+    const fragment =
+      key === selection.LOCAL_KEY && handoffUrl === null ? options.fragment : null;
+    const target = handoffUrl ?? entry.url;
     try {
       await entry.view.webContents.loadURL(
-        handoffUrl ?? entry.url,
+        fragment === null ? target : initialLoadUrl(target, fragment),
         handoffUrl === null ? undefined : { httpReferrer: `${selection.hostedRootFor(key)}/` },
       );
     } catch (error) {
@@ -592,21 +667,33 @@ function spaceEntries() {
 // --------------------------------------------------------------- local computer ---
 
 /** The controller for one Space key, created when the shell first needs it. */
-async function openPicker(anchor) {
+async function openPicker(anchor, locale = null) {
   if (!ctx.mainWindow) return;
+  const safeLocale = validPickerLocale(locale);
+  if (safeLocale !== null) {
+    ctx.pickerLocale = safeLocale;
+  }
   if (!ctx.pickerView) {
     ctx.pickerView = ctx.createView(ctx.SPACES_URL);
-    // The panel floats over the Space's page; everything around it is the page
-    // underneath.
+    // The panel floats over the Space's page; everything around it is transparent.
     ctx.pickerView.setBackgroundColor("#00000000");
-    ctx.pickerView.webContents.on("did-finish-load", () => ctx.refreshPicker());
+    ctx.pickerView.webContents.on("did-finish-load", () => {
+      ctx.refreshPicker();
+      if (ctx.pickerOpen && ctx.mainWindow && ctx.liveView(ctx.pickerView)) {
+        const [width, height] = ctx.mainWindow.getContentSize();
+        ctx.pickerView.webContents.send(CHANNELS.spacesLayout, ctx.pickerBounds(width, height));
+      }
+    });
   }
   ctx.pickerAnchor = anchor ?? null;
   ctx.pickerOpen = true;
+  const [width, height] = ctx.mainWindow.getContentSize();
+  const bounds = ctx.pickerBounds(width, height);
   const base = ctx.activeView() ?? ctx.launcherView;
   if (base) ctx.attach(base);
   else if (ctx.mainWindow) ctx.mainWindow.contentView.addChildView(ctx.pickerView);
-  await ctx.pickerView.webContents.loadURL(ctx.SPACES_URL);
+  await ctx.pickerView.webContents.loadURL(pickerPageUrl(bounds, ctx.pickerLocale));
+  if (!ctx.pickerOpen || !ctx.liveView(ctx.pickerView)) return;
   ctx.layout();
   ctx.pickerView.webContents.focus();
 }
@@ -629,5 +716,5 @@ function closePicker() {
 // ----------------------------------------------------------------------- menu ---
 
 
-  return { activeView, allViews, applyWindowTitle, attach, clearSpaceCookies, closePicker, createView, createWindow, evictBeyondCap, isExternalHttp, layout, liveView, navigationAllowed, notePage, openPicker, openRoot, openRootHandoff, pickerBounds, pushAttention, refreshPicker, refreshSpaceLists, removeView, returnToRootSpace, setOnline, settleEntry, showLauncher, showMainWindow, showSpace, spaceEntries, watchTitle };
+  return { activeView, allViews, applyWindowTitle, attach, clearSpaceCookies, closePicker, createView, createWindow, evictBeyondCap, isExternalHttp, layout, liveView, navigationAllowed, notePage, openPicker, openRoot, openRootHandoff, pickerBounds, pushAttention, refreshPicker, refreshSpaceLists, removeView, returnToRootSpace, setOnline, settleEntry, showLauncher, showMainWindow, showRemoteAccessSettings, showSpace, spaceEntries, watchTitle };
 };

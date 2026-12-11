@@ -57,6 +57,7 @@ async fn never_ask_skips_an_mcp_write_but_keeps_an_ask_rule() {
             skill: None,
             script: None,
             server: Some("docs".to_owned()),
+            computer: None,
         },
     )
     .await;
@@ -816,6 +817,7 @@ async fn an_ask_rule_names_its_card_for_an_mcp_write_tool() {
             skill: None,
             script: None,
             server: Some("docs".to_owned()),
+            computer: None,
         },
     )
     .await;
@@ -1282,6 +1284,7 @@ async fn a_wider_ask_rule_asks_for_another_servers_tool() {
             skill: None,
             script: None,
             server: None,
+            computer: None,
         },
     )
     .await;
@@ -1825,6 +1828,7 @@ async fn a_rule_list_names_the_identity_each_rule_covers() {
             skill: None,
             script: None,
             server: Some("docs".to_owned()),
+            computer: None,
         },
     )
     .await;

@@ -411,6 +411,15 @@ enum ResetStatusError {
 struct ResetTracking {
     op_id: Id,
     computer: Id,
+    /// The command whose answer this reset still owes.
+    ///
+    /// When recovery confirms the Supervisor completed, it settles this
+    /// command's row with `result` before releasing the Computer, so a same-id
+    /// retry replays the recorded answer instead of clearing the Workspace
+    /// again after Runs resumed.
+    command: Id,
+    /// The result the original command records once the reset is confirmed.
+    result: serde_json::Value,
     before: u64,
     target: Option<u64>,
     started: tokio::time::Instant,
@@ -812,6 +821,8 @@ impl SupervisorClient {
         let mut tracking = ResetTracking {
             op_id: Id::new(),
             computer,
+            command: Id::new(),
+            result: serde_json::json!({}),
             before,
             target: None,
             started: tokio::time::Instant::now(),
@@ -857,6 +868,10 @@ impl SupervisorClient {
     /// pull of the 1.83 GB Worker image takes minutes, so retrying four times
     /// inside one request only burns the caller's pass. It returns after the
     /// first attempt and the manager asks again on its next interval.
+    ///
+    /// A refused connection is a transient failure too: recreating the
+    /// Supervisor process leaves a window with no endpoint, and the same
+    /// bounded backoff hides it from the caller.
     async fn send(
         &self,
         operation: &str,
@@ -867,10 +882,20 @@ impl SupervisorClient {
             let request = request
                 .try_clone()
                 .ok_or_else(|| "the Supervisor request cannot be retried".to_owned())?;
-            let response = request
-                .send()
-                .await
-                .map_err(|error| supervisor_failure(operation, &error))?;
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) if error.is_connect() && attempt < SUPERVISOR_ATTEMPTS => {
+                    tracing::debug!(
+                        operation,
+                        attempt,
+                        "the Supervisor connection was refused; retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
+                    continue;
+                }
+                Err(error) => return Err(supervisor_failure(operation, &error)),
+            };
             let status = response.status();
             if !matches!(
                 status,
@@ -1646,6 +1671,8 @@ impl WorkerRuntime {
         &self,
         computer: Id,
         tracker_registered: Arc<std::sync::atomic::AtomicBool>,
+        command: Id,
+        result: serde_json::Value,
     ) -> Result<(), ResetError> {
         let before = match self.client.reset_status(computer).await {
             Ok(status) => status.generation,
@@ -1659,6 +1686,8 @@ impl WorkerRuntime {
         let mut tracking = ResetTracking {
             op_id,
             computer,
+            command,
+            result,
             before,
             target: None,
             started: tokio::time::Instant::now(),
@@ -1793,6 +1822,32 @@ impl WorkerRuntime {
         let Some(outcome) = outcome else {
             return;
         };
+        if !self.is_current_reset(computer, tracking.op_id) {
+            return;
+        }
+        // A confirmed completion also answers the original command. The row
+        // must be settled before the mark is released and the pumps are
+        // woken: once Runs can write to the Workspace again, an unsettled row
+        // would let a same-id retry take it over and clear the new work.
+        if outcome.is_ok()
+            && let Err(error) = server
+                .store
+                .settle_command(tracking.command, tracking.result.clone())
+                .await
+        {
+            // Keep the mark and the tracking, so the next pass retries the
+            // settlement instead of releasing a Computer whose command id
+            // would still be retryable.
+            tracing::warn!(
+                target: "neha::worker",
+                event = "worker.reset.settle.failed",
+                computer_id = %computer,
+                command_id = %tracking.command,
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "a confirmed Worker reset could not settle its command; the Computer stays reserved"
+            );
+            return;
+        }
         if !self.is_current_reset(computer, tracking.op_id) {
             return;
         }
@@ -3095,6 +3150,15 @@ fn computer_active(
                 .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
                 == Some(computer)
     })
+        // A granted Computer keeps its Worker awake while one of the Run's
+        // actions names it, even though the Run's Home Computer is elsewhere.
+        || state.runs.values().any(|run| {
+            run.status.is_active()
+                && run
+                    .actions
+                    .iter()
+                    .any(|action| action.computer == Some(computer))
+        })
 }
 
 /// Whether this Computer has work or a User's screen right now.
@@ -3563,6 +3627,36 @@ mod tests {
             runtime.pull_failure(computer),
             None,
             "a pull in progress is not a failure"
+        );
+    }
+
+    /// A Supervisor roll recreates the process, leaving no endpoint for a few
+    /// seconds. A refused connection must take the same bounded retry as the
+    /// transient statuses instead of failing the caller's operation outright.
+    #[tokio::test]
+    async fn a_refused_supervisor_connection_takes_the_transient_retry() {
+        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        let started = Instant::now();
+        let request = client.client.get(format!("{}/v1/workers", client.base));
+        let error = match client.send("start", request).await {
+            Ok(_) => panic!("a refused connection must not answer the request"),
+            Err(error) => error,
+        };
+
+        assert!(error.contains("could not connect"), "{error}");
+        assert!(
+            started.elapsed() >= Duration::from_millis(175),
+            "a refused connection must take the 25/50/100 ms retry backoff"
         );
     }
 
@@ -4059,7 +4153,12 @@ mod tests {
         // background reconciliation; it releases the lifecycle lock with the
         // mark still in place.
         let error = runtime
-            .reset(computer, Arc::new(std::sync::atomic::AtomicBool::new(true)))
+            .reset(
+                computer,
+                Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                Id::new(),
+                serde_json::json!({}),
+            )
             .await
             .expect_err("the lost reset answer is unknown");
         assert!(error.is_unknown(), "{error:?}");
@@ -4357,6 +4456,8 @@ mod tests {
                 ResetTracking {
                     op_id: old_op,
                     computer,
+                    command: Id::new(),
+                    result: serde_json::json!({}),
                     before: 0,
                     target: Some(1),
                     started: tokio::time::Instant::now(),
@@ -4371,6 +4472,8 @@ mod tests {
                 ResetTracking {
                     op_id: new_op,
                     computer,
+                    command: Id::new(),
+                    result: serde_json::json!({}),
                     before: 1,
                     target: Some(2),
                     started: tokio::time::Instant::now(),
@@ -4910,6 +5013,8 @@ mod tests {
         let mut tracking = ResetTracking {
             op_id: Id::new(),
             computer,
+            command: Id::new(),
+            result: serde_json::json!({}),
             before: 0,
             target: Some(1),
             started: tokio::time::Instant::now(),
@@ -4975,6 +5080,8 @@ mod tests {
         let mut tracking = ResetTracking {
             op_id: Id::new(),
             computer,
+            command: Id::new(),
+            result: serde_json::json!({}),
             before: 0,
             target: Some(1),
             started: tokio::time::Instant::now(),
@@ -5031,6 +5138,8 @@ mod tests {
         let mut tracking = ResetTracking {
             op_id: Id::new(),
             computer,
+            command: Id::new(),
+            result: serde_json::json!({}),
             before: 0,
             target: Some(1),
             started: tokio::time::Instant::now() - Duration::from_millis(60),
@@ -5083,7 +5192,11 @@ mod tests {
         let task = {
             let runtime = Arc::clone(&runtime);
             let registered = Arc::clone(&registered);
-            tokio::spawn(async move { runtime.reset(computer, registered).await })
+            tokio::spawn(async move {
+                runtime
+                    .reset(computer, registered, Id::new(), serde_json::json!({}))
+                    .await
+            })
         };
         entered.notified().await;
         assert!(
@@ -5130,6 +5243,8 @@ mod tests {
             ResetTracking {
                 op_id,
                 computer,
+                command: Id::new(),
+                result: serde_json::json!({}),
                 before: 0,
                 target: Some(1),
                 started: tokio::time::Instant::now(),
@@ -5168,6 +5283,8 @@ mod tests {
             ResetTracking {
                 op_id,
                 computer,
+                command: Id::new(),
+                result: serde_json::json!({}),
                 before: 0,
                 target: Some(1),
                 started: tokio::time::Instant::now(),

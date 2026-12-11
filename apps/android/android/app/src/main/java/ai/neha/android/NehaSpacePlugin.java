@@ -1,15 +1,23 @@
 package ai.neha.android;
 
+import android.Manifest;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.webkit.CookieManager;
+import androidx.activity.result.ActivityResult;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -26,10 +34,16 @@ import org.json.JSONObject;
  * user-supplied, so it may use its own client but never the shell's native
  * operations.
  */
-@CapacitorPlugin(name = "NehaSpace")
+@CapacitorPlugin(
+    name = "NehaSpace",
+    permissions = { @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }) }
+)
 public class NehaSpacePlugin extends Plugin {
 
     private static final int SIGNOUT_TIMEOUT_MS = 5000;
+    private static final String CAMERA_PERMISSION_DENIED = "CAMERA_PERMISSION_DENIED";
+    private static final String CAMERA_PERMISSION_MESSAGE =
+        "Camera access is needed to scan a QR code. You can still type the address.";
 
     private SpaceStore store;
     private AppUpdater updateUpdater;
@@ -98,6 +112,75 @@ public class NehaSpacePlugin extends Plugin {
         }
         call.resolve();
         activity.openSpace(address.page());
+    }
+
+    /**
+     * Scans the QR code a desktop's Connect a phone dialog shows and returns the
+     * exact text to the chooser. The chooser then calls {@link #connect} with
+     * that text, so the Space address rules and saved-Space flow stay in one
+     * place.
+     */
+    @PluginMethod
+    public void scanQr(PluginCall call) {
+        MainActivity activity = shell();
+        if (activity == null) {
+            call.reject("The Android shell is not available.");
+            return;
+        }
+        // The bridge exists only in the chooser WebView, and the local URL check
+        // keeps the activity result away from any page that is not bundled.
+        activity.runOnUiThread(
+            () -> {
+                if (!isBundledPage()) {
+                    call.reject("Scanning is available only in the Neha app.");
+                    return;
+                }
+                if (
+                    ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    launchScanner(call);
+                } else {
+                    // Ask only for this tap. The user's answer arrives in the
+                    // permission callback; nothing else waits on the camera.
+                    requestPermissionForAlias("camera", call, "cameraPermissionResult");
+                }
+            }
+        );
+    }
+
+    @PermissionCallback
+    private void cameraPermissionResult(PluginCall call) {
+        if (call == null) return;
+        if (getPermissionState("camera") == PermissionState.GRANTED) {
+            launchScanner(call);
+            return;
+        }
+        call.reject(CAMERA_PERMISSION_MESSAGE, CAMERA_PERMISSION_DENIED);
+    }
+
+    private void launchScanner(PluginCall call) {
+        startActivityForResult(call, new Intent(getContext(), ScanActivity.class), "scanResult");
+    }
+
+    @ActivityCallback
+    private void scanResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != android.app.Activity.RESULT_OK) {
+            JSObject cancelled = new JSObject();
+            cancelled.put("cancelled", true);
+            call.resolve(cancelled);
+            return;
+        }
+        Intent data = result.getData();
+        String value = data == null ? null : data.getStringExtra(ScanActivity.EXTRA_SCANNED_TEXT);
+        if (value == null || value.trim().isEmpty()) {
+            call.reject("That QR code did not contain a Space address.");
+            return;
+        }
+        JSObject scanned = new JSObject();
+        scanned.put("value", value);
+        call.resolve(scanned);
     }
 
     @PluginMethod

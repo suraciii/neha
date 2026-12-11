@@ -151,6 +151,7 @@ async fn a_recovered_write_is_checked_from_its_effect() {
         omitted_bytes: 0,
         error: None,
         image: None,
+        computer: None,
     };
     assert!(
         verify_recovered_action(&runtime, &action).await.is_ok(),

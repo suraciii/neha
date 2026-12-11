@@ -785,3 +785,199 @@ async fn a_responses_error_code_that_names_too_long_compacts() {
     assert!(matches!(error, ModelError::ContextTooLarge), "{error:?}");
     task.abort();
 }
+
+/// A Responses stream that answers one short text reply.
+fn text_response_stream() -> String {
+    sse(&[
+        json!({"type": "response.output_text.delta", "delta": "done"}),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [],
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        }),
+    ])
+}
+
+#[tokio::test]
+async fn responses_sends_the_prompt_cache_key_and_disables_tools() {
+    use axum::body::Bytes;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let stream = text_response_stream();
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let stream = stream.clone();
+            async move {
+                record(&seen, &body);
+                event_stream(stream)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = responses_request(&base);
+    request.cache_key = Some("neha:cache".to_owned());
+    request.disable_tools = true;
+
+    let reply = client.chat(request).await.unwrap();
+    assert_eq!(reply.text, "done");
+
+    let body = bodies(&recorded).pop().unwrap();
+    assert_eq!(body["prompt_cache_key"], "neha:cache");
+    assert_eq!(body["tool_choice"], "none");
+    assert_eq!(
+        body["tools"][0]["name"], "read_file",
+        "the tools stay in the request for the cached prefix"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn responses_retries_once_without_the_prompt_cache_key_when_rejected() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let stream = text_response_stream();
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let stream = stream.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"error": {
+                            "message": "Unsupported parameter: prompt_cache_key",
+                            "param": "prompt_cache_key",
+                            "code": "unknown_parameter",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(stream)
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = responses_request(&base);
+    request.cache_key = Some("neha:cache".to_owned());
+
+    let reply = client.chat(request).await.unwrap();
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies[0]["prompt_cache_key"], "neha:cache");
+    assert!(
+        bodies[1].get("prompt_cache_key").is_none(),
+        "the retry drops the refused field: {}",
+        bodies[1]
+    );
+    assert_eq!(
+        bodies[1]["reasoning"]["summary"], "auto",
+        "an unrelated optional control is kept"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn responses_drops_each_refused_optional_field_in_turn() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let stream = text_response_stream();
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let stream = stream.clone();
+            async move {
+                record(&requests, &body);
+                let attempt = seen.fetch_add(1, Ordering::SeqCst);
+                if attempt < 2 {
+                    let error = if attempt == 0 {
+                        json!({"error": {
+                            "message": "Unsupported parameter: prompt_cache_key",
+                            "param": "prompt_cache_key",
+                            "code": "unknown_parameter",
+                        }})
+                    } else {
+                        json!({"error": {
+                            "message": "Unsupported parameter: reasoning.summary",
+                            "param": "reasoning.summary",
+                            "code": "unknown_parameter",
+                        }})
+                    };
+                    (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
+                } else {
+                    event_stream(stream)
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = responses_request(&base);
+    request.cache_key = Some("neha:cache".to_owned());
+
+    let reply = client.chat(request).await.unwrap();
+    assert_eq!(reply.text, "done");
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        3,
+        "one retry per refused field, then the answer"
+    );
+
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies[0]["prompt_cache_key"], "neha:cache");
+    assert_eq!(bodies[0]["reasoning"]["summary"], "auto");
+    assert!(
+        bodies[1].get("prompt_cache_key").is_none(),
+        "the first fallback drops only the cache key: {}",
+        bodies[1]
+    );
+    assert_eq!(
+        bodies[1]["reasoning"]["summary"], "auto",
+        "the first fallback keeps the reasoning summary: {}",
+        bodies[1]
+    );
+    assert!(
+        bodies[2].get("prompt_cache_key").is_none(),
+        "the second fallback keeps the cache key dropped: {}",
+        bodies[2]
+    );
+    assert!(
+        bodies[2]["reasoning"].get("summary").is_none(),
+        "the second fallback drops the summary: {}",
+        bodies[2]
+    );
+    assert_eq!(
+        bodies[2]["reasoning"]["effort"], "high",
+        "the reasoning effort stays"
+    );
+    task.abort();
+}

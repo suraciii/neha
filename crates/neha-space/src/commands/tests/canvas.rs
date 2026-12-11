@@ -143,6 +143,7 @@ fn log(space: &CanvasSpace) -> crate::bot::run::RunLog<'_> {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         },
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),

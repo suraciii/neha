@@ -109,6 +109,12 @@ pub(super) enum BotCommand {
         bot: Id,
         /// The folder the Bot may also write; it must already exist.
         path: std::path::PathBuf,
+        /// Grant reading only, without writing.
+        #[arg(long)]
+        read_only: bool,
+        /// The Computer whose access to change; absent changes the Home Computer.
+        #[arg(long)]
+        computer: Option<Id>,
     },
     /// Take one granted folder away from your Bot.
     Revoke {
@@ -116,6 +122,12 @@ pub(super) enum BotCommand {
         bot: Id,
         /// The granted folder to take away.
         path: std::path::PathBuf,
+        /// Take away a read-only grant instead of a write grant.
+        #[arg(long)]
+        read_only: bool,
+        /// The Computer whose access to change; absent changes the Home Computer.
+        #[arg(long)]
+        computer: Option<Id>,
     },
     /// Turn your Bot's full access on or off.
     FullAccess {
@@ -124,6 +136,9 @@ pub(super) enum BotCommand {
         /// On removes the sandbox; off restores the granted folders fence.
         #[arg(action = clap::ArgAction::Set, value_parser = parse_full_access)]
         full_access: bool,
+        /// The Computer whose access to change; absent changes the Home Computer.
+        #[arg(long)]
+        computer: Option<Id>,
         /// Turn full access on without asking for confirmation.
         #[arg(long)]
         yes: bool,
@@ -234,6 +249,7 @@ fn access_update(bot: Id) -> BotUpdate {
     BotUpdate {
         picture: None,
         bot,
+        computer: None,
         name: None,
         reset_model: false,
         reset_thinking: false,
@@ -382,13 +398,24 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
         BotCommand::Move { bot, computer } => move_bot(&credential, bot, computer).await?,
         BotCommand::Rename { bot, name } => rename(&credential, bot, name).await?,
         BotCommand::Access { bot } => access(&credential, bot).await?,
-        BotCommand::Grant { bot, path } => grant(&credential, bot, path).await?,
-        BotCommand::Revoke { bot, path } => revoke(&credential, bot, path).await?,
+        BotCommand::Grant {
+            bot,
+            path,
+            read_only,
+            computer,
+        } => grant(&credential, bot, path, read_only, computer).await?,
+        BotCommand::Revoke {
+            bot,
+            path,
+            read_only,
+            computer,
+        } => revoke(&credential, bot, path, read_only, computer).await?,
         BotCommand::FullAccess {
             bot,
             full_access,
+            computer,
             yes,
-        } => set_full_access(&credential, bot, full_access, yes).await?,
+        } => set_full_access(&credential, bot, full_access, computer, yes).await?,
         BotCommand::Share {
             bot,
             everyone,
@@ -594,44 +621,73 @@ async fn access(credential: &Credential, bot: Id) -> Result<()> {
 }
 
 /// Grants a Bot a folder and prints its file access.
-async fn grant(credential: &Credential, bot: Id, path: std::path::PathBuf) -> Result<()> {
+async fn grant(
+    credential: &Credential,
+    bot: Id,
+    path: std::path::PathBuf,
+    read_only: bool,
+    computer: Option<Id>,
+) -> Result<()> {
     let granted = checked_grant(&path)?;
     // The Space adds the folder to its current list, so a grant that
     // arrives with another change cannot overwrite it.
-    let result = update_access(
-        credential,
-        BotUpdate {
-            grant_add: Some(granted),
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            ..access_update(bot)
-        },
-    )
-    .await?;
+    let result = update_access(credential, grant_change(bot, granted, read_only, computer)).await?;
     print_access(credential, &result)?;
 
     Ok(())
 }
 
 /// Revokes one of a Bot's recorded grants and prints its file access.
-async fn revoke(credential: &Credential, bot: Id, path: std::path::PathBuf) -> Result<()> {
+async fn revoke(
+    credential: &Credential,
+    bot: Id,
+    path: std::path::PathBuf,
+    read_only: bool,
+    computer: Option<Id>,
+) -> Result<()> {
     // Which recorded grant this path names is read first; the change
     // itself stays one atomic remove command.
     let shown: BotShowResult =
         client::command_typed(credential, CommandCall::BotShow { bot }).await?;
-    let revoked = revocable_grant(&path, &shown.bot.bot.grants)?;
-    let result = update_access(
-        credential,
-        BotUpdate {
-            grant_remove: Some(revoked),
-            ..access_update(bot)
-        },
-    )
-    .await?;
+    // A named Computer's grants live in its own entry. The top-level lists
+    // are the Home Computer's, so they answer only when no Computer was
+    // named.
+    let scoped = computer.and_then(|computer| shown.bot.bot.computer_access.get(&computer));
+    let recorded = match (read_only, scoped) {
+        (true, Some(access)) => access.read_grants.as_slice(),
+        (true, None) => shown.bot.bot.read_grants.as_slice(),
+        (false, Some(access)) => access.grants.as_slice(),
+        (false, None) => shown.bot.bot.grants.as_slice(),
+    };
+    let revoked = revocable_grant(&path, recorded)?;
+    let result =
+        update_access(credential, revoke_change(bot, revoked, read_only, computer)).await?;
     print_access(credential, &result)?;
 
     Ok(())
+}
+
+/// The one access change a grant writes.
+///
+/// A read-only grant lands in `read_grant_add`, a write grant in `grant_add`;
+/// the other list stays untouched so the two levels are independent.
+fn grant_change(bot: Id, granted: String, read_only: bool, computer: Option<Id>) -> BotUpdate {
+    BotUpdate {
+        computer,
+        grant_add: (!read_only).then(|| granted.clone()),
+        read_grant_add: read_only.then_some(granted),
+        ..access_update(bot)
+    }
+}
+
+/// The one access change a revoke writes, for the level it names.
+fn revoke_change(bot: Id, revoked: String, read_only: bool, computer: Option<Id>) -> BotUpdate {
+    BotUpdate {
+        computer,
+        grant_remove: (!read_only).then(|| revoked.clone()),
+        read_grant_remove: read_only.then_some(revoked),
+        ..access_update(bot)
+    }
 }
 
 /// Turns full access on or off, confirming first, and prints the file access.
@@ -639,6 +695,7 @@ async fn set_full_access(
     credential: &Credential,
     bot: Id,
     full_access: bool,
+    computer: Option<Id>,
     yes: bool,
 ) -> Result<()> {
     if full_access {
@@ -654,6 +711,7 @@ async fn set_full_access(
     let result = update_access(
         credential,
         BotUpdate {
+            computer,
             full_access: Some(full_access),
             // The confirmation asked for this range under this rule;
             // the Space records the answer only when it carries the
@@ -723,6 +781,17 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
         computer_kind_label(&result.computer.kind),
         result.computer.online
     );
+    if !view.granted_computers.is_empty() {
+        let ids: Vec<String> = view
+            .granted_computers
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        println!(
+            "  Granted Computers: {} (private Chat only)",
+            ids.join(", ")
+        );
+    }
     // A Local Computer's Workspace lives on that machine, so the
     // Space records no path for it.
     let workspace = &result.computer.workspace;
@@ -972,5 +1041,51 @@ pub(super) fn computer_kind_label(kind: &str) -> &str {
         "local" => "Local",
         "hosted" => "Hosted",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+
+    use super::{grant_change, revoke_change};
+
+    #[test]
+    fn a_grant_and_revoke_name_one_access_level() {
+        let bot = Id::new();
+
+        let read_grant = grant_change(bot, "/data/reference".to_owned(), true, None);
+        assert_eq!(
+            read_grant.read_grant_add.as_deref(),
+            Some("/data/reference"),
+            "a read-only grant lands in the read list"
+        );
+        assert!(
+            read_grant.grant_add.is_none(),
+            "a read-only grant never widens write access"
+        );
+
+        let write_grant = grant_change(bot, "/data/project".to_owned(), false, None);
+        assert_eq!(
+            write_grant.grant_add.as_deref(),
+            Some("/data/project"),
+            "a write grant lands in the write list"
+        );
+        assert!(write_grant.read_grant_add.is_none());
+
+        let read_revoke = revoke_change(bot, "/data/reference".to_owned(), true, None);
+        assert_eq!(
+            read_revoke.read_grant_remove.as_deref(),
+            Some("/data/reference"),
+            "a read-only revoke removes only the read level"
+        );
+        assert!(
+            read_revoke.grant_remove.is_none(),
+            "a read-only revoke leaves a write grant for the same folder alone"
+        );
+
+        let write_revoke = revoke_change(bot, "/data/project".to_owned(), false, None);
+        assert_eq!(write_revoke.grant_remove.as_deref(), Some("/data/project"));
+        assert!(write_revoke.read_grant_remove.is_none());
     }
 }

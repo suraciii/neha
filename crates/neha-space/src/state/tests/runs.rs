@@ -2780,6 +2780,10 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         pending.iter().map(|run| run.id).collect::<Vec<_>>(),
         [child]
     );
+    assert!(
+        !crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&parent).unwrap()),
+        "a finished child that the parent has not read taints nothing"
+    );
     assert_eq!(
         state.runs[&child].result.as_deref(),
         Some("X is 42."),
@@ -2824,6 +2828,19 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
     assert!(state.unconsumed_deliveries(parent).is_empty());
     assert!(state.runs[&child].delivered);
     assert_eq!(state.runs[&child].result.as_deref(), Some("X is 42."));
+    // The reply records the delivery it read, so the record rebuilds the
+    // parent's taint even after the child leaves Hot on a restart.
+    assert!(
+        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&parent).unwrap()),
+        "reading a Subagent delivery taints the parent Run"
+    );
+    assert!(
+        crate::bot::run::auto_review::run_externally_tainted(
+            &state,
+            state.runs.get(&parent).unwrap()
+        ),
+        "reading a Subagent delivery externally taints the parent Run"
+    );
 
     // The finished parent's reply history is pruned; the child keeps both the
     // result and the fact that it was delivered.
@@ -2839,6 +2856,264 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
     assert!(state.runs[&child].delivered);
     assert_eq!(state.runs[&child].result.as_deref(), Some("X is 42."));
     assert!(state.unconsumed_deliveries(parent).is_empty());
+}
+
+#[test]
+fn run_taint_uses_recorded_calls_rather_than_answer_substrings() {
+    let owner = Id::new();
+    let bot_id = Id::new();
+    let (computer, chat, group) = (Id::new(), Id::new(), Id::new());
+    let (chat_run, group_run) = (Id::new(), Id::new());
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot_id, chat, computer);
+    let bot = Author::Bot(bot_id);
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::GroupGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "principal": {"kind": "bot", "id": bot_id},
+                "role": "post",
+            }),
+            5,
+        ))
+        .unwrap();
+
+    // 1:1 Chat `list_memories` whose answer text contains `"scope":"group"`
+    // must not taint the Run on replay.
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": chat_run,
+                "chat": chat,
+                "bot": bot_id,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": chat_run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "c1",
+                    "tool": "list_memories",
+                    "arguments": {},
+                }],
+            }),
+            7,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::MemoryAnswered,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": chat_run,
+                "step": 1,
+                "call": "c1",
+                "answer": "{\"entries\":[{\"text\":\"literal \\\"scope\\\":\\\"group\\\" note\"}]}",
+            }),
+            8,
+        ))
+        .unwrap();
+    assert!(
+        !crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&chat_run).unwrap()),
+        "1:1 list_memories answer text must not trigger substring taint"
+    );
+
+    // Group `search_history` taints the Run on replay, without marking it
+    // externally tainted (it read only the Group's own conversation).
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": group_run,
+                "chat": group,
+                "bot": bot_id,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            9,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": group_run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "c2",
+                    "tool": "search_history",
+                    "arguments": {"query": "deploy"},
+                }],
+            }),
+            10,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::MemoryAnswered,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": group_run,
+                "step": 1,
+                "call": "c2",
+                "answer": "{\"scope\":\"group\",\"matches\":[]}",
+            }),
+            11,
+        ))
+        .unwrap();
+    assert!(
+        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&group_run).unwrap()),
+        "Group search_history taints the Run on replay"
+    );
+    assert!(
+        !crate::bot::run::auto_review::run_externally_tainted(
+            &state,
+            state.runs.get(&group_run).unwrap()
+        ),
+        "Group history read alone does not count as external tool taint"
+    );
+
+    // Group `read_history` also taints on replay without external taint.
+    let read_run = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": read_run,
+                "chat": group,
+                "bot": bot_id,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            12,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": read_run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "c3",
+                    "tool": "read_history",
+                    "arguments": {"around_seq": 5, "limit": 5},
+                }],
+            }),
+            13,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::MemoryAnswered,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": read_run,
+                "step": 1,
+                "call": "c3",
+                "answer": "{\"scope\":\"group\",\"messages\":[]}",
+            }),
+            14,
+        ))
+        .unwrap();
+    assert!(
+        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&read_run).unwrap()),
+        "Group read_history taints the Run on replay"
+    );
+    assert!(
+        !crate::bot::run::auto_review::run_externally_tainted(
+            &state,
+            state.runs.get(&read_run).unwrap()
+        ),
+        "Group read_history alone is not external tool taint"
+    );
+
+    // A finished external `shell` action marks both `run_tainted` and
+    // `run_externally_tainted`.
+    let action = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::ActionStarted,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": chat_run,
+                "step": 2,
+                "action": action,
+                "tool": "shell",
+                "arguments": {"command": "echo hi"},
+            }),
+            15,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ActionFinished,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": chat_run,
+                "step": 2,
+                "action": action,
+                "tool": "shell",
+                "status": "succeeded",
+                "output": "hi",
+            }),
+            16,
+        ))
+        .unwrap();
+    assert!(
+        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&chat_run).unwrap())
+            && crate::bot::run::auto_review::run_externally_tainted(
+                &state,
+                state.runs.get(&chat_run).unwrap()
+            ),
+        "a finished shell action marks the Run externally tainted"
+    );
 }
 
 #[test]

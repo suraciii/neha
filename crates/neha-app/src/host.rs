@@ -15,10 +15,10 @@ pub use neha_space::hosting::{
     AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminModelUpdatedResponse,
     AdminModelsResponse, AdminProviderCreatedResponse, AdminProvidersResponse,
     AdminSpaceCreditDetail, AdminSpaceView, AdminSpacesResponse, AdminUsageSummary,
-    AdmissionSettings, AuthenticatorSetup, BillingConfigResponse, CreatedInvitation,
-    CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostAccount, HostInvitation,
-    HostSpace, InvitationsResponse, SessionView, SpaceInvitationInfo, SpaceView, SpacesResponse,
-    UrlResponse,
+    AdmissionSettings, AuthenticatorSetup, BillingConfigResponse, ConnectPairResponse,
+    ConnectPairState, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
+    DeviceApprovalResponse, HostAccount, HostInvitation, HostSpace, InvitationsResponse,
+    MailTestResponse, SessionView, SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
 };
 use neha_space::server::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
@@ -871,6 +871,59 @@ pub async fn approve_device(
         .context("the deployment did not answer with JSON")
 }
 
+/// Opens the QR pairing nonce a phone can scan.
+pub async fn create_connect_pair(credential: &HostCredential) -> Result<ConnectPairResponse> {
+    let response = client()
+        .post(format!("{}/api/host/connect/pair", credential.url))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Reports what the phone behind one pairing nonce is doing.
+pub async fn connect_pair_state(
+    credential: &HostCredential,
+    nonce: &str,
+) -> Result<ConnectPairState> {
+    let response = client()
+        .get(format!(
+            "{}/api/host/connect/pair/{}",
+            credential.url, nonce
+        ))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Declines a pending terminal or browser sign-in.
+pub async fn deny_device(credential: &HostCredential, code: &str) -> Result<()> {
+    let response = client()
+        .post(format!("{}/api/host/devices/deny", credential.url))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({"code": code}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
 /// Lists every deployment Account for an Operator.
 pub async fn admin_accounts(credential: &HostCredential) -> Result<Vec<AdminAccountView>> {
     let response = client()
@@ -1016,6 +1069,25 @@ pub async fn admin_update_admission(
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(patch)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Sends one Operator mail-delivery test through the deployment's gateway.
+pub async fn mail_test(credential: &HostCredential, to: &str) -> Result<MailTestResponse> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/admin/mail/test", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({ "to": to }))
         .send()
         .await
         .map_err(reqwest::Error::without_url)

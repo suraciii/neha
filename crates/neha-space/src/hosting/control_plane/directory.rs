@@ -369,7 +369,7 @@ impl ControlPlane {
             )
             .await;
         Ok((
-            token.map(|token| format!("{}/space-invite#{token}", self.config.origin)),
+            token.map(|token| format!("{}/space-invite#{token}", self.sharing_origin())),
             invitation,
         ))
     }

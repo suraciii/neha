@@ -44,6 +44,7 @@ fn a_run_without_a_pinned_access_resumes_granted() {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         }
     );
     assert_eq!(
@@ -52,12 +53,14 @@ fn a_run_without_a_pinned_access_resumes_granted() {
             full_access: true,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: true,
+            computers: Vec::new(),
         }))),
         AccessView {
             read_grants: Vec::new(),
             full_access: true,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: true,
+            computers: Vec::new(),
         },
         "a pinned access is never replaced by the fallback"
     );
@@ -91,6 +94,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: true,
+            computers: Vec::new(),
         }
     );
 
@@ -101,6 +105,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
         full_access: false,
         grants: vec!["/data/shared".to_owned()],
         cwd_writable: true,
+        computers: Vec::new(),
     }));
     pinned.cwd = Some("/var/tmp/logs ".to_owned());
     assert_eq!(
@@ -110,6 +115,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
             full_access: false,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: true,
+            computers: Vec::new(),
         }
     );
     assert_eq!(
@@ -119,6 +125,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         }
     );
 }
@@ -270,6 +277,7 @@ fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
         full_access: false,
         grants: vec![r"C:\Work".to_owned()],
         cwd_writable: true,
+        computers: Vec::new(),
     };
     let write = |path: &str| call(neha_loop::tools::WRITE_FILE, json!({"path": path}));
     let unicode_rule = ask(neha_loop::tools::WRITE_FILE, None, Some(r"C:\ÄWork"));
@@ -1998,6 +2006,8 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         supports_cwd: false,
         path_style: Default::default(),
         sandboxed: None,
+        granted_bots: Vec::new(),
+        home_bots: Vec::new(),
     };
 
     let workers = ComputerLinks::with_hosted_workers();
@@ -2634,6 +2644,7 @@ fn a_servers_write_is_not_verified_from_the_computers_disk() {
         omitted_bytes: 0,
         error: None,
         image: None,
+        computer: None,
     };
     assert!(super::super::a_write_can_be_verified(&action(
         "write_file",
@@ -2686,6 +2697,7 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
         omitted_bytes: 0,
         error: None,
         image: None,
+        computer: None,
     };
     let mut history = Vec::new();
     super::super::append_replay(
@@ -2785,6 +2797,7 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
         omitted_bytes: 0,
         error: None,
         image: None,
+        computer: None,
     };
     let mut history = Vec::new();
     super::super::append_replay(
@@ -2863,6 +2876,7 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
         omitted_bytes: 0,
         error: None,
         image: None,
+        computer: None,
     };
     let skipped = vec![
         neha::record::SkippedCall {
@@ -2951,6 +2965,7 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
         omitted_bytes: 0,
         error: Some("the tool \"plan\" is not offered".to_owned()),
         image: None,
+        computer: None,
     };
     let mut history = Vec::new();
     super::super::append_replay(
@@ -3758,6 +3773,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         },
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -3794,13 +3810,18 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             thinking: None,
             reads_images: true,
+            context_window: 0,
             model_max_output: 100,
             budget: None,
             meter: None,
+            cache_key: None,
         },
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted: false,
+        externally_tainted: false,
+        frozen_instruction: None,
+        instruction_refresh: false,
     };
     let action = Id::new();
     recorder
@@ -3842,6 +3863,120 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
     let state = space.plane.state.read().unwrap();
     let view = state.runs.get(&run).unwrap();
     assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));
+    assert!(
+        recorder.externally_tainted,
+        "a finished shell action marks the live Recorder externally tainted"
+    );
+}
+
+#[tokio::test]
+async fn an_externally_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
+    use neha_loop::Recorder as _;
+    use neha_loop::model::Message as LoopMessage;
+
+    let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let seen = std::sync::Arc::clone(&recorded);
+    let app = axum::Router::new().fallback(move |axum::Json(body): axum::Json<serde_json::Value>| {
+        let seen = std::sync::Arc::clone(&seen);
+        async move {
+            seen.lock().unwrap().push(body);
+            let sse = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({
+                    "choices": [{"delta": {"content": "Summary of earlier turns"}, "finish_reason": "stop"}],
+                })
+            );
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                sse,
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    // Append three Chat Messages before the Run so `mid_run_cut` has an
+    // eligible prefix to summarize.
+    let mut cursors = Vec::new();
+    for text in [
+        "first long message ".repeat(20),
+        "second long message ".repeat(20),
+        "third message".to_owned(),
+    ] {
+        let appended = space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                format!("test:tainted-compact-{}", Id::new()),
+                vec![neha::record::EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": text}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let ev = &appended.events[0];
+        cursors.push(crate::bot::run::HistoryCursor {
+            seq: ev.seq,
+            at: ev.at,
+        });
+    }
+    // Advance the Run's started cursor past those Messages so the compaction
+    // boundary stays valid.
+    {
+        let mut state = space.plane.state.write().unwrap();
+        if let Some(view) = state.runs.get_mut(&run) {
+            let after = Seq::from_i64(cursors.last().unwrap().seq.as_i64() + 1).unwrap();
+            view.started = Some(after);
+            view.seq = after;
+        }
+    }
+    let model = super::super::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    recorder.log.history_cursors = cursors;
+    recorder.compactor.base_url = base_url;
+    recorder.compactor.protocol = neha::surface::ProviderProtocol::ChatCompletions;
+    recorder.tainted = true;
+    recorder.externally_tainted = true;
+
+    let messages = vec![
+        LoopMessage::system("system"),
+        LoopMessage::user("first long message ".repeat(20)),
+        LoopMessage::user("second long message ".repeat(20)),
+        LoopMessage::user("third message"),
+    ];
+    let compacted = recorder.compact(1, &messages, &[]).await.unwrap();
+    assert!(compacted.is_some(), "compaction itself still succeeds");
+    let bodies = recorded.lock().unwrap();
+    assert_eq!(
+        bodies.len(),
+        1,
+        "externally tainted Run must skip silent note flush and send only the summary call"
+    );
+    assert!(
+        bodies[0]["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("summarize a Bot's earlier conversation")),
+        "the single model call must be the summary call, not flush: {}",
+        bodies[0]
+    );
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .active_memories_of(bot)
+            .is_empty(),
+        "no silent flush note was written"
+    );
+    server.abort();
 }
 
 #[tokio::test]
@@ -4140,8 +4275,12 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         let mut request = pending(&state_guard, bot, chat, owner);
         request.run = run;
         request.message = parent_message;
-        let history =
-            crate::bot::run::build_history_from_snapshot(&snapshot, &state_guard, &request);
+        let history = crate::bot::run::build_history_from_snapshot(
+            &snapshot,
+            &state_guard,
+            &request,
+            &std::collections::HashMap::new(),
+        );
         assert!(
             history
                 .iter()
@@ -6082,6 +6221,7 @@ mod read_details {
             omitted_bytes: 0,
             error: None,
             image: None,
+            computer: None,
         }
     }
 
@@ -7914,5 +8054,64 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
     assert_eq!(
         space.plane.state.read().unwrap().tasks[&task_id].state,
         neha::record::TaskState::Claimed
+    );
+}
+
+#[tokio::test]
+async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
+    use neha::record::{PlanEntry, PlanState};
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+
+    let frozen = recorder.start_instruction();
+    assert!(
+        !frozen.contains("Buy the pass"),
+        "the run starts without a plan: {frozen}"
+    );
+    assert_eq!(
+        recorder.instruction().await.unwrap(),
+        None,
+        "a normal step keeps the frozen instruction"
+    );
+
+    // A plan write while the Run works must not rewrite the step's prefix.
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .plan = vec![PlanEntry {
+        title: "Buy the pass".to_owned(),
+        state: PlanState::Doing,
+    }];
+    assert_eq!(
+        recorder.start_instruction(),
+        frozen,
+        "the frozen instruction is byte-identical after a plan write"
+    );
+    assert_eq!(
+        recorder.instruction().await.unwrap(),
+        None,
+        "a plan write alone does not refresh the instruction"
+    );
+
+    // A compaction cuts the history the prompt described, so the next
+    // request reads the record's newest memory and plan.
+    let refreshed = recorder.refresh_instruction();
+    assert!(
+        refreshed.contains("- doing: Buy the pass"),
+        "the refreshed instruction names the current plan: {refreshed}"
+    );
+    assert_ne!(refreshed, frozen);
+    assert_eq!(recorder.instruction().await.unwrap(), Some(refreshed));
+    assert_eq!(
+        recorder.instruction().await.unwrap(),
+        None,
+        "the refresh is read once, then the refreshed instruction freezes again"
     );
 }

@@ -1,5 +1,5 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Group, Message, QuestionView } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import { drain, element, openChat, record, renderApp, rosterRow, useView } from "@/test/view";
@@ -48,6 +48,10 @@ function ask() {
 }
 
 useView();
+
+afterEach(() => {
+  document.title = "";
+});
 
 describe("App with Questions", () => {
   it("restores a historical Question's expiry when the Chat first opens", async () => {
@@ -252,6 +256,52 @@ describe("App with Questions", () => {
     await waitFor(() =>
       expect(element(view, ".question").textContent).toContain("Question expired"),
     );
+  });
+
+  it("counts a Group Question in the roster, Group row, and title", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" } },
+        { member: { kind: "bot", id: "b1" }, added_by: "u1" },
+      ],
+      status: "waiting",
+      active_runs: [{ run: "rq", bot: "b1", status: "waiting" }],
+    };
+    space.groups = [group];
+    space.questions = [{ ...question, chat: "g1" }];
+    const view = renderApp();
+    const botState = () =>
+      rosterRow(view, "Scout").querySelector(".roster__state")?.textContent ?? "";
+
+    // The one attention list names the Bot and the Group, so the title, the
+    // Bot's roster row, and the Group's row all say the same thing.
+    await waitFor(() => expect(document.title).toBe("(1) localhost — Neha"));
+    await waitFor(() => expect(botState()).toBe("Waiting on you: Bot has a question"));
+    const groupState = () =>
+      view.container.querySelector(".roster__row--group .roster__state")?.textContent ?? "";
+    await waitFor(() => expect(groupState()).toBe("Waiting for you"));
+
+    // Answering it clears every one of those marks.
+    space.questions = space.questions.map((known) => ({
+      ...known,
+      decision: { kind: "answered", text: "Staging" },
+    }));
+    space.groups = [
+      { ...group, status: "working", active_runs: [{ run: "rq", bot: "b1", status: "running" }] },
+    ];
+    record("neha.question.decided", {
+      question: "q1",
+      run: "rq",
+      decision: { kind: "answered", text: "Staging" },
+    });
+    record("neha.group.state_changed", { group: "g1", status: "working" });
+    await waitFor(() => expect(document.title).toBe("localhost — Neha"));
+    await waitFor(() => expect(botState()).toBe(""));
+    await waitFor(() => expect(groupState()).not.toContain("Waiting"));
   });
 
   it("takes the Approval's expiry from the record event", async () => {

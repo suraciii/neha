@@ -1,17 +1,38 @@
 import { createSignal } from "solid-js";
 import type { AppKey } from "./messages/en/app";
+import type { BotGrantsKey } from "./messages/en/botGrants";
+import type { ChatActionsKey } from "./messages/en/chatActions";
+import type { ChatGrantsKey } from "./messages/en/chatGrants";
+import type { ChatTargetKey } from "./messages/en/chatTarget";
 import type { CoreKey } from "./messages/en/core";
 import type { HostKey } from "./messages/en/host";
+import type { SettingsGrantsKey } from "./messages/en/settingsGrants";
 
 export type Locale = "en-US" | "zh-CN";
-export type MessageKey = CoreKey | AppKey | HostKey;
+export type MessageKey =
+  | CoreKey
+  | AppKey
+  | HostKey
+  | BotGrantsKey
+  | ChatActionsKey
+  | ChatGrantsKey
+  | ChatTargetKey
+  | SettingsGrantsKey;
 
 // The client's copy is split by surface as well as by language. The shared
 // catalog belongs to every entry point; the main Space and Host catalogs load
 // only in the entries that render them. A page that renders a surface fetches
 // its own language's chunk, so the desktop and Spaces pages never download the
 // other language or the main client's copy.
-export type CatalogDomain = "core" | "app" | "host";
+export type CatalogDomain =
+  | "core"
+  | "app"
+  | "host"
+  | "botGrants"
+  | "chatActions"
+  | "chatGrants"
+  | "chatTarget"
+  | "settingsGrants";
 
 type Catalog = Record<MessageKey, string>;
 type CatalogModule = { default: Partial<Catalog> };
@@ -28,6 +49,26 @@ const loaders: Record<CatalogDomain, Record<Locale, () => Promise<CatalogModule>
   host: {
     "en-US": () => import("./messages/en/host"),
     "zh-CN": () => import("./messages/zh/host"),
+  },
+  botGrants: {
+    "en-US": () => import("./messages/en/botGrants"),
+    "zh-CN": () => import("./messages/zh/botGrants"),
+  },
+  chatActions: {
+    "en-US": () => import("./messages/en/chatActions"),
+    "zh-CN": () => import("./messages/zh/chatActions"),
+  },
+  chatTarget: {
+    "en-US": () => import("./messages/en/chatTarget"),
+    "zh-CN": () => import("./messages/zh/chatTarget"),
+  },
+  chatGrants: {
+    "en-US": () => import("./messages/en/chatGrants"),
+    "zh-CN": () => import("./messages/zh/chatGrants"),
+  },
+  settingsGrants: {
+    "en-US": () => import("./messages/en/settingsGrants"),
+    "zh-CN": () => import("./messages/zh/settingsGrants"),
   },
 };
 
@@ -55,7 +96,8 @@ function initialLocale(): Locale {
   return language.toLowerCase().startsWith("zh") ? "zh-CN" : "en-US";
 }
 
-const [locale, setLocaleSignal] = createSignal<Locale>(initialLocale());
+let activeLocale: Locale = initialLocale();
+const [locale, setLocaleSignal] = createSignal<Locale>(activeLocale);
 // Moves when a language's chunk lands, so a view that rendered before the
 // chunk arrived re-reads the copy it shows.
 const [catalogVersion, setCatalogVersion] = createSignal(0);
@@ -90,7 +132,7 @@ async function loadDomain(language: Locale, domain: CatalogDomain): Promise<void
 // renders them. Every caller awaits this; a language chunk loads only once.
 export async function useCatalogs(...domains: CatalogDomain[]): Promise<void> {
   usedDomains = domains;
-  await Promise.all(domains.map((domain) => loadDomain(locale(), domain)));
+  await Promise.all(domains.map((domain) => loadDomain(activeLocale, domain)));
   setCatalogVersion((version) => version + 1);
 }
 
@@ -98,12 +140,24 @@ export async function useCatalogs(...domains: CatalogDomain[]): Promise<void> {
 // make a test depend on which entry point it renders.
 export async function loadAllCatalogs(language: Locale): Promise<void> {
   await Promise.all(
-    (["core", "app", "host"] as const).map((domain) => loadDomain(language, domain)),
+    (
+      [
+        "core",
+        "app",
+        "host",
+        "botGrants",
+        "chatActions",
+        "chatGrants",
+        "chatTarget",
+        "settingsGrants",
+      ] as const
+    ).map((domain) => loadDomain(language, domain)),
   );
   setCatalogVersion((version) => version + 1);
 }
 
 export function setLocale(value: Locale) {
+  activeLocale = value;
   setLocaleSignal(value);
   applyLanguage(value);
   try {
@@ -119,7 +173,7 @@ export function setLocale(value: Locale) {
 }
 
 export function toggleLocale() {
-  setLocale(locale() === "en-US" ? "zh-CN" : "en-US");
+  setLocale(activeLocale === "en-US" ? "zh-CN" : "en-US");
 }
 
 function interpolate(template: string, params?: Record<string, string | number>): string {

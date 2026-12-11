@@ -551,6 +551,83 @@ describe("connected Providers", () => {
     );
   });
 
+  it("adopting a suggested address while already editing keeps other unsaved fields", async () => {
+    const custom: Provider = {
+      id: "p3",
+      protocol: "chat_completions",
+      base_url: "https://api.example.com/chat",
+      vendor: null,
+      name: "Custom",
+    };
+    const onProviderEdit = vi.fn(async () => true);
+    const onTestProvider = vi.fn(async () => ({
+      ok: false,
+      status: "missing_v1" as const,
+      latency_ms: 12,
+      suggested_base_url: "https://api.example.com/v1",
+      message: "the endpoint lists its Models under /v1",
+    }));
+    const view = renderSection({
+      providers: [...providers, custom],
+      onProviderEdit,
+      onTestProvider,
+    });
+    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
+    const card = cards[2];
+    if (!card) throw new Error("no custom Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    flush();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Edit provider" }));
+    flush();
+    const name = card.querySelector<HTMLInputElement>('input[name="provider_name"]');
+    const key = card.querySelector<HTMLInputElement>('input[name="replace_api_key"]');
+    if (!name || !key) throw new Error("missing edit inputs");
+    flush(() => {
+      fireEvent.input(name, { target: { value: "Renamed" } });
+      fireEvent.input(key, { target: { value: "sk-new-secret" } });
+    });
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: "Test connection" })));
+    await waitFor(() =>
+      expect(
+        within(card).getByRole("button", { name: "Use https://api.example.com/v1" }),
+      ).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(within(card).getByRole("button", { name: "Use https://api.example.com/v1" })),
+    );
+
+    expect(name.value).toBe("Renamed");
+    expect(key.value).toBe("sk-new-secret");
+    const address = card.querySelector<HTMLInputElement>('input[name="provider_base_url"]');
+    expect(address?.value).toBe("https://api.example.com/v1");
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: "Save" })));
+    await waitFor(() =>
+      expect(onProviderEdit).toHaveBeenCalledWith("p3", {
+        name: "Renamed",
+        base_url: "https://api.example.com/v1",
+        api_key: "sk-new-secret",
+      }),
+    );
+  });
+
+  it("hides the suggested address button on a catalog Provider whose URL is not editable", async () => {
+    const onTest = vi.fn(async () => ({
+      ok: false,
+      status: "missing_v1" as const,
+      latency_ms: 12,
+      suggested_base_url: "https://api.openai.com/v1",
+      message: "the endpoint lists its Models under /v1",
+    }));
+    const view = renderSection({ onTest });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no catalog Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    flush();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Test connection" }));
+    await waitFor(() => expect(within(card).getByRole("status")).toBeTruthy());
+    expect(within(card).queryByRole("button", { name: /Use https:\/\// })).toBeNull();
+  });
+
   it("tests a changed saved Provider without sending an empty key", async () => {
     const custom: Provider = {
       id: "p3",
@@ -775,7 +852,7 @@ describe("connected Providers", () => {
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
   });
 
-  it("filters disabled Models out of the list", () => {
+  it("defaults to enabled Models when some are disabled and switches to All on demand", () => {
     const withDisabled = models.map((entry) =>
       entry.id === "m3" ? { ...entry, overrides: { enabled: false } } : entry,
     );
@@ -784,6 +861,9 @@ describe("connected Providers", () => {
     if (!card) throw new Error("no Provider card");
     fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
     flush();
+    // Partially curated Providers open on Enabled so disabled Models stay out of the way.
+    expect(within(card).queryByText("o3")).toBeNull();
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: /^All/ })));
     expect(within(card).getByText("o3")).toBeTruthy();
     flush(() => fireEvent.click(within(card).getByRole("button", { name: /Enabled/ })));
     expect(within(card).queryByText("o3")).toBeNull();

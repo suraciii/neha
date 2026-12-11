@@ -21,8 +21,8 @@ use super::{
     DELETED_SPACE_RETENTION, Handoff, HostAccount, HostBackend, HostBackendInternal, HostError,
     HostInvitation, HostMaintenanceLock, HostSession, HostSpace, HostSpaceDirectoryLock,
     HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, OfflineRecovery,
-    SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
-    normalize_username, pairwise_subject, space_invitation_token,
+    SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_email,
+    normalize_invitation_label, normalize_username, pairwise_subject, space_invitation_token,
 };
 
 mod billing;
@@ -36,7 +36,11 @@ pub(crate) struct PostgresHostStore {
     subject_key: RwLock<Option<[u8; 32]>>,
 }
 
-impl HostAccount {
+pub(super) trait FromPgRow: Sized {
+    fn from_pg_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error>;
+}
+
+impl FromPgRow for HostAccount {
     fn from_pg_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         Ok(Self {
@@ -53,7 +57,7 @@ impl HostAccount {
     }
 }
 
-impl HostInvitation {
+impl FromPgRow for HostInvitation {
     fn from_pg_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         let created_by: String = row.try_get("created_by")?;
@@ -74,7 +78,7 @@ impl HostInvitation {
     }
 }
 
-impl HostSpaceMember {
+impl FromPgRow for HostSpaceMember {
     fn from_pg_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         let account_id: String = row.try_get("account_id")?;
         Ok(Self {
@@ -91,7 +95,7 @@ impl HostSpaceMember {
     }
 }
 
-impl HostSpaceInvitation {
+impl FromPgRow for HostSpaceInvitation {
     fn from_pg_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         let space_id: String = row.try_get("space_id")?;
@@ -115,7 +119,7 @@ impl HostSpaceInvitation {
     }
 }
 
-impl HostSpace {
+impl FromPgRow for HostSpace {
     fn from_pg_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         let owner: String = row.try_get("owner_account_id")?;
@@ -4578,20 +4582,6 @@ async fn sealed_address_in(
         .fetch_optional(&mut *connection)
         .await?;
     Ok(sealed.is_some())
-}
-
-/// Normalizes and checks an email address.
-pub(crate) fn normalize_email(email: &str) -> Result<String, HostError> {
-    let email = email.trim().to_ascii_lowercase();
-    if email.len() > 254
-        || !email.contains('@')
-        || email.starts_with('@')
-        || email.ends_with('@')
-        || email.chars().any(char::is_whitespace)
-    {
-        return Err(HostError::InvalidEmail);
-    }
-    Ok(email)
 }
 
 /// Makes a random URL-safe secret.

@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import type {
   CatalogPreview,
   CatalogVendor,
+  CommandArgs,
   ModelDeclaration,
   ModelOverrides,
   PreviewModel,
@@ -17,25 +18,73 @@ import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { providerTestMessage } from "@/shared/lib/providerTest";
 import Icon from "@/shared/ui/Icon";
 import ProviderMark from "@/shared/ui/ProviderMark";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./ProviderConnectForm.css";
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
 
 // The Providers a reader is most likely to connect, in the order the catalog
-// grid shows them. A vendor the catalog no longer offers is skipped; a
-// directory with fewer than six popular vendors fills from the catalog's own
-// order.
-const POPULAR_VENDOR_ORDER = [
+// grid shows them. Every leading entry is selectable in the embedded catalog,
+// so real directories never fall back to arbitrary alphabetical entries.
+export const POPULAR_VENDOR_ORDER = [
   "openai",
   "anthropic",
-  "google",
   "deepseek",
+  "siliconflow",
+  "alibaba",
+  "moonshotai",
+  "zhipuai",
+  "volcengine",
+  "fireworks-ai",
+  "minimax",
   "openrouter",
+  "google",
   "xai",
   "groq",
   "mistral",
 ];
+
+function safeDocUrl(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+// Only show a model search box once the discovered list grows past a single glance.
+const MODEL_SEARCH_THRESHOLD = 10;
+
+// Wait briefly after the reader stops typing before probing /models automatically.
+const AUTO_PREVIEW_DELAY_MS = 450;
+
+function sortDiscoveredModels(
+  models: PreviewModel[],
+  defaultModel: string | null | undefined,
+): PreviewModel[] {
+  return [...models].sort((left, right) => {
+    if (left.name === defaultModel && right.name !== defaultModel) return -1;
+    if (right.name === defaultModel && left.name !== defaultModel) return 1;
+    const leftDeprecated = deprecated(left) ? 1 : 0;
+    const rightDeprecated = deprecated(right) ? 1 : 0;
+    if (leftDeprecated !== rightDeprecated) return leftDeprecated - rightDeprecated;
+    const leftDate = left.release_date ?? "";
+    const rightDate = right.release_date ?? "";
+    if (leftDate !== rightDate) return rightDate.localeCompare(leftDate);
+    return 0;
+  });
+}
+
+export interface ProviderPreviewInput {
+  vendor?: string;
+  baseUrl?: string;
+  apiKey: string;
+  protocol?: ProviderProtocol | null;
+  metadataVendor?: string | null;
+}
 
 export interface ProviderConnectInput {
   vendor: string;
@@ -45,6 +94,33 @@ export interface ProviderConnectInput {
   thinking: ThinkingLevel | null;
   name?: string;
   personal?: boolean;
+  /** Ask the vendor's live `/models` endpoint (defaults to true in the UI). */
+  discover?: boolean;
+  /** Curated subset of Models to keep enabled; others are recorded disabled. */
+  enabledModels?: string[];
+  defaultModel?: string | null;
+}
+
+export function vendorConnectArguments(
+  input: ProviderConnectInput,
+): CommandArgs<"provider_connect"> {
+  const args: CommandArgs<"provider_connect"> = {
+    vendor: input.vendor,
+    api_key: input.apiKey,
+    discover: input.discover ?? true,
+  };
+  if (input.baseUrl) args.base_url = input.baseUrl;
+  if (input.protocol) args.protocol = input.protocol;
+  if (!input.personal && input.thinking) args.thinking = input.thinking;
+  if (input.name && input.name.trim() !== "") args.name = input.name.trim();
+  if (input.personal) args.personal = true;
+  if (input.enabledModels && input.enabledModels.length > 0) {
+    args.enabled_models = input.enabledModels;
+  }
+  if (!input.personal && input.defaultModel) {
+    args.default_model = input.defaultModel;
+  }
+  return args;
 }
 
 export interface CustomProviderInput {
@@ -58,8 +134,12 @@ export interface CustomProviderInput {
   // A manual entry may name several Models at once; the first is the default.
   models?: string[];
   overrides?: ModelOverrides;
-  // A discovery picker connects the chosen names through the same resolved
-  // endpoint snapshot the preview showed.
+  // Live discovery connects all discovered Models, optionally keeping only a
+  // named subset enabled while recording the rest as disabled.
+  discover?: boolean;
+  enabledModels?: string[];
+  defaultModel?: string | null;
+  // Legacy subset filter that imports only the chosen names.
   selectedModels?: string[];
   personal?: boolean;
 }
@@ -77,6 +157,16 @@ export function customProviderArguments(input: CustomProviderInput): ProviderAdd
   if (input.personal) args.personal = true;
   if (input.name && input.name.trim() !== "") args.name = input.name.trim();
   if (input.metadataVendor) args.metadata_vendor = input.metadataVendor;
+  if (input.discover) {
+    args.discover = true;
+    if (input.enabledModels && input.enabledModels.length > 0) {
+      args.enabled_models = input.enabledModels;
+    } else if (input.selectedModels && input.selectedModels.length > 0) {
+      args.selected_models = input.selectedModels;
+    }
+    if (!input.personal && input.defaultModel) args.default_model = input.defaultModel;
+    return args;
+  }
   if (input.selectedModels && input.selectedModels.length > 0) {
     args.discover = true;
     args.selected_models = input.selectedModels;
@@ -103,14 +193,9 @@ export interface ProviderConnectFormProps {
   // The Space's own words for a failed write, when the surface above the form
   // already knows them. The form shows them instead of a generic sentence.
   failure?: string | null;
-  // Previews are read-only. First run omits them; Settings supplies both.
+  /** Retained for legacy callers; live vendor previews use `onPreviewProvider`. */
   onPreviewCatalog?: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
-  onPreviewProvider?: (input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
-    metadataVendor: string | null;
-  }) => Promise<ProviderPreviewResult>;
+  onPreviewProvider?: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
   // Probes the draft before it spends a key on a connection. The answer is
   // structured, so an unsupported /models endpoint is a non-blocking warning.
   onTestProvider?: (input: {
@@ -124,6 +209,10 @@ export interface ProviderConnectFormProps {
   submitLabel: string;
   /** First run keeps one quiet form: explanatory hints move to its help panel. */
   compact?: boolean;
+  /** First-run conversational onboarding: quick provider choices under a greeting, then a focused step card. */
+  onboarding?: boolean;
+  /** Personal Provider mode: hides Space-default-only controls such as Space thinking level. */
+  personal?: boolean;
   showCancel?: boolean;
   /** A vendor the surface already chose, such as a quick-add card. */
   initialVendor?: string;
@@ -168,24 +257,23 @@ function PreviewMarks(props: { model: PreviewModel }) {
 }
 
 // One vendor a reader can choose from the catalog. It is a real control, so a
-// press selects it and the form turns into that vendor's API key.
+// press selects it and the form turns into that vendor's API key. Real model
+// counts are discovered live after entering a key rather than claimed upfront.
 function VendorCard(props: {
   vendor: CatalogVendor;
   selected: boolean;
+  quick?: boolean;
   onPick: (vendor: CatalogVendor) => void;
 }) {
   return (
     <button
-      class="provider-catalog__card"
+      class={`provider-catalog__card${props.quick ? " provider-catalog__card--quick" : ""}`}
       type="button"
       aria-pressed={props.selected ? "true" : "false"}
       onClick={() => props.onPick(props.vendor)}
     >
       <ProviderMark name={props.vendor.name} />
       <span class="provider-catalog__card-name">{props.vendor.name}</span>
-      <span class="provider-catalog__card-meta">
-        {t("settings.models.providerModels", { count: props.vendor.model_count })}
-      </span>
     </button>
   );
 }
@@ -197,6 +285,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const connectable = () => props.vendors.filter((entry) => entry.selectable);
   const initialVendorId = (() => {
     const id = props.initialVendor ?? "";
+    if (id === "") return "";
     return connectable().some((entry) => entry.id === id) ? id : "";
   })();
   const startsCustom = props.initialMode === "custom";
@@ -216,7 +305,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const [catalogBaseUrl, setCatalogBaseUrl] = createSignal("");
   const [catalogProtocol, setCatalogProtocol] = createSignal("");
   const [thinking, setThinking] = createSignal("");
-  const [previewOpen, setPreviewOpen] = createSignal(false);
+  const [curateOpen, setCurateOpen] = createSignal(false);
   const [customAdvanced, setCustomAdvanced] = createSignal(false);
   const [customBaseUrl, setCustomBaseUrl] = createSignal("");
   const [customProtocol, setCustomProtocol] = createSignal<ProviderProtocol>("chat_completions");
@@ -231,9 +320,6 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   // Which field the current error belongs to. Only that control turns red; a
   // missing Model must not paint the API key as invalid.
   const [errorField, setErrorField] = createSignal<"api_key" | "base_url" | "model" | null>(null);
-  const [catalogPreview, setCatalogPreview] = createSignal<CatalogPreview | null>(null);
-  const [catalogPreviewLoading, setCatalogPreviewLoading] = createSignal(false);
-  const [catalogPreviewError, setCatalogPreviewError] = createSignal<string | null>(null);
   const [discovery, setDiscovery] = createSignal<ProviderPreviewResult | null>(null);
   const [discoveryLoading, setDiscoveryLoading] = createSignal(false);
   const [discoveryError, setDiscoveryError] = createSignal<string | null>(null);
@@ -241,12 +327,71 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
   const [discoveryQuery, setDiscoveryQuery] = createSignal("");
   const [picked, setPicked] = createSignal<Set<string>>(new Set());
+  let apiKeyInput: HTMLInputElement | undefined;
+  let vendorSearchInput: HTMLInputElement | undefined;
 
   const known = () => props.vendors.find((entry) => entry.id === vendor());
+  const vendorDocUrl = () => safeDocUrl(known()?.doc);
   const mode = () => (connectable().length > 0 ? (chosenMode() ?? "catalog") : "custom");
+  const isOnboardingQuick = () =>
+    props.onboarding === true && mode() === "catalog" && known() === undefined && !browseAll();
+  const showSubmit = () => mode() === "custom" || known() !== undefined;
+  const discoveredModels = createMemo(() =>
+    sortDiscoveredModels(discovery()?.models ?? [], discovery()?.default_model),
+  );
   const pickedNames = createMemo(() =>
     (discovery()?.models ?? []).map((entry) => entry.name).filter((name) => picked().has(name)),
   );
+  const isCuratedSubset = () => {
+    const total = discovery()?.models.length ?? 0;
+    const count = pickedNames().length;
+    return total > 0 && count > 0 && count < total;
+  };
+  const activeDefaultModel = createMemo(() => {
+    const preview = discovery();
+    if (!preview) return null;
+    if (preview.default_model && picked().has(preview.default_model)) {
+      const matched = preview.models.find((entry) => entry.name === preview.default_model);
+      if (matched?.tools) return matched.name;
+    }
+    const ordered = discoveredModels();
+    return (
+      ordered.find((entry) => picked().has(entry.name) && entry.tools && !deprecated(entry))
+        ?.name ??
+      ordered.find((entry) => picked().has(entry.name) && entry.tools)?.name ??
+      null
+    );
+  });
+  const missingToolModel = () =>
+    discovery() !== null && pickedNames().length > 0 && activeDefaultModel() === null;
+  const defaultCandidate = createMemo(() => {
+    const preview = discovery();
+    if (!preview) return null;
+    return (
+      preview.default_model ??
+      discoveredModels().find((entry) => entry.tools && !deprecated(entry))?.name ??
+      discoveredModels().find((entry) => entry.tools)?.name ??
+      discoveredModels()[0]?.name ??
+      null
+    );
+  });
+  const onlyDefaultDisabled = () => {
+    const candidate = defaultCandidate();
+    return (
+      (discovery()?.models.length ?? 0) <= 1 ||
+      candidate === null ||
+      (picked().size === 1 && picked().has(candidate))
+    );
+  };
+  const submitDisabled = () =>
+    props.busy ||
+    missingToolModel() ||
+    Boolean(discovery()?.suggested_base_url) ||
+    (mode() === "catalog" &&
+      (apiKey().trim() === "" ||
+        (discovery() !== null &&
+          (discovery()?.models.length ?? 0) > 0 &&
+          pickedNames().length === 0)));
   // A manual entry accepts several identifiers separated by a comma or a line
   // break; the first one becomes the Provider's default Model.
   const manualNames = createMemo(() =>
@@ -257,11 +402,16 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   );
   const filteredDiscovery = createMemo(() => {
     const needle = discoveryQuery().trim().toLowerCase();
-    return (discovery()?.models ?? []).filter(
+    return discoveredModels().filter(
       (entry) =>
         entry.name.toLowerCase().includes(needle) ||
         (entry.display_name ?? "").toLowerCase().includes(needle),
     );
+  });
+  const hiddenSelectedCount = createMemo(() => {
+    if (discoveryQuery().trim() === "") return 0;
+    const visible = new Set(filteredDiscovery().map((entry) => entry.name));
+    return pickedNames().filter((name) => !visible.has(name)).length;
   });
   const allFilteredPicked = createMemo(() => {
     const entries = filteredDiscovery();
@@ -312,16 +462,26 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     return entry && entry.id !== metadataVendor() ? entry : undefined;
   });
   const submitText = () => {
-    const count = pickedNames().length;
-    return mode() === "custom" && count > 0
-      ? t("settings.models.preview.connectSelected", { count })
-      : props.submitLabel;
+    if (isCuratedSubset()) {
+      return t("settings.models.preview.connectEnabled", { count: pickedNames().length });
+    }
+    return props.submitLabel;
   };
 
-  let catalogPreviewRequest = 0;
   let discoveryRequest = 0;
+  let autoPreviewTimer: ReturnType<typeof setTimeout> | undefined;
+  let settledPreviewKey: string | null = null;
+  function clearAutoPreviewTimer() {
+    if (autoPreviewTimer !== undefined) {
+      clearTimeout(autoPreviewTimer);
+      autoPreviewTimer = undefined;
+    }
+  }
+  function currentAutoPreviewKey(): string {
+    return `${mode()}|${vendor()}|${catalogProtocol()}|${apiKey().trim()}`;
+  }
   onCleanup(() => {
-    catalogPreviewRequest += 1;
+    clearAutoPreviewTimer();
     discoveryRequest += 1;
   });
 
@@ -347,6 +507,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       if (applyingInitial || (!modeChanged && !vendorRemoved)) return;
       setApiKey("");
       setVendor("");
+      invalidateDiscovery();
       setError(null);
       setErrorField(null);
       setFailed(false);
@@ -382,12 +543,14 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         if (state.initialMode === "custom" && state.mode !== "custom") {
           setChosenMode("custom");
           setApiKey("");
+          invalidateDiscovery();
           setError(null);
           setErrorField(null);
           setFailed(false);
         } else if (state.initialMode === "catalog" && state.mode !== "catalog") {
           setChosenMode("catalog");
           setApiKey("");
+          invalidateDiscovery();
           setError(null);
           setErrorField(null);
           setFailed(false);
@@ -402,7 +565,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           setVendor("");
           setVendorQuery("");
           setApiKey("");
-          setPreviewOpen(false);
+          invalidateDiscovery();
           clearCatalogOverrides();
           setError(null);
           setErrorField(null);
@@ -414,7 +577,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             setVendor(entry.id);
             setVendorQuery("");
             setApiKey("");
-            setPreviewOpen(false);
+            invalidateDiscovery();
             clearCatalogOverrides();
             setError(null);
             setErrorField(null);
@@ -436,7 +599,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     setVendorQuery("");
     clearCatalogOverrides();
     setCatalogAdvanced(false);
-    setPreviewOpen(false);
+    invalidateDiscovery();
   }
 
   // The first keystroke in the custom form is a choice: a catalog answer that
@@ -451,6 +614,8 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     // Neither mode lends its key to the other, and an error belongs to the
     // fields that were being answered.
     setApiKey("");
+    invalidateDiscovery();
+    setTestResult(null);
     setError(null);
     setErrorField(null);
     setFailed(false);
@@ -461,38 +626,52 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     if (props.busy) return;
     setVendor(entry.id);
     setVendorQuery("");
+    setBrowseAll(false);
     setApiKey("");
-    setPreviewOpen(false);
+    invalidateDiscovery();
+    setTestResult(null);
     clearCatalogOverrides();
     setError(null);
     setErrorField(null);
     setFailed(false);
+    queueMicrotask(() => apiKeyInput?.focus());
   }
 
   function changeVendor() {
     if (props.busy) return;
     setVendor("");
+    setBrowseAll(false);
     setApiKey("");
-    setPreviewOpen(false);
+    invalidateDiscovery();
+    setTestResult(null);
     clearCatalogOverrides();
     setError(null);
     setErrorField(null);
     setFailed(false);
   }
 
-  function invalidateCustomPreview() {
+  function openBrowseAll() {
+    setBrowseAll(true);
+    queueMicrotask(() => vendorSearchInput?.focus());
+  }
+
+  function invalidateDiscovery() {
+    clearAutoPreviewTimer();
+    settledPreviewKey = null;
     discoveryRequest += 1;
     setDiscovery(null);
     setDiscoveryLoading(false);
     setDiscoveryError(null);
     setDiscoveryQuery("");
     setPicked(new Set<string>());
+    setCurateOpen(false);
   }
 
   function cancel() {
     setApiKey("");
     clearCatalog();
-    invalidateCustomPreview();
+    invalidateDiscovery();
+    setTestResult(null);
     setError(null);
     setErrorField(null);
     setFailed(false);
@@ -502,63 +681,70 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     props.onCancel();
   }
 
-  async function loadCatalogPreview(currentVendor: string, protocol: ProviderProtocol | null) {
-    const request = ++catalogPreviewRequest;
-    setCatalogPreview(null);
-    setCatalogPreviewError(null);
-    setPreviewOpen(false);
-    if (currentVendor === "" || !props.onPreviewCatalog) {
-      setCatalogPreviewLoading(false);
-      return;
-    }
-    setCatalogPreviewLoading(true);
-    let preview: CatalogPreview;
-    try {
-      preview = await props.onPreviewCatalog(currentVendor, protocol);
-    } catch (reason) {
-      if (request !== catalogPreviewRequest) return;
-      setCatalogPreviewLoading(false);
-      setCatalogPreviewError(messageFor(providerWriteError(reason)));
-      return;
-    }
-    if (request !== catalogPreviewRequest) return;
-    setCatalogPreview(preview);
-    setCatalogPreviewError(null);
-    setCatalogPreviewLoading(false);
-  }
-
-  // Selecting a catalog vendor reads its inherited values immediately. The
-  // preview carries no key and writes nothing; a protocol override resolves it
-  // again because thinking mappings are protocol-specific.
-  createEffect(
-    () => ({
-      current: mode() === "catalog" ? vendor() : "",
-      protocol: mode() === "catalog" ? catalogProtocol() : "",
-    }),
-    ({ current, protocol }) => {
-      if (current !== "") {
-        void loadCatalogPreview(current, protocol === "" ? null : (protocol as ProviderProtocol));
-      } else {
-        catalogPreviewRequest += 1;
-        setCatalogPreview(null);
-        setCatalogPreviewError(null);
-        setCatalogPreviewLoading(false);
-      }
-    },
-  );
-
-  async function fetchModels() {
+  async function runDiscovery(options: { automatic: boolean }) {
     if (props.busy || !props.onPreviewProvider) return;
+    clearAutoPreviewTimer();
+    const current = mode();
+    if (current === "catalog") {
+      const currentVendor = vendor();
+      if (currentVendor === "" || apiKey().trim() === "") {
+        if (!options.automatic) {
+          setFailed(false);
+          setErrorField("api_key");
+          setError(t("settings.providers.connect.required"));
+        }
+        return;
+      }
+      settledPreviewKey = currentAutoPreviewKey();
+      const overrideBase = catalogBaseUrl().trim();
+      const request = ++discoveryRequest;
+      if (!options.automatic) {
+        setError(null);
+        setErrorField(null);
+        setFailed(false);
+      }
+      setDiscoveryError(null);
+      setDiscoveryLoading(true);
+      setDiscovery(null);
+      setPicked(new Set<string>());
+      setDiscoveryQuery("");
+      setCurateOpen(false);
+      let preview: ProviderPreviewResult;
+      try {
+        preview = await props.onPreviewProvider({
+          vendor: currentVendor,
+          ...(overrideBase !== "" ? { baseUrl: overrideBase } : {}),
+          ...(catalogProtocol() !== "" ? { protocol: catalogProtocol() as ProviderProtocol } : {}),
+          apiKey: apiKey(),
+        });
+      } catch (reason) {
+        if (request !== discoveryRequest) return;
+        setDiscoveryLoading(false);
+        setDiscoveryError(messageFor(providerWriteError(reason)));
+        return;
+      }
+      if (request !== discoveryRequest) return;
+      setDiscovery(preview);
+      setPicked(new Set(preview.models.map((entry) => entry.name)));
+      setDiscoveryLoading(false);
+      setDiscoveryError(null);
+      return;
+    }
+
     if (customBaseUrl().trim() === "" || apiKey().trim() === "") {
-      setFailed(false);
-      setErrorField(customBaseUrl().trim() === "" ? "base_url" : "api_key");
-      setError(t("settings.models.preview.required"));
+      if (!options.automatic) {
+        setFailed(false);
+        setErrorField(customBaseUrl().trim() === "" ? "base_url" : "api_key");
+        setError(t("settings.models.preview.required"));
+      }
       return;
     }
     const request = ++discoveryRequest;
-    setError(null);
-    setErrorField(null);
-    setFailed(false);
+    if (!options.automatic) {
+      setError(null);
+      setErrorField(null);
+      setFailed(false);
+    }
     setDiscoveryError(null);
     setDiscoveryLoading(true);
     setDiscovery(null);
@@ -581,12 +767,46 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     }
     if (request !== discoveryRequest) return;
     setDiscovery(preview);
+    setPicked(new Set(preview.models.map((entry) => entry.name)));
+    setCurateOpen(!options.automatic);
     setDiscoveryLoading(false);
     setDiscoveryError(null);
     // An endpoint without /models leaves the manual Model path as the way
     // forward, so it opens where the reader is looking.
     if (preview.models.length === 0) setManualOpen(true);
   }
+
+  // Automatic debounced discovery runs only against a trusted catalog vendor's
+  // preset address, never while typing a custom or overridden base URL (which
+  // would send the API key to a half-typed hostname).
+  createEffect(
+    () => ({
+      currentMode: mode(),
+      currentVendor: vendor(),
+      key: apiKey().trim(),
+      overrideBase: catalogBaseUrl().trim(),
+      overrideProtocol: catalogProtocol(),
+      hasPreview: props.onPreviewProvider !== undefined,
+      busy: props.busy,
+    }),
+    (state) => {
+      clearAutoPreviewTimer();
+      if (state.busy || !state.hasPreview) return;
+      const eligible =
+        state.currentMode === "catalog" &&
+        state.currentVendor !== "" &&
+        state.overrideBase === "" &&
+        state.key.length >= 8;
+      if (!eligible) return;
+      const previewKey = `${state.currentMode}|${state.currentVendor}|${state.overrideProtocol}|${state.key}`;
+      if (settledPreviewKey === previewKey) return;
+      autoPreviewTimer = setTimeout(() => {
+        autoPreviewTimer = undefined;
+        void runDiscovery({ automatic: true });
+      }, AUTO_PREVIEW_DELAY_MS);
+      return () => clearAutoPreviewTimer();
+    },
+  );
 
   // Probes the draft without saving anything. A failed probe keeps every
   // field, including the key the reader typed.
@@ -625,10 +845,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     if (props.busy || !props.onTestProvider) return;
     const entry = known();
     if (entry === undefined) return;
-    const base =
-      catalogAdvanced() && catalogBaseUrl().trim() !== ""
-        ? catalogBaseUrl().trim()
-        : (entry.api ?? "");
+    const base = catalogBaseUrl().trim() !== "" ? catalogBaseUrl().trim() : (entry.api ?? "");
     if (base === "") {
       setFailed(false);
       setError(t("settings.models.preview.required"));
@@ -671,11 +888,23 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     });
   }
 
+  function keepOnlyDefaultModel() {
+    const candidate = defaultCandidate();
+    if (candidate) setPicked(new Set([candidate]));
+  }
+
   async function connect(event: SubmitEvent) {
     event.preventDefault();
-    if (props.busy) return;
+    if (props.busy || missingToolModel() || discovery()?.suggested_base_url) return;
+    // Submitting immediately cancels any pending or in-flight preview so fast
+    // paste + Enter never waits and a failed submit never wipes selections.
+    clearAutoPreviewTimer();
+    settledPreviewKey = currentAutoPreviewKey();
+    discoveryRequest += 1;
     const current = mode();
     const chosenModels = pickedNames();
+    const curated = isCuratedSubset();
+    const defaultChoice = activeDefaultModel();
     if (current === "catalog") {
       if (vendor() === "" || !connectable().some((entry) => entry.id === vendor())) {
         setFailed(false);
@@ -713,14 +942,12 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         ? await props.onConnect({
             vendor: vendor(),
             apiKey: apiKey(),
-            baseUrl:
-              catalogAdvanced() && catalogBaseUrl().trim() !== "" ? catalogBaseUrl().trim() : null,
-            protocol:
-              catalogAdvanced() && catalogProtocol() !== ""
-                ? (catalogProtocol() as ProviderProtocol)
-                : null,
-            thinking: catalogAdvanced() && thinking() !== "" ? (thinking() as ThinkingLevel) : null,
+            baseUrl: catalogBaseUrl().trim() !== "" ? catalogBaseUrl().trim() : null,
+            protocol: catalogProtocol() !== "" ? (catalogProtocol() as ProviderProtocol) : null,
+            thinking: thinking() !== "" ? (thinking() as ThinkingLevel) : null,
             name: providerName().trim() === "" ? undefined : providerName().trim(),
+            discover: true,
+            ...(curated ? { enabledModels: chosenModels, defaultModel: defaultChoice } : {}),
           })
         : await props.onProvider({
             baseUrl: customBaseUrl().trim(),
@@ -728,13 +955,16 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             protocol: customProtocol(),
             metadataVendor: metadataVendor() === "" ? null : metadataVendor(),
             name: providerName().trim() === "" ? undefined : providerName().trim(),
-            model: chosenModels[0] ?? manualNames()[0] ?? "",
+            model: defaultChoice ?? chosenModels[0] ?? manualNames()[0] ?? "",
             overrides: manualOverrides(),
-            ...(chosenModels.length === 0
-              ? manualNames().length > 1
+            ...(chosenModels.length > 0
+              ? {
+                  discover: true,
+                  ...(curated ? { enabledModels: chosenModels, defaultModel: defaultChoice } : {}),
+                }
+              : manualNames().length > 1
                 ? { models: manualNames() }
-                : {}
-              : { selectedModels: chosenModels }),
+                : {}),
           });
     if (!done) {
       // The key is never shown again, so a failed attempt keeps what the
@@ -752,59 +982,69 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       setCatalogBaseUrl("");
       clearCatalog();
     } else {
-      invalidateCustomPreview();
+      invalidateDiscovery();
       setModel("");
       setManualOverrides({});
     }
   }
 
+  const providerNameField = () => (
+    <label class="field">
+      <span class="field__label">{t("settings.providers.name")}</span>
+      <input
+        class="input"
+        name="provider_name"
+        type="text"
+        autocomplete="off"
+        placeholder={t("settings.providers.rename.placeholder")}
+        value={providerName()}
+        onInput={(event) => setProviderName(event.currentTarget.value)}
+      />
+      <span class="field__hint">{t("settings.providers.name.hint")}</span>
+    </label>
+  );
+
   return (
     <form
-      class={`provider-connect${props.compact ? " provider-connect--compact" : ""}`}
+      class={[
+        "provider-connect",
+        props.compact ? "provider-connect--compact" : "",
+        props.onboarding ? "provider-connect--onboarding" : "",
+        props.onboarding && !isOnboardingQuick() ? "provider-connect--step-card" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       onSubmit={(event) => void connect(event)}
     >
-      <Show when={connectable().length > 0}>
-        <fieldset class="provider-modes" aria-label={t("setup.provider.mode")}>
-          <button
-            class="provider-mode"
-            type="button"
-            aria-pressed={mode() === "catalog" ? "true" : "false"}
-            onClick={() => chooseMode("catalog")}
-          >
-            {t("setup.provider.catalog")}
-          </button>
-          <button
-            class="provider-mode"
-            type="button"
-            aria-pressed={mode() === "custom" ? "true" : "false"}
-            onClick={() => chooseMode("custom")}
-          >
-            {t("setup.provider.custom")}
-          </button>
-        </fieldset>
+      <Show when={connectable().length > 0 && !props.onboarding}>
+        <div class="provider-modes">
+          <SegmentedControl<ConnectMode>
+            label={t("setup.provider.mode")}
+            value={mode()}
+            items={[
+              { value: "catalog", label: t("setup.provider.catalog") },
+              { value: "custom", label: t("setup.provider.custom") },
+            ]}
+            onChange={chooseMode}
+          />
+        </div>
       </Show>
-      <Show when={mode() === "catalog"}>
+      <Show when={mode() === "catalog" && !props.onboarding}>
         <p class="caption provider-connect__mode-hint">{t("settings.providers.addHint")}</p>
       </Show>
-
-      <label class="field">
-        <span class="field__label">{t("settings.providers.name")}</span>
-        <input
-          class="input"
-          name="provider_name"
-          type="text"
-          autocomplete="off"
-          placeholder={t("settings.providers.rename.placeholder")}
-          value={providerName()}
-          onInput={(event) => setProviderName(event.currentTarget.value)}
-        />
-        <span class="field__hint">{t("settings.providers.name.hint")}</span>
-      </label>
 
       <Show
         when={mode() === "catalog"}
         fallback={
           <>
+            <Show when={props.onboarding && connectable().length > 0}>
+              <div class="provider-catalog__picked">
+                <span class="provider-catalog__picked-name">{t("setup.provider.custom")}</span>
+                <button class="link-btn" type="button" onClick={() => chooseMode("catalog")}>
+                  {t("setup.provider.back")}
+                </button>
+              </div>
+            </Show>
             <div class="field-row">
               <label class="field">
                 <span class="field__label">{t("setup.baseUrl")}</span>
@@ -819,7 +1059,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   onInput={(event) => {
                     touchCustom();
                     setCustomBaseUrl(event.currentTarget.value);
-                    invalidateCustomPreview();
+                    invalidateDiscovery();
                   }}
                 />
                 <span class="field__hint">{t("setup.baseUrl.hint")}</span>
@@ -833,7 +1073,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   onChange={(event) => {
                     touchCustom();
                     setCustomProtocol(event.currentTarget.value as ProviderProtocol);
-                    invalidateCustomPreview();
+                    invalidateDiscovery();
                   }}
                 >
                   <option value="chat_completions">
@@ -869,7 +1109,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                           onClick={() => {
                             touchCustom();
                             setMetadataVendor("");
-                            invalidateCustomPreview();
+                            invalidateDiscovery();
                           }}
                         >
                           {t("settings.models.quick.change")}
@@ -890,7 +1130,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                           onClick={() => {
                             touchCustom();
                             setMetadataVendor(hint().id);
-                            invalidateCustomPreview();
+                            invalidateDiscovery();
                           }}
                         >
                           {t("settings.providers.metadataVendor.use", {
@@ -909,46 +1149,127 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         <Show
           when={known()}
           fallback={
-            <section class="provider-catalog" aria-label={t("settings.providers.vendor")}>
-              <input
-                class="input"
-                type="search"
-                name="vendor_search"
-                aria-label={t("settings.models.quick.search")}
-                placeholder={t("settings.models.quick.search")}
-                autocomplete="off"
-                value={vendorQuery()}
-                onInput={(event) => {
-                  setVendorQuery(event.currentTarget.value);
-                  setBrowseAll(false);
-                }}
-              />
-              <Show when={vendorQuery().trim() === ""}>
-                <Show
-                  when={!browseAll()}
-                  fallback={
-                    <>
-                      <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
-                      <div class="provider-catalog__grid">
-                        <For each={allVendors()}>
-                          {(entry) => (
-                            <VendorCard
-                              vendor={entry}
-                              selected={vendor() === entry.id}
-                              onPick={pickVendor}
-                            />
-                          )}
-                        </For>
-                      </div>
-                      <button class="link-btn" type="button" onClick={() => setBrowseAll(false)}>
-                        {t("settings.models.quick.browsePopular")}
-                      </button>
-                    </>
-                  }
-                >
-                  <p class="provider-catalog__label">{t("settings.models.quick.popular")}</p>
-                  <div class="provider-catalog__grid">
+            <Show
+              when={!isOnboardingQuick()}
+              fallback={
+                <section class="provider-quick" aria-label={t("settings.providers.vendor")}>
+                  <div class="provider-quick__choices">
                     <For each={popularVendors()}>
+                      {(entry) => (
+                        <VendorCard
+                          vendor={entry}
+                          selected={vendor() === entry.id}
+                          quick
+                          onPick={pickVendor}
+                        />
+                      )}
+                    </For>
+                    <Show when={connectable().length > popularVendors().length}>
+                      <button class="provider-quick__action" type="button" onClick={openBrowseAll}>
+                        <Icon name="search" size="sm" />
+                        <span>{t("setup.provider.more")}</span>
+                      </button>
+                    </Show>
+                    <button
+                      class="provider-quick__action"
+                      type="button"
+                      onClick={() => chooseMode("custom")}
+                    >
+                      <span>{t("setup.provider.custom")}</span>
+                    </button>
+                  </div>
+                </section>
+              }
+            >
+              <section class="provider-catalog" aria-label={t("settings.providers.vendor")}>
+                <Show when={props.onboarding}>
+                  <div class="provider-catalog__picked">
+                    <span class="provider-catalog__picked-name">
+                      {t("settings.models.quick.all")}
+                    </span>
+                    <button
+                      class="link-btn"
+                      type="button"
+                      onClick={() => {
+                        setBrowseAll(false);
+                        setVendorQuery("");
+                      }}
+                    >
+                      {t("setup.provider.back")}
+                    </button>
+                  </div>
+                </Show>
+                <div class="provider-catalog__search">
+                  <Icon name="search" size="sm" />
+                  <input
+                    class="input"
+                    ref={vendorSearchInput}
+                    type="search"
+                    name="vendor_search"
+                    aria-label={t("settings.models.quick.search")}
+                    placeholder={t("settings.models.quick.search")}
+                    autocomplete="off"
+                    value={vendorQuery()}
+                    onInput={(event) => {
+                      setVendorQuery(event.currentTarget.value);
+                      if (!props.onboarding) setBrowseAll(false);
+                    }}
+                  />
+                </div>
+                <Show when={vendorQuery().trim() === ""}>
+                  <Show
+                    when={!browseAll()}
+                    fallback={
+                      <>
+                        <Show when={!props.onboarding}>
+                          <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
+                        </Show>
+                        <div class="provider-catalog__grid">
+                          <For each={allVendors()}>
+                            {(entry) => (
+                              <VendorCard
+                                vendor={entry}
+                                selected={vendor() === entry.id}
+                                onPick={pickVendor}
+                              />
+                            )}
+                          </For>
+                        </div>
+                        <Show when={!props.onboarding}>
+                          <button
+                            class="link-btn"
+                            type="button"
+                            onClick={() => setBrowseAll(false)}
+                          >
+                            {t("settings.models.quick.browsePopular")}
+                          </button>
+                        </Show>
+                      </>
+                    }
+                  >
+                    <p class="provider-catalog__label">{t("settings.models.quick.popular")}</p>
+                    <div class="provider-catalog__grid">
+                      <For each={popularVendors()}>
+                        {(entry) => (
+                          <VendorCard
+                            vendor={entry}
+                            selected={vendor() === entry.id}
+                            onPick={pickVendor}
+                          />
+                        )}
+                      </For>
+                    </div>
+                    <Show when={connectable().length > popularVendors().length}>
+                      <button class="link-btn" type="button" onClick={() => setBrowseAll(true)}>
+                        {t("settings.models.quick.browseAll")}
+                      </button>
+                    </Show>
+                  </Show>
+                </Show>
+                <Show when={vendorQuery().trim() !== "" && filteredVendors().length > 0}>
+                  <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
+                  <div class="provider-catalog__grid">
+                    <For each={filteredVendors()}>
                       {(entry) => (
                         <VendorCard
                           vendor={entry}
@@ -958,42 +1279,20 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                       )}
                     </For>
                   </div>
-                  <Show when={connectable().length > popularVendors().length}>
-                    <button class="link-btn" type="button" onClick={() => setBrowseAll(true)}>
-                      {t("settings.models.quick.browseAll")}
-                    </button>
-                  </Show>
                 </Show>
-              </Show>
-              <Show when={vendorQuery().trim() !== "" && filteredVendors().length > 0}>
-                <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
-                <div class="provider-catalog__grid">
-                  <For each={filteredVendors()}>
-                    {(entry) => (
-                      <VendorCard
-                        vendor={entry}
-                        selected={vendor() === entry.id}
-                        onPick={pickVendor}
-                      />
-                    )}
-                  </For>
-                </div>
-              </Show>
-              <Show when={vendorQuery().trim() !== "" && filteredVendors().length === 0}>
-                <p class="caption" role="status">
-                  {t("settings.models.quick.empty", { query: vendorQuery().trim() })}
-                </p>
-              </Show>
-            </section>
+                <Show when={vendorQuery().trim() !== "" && filteredVendors().length === 0}>
+                  <p class="caption" role="status">
+                    {t("settings.models.quick.empty", { query: vendorQuery().trim() })}
+                  </p>
+                </Show>
+              </section>
+            </Show>
           }
         >
           {(entry) => (
             <div class="provider-catalog__picked">
               <ProviderMark name={entry().name} />
               <span class="provider-catalog__picked-name">{entry().name}</span>
-              <span class="provider-catalog__picked-meta">
-                {t("settings.models.providerModels", { count: entry().model_count })}
-              </span>
               <button class="link-btn" type="button" onClick={changeVendor}>
                 {t("settings.providers.change")}
               </button>
@@ -1004,10 +1303,26 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
 
       <Show when={mode() !== "catalog" || known() !== undefined}>
         <div class="field">
-          <span class="field__label">{t("setup.apiKey")}</span>
+          <div class="provider-key-field__head">
+            <span class="field__label">{t("setup.apiKey")}</span>
+            <Show when={mode() === "catalog" && vendorDocUrl()}>
+              {(doc) => (
+                <a
+                  class="link-btn provider-key-field__doc"
+                  href={doc()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>{t("setup.apiKey.get")}</span>
+                  <Icon name="arrow-up-right" size="sm" />
+                </a>
+              )}
+            </Show>
+          </div>
           <div class="provider-key-field">
             <input
               class="input"
+              ref={apiKeyInput}
               name="api_key"
               aria-label={t("setup.apiKey")}
               type={showKey() ? "text" : "password"}
@@ -1018,7 +1333,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               onInput={(event) => {
                 if (mode() === "custom") touchCustom();
                 setApiKey(event.currentTarget.value);
-                if (mode() === "custom") invalidateCustomPreview();
+                invalidateDiscovery();
               }}
             />
             <button
@@ -1036,16 +1351,63 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </div>
       </Show>
 
-      <Show when={mode() === "catalog" && known() !== undefined && props.onTestProvider}>
+      <Show
+        when={
+          mode() === "catalog" &&
+          known() !== undefined &&
+          (props.onTestProvider !== undefined || props.onPreviewProvider !== undefined)
+        }
+      >
         <div class="provider-model-entry">
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={props.busy || testing()}
-            onClick={() => void testCatalogConnection()}
-          >
-            {testing() ? t("settings.providers.testing") : t("settings.providers.test")}
-          </button>
+          <Show when={props.onTestProvider}>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.busy || testing()}
+              onClick={() => void testCatalogConnection()}
+            >
+              {testing() ? t("settings.providers.testing") : t("settings.providers.test")}
+            </button>
+          </Show>
+          <Show when={props.onPreviewProvider}>
+            <button
+              class="btn btn--quiet provider-model-entry__fetch"
+              type="button"
+              disabled={props.busy || discoveryLoading() || apiKey().trim() === ""}
+              onClick={() => void runDiscovery({ automatic: false })}
+            >
+              {discoveryLoading()
+                ? t("settings.models.preview.liveFetching")
+                : t("settings.models.preview.fetch")}
+            </button>
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={mode() === "custom"}>
+        <div class="provider-model-entry">
+          <Show when={props.onTestProvider}>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.busy || testing()}
+              onClick={() => void testConnection()}
+            >
+              {testing() ? t("settings.providers.testing") : t("settings.providers.test")}
+            </button>
+          </Show>
+          <Show when={props.onPreviewProvider}>
+            <button
+              class="btn btn--quiet provider-model-entry__fetch"
+              type="button"
+              disabled={props.busy || discoveryLoading()}
+              onClick={() => void runDiscovery({ automatic: false })}
+            >
+              {discoveryLoading()
+                ? t("settings.models.preview.fetching")
+                : t("settings.models.preview.fetch")}
+            </button>
+          </Show>
         </div>
       </Show>
 
@@ -1067,9 +1429,10 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                     if (mode() === "catalog") {
                       setCatalogAdvanced(true);
                       setCatalogBaseUrl(suggested());
+                      invalidateDiscovery();
                     } else {
                       setCustomBaseUrl(suggested());
-                      invalidateCustomPreview();
+                      invalidateDiscovery();
                     }
                   }}
                 >
@@ -1080,184 +1443,172 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           </div>
         )}
       </Show>
-      <Show when={mode() === "catalog" && props.onPreviewCatalog && known() !== undefined}>
-        <Show
-          when={catalogPreviewLoading()}
-          fallback={
-            <Show when={catalogPreview()}>
-              {(preview) => (
-                <section class="provider-preview" aria-label={t("settings.models.preview.title")}>
-                  <div class="provider-preview__head">
-                    <p class="provider-preview__summary">
-                      {t("settings.models.preview.summaryLine", {
-                        count: preview().models.length,
-                        default: preview().default_model ?? t("settings.models.default.none"),
-                      })}
-                    </p>
-                    <button
-                      class="link-btn"
-                      type="button"
-                      aria-expanded={previewOpen() ? "true" : "false"}
-                      onClick={() => setPreviewOpen((open) => !open)}
-                    >
-                      <Icon name={previewOpen() ? "chevron-up" : "chevron-down"} size="sm" />
-                      {previewOpen()
-                        ? t("settings.models.preview.hideList")
-                        : t("settings.models.preview.showList")}
-                    </button>
-                  </div>
-                  <Show when={previewOpen()}>
-                    <div class="provider-preview__list">
-                      <For each={preview().models}>
-                        {(entry) => (
-                          <div class="provider-preview__row">
-                            <div class="provider-preview__name">
-                              <span>{entry.display_name ?? entry.name}</span>
-                              <Show when={entry.display_name && entry.display_name !== entry.name}>
-                                <span class="provider-preview__id mono">{entry.name}</span>
-                              </Show>
-                              <PreviewMarks model={entry} />
-                            </div>
-                            <span class="provider-preview__meta">{previewMeta(entry)}</span>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                </section>
-              )}
-            </Show>
-          }
-        >
-          <p class="caption" role="status">
-            {t("settings.models.preview.loading")}
-          </p>
-        </Show>
-        <Show when={catalogPreviewError()}>
-          <p class="field__error" role="alert">
-            {catalogPreviewError()}
-          </p>
-        </Show>
-      </Show>
 
-      <Show when={mode() === "custom"}>
-        <div class="provider-model-entry">
-          <Show when={props.onTestProvider}>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.busy || testing()}
-              onClick={() => void testConnection()}
-            >
-              {testing() ? t("settings.providers.testing") : t("settings.providers.test")}
-            </button>
-          </Show>
-          <Show when={props.onPreviewProvider}>
-            <button
-              class="btn btn--quiet provider-model-entry__fetch"
-              type="button"
-              disabled={props.busy || discoveryLoading()}
-              onClick={() => void fetchModels()}
-            >
-              {discoveryLoading()
-                ? t("settings.models.preview.fetching")
-                : t("settings.models.preview.fetch")}
-            </button>
-          </Show>
-        </div>
+      <Show when={mode() !== "catalog" || known() !== undefined}>
         <Show when={discoveryLoading()}>
           <p class="caption" role="status">
-            {t("settings.models.preview.fetching")}
+            {t("settings.models.preview.liveFetching")}
           </p>
         </Show>
         <Show when={discoveryError()}>
           <p class="field__error" role="alert">
             {discoveryError()}
           </p>
-          <p class="caption">{t("settings.providers.retryHint")}</p>
+          <Show when={mode() === "custom"}>
+            <p class="caption">{t("settings.providers.retryHint")}</p>
+          </Show>
         </Show>
         <Show when={discovery()}>
           {(preview) => (
-            <section class="provider-preview" aria-label={t("settings.models.preview.fetch")}>
+            <section class="provider-preview" aria-label={t("settings.models.preview.curate")}>
               <div class="provider-preview__head">
-                <div>
-                  <h3 class="provider-preview__title">{t("settings.models.preview.fetch")}</h3>
-                  <p class="caption">
-                    {t("settings.models.preview.discovered", {
-                      count: preview().models.length,
-                    })}
+                <p class="provider-preview__summary">
+                  {preview().discovery_mode === "catalog"
+                    ? t("settings.models.preview.catalogFallbackSummary", {
+                        count: preview().models.length,
+                        default: activeDefaultModel() ?? t("settings.models.default.none"),
+                      })
+                    : t("settings.models.preview.liveSummary", {
+                        count: preview().models.length,
+                        default: activeDefaultModel() ?? t("settings.models.default.none"),
+                      })}
+                </p>
+                <Show when={preview().models.length > 0}>
+                  <button
+                    class="link-btn"
+                    type="button"
+                    aria-expanded={curateOpen() ? "true" : "false"}
+                    onClick={() => setCurateOpen((open) => !open)}
+                  >
+                    <Icon name={curateOpen() ? "chevron-up" : "chevron-down"} size="sm" />
+                    {isCuratedSubset()
+                      ? t("settings.models.preview.curateActive", {
+                          enabled: pickedNames().length,
+                          total: preview().models.length,
+                        })
+                      : t("settings.models.preview.curate")}
+                  </button>
+                </Show>
+              </div>
+              <Show when={preview().suggested_base_url}>
+                {(suggested) => (
+                  <div class="provider-test provider-test--warn" role="status">
+                    <p class="provider-test__line">{t("settings.providers.test.missingV1")}</p>
+                    <button
+                      class="link-btn"
+                      type="button"
+                      onClick={() => {
+                        if (mode() === "catalog") {
+                          setCatalogAdvanced(true);
+                          setCatalogBaseUrl(suggested());
+                        } else {
+                          setCustomBaseUrl(suggested());
+                        }
+                        invalidateDiscovery();
+                        void runDiscovery({ automatic: false });
+                      }}
+                    >
+                      {t("settings.providers.test.useSuggested", { url: suggested() })}
+                    </button>
+                  </div>
+                )}
+              </Show>
+              <Show when={missingToolModel()}>
+                <p class="field__error" role="alert">
+                  {t("settings.models.preview.atLeastOneTool")}
+                </p>
+              </Show>
+              <Show when={curateOpen() && preview().models.length > 0}>
+                <Show when={preview().models.length > MODEL_SEARCH_THRESHOLD}>
+                  <input
+                    class="input"
+                    type="search"
+                    name="discovery_search"
+                    aria-label={t("settings.models.preview.search")}
+                    placeholder={t("settings.models.preview.search")}
+                    value={discoveryQuery()}
+                    onInput={(event) => setDiscoveryQuery(event.currentTarget.value)}
+                  />
+                </Show>
+                <div class="provider-preview__tools">
+                  <span class="caption" role="status">
+                    {t("settings.models.preview.selected", { count: pickedNames().length })}
+                  </span>
+                  <button
+                    class="link-btn"
+                    type="button"
+                    disabled={filteredDiscovery().length === 0 || allFilteredPicked()}
+                    onClick={selectAllFiltered}
+                  >
+                    {t("settings.models.preview.selectAll")}
+                  </button>
+                  <button
+                    class="link-btn"
+                    type="button"
+                    disabled={onlyDefaultDisabled()}
+                    onClick={keepOnlyDefaultModel}
+                  >
+                    {t("settings.models.preview.keepDefault")}
+                  </button>
+                  <button
+                    class="link-btn"
+                    type="button"
+                    disabled={picked().size === 0}
+                    onClick={() => setPicked(new Set<string>())}
+                  >
+                    {t("settings.models.preview.clearAll")}
+                  </button>
+                </div>
+                <Show when={hiddenSelectedCount() > 0}>
+                  <p class="caption" role="status">
+                    {t("settings.models.preview.hiddenSelected", { count: hiddenSelectedCount() })}
                   </p>
-                </div>
-                <span class="caption" role="status">
-                  {t("settings.models.preview.selected", { count: pickedNames().length })}
-                </span>
-              </div>
-              <input
-                class="input"
-                type="search"
-                name="discovery_search"
-                aria-label={t("settings.models.preview.search")}
-                placeholder={t("settings.models.preview.search")}
-                value={discoveryQuery()}
-                onInput={(event) => setDiscoveryQuery(event.currentTarget.value)}
-              />
-              <div class="provider-preview__tools">
-                <button
-                  class="link-btn"
-                  type="button"
-                  disabled={filteredDiscovery().length === 0 || allFilteredPicked()}
-                  onClick={selectAllFiltered}
+                </Show>
+                <Show
+                  when={filteredDiscovery().length > 0}
+                  fallback={
+                    <Show when={discoveryQuery().trim() !== ""}>
+                      <p class="caption" role="status">
+                        {t("search.empty", { query: discoveryQuery().trim() })}
+                      </p>
+                    </Show>
+                  }
                 >
-                  {t("settings.models.preview.selectAll")}
-                </button>
-                <button
-                  class="link-btn"
-                  type="button"
-                  disabled={picked().size === 0}
-                  onClick={() => setPicked(new Set<string>())}
-                >
-                  {t("settings.models.preview.clearAll")}
-                </button>
-              </div>
-              <Show
-                when={filteredDiscovery().length > 0}
-                fallback={
-                  <Show when={discoveryQuery().trim() !== ""}>
-                    <p class="caption" role="status">
-                      {t("search.empty", { query: discoveryQuery().trim() })}
-                    </p>
-                  </Show>
-                }
-              >
-                <div class="provider-preview__list">
-                  <For each={filteredDiscovery()}>
-                    {(entry) => (
-                      <label class="provider-preview__row provider-preview__row--pick">
-                        <input
-                          type="checkbox"
-                          name={`discover_${entry.name}`}
-                          checked={picked().has(entry.name)}
-                          onChange={(event) =>
-                            togglePicked(entry.name, event.currentTarget.checked)
-                          }
-                        />
-                        <span class="provider-preview__name">
-                          <span>{entry.display_name ?? entry.name}</span>
-                          <Show when={entry.display_name && entry.display_name !== entry.name}>
-                            <span class="provider-preview__id mono">{entry.name}</span>
-                          </Show>
-                          <PreviewMarks model={entry} />
-                        </span>
-                        <span class="provider-preview__meta">{previewMeta(entry)}</span>
-                      </label>
-                    )}
-                  </For>
-                </div>
+                  <div class="provider-preview__list">
+                    <For each={filteredDiscovery()}>
+                      {(entry) => (
+                        <label class="provider-preview__row provider-preview__row--pick">
+                          <input
+                            type="checkbox"
+                            name={`discover_${entry.name}`}
+                            checked={picked().has(entry.name)}
+                            onChange={(event) =>
+                              togglePicked(entry.name, event.currentTarget.checked)
+                            }
+                          />
+                          <span class="provider-preview__name">
+                            <span>{entry.display_name ?? entry.name}</span>
+                            <Show when={entry.display_name && entry.display_name !== entry.name}>
+                              <span class="provider-preview__id mono">{entry.name}</span>
+                            </Show>
+                            <Show when={activeDefaultModel() === entry.name}>
+                              <span class="badge">{t("settings.models.preview.defaultBadge")}</span>
+                            </Show>
+                            <PreviewMarks model={entry} />
+                          </span>
+                          <span class="provider-preview__meta">{previewMeta(entry)}</span>
+                        </label>
+                      )}
+                    </For>
+                  </div>
+                </Show>
               </Show>
             </section>
           )}
         </Show>
+      </Show>
 
+      <Show when={mode() === "custom"}>
         <div class="provider-manual">
           <button
             class="link-btn"
@@ -1304,6 +1655,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           {t("setup.advanced")}
         </button>
         <Show when={customAdvanced()}>
+          {providerNameField()}
           <label class="field">
             <span class="field__label">{t("settings.providers.metadataVendor")}</span>
             <select
@@ -1313,7 +1665,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               onChange={(event) => {
                 touchCustom();
                 setMetadataVendor(event.currentTarget.value);
-                invalidateCustomPreview();
+                invalidateDiscovery();
               }}
             >
               <option value="">{t("settings.providers.metadataVendor.none")}</option>
@@ -1387,6 +1739,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </button>
 
         <Show when={catalogAdvanced()}>
+          {providerNameField()}
           <div class="field-row">
             <label class="field">
               <span class="field__label">{t("settings.providers.baseUrl")}</span>
@@ -1396,7 +1749,10 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 inputmode="url"
                 placeholder={known()?.api ?? ""}
                 value={catalogBaseUrl()}
-                onInput={(event) => setCatalogBaseUrl(event.currentTarget.value)}
+                onInput={(event) => {
+                  setCatalogBaseUrl(event.currentTarget.value);
+                  invalidateDiscovery();
+                }}
               />
             </label>
             <label class="field">
@@ -1405,7 +1761,10 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 class="input"
                 name="connect_protocol"
                 value={catalogProtocol()}
-                onChange={(event) => setCatalogProtocol(event.currentTarget.value)}
+                onChange={(event) => {
+                  setCatalogProtocol(event.currentTarget.value);
+                  invalidateDiscovery();
+                }}
               >
                 <option value="">{t("settings.providers.protocol.default")}</option>
                 <option value="chat_completions">{t("settings.protocol.chat_completions")}</option>
@@ -1416,21 +1775,23 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               </select>
             </label>
           </div>
-          <label class="field">
-            <span class="field__label">{t("settings.providers.thinking")}</span>
-            <select
-              class="input"
-              name="connect_thinking"
-              value={thinking()}
-              onChange={(event) => setThinking(event.currentTarget.value)}
-            >
-              <option value="">{t("settings.providers.thinking.default")}</option>
-              <For each={LEVELS}>
-                {(level) => <option value={level}>{t(`level.${level}`)}</option>}
-              </For>
-            </select>
-            <span class="field__hint">{t("settings.providers.thinking.hint")}</span>
-          </label>
+          <Show when={!props.personal}>
+            <label class="field">
+              <span class="field__label">{t("settings.providers.thinking")}</span>
+              <select
+                class="input"
+                name="connect_thinking"
+                value={thinking()}
+                onChange={(event) => setThinking(event.currentTarget.value)}
+              >
+                <option value="">{t("settings.providers.thinking.default")}</option>
+                <For each={LEVELS}>
+                  {(level) => <option value={level}>{t(`level.${level}`)}</option>}
+                </For>
+              </select>
+              <span class="field__hint">{t("settings.providers.thinking.hint")}</span>
+            </label>
+          </Show>
         </Show>
       </Show>
 
@@ -1445,23 +1806,32 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </div>
       </Show>
 
-      <div class="provider-connect__actions">
-        <Show
-          when={
-            props.showCancel !== false && (mode() === "catalog" || props.cancelInCustom === true)
-          }
-        >
-          <button class="btn btn--quiet" type="button" onClick={cancel}>
-            {t("common.cancel")}
-          </button>
-        </Show>
-        <button class="btn btn--primary" type="submit" disabled={props.busy}>
-          {props.busy ? t("common.working") : submitText()}
-          <Show when={mode() === "custom"}>
-            <Icon name="arrow-right" size="sm" />
+      <Show
+        when={
+          showSubmit() ||
+          (props.showCancel !== false && (mode() === "catalog" || props.cancelInCustom === true))
+        }
+      >
+        <div class="provider-connect__actions">
+          <Show
+            when={
+              props.showCancel !== false && (mode() === "catalog" || props.cancelInCustom === true)
+            }
+          >
+            <button class="btn btn--quiet" type="button" onClick={cancel}>
+              {t("common.cancel")}
+            </button>
           </Show>
-        </button>
-      </div>
+          <Show when={showSubmit()}>
+            <button class="btn btn--primary" type="submit" disabled={submitDisabled()}>
+              {props.busy ? t("common.working") : submitText()}
+              <Show when={mode() === "custom"}>
+                <Icon name="arrow-right" size="sm" />
+              </Show>
+            </button>
+          </Show>
+        </div>
+      </Show>
     </form>
   );
 }

@@ -23,7 +23,30 @@ use std::collections::BTreeMap;
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 28;
+pub const PROTOCOL_VERSION: u16 = 29;
+
+/// The oldest protocol version this build still accepts.
+///
+/// It names the oldest reader whose decoder accepts everything this build
+/// sends. A release advances it when it removes a field, changes one's
+/// meaning, or adds a closed-enum value an earlier reader cannot decode;
+/// version 29 added the closed `ComputerGrantAdded`/`Removed` event kinds and
+/// the `CrossComputerPivot` approval reason, so this build serves `29..=29`.
+/// The window widens in a later release once the previous reader is proven to
+/// read the current payloads. An additive server-to-client field does not move
+/// it.
+pub const MIN_PROTOCOL_VERSION: u16 = 29;
+
+/// Whether `version` falls inside the inclusive protocol window `min..=max`.
+///
+/// The bounds are arguments, not the compiled-in window, so a test can prove
+/// the mechanism accepts a wider or narrower window without claiming this
+/// build serves a version it cannot decode. Production callers pass
+/// [`MIN_PROTOCOL_VERSION`] and [`PROTOCOL_VERSION`].
+#[must_use]
+pub fn protocol_version_supported(version: u16, min: u16, max: u16) -> bool {
+    (min..=max).contains(&version)
+}
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -211,6 +234,11 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
 }
 
 /// A frame a client sends.
+///
+/// The command payload is the largest variant by design: a frame is decoded
+/// once per Message, so boxing it would add an indirection to every client
+/// and server frame for no runtime benefit.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -426,6 +454,21 @@ pub enum CommandCall {
     ComputerRevoke {
         /// The Local Computer to revoke.
         computer: Id,
+    },
+    /// Lets one of the caller's Bots use one of their Computers beside its
+    /// Home Computer.
+    ComputerGrantAdd {
+        /// The Computer the Bot may use.
+        computer: Id,
+        /// The Bot that may use it.
+        bot: Id,
+    },
+    /// Revokes a Bot's use of one of the caller's Computers.
+    ComputerGrantRemove {
+        /// The Computer the Bot may no longer use.
+        computer: Id,
+        /// The Bot that may no longer use it.
+        bot: Id,
     },
     /// Reads whether this Space runs managed Desktops and how many it allows.
     ComputerCapabilities,
@@ -772,6 +815,12 @@ pub enum CommandCall {
         /// The Subagent.
         subagent: Id,
     },
+    /// Lists every request that waits for the caller across Chats and Groups.
+    ///
+    /// The answer is derived from live state: an Approval, Question, Credential
+    /// request, or screen takeover request leaves the list as soon as the
+    /// record settles it.
+    AttentionList,
     /// Lists the approvals the caller can answer.
     ApprovalList {
         /// Only this Chat's approvals, when named.
@@ -831,6 +880,12 @@ pub enum CommandCall {
     RuleAdd {
         /// The Bot it constrains.
         bot: Id,
+        /// The Computer whose actions the rule covers.
+        ///
+        /// Absent covers the Bot's Home Computer only. A Computer tool rule
+        /// never crosses to another Computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer: Option<Id>,
         /// Whether matching actions ask or run without asking.
         effect: RuleEffect,
         /// The tool name.
@@ -1492,6 +1547,13 @@ pub struct ProviderAdd {
     /// refused rather than silently dropped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selected_models: Vec<String>,
+    /// The discovered Models to keep enabled; empty enables every discovered one.
+    ///
+    /// Unlike `selected_models`, unselected Models remain recorded as disabled
+    /// (`overrides.enabled = Some(false)`) so a later refresh preserves them and
+    /// an Admin can enable them in place. Mutually exclusive with `selected_models`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled_models: Vec<String>,
     /// Connect this Provider as a Personal Provider owned by the caller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal: bool,
@@ -1517,6 +1579,18 @@ pub struct ProviderConnect {
     /// The Space's default thinking level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<ThinkingLevel>,
+    /// Ask the vendor's `/models` endpoint for its live Model list, falling back
+    /// to the catalog only when the endpoint does not expose a readable listing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discover: bool,
+    /// The Models to keep enabled; empty enables every resolved Model.
+    ///
+    /// Any other resolved Model is recorded as disabled (`overrides.enabled = Some(false)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled_models: Vec<String>,
+    /// The Model the Space uses by default; absent chooses automatically from enabled Models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
     /// Connect this Provider as a Personal Provider owned by the caller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal: bool,
@@ -1575,10 +1649,15 @@ pub struct ProviderEdit {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct ProviderPreview {
-    /// The endpoint's base address.
+    /// A catalog vendor preset to preview; optional overrides still apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    /// The endpoint's base address; optional when `vendor` names a preset.
+    #[serde(default)]
     pub base_url: String,
-    /// The protocol the endpoint speaks.
-    pub protocol: ProviderProtocol,
+    /// The protocol the endpoint speaks; optional when `vendor` names a preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ProviderProtocol>,
     /// The API key, used only when `discover` asks the endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -2245,6 +2324,12 @@ pub struct ComputerUpdate {
 pub struct BotUpdate {
     /// The Bot to change.
     pub bot: Id,
+    /// The Computer whose file access this update changes.
+    ///
+    /// Absent names the Bot's Home Computer. The Bot's owner may name a
+    /// Computer the Bot has a Computer Grant for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
     /// Its new name.
     ///
     /// The Space trims it and refuses an empty name; absent leaves the name
@@ -2509,7 +2594,6 @@ impl DispatchTarget {
 /// The immutable result of a Message send.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-#[serde(deny_unknown_fields)]
 pub struct MessageSendResult {
     /// The recorded Message.
     pub message: Id,
@@ -2865,6 +2949,10 @@ pub struct TraceReasoning {
 pub struct TraceAction {
     /// The action.
     pub action: Id,
+    /// The Computer the action ran on, when it is a Computer action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer: Option<Id>,
     /// The tool's name.
     pub tool: String,
     /// The MCP server that owns the tool, when one does. A client names an
@@ -3641,4 +3729,38 @@ pub struct SpaceQuotaMemberSet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub monthly_limit_micro_usd: Option<u64>,
+}
+
+#[cfg(test)]
+mod protocol_version_tests {
+    use super::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, protocol_version_supported};
+
+    #[test]
+    fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {
+        // The bounds are arguments, so the mechanism stays proven for the
+        // wider window a later release ships once the previous reader can
+        // read its payloads.
+        assert!(protocol_version_supported(27, 27, 28));
+        assert!(protocol_version_supported(28, 27, 28));
+        assert!(!protocol_version_supported(26, 27, 28));
+        assert!(!protocol_version_supported(29, 27, 28));
+
+        // This build ships a closed window: version 28 added closed-enum
+        // values a 27 reader cannot decode, so 27 must not be accepted.
+        assert!(protocol_version_supported(
+            MIN_PROTOCOL_VERSION,
+            MIN_PROTOCOL_VERSION,
+            PROTOCOL_VERSION
+        ));
+        assert!(protocol_version_supported(
+            PROTOCOL_VERSION,
+            MIN_PROTOCOL_VERSION,
+            PROTOCOL_VERSION
+        ));
+        assert!(!protocol_version_supported(
+            MIN_PROTOCOL_VERSION - 1,
+            MIN_PROTOCOL_VERSION,
+            PROTOCOL_VERSION
+        ));
+    }
 }

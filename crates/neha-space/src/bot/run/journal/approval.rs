@@ -78,14 +78,61 @@ pub(super) fn plan_approval(
         .get(&run.bot)
         .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?
         .clone();
-    // The run keeps the Computer it began on, so the first use counts on that
-    // machine even after a move.
-    let computer = run.computer.unwrap_or(bot.computer);
+    // The Run keeps the Computer it began on, and one action may name another
+    // Computer the owner granted. The target is resolved once here and travels
+    // with every decision this call makes.
+    let home = crate::bot::computer_access::home_computer(&run, &bot);
+    let computer = match crate::bot::computer_access::resolve_tool_target(
+        state,
+        &run,
+        &bot,
+        &call.arguments,
+    ) {
+        Ok(computer) => computer,
+        Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
+    };
+    let granted =
+        match crate::bot::computer_access::resolve_run_computer_use(state, &run, &bot, computer) {
+            Ok(crate::bot::computer_access::ComputerUseKind::Granted) => true,
+            Ok(crate::bot::computer_access::ComputerUseKind::Home) => false,
+            Err(error) => {
+                return Ok(ApprovalPlan::Refuse(error.message().to_owned()));
+            }
+        };
+    let access = run
+        .access
+        .as_ref()
+        .map(|access| access.scoped(home, computer))
+        .unwrap_or_default();
+    // A Worker that is draining the target Computer must not receive a new
+    // action, even when a different Computer hosts the Run.
+    if let Some(worker) = log.plane.worker_runtime.as_ref()
+        && let Some(reason) = worker.draining_reason(computer)
+    {
+        return Ok(ApprovalPlan::Refuse(reason));
+    }
+    // A file copy is checked at both ends before its card: a card that cannot
+    // run because the source is unreadable or the destination unwritable must
+    // not ask the User to approve it.
+    if call.tool == neha_loop::tools::TRANSFER_FILE
+        && let Some(reason) = transfer_precheck(state, log, &run, &bot, home, computer, call)
+    {
+        return Ok(ApprovalPlan::Refuse(reason));
+    }
     let computer_view = state
         .computers
         .get(&computer)
         .cloned()
         .ok_or_else(|| LoopError::Record("the run has no Computer".to_owned()))?;
+    // A granted Local Computer that is offline answers before a card: an
+    // answer could not run, and the Model must say so instead of asking the
+    // User to approve a command the machine will never see.
+    if computer != home && computer_view.kind == "local" && !log.links().online(computer) {
+        return Ok(ApprovalPlan::Refuse(format!(
+            "{} is offline, so nothing can run there now",
+            computer_view.name
+        )));
+    }
     let style = log.links().path_style(computer);
     let local = computer_view.kind == "local";
     // A Group's FirstUseLocal answer covers its own Run only, so it counts
@@ -112,6 +159,12 @@ pub(super) fn plan_approval(
     let matching: Vec<RuleView> = tool_rules
         .iter()
         .filter(|rule| rule_matches_at_for(rule, call, log.cwd.as_deref(), script.as_ref(), style))
+        // A rule covers one Computer. A record written before this dimension
+        // existed covers the Home Computer only and never a granted one.
+        .filter(|rule| match rule.computer.or(rule.app_computer) {
+            Some(covered) => covered == computer,
+            None => computer == home,
+        })
         .cloned()
         .collect();
     let app_tool = neha_loop::tools::APP_NAMES.contains(&call.tool.as_str());
@@ -134,14 +187,17 @@ pub(super) fn plan_approval(
     // allow: a compound command can miss the prefix of an Ask rule it must
     // still respect. The ordinary rule logic below answers it.
     let ambiguous_form = ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style);
+    // A copy between two filesystems is a cross-boundary move whatever the
+    // Run read before: the User confirms which machine receives the bytes.
+    let forced_transfer = call.tool == neha_loop::tools::TRANSFER_FILE;
     // A local app action runs only on the consent this run recorded, or on a
     // lasting rule the answer to that consent wrote. A rule that merely shares
     // a screen tool's name is no consent.
     let app_allowed = app_tool
-        && (state.app_control_runs.contains(&log.run)
-            || matching
-                .iter()
-                .any(|r| r.app_computer == Some(computer) && r.effect == RuleEffect::Allow));
+        && (state.app_control_runs.contains(&(log.run, computer))
+            || matching.iter().any(|r| {
+                r.computer.or(r.app_computer) == Some(computer) && r.effect == RuleEffect::Allow
+            }));
     let identity = script.as_ref().map(ScriptCall::identity);
     if app_allowed && !explicit_ask && !ambiguous_form {
         // An answer to this run's first app control covers the rest of the
@@ -150,9 +206,10 @@ pub(super) fn plan_approval(
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
+            computer: (computer != home).then_some(computer),
         }));
     }
-    if !local && !explicit_ask && !ambiguous_form {
+    if !local && !explicit_ask && !ambiguous_form && !forced_transfer {
         // A Hosted Computer is an isolated sandbox, so its built-in actions
         // never ask by themselves. A User who wants to be asked writes an
         // explicit Ask rule for the tool, which still asks through the ordinary
@@ -160,9 +217,10 @@ pub(super) fn plan_approval(
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
+            computer: (computer != home).then_some(computer),
         }));
     }
-    let grant = grant_folder_for(&log.access, log.cwd.as_deref(), call, style);
+    let grant = grant_folder_for(&access, log.cwd.as_deref(), call, style);
     // The Space cannot know a Managed Workspace's absolute path. Without grant
     // support it therefore offers no Grant card: first-use and ordinary rule
     // approval still apply, and the daemon's real write fence decides.
@@ -184,7 +242,7 @@ pub(super) fn plan_approval(
         crate::bot::approval::folder_holds_denied(folder, read_isolation.as_ref(), style)
     });
     let read = read_grant_for(ReadTarget {
-        access: &log.access,
+        access: &access,
         cwd: log.cwd.as_deref(),
         call,
         style,
@@ -217,7 +275,17 @@ pub(super) fn plan_approval(
     let ask_rule_names_it = matching
         .iter()
         .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
-    let (reason, rule, ambiguous) = if read.is_some() {
+    // A Run that read from outside this Computer asks once before it executes
+    // or writes here, whatever rules or prompt mode would otherwise decide.
+    let cross_boundary = crate::bot::computer_access::requires_cross_boundary_card(
+        &call.tool,
+        granted,
+        local,
+        crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
+    );
+    let (reason, rule, ambiguous) = if cross_boundary {
+        (ApprovalReason::CrossComputerPivot, None, false)
+    } else if read.is_some() {
         (ApprovalReason::ReadGrant, None, false)
     } else if grant.is_some() {
         (ApprovalReason::Grant, None, false)
@@ -261,6 +329,7 @@ pub(super) fn plan_approval(
                 return Ok(ApprovalPlan::Allow(Dispatched {
                     script: identity,
                     mcp: None,
+                    computer: (computer != home).then_some(computer),
                 }));
             }
         }
@@ -273,9 +342,7 @@ pub(super) fn plan_approval(
         && match reason {
             // Routine inside the file sandbox, unless the Bot may write
             // anywhere: then nothing fences the first command or script.
-            ApprovalReason::FirstUseLocal | ApprovalReason::FirstScriptRun => {
-                !log.access.full_access
-            }
+            ApprovalReason::FirstUseLocal | ApprovalReason::FirstScriptRun => !access.full_access,
             // App control drives a desktop app outside the file sandbox, so no
             // mode skips its first confirmation.
             _ => false,
@@ -284,6 +351,7 @@ pub(super) fn plan_approval(
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
+            computer: (computer != home).then_some(computer),
         }));
     }
     let lasting_scope = match reason {
@@ -325,6 +393,9 @@ pub(super) fn plan_approval(
         ApprovalReason::FirstMcpCall => None,
         ApprovalReason::SpaceManagement => None,
         ApprovalReason::Review => None,
+        // The cross-boundary ask is a one-time confirmation for this Run and
+        // never becomes a lasting rule.
+        ApprovalReason::CrossComputerPivot => None,
     };
 
     let lasting_scope_display = lasting_scope.as_ref().map(display_scope);
@@ -343,6 +414,148 @@ pub(super) fn plan_approval(
         dispatched: Dispatched {
             script: identity,
             mcp: None,
+            computer: (computer != home).then_some(computer),
         },
     })))
+}
+
+/// Refuses a `transfer_file` whose two ends the Run may not touch now.
+///
+/// The check runs before the card so an Allow once cannot land on a source the
+/// daemon will refuse or a destination outside the Bot's write roots. A
+/// transfer never widens access: the User grants a folder first and copies
+/// inside it.
+fn transfer_precheck(
+    state: &State,
+    log: &RunLog<'_>,
+    run: &crate::state::RunView,
+    bot: &crate::state::BotView,
+    home: Id,
+    destination: Id,
+    call: &LoopCall,
+) -> Option<String> {
+    let from_path = call
+        .arguments
+        .get("from_path")
+        .and_then(|value| value.as_str())?;
+    let to_path = call
+        .arguments
+        .get("to_path")
+        .and_then(|value| value.as_str())?;
+    let named = call
+        .arguments
+        .get("from_computer")
+        .and_then(|value| value.as_str());
+    let source = match crate::bot::computer_access::resolve_named_computer(state, run, bot, named) {
+        Ok(source) => source,
+        Err(reason) => return Some(reason),
+    };
+    if source == destination {
+        return Some("transfer_file needs two different Computers".to_owned());
+    }
+    if from_path.split(['/', '\\']).any(|part| part == "..")
+        || to_path.split(['/', '\\']).any(|part| part == "..")
+    {
+        return Some("transfer_file does not copy through a parent directory".to_owned());
+    }
+    if source != home
+        && state
+            .computers
+            .get(&source)
+            .is_some_and(|view| view.kind == "local")
+        && !log.links().online(source)
+    {
+        return Some("the source Computer is offline, so nothing can be read there now".to_owned());
+    }
+    if let Err(error) =
+        crate::bot::computer_access::resolve_run_computer_use(state, run, bot, source)
+    {
+        return Some(error.message().to_owned());
+    }
+
+    let source_style = log.links().path_style(source);
+    let source_access = run
+        .access
+        .as_ref()
+        .map(|access| access.scoped(home, source))
+        .unwrap_or_default();
+    let isolation = log.links().read_isolation(source);
+    let read = read_grant_for(ReadTarget {
+        access: &source_access,
+        cwd: (source == home).then_some(log.cwd.as_deref()).flatten(),
+        call: &LoopCall {
+            call: "transfer-source".to_owned(),
+            tool: neha_loop::tools::READ_FILE.to_owned(),
+            arguments: serde_json::json!({"path": from_path}),
+            ..LoopCall::default()
+        },
+        style: source_style,
+        workspace: isolation
+            .as_ref()
+            .and_then(|isolation| isolation.workspace.as_deref()),
+        bot: &bot.id.to_string(),
+        isolation: isolation.as_ref(),
+    });
+    match read {
+        ReadDecision::Allowed => {}
+        ReadDecision::Refused(reason) => return Some(reason),
+        ReadDecision::Ask { .. } => {
+            return Some(format!(
+                "the Bot may not read {from_path} on that Computer; grant the folder before transferring"
+            ));
+        }
+    }
+
+    let destination_access = run
+        .access
+        .as_ref()
+        .map(|access| access.scoped(home, destination))
+        .unwrap_or_default();
+    let destination_style = log.links().path_style(destination);
+    if let Some(isolation) = log.links().read_isolation(destination)
+        && isolation
+            .denied
+            .iter()
+            .any(|root| crate::bot::approval::under_root_for(to_path, root, destination_style))
+    {
+        return Some(format!(
+            "{to_path} is a protected path on that Computer, so it cannot receive a file"
+        ));
+    }
+    if !destination_access.full_access {
+        let style = destination_style;
+        let mut roots = destination_access.grants.clone();
+        if destination_access.cwd_writable
+            && destination == home
+            && let Some(cwd) = log.cwd.as_deref()
+        {
+            roots.push(cwd.to_owned());
+        }
+        if let Some(computer) = state.computers.get(&destination)
+            && !computer.workspace.is_empty()
+        {
+            let separator = if style == neha::folder::PathStyle::Windows {
+                '\\'
+            } else {
+                '/'
+            };
+            roots.push(format!(
+                "{}{separator}{}",
+                computer.workspace.trim_end_matches(['/', '\\']),
+                bot.id
+            ));
+        }
+        let absolute =
+            to_path.starts_with('/') || to_path.starts_with('\\') || to_path.get(1..2) == Some(":");
+        if absolute
+            && !roots
+                .iter()
+                .any(|root| crate::bot::approval::under_root_for(to_path, root, style))
+        {
+            return Some(format!(
+                "the Bot may not write {to_path} on that Computer; grant the folder before transferring"
+            ));
+        }
+    }
+    None
 }

@@ -247,6 +247,28 @@ def audit(
         "Cluster Space Pods must configure the Kubernetes Supervisor"
     )
 
+    # The seamless-release contract: surge a full replica set before any old
+    # replica leaves, drain before shutdown, and notice draining quickly.
+    rolling = {"maxSurge": "100%", "maxUnavailable": 0}
+    assert space["spec"]["strategy"]["rollingUpdate"] == rolling
+    assert pod_template(space)["spec"]["terminationGracePeriodSeconds"] == 150
+    assert space_container["readinessProbe"]["periodSeconds"] == 2
+    assert space_container["readinessProbe"]["failureThreshold"] == 1
+    assert space_container["lifecycle"]["preStop"]["exec"]["command"] == [
+        "/bin/sleep",
+        "5",
+    ]
+    for name in ("neha-gateway", "neha-host"):
+        deployment = deployments[name]
+        assert deployment["spec"]["strategy"]["rollingUpdate"] == rolling, name
+        container = pod_template(deployment)["spec"]["containers"][0]
+        assert container["readinessProbe"]["periodSeconds"] == 2, name
+        assert container["readinessProbe"]["failureThreshold"] == 1, name
+        assert container["lifecycle"]["preStop"]["exec"]["command"] == [
+            "/bin/sleep",
+            "5",
+        ], name
+
     for entry in host_container.get("env", []):
         assert not entry["name"].startswith("AWS_"), "Host Pods must not receive S3 credentials"
         assert entry["name"] != "NEHA_WORKER_SUPERVISOR_TOKEN", (
@@ -359,7 +381,7 @@ def audit_single_origin(cluster: list[dict[str, Any]]) -> None:
         assert "NEHA_MASTER_KEY" not in settings
     space = one(cluster, "Deployment", "neha-space", SYSTEM)
     assert space["spec"]["strategy"]["rollingUpdate"] == {
-        "maxSurge": 1,
+        "maxSurge": "100%",
         "maxUnavailable": 0,
     }
     ingress = one(cluster, "Ingress", "neha-gateway", SYSTEM)

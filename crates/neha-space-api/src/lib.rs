@@ -1,0 +1,12 @@
+//! External wire contracts for a Space's projections, catalog, packages,
+//! directory views, and command surface responses.
+//!
+//! This crate carries only zero-I/O data shapes shared between the Space
+//! server, clients, and the TypeScript wire generator (`neha-wire`).
+
+pub mod catalog;
+pub mod directory;
+pub mod identity;
+pub mod plugins;
+pub mod responses;
+pub mod state;

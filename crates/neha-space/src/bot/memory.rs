@@ -294,6 +294,25 @@ pub(crate) fn plan_remember(
     text: &str,
     replaces: &[Id],
 ) -> MemoryWrite {
+    let text = text.trim();
+    if text.is_empty() {
+        return MemoryWrite::Nothing(
+            "the memory write changed nothing: text cannot be empty".to_owned(),
+        );
+    }
+    // A credential belongs in the Vault, not in Memory: the record keeps
+    // memory text readable by the owner, and a value pasted into a note
+    // outlives the Run that saw it. Both the Model's `remember` tool and the
+    // silent compaction flush pass through this planner; a User's own client
+    // save (`plan_memory_save`) does not.
+    if crate::bot::secret::has_credential(text) {
+        return MemoryWrite::Nothing(
+            "I cannot remember that: the text carries a private key or an API key. \
+             Secrets belong in the Vault, not in Memory: save the value with the vault \
+             tool and remember only what it is for."
+                .to_owned(),
+        );
+    }
     // The conversation decides the scope: the owner's own Chat writes owner
     // entries, and another User's Chat writes that User's own entries. A
     // caller cannot pick a scope the conversation does not give.
@@ -415,15 +434,17 @@ fn plan_memory_write(
     target_in_scope: impl Fn(&MemoryView) -> bool,
     target_removable: impl Fn(&MemoryView) -> bool,
 ) -> Result<PlannedMemoryWrite, MemorySaveRefusal> {
-    // The same text, in the same Bot, kind, scope, and acting User, changes
-    // nothing when no other entry is being replaced: a replay writes no second
-    // entry. When the write replaces other entries into that text, those
-    // entries still supersede and the duplicate folds into the new entry.
+    // The same trimmed text, in the same Bot, kind, scope, and acting User,
+    // changes nothing when no other entry is being replaced: a replay writes no
+    // second entry. For a Group note, deduplication applies across all members
+    // of the Group so two turns do not store duplicate identical notes. When
+    // the write replaces other entries into that text, those entries still
+    // supersede and the duplicate folds into the new entry.
     let same = |entry: &&MemoryView| {
         entry.kind == kind
             && entry.scope == scope
             && entry.scope_id == scope_id
-            && entry.acting == acting
+            && (entry.acting == acting || (scope == MemoryScope::Group && kind == MemoryKind::Note))
             && entry.text == text
     };
     let existing = state.active_memories_of(bot).into_iter().find(same);
@@ -468,11 +489,24 @@ fn plan_memory_write(
                 "the memory write changed nothing: the entry {replaced} is not one the acting User can replace"
             )));
         }
+        // A Bot's note write (including a silent compaction flush) never
+        // supersedes a User's rule. Promoting a note into a rule stays allowed.
+        if kind == MemoryKind::Note && entry.kind == MemoryKind::Rule {
+            return Err(MemorySaveRefusal::Forbidden(format!(
+                "the memory write changed nothing: a note cannot replace rule {replaced}"
+            )));
+        }
         targets.push(entry);
     }
     if let Some(existing) = existing
         && seen.insert(existing.memory)
     {
+        if !target_removable(existing) {
+            return Err(MemorySaveRefusal::Forbidden(format!(
+                "the memory write changed nothing: the entry {} is not one the acting User can replace",
+                existing.memory
+            )));
+        }
         targets.push(existing);
     }
     // Each scope has its own budget. Only a replaced entry of this scope and
@@ -575,8 +609,9 @@ fn plan_forget(
         }
     }
     if let Some(text) = text {
+        let text = text.trim();
         for entry in state.active_memories_of(bot) {
-            if entry.text == text
+            if entry.text.trim() == text
                 && state.reads_memory(entry, acting)
                 && may_touch_memory(entry, state, acting, chat, owner)
                 && state.may_remove_memory(entry, acting)

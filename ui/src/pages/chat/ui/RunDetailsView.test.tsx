@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ActionDetail,
   Commands,
+  Computer,
   RunItemDetail,
   RunItemDetailResult,
   RunListItem,
@@ -20,6 +21,47 @@ import RunDetailsView from "./RunDetailsView";
 function text(value?: string, inlined = true): TraceText {
   return { text: value, inlined, bytes: value?.length ?? 4_096 };
 }
+
+const computers: Computer[] = [
+  {
+    id: "c1",
+    owner: "u1",
+    kind: "hosted",
+    online: true,
+    workspace: "/work",
+    name: "Default Computer",
+    sharing: "shared",
+    space: true,
+    screen: false,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: false,
+    supports_cwd: true,
+    path_style: "posix",
+  },
+  {
+    id: "c2",
+    owner: "u1",
+    kind: "local",
+    online: true,
+    workspace: "/Users/ada",
+    name: "My MacBook",
+    sharing: "exclusive",
+    space: false,
+    screen: true,
+    app_control: true,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: false,
+    supports_cwd: true,
+    path_style: "posix",
+  },
+];
 
 function action(overrides: Partial<TraceAction> = {}): TraceAction {
   return {
@@ -82,6 +124,8 @@ function setup(
   answer?: Answer,
   onOpenRun?: (run: string, trigger: HTMLElement) => void,
   onOpenSettingsModels?: () => void,
+  known: Computer[] = [],
+  homeComputer: string | null = null,
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
   const command = vi.fn(async (name: string, args?: object) => {
@@ -105,6 +149,8 @@ function setup(
     <RunDetailsView
       run="r1"
       commands={commands}
+      computers={known}
+      homeComputer={homeComputer}
       onClose={onClose}
       onOpenRun={onOpenRun}
       onOpenSettingsModels={onOpenSettingsModels}
@@ -215,6 +261,30 @@ describe("RunDetailsView", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(row.textContent).toContain("exit 2");
     expect(row.textContent).toContain("128 B");
+  });
+
+  it("labels each Action with the Computer it ran on", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({ action: "a1", computer: "c1" }),
+            action({ action: "a2", computer: "c2" }),
+            action({ action: "a3" }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial, undefined, undefined, undefined, computers, "c1");
+    await waitFor(() => expect(h.view.container.querySelector('[data-action="a1"]')).toBeTruthy());
+
+    const home = element<HTMLElement>(h.view.container, '[data-action="a1"]');
+    expect(home.querySelector(".run-details__computer")).toBeNull();
+    const local = element<HTMLElement>(h.view.container, '[data-action="a2"]');
+    expect(element(local, ".run-details__computer").textContent).toBe("on My MacBook");
+    // An MCP call or record operation runs on no Computer, so it claims none.
+    const record = element<HTMLElement>(h.view.container, '[data-action="a3"]');
+    expect(record.querySelector(".run-details__computer")).toBeNull();
   });
 
   it("opens failed actions, caches their large fields, and retries a failed read", async () => {

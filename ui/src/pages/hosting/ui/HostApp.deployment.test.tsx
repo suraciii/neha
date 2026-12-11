@@ -65,6 +65,7 @@ afterEach(() => {
     Reflect.deleteProperty(navigator, "clipboard");
   }
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   window.history.replaceState(null, "", "/");
   setLocale("en-US");
@@ -109,6 +110,7 @@ function mockHostApi(options: {
   quota: number;
   consumed?: boolean;
   emailVerification?: boolean;
+  initialCredit?: boolean;
   emailVerificationFailures?: number;
   passwordRequestStatus?: number;
   passwordResetGate?: Promise<void>;
@@ -264,6 +266,7 @@ function mockHostApi(options: {
         domain: "example.test",
         origin: "http://localhost:3000",
         email_verification: options.emailVerification ?? false,
+        initial_credit_enabled: options.initialCredit ?? false,
         account,
       });
     }
@@ -780,6 +783,12 @@ function formWithInput(container: HTMLElement, selector: string): HTMLFormElemen
     inputBySelector(container, selector).closest("form"),
     `the form containing ${selector} is missing`,
   );
+}
+
+/** Settles the fake clock and the Solid updates it scheduled. */
+async function settle(milliseconds = 0): Promise<void> {
+  await vi.advanceTimersByTimeAsync(milliseconds);
+  flush();
 }
 
 async function _submitLogin(container: HTMLElement, account: TestAccount): Promise<void> {
@@ -1363,11 +1372,14 @@ describe("HostApp Space leaving", () => {
   });
 
   it("keeps Leave available when impact loading fails and retries the preview", async () => {
+    // The transport retries a handoff status on its own, so a sustained outage
+    // answers every attempt; the jitter is pinned low to keep the test quick.
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const fetchSpy = mockHostApi({
       account,
       quota: 1,
       spaces: [space],
-      spaceLeaveImpactStatuses: [503],
+      spaceLeaveImpactStatuses: [503, 503, 503],
     });
     const view = render(() => <HostApp />);
 
@@ -1384,7 +1396,7 @@ describe("HostApp Space leaving", () => {
     );
     expect(
       fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave-impact")),
-    ).toHaveLength(2);
+    ).toHaveLength(4);
 
     flush(() =>
       fireEvent.click(required(buttonByText(dialog, "Leave Space"), "Leave Space is missing")),
@@ -1618,47 +1630,123 @@ describe("HostApp email verification", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "验证邮箱" })).toBeTruthy());
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.container, "发送验证码"), "the Send code action is missing"),
-      ),
-    );
-    await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
-    );
-    const codeInput = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
-    flush(() => fireEvent.input(codeInput, { target: { value: "000000" } }));
-    const verifyForm = formWithInput(view.container, 'input[autocomplete="one-time-code"]');
-    const verify = required(buttonByText(view.container, "验证"), "the Verify action is missing");
-    await waitFor(() => expect(verify.disabled).toBe(false));
-    flush(() => fireEvent.submit(verifyForm));
+    vi.useFakeTimers();
+    try {
+      flush(() =>
+        fireEvent.click(
+          required(buttonByText(view.container, "发送验证码"), "the Send code action is missing"),
+        ),
+      );
+      await settle();
+      const codeInput = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
+      flush(() => fireEvent.input(codeInput, { target: { value: "000000" } }));
+      const verify = required(buttonByText(view.container, "验证"), "the Verify action is missing");
+      expect(verify.disabled).toBe(false);
+      flush(() =>
+        fireEvent.submit(formWithInput(view.container, 'input[autocomplete="one-time-code"]')),
+      );
+      await settle();
 
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("验证码无效或已过期。请重新发送验证码后再试。"),
-    );
-    expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBe(codeInput);
-    const resend = required(
-      buttonByText(view.container, "重新发送验证码"),
-      "the Resend code action is missing",
-    );
-    await waitFor(() => expect(resend.disabled).toBe(false));
-    flush(() => fireEvent.click(resend));
-    await waitFor(() =>
+      expect(view.container.textContent).toContain("验证码无效或已过期。请重新发送验证码后再试。");
+      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBe(
+        codeInput,
+      );
+
+      // The resend waits out the window the first send opened.
+      const cooling = required(
+        buttonByText(view.container, "重新发送验证码 (60s)"),
+        "the cooling Resend code action is missing",
+      );
+      expect(cooling.disabled).toBe(true);
+      await settle(60_000);
+      const resend = required(
+        buttonByText(view.container, "重新发送验证码"),
+        "the Resend code action is missing",
+      );
+      expect(resend.disabled).toBe(false);
+      flush(() => fireEvent.click(resend));
+      await settle();
+
       expect(
         fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/email/verify/request")
           .length,
-      ).toBe(2),
-    );
-    await waitFor(() => {
+      ).toBe(2);
       expect(codeInput.disabled).toBe(false);
       expect(codeInput.value).toBe("");
-    });
-    flush(() => fireEvent.input(codeInput, { target: { value: "654321" } }));
-    await waitFor(() => expect(verify.disabled).toBe(false));
-    flush(() => fireEvent.submit(verifyForm));
+      flush(() => fireEvent.input(codeInput, { target: { value: "654321" } }));
+      expect(verify.disabled).toBe(false);
+      flush(() =>
+        fireEvent.submit(formWithInput(view.container, 'input[autocomplete="one-time-code"]')),
+      );
+      await settle();
 
-    await waitFor(() => expect(view.container.textContent).toContain("邮箱已验证。"));
-    expect(view.queryByRole("heading", { name: "验证邮箱" })).toBeNull();
+      expect(view.container.textContent).toContain("邮箱已验证。");
+      expect(view.queryByRole("heading", { name: "验证邮箱" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names the initial credit when a verified email unlocks one", async () => {
+    mockHostApi({ account: unverified, quota: 1, emailVerification: true, initialCredit: true });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Verify your email" })).toBeTruthy(),
+    );
+    expect(view.container.textContent).toContain(
+      "Verify your email to reset your password and claim your initial Deployment credit.",
+    );
+  });
+
+  it("reminds an unverified Operator to verify the email on the admin page", async () => {
+    window.history.replaceState(null, "", "/admin");
+    mockHostApi({
+      account: {
+        id: "operator-verify",
+        email: "operator@example.test",
+        email_verified: false,
+        display_name: "Operator",
+        is_operator: true,
+        space_quota: 3,
+      },
+      quota: 1,
+      emailVerification: true,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Invitations" })).toBeTruthy());
+    const banner = required(
+      view.container.querySelector<HTMLElement>(".banner[role='status']"),
+      "the verification banner is missing",
+    );
+    expect(banner.textContent).toContain("Verify your Operator email");
+    expect(banner.textContent).toContain(
+      "Password reset and Account recovery start from this address.",
+    );
+    const action = required(banner.querySelector("a"), "the Verify email link is missing");
+    expect(action.getAttribute("href")).toBe("/account");
+    expect(action.textContent?.trim()).toBe("Verify email");
+  });
+
+  it("leaves the admin page quiet for a verified Operator", async () => {
+    window.history.replaceState(null, "", "/admin");
+    mockHostApi({
+      account: {
+        id: "operator-verify",
+        email: "operator@example.test",
+        email_verified: true,
+        display_name: "Operator",
+        is_operator: true,
+        space_quota: 3,
+      },
+      quota: 1,
+      emailVerification: true,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Invitations" })).toBeTruthy());
+    expect(view.container.querySelector(".banner")).toBeNull();
   });
 });
 

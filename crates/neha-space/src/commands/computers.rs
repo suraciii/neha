@@ -135,6 +135,8 @@ pub(crate) async fn computer_add(
         supports_cwd: true,
         path_style: Default::default(),
         sandboxed: None,
+        home_bots: Vec::new(),
+        granted_bots: Vec::new(),
     };
     let result = json!(viewed_computer(
         &added,
@@ -236,7 +238,11 @@ pub(crate) fn list_computers(
         .iter()
         .filter_map(|computer| state.computers.get(computer))
         .filter(|computer| computer.owner == owner)
-        .map(|computer| viewed_computer(computer, runtime, links, worker, meter))
+        .map(|computer| {
+            let mut view = viewed_computer(computer, runtime, links, worker, meter);
+            fill_computer_roster(state, &mut view, owner);
+            view
+        })
         .collect();
     serde_json::to_value(computers).map_err(json_error)
 }
@@ -264,6 +270,39 @@ pub(crate) fn bots_on(state: &State, computer: Id) -> usize {
         .values()
         .filter(|bot| bot.computer == computer)
         .count()
+}
+
+/// The Bots that use one Computer, across Home Bots and granted Bots.
+pub(crate) fn computer_users(state: &State, computer: Id) -> std::collections::HashSet<Id> {
+    state
+        .bots
+        .values()
+        .filter(|bot| bot.computer == computer)
+        .map(|bot| bot.id)
+        .chain(state.granted_bots(computer))
+        .collect()
+}
+
+/// Fills the Bots a Computer's owner may see on one Computer.
+///
+/// Only the owner learns which Bots live there or may use it: the roster names
+/// the owner's other machines and Bots, so a reader who is not the owner reads
+/// no roster at all.
+pub(crate) fn fill_computer_roster(state: &State, view: &mut ComputerView, viewer: Id) {
+    if view.owner != viewer {
+        view.home_bots.clear();
+        view.granted_bots.clear();
+        return;
+    }
+    let mut home: Vec<Id> = state
+        .bots
+        .values()
+        .filter(|bot| bot.computer == view.id)
+        .map(|bot| bot.id)
+        .collect();
+    home.sort_by_key(|id| id.to_string());
+    view.home_bots = home;
+    view.granted_bots = state.granted_bots(view.id);
 }
 
 /// Creates a Hosted Computer. A worker-backed deployment lets the Supervisor
@@ -361,6 +400,8 @@ fn new_hosted(
         path_style: Default::default(),
         // A Hosted Computer always runs in the Space's own sandbox.
         sandboxed: Some(true),
+        home_bots: Vec::new(),
+        granted_bots: Vec::new(),
     })
 }
 
@@ -399,7 +440,7 @@ pub(crate) fn fresh_hosted(
 }
 
 /// How many Desktops a worker's limits allow, and how many are taken.
-pub(super) struct DesktopUsage {
+pub(crate) struct DesktopUsage {
     pub(super) user_limit: u32,
     pub(super) space_limit: u32,
     pub(super) user_used: u32,
@@ -674,7 +715,9 @@ pub(crate) async fn computer_update(
                 "the Computer already has that sharing",
             ));
         }
-        if arguments.sharing == ComputerSharing::Exclusive && bots_on(&state, view.id) > 1 {
+        if arguments.sharing == ComputerSharing::Exclusive
+            && computer_users(&state, view.id).len() > 1
+        {
             return Err(ApiError::invalid_argument(
                 "a shared Computer with more than one Bot cannot become exclusive",
             ));
@@ -802,8 +845,21 @@ pub(crate) async fn computer_rename(
 /// Clears a Hosted Computer's Workspace.
 ///
 /// The reset changes the Workspace through its owning runtime; it writes no
-/// event. The command identifier is claimed in the record before the clear,
-/// so a retry returns the first result and two retries cannot both clear it.
+/// event. The command identifier is claimed in the record before the clear, so
+/// two deliveries cannot both clear it. The id stays usable while the reset is
+/// in doubt:
+///
+/// - A same-id delivery that arrives while this process runs the reset waits
+///   for that delivery and repeats its answer, so a lost answer is recovered
+///   without a new command id.
+/// - A definite failure (the Supervisor answered a failure, the local clear
+///   failed, or the delivery stopped before any unknown outcome) leaves the
+///   claimed row NULL and releases the Computer, so a later same-id retry takes
+///   the row over and runs the reset again.
+/// - An unknown Supervisor outcome is different: the reset mark stays held
+///   until the worker manager confirms it, and a same-id retry is a transient
+///   Conflict for exactly as long as that doubt lasts. Only after the manager
+///   clears the mark without settling the row may a retry take it over.
 pub(crate) async fn computer_reset(
     context: &CommandContext<'_>,
     account: &Account,
@@ -832,7 +888,51 @@ pub(crate) async fn computer_reset(
             ));
         }
     }
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await?
+        && record.result.is_some()
+    {
+        return reset_replayed(record, account, computer);
+    }
+    // Only one delivery in this process may run one command id. A duplicate
+    // waits instead of racing the owner, and takes the id over once a definite
+    // failure released it. The guard is held until this delivery answers, so
+    // the guard's own notification is the only wake a duplicate sees.
+    let _owned = loop {
+        match ResetClaim::acquire(command_id) {
+            ResetClaim::Owned(guard) => break guard,
+            ResetClaim::Busy(notify) => {
+                // Register for the wake before re-reading the claim map, so a
+                // release between taking the notification and awaiting it is
+                // never missed.
+                let notified = notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !ResetClaim::is_current(command_id, &notify) {
+                    continue;
+                }
+                if tokio::time::timeout(RESET_ANSWER_WAIT, notified)
+                    .await
+                    .is_err()
+                {
+                    // No answer yet: report a retryable Conflict rather than
+                    // the permanent one the claimed row used to produce.
+                    return Err(ApiError::conflict(
+                        "the reset this command started is still running; retry the same command",
+                    ));
+                }
+                if let Some(record) = existing(context.store, command_id, &fingerprint).await?
+                    && record.result.is_some()
+                {
+                    return reset_replayed(record, account, computer);
+                }
+            }
+        }
+    };
+    // The owner may have settled the row between the read above and this
+    // delivery acquiring the id.
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await?
+        && record.result.is_some()
+    {
         return reset_replayed(record, account, computer);
     }
     let (workspace, bots, shared) = {
@@ -856,6 +956,15 @@ pub(crate) async fn computer_reset(
                 "only a Hosted Computer can be reset; a Local Computer belongs to its machine",
             ));
         }
+        // The mark and the unknown-outcome marker are read under the same lock
+        // that begins a reset, so a retry cannot decide the previous outcome is
+        // known while the manager is still deciding.
+        if runtime.is_unknown_reset(computer) {
+            return Err(ApiError::conflict(
+                "the previous reset's result is not confirmed yet; retry the same command once \
+                 the Space confirms it",
+            ));
+        }
         if runtime.is_resetting(computer) {
             return Err(ApiError::conflict("this Computer is already being reset"));
         }
@@ -869,7 +978,11 @@ pub(crate) async fn computer_reset(
                         && state
                             .bots
                             .get(&run.bot)
-                            .is_some_and(|bot| bot.computer == computer)))
+                            .is_some_and(|bot| bot.computer == computer))
+                    || run
+                        .actions
+                        .iter()
+                        .any(|action| action.computer == Some(computer)))
         });
         if busy {
             return Err(ApiError::conflict(
@@ -901,19 +1014,79 @@ pub(crate) async fn computer_reset(
     // pumps a Message queued during the reset, because no `Outcome` reaches
     // the caller on an error path.
     let mut reset = ResetRun::new(context, computer);
-    let claimed = context.store.claim_command(command_id, &fingerprint).await;
-    let claimed = match claimed {
-        Ok(claimed) => claimed,
-        Err(error) => {
+    // The record is the cross-process single flight: only the delivery that
+    // claimed the id may run the clear. A row left NULL by a definite failure
+    // (no reset mark and no unknown outcome in this process) is exactly the
+    // retryable state, so a retry takes it over instead of claiming again.
+    match existing(context.store, command_id, &fingerprint).await? {
+        Some(record) if record.result.is_some() => {
+            // Another delivery settled the id while this one began the reset
+            // mark: answer its result without clearing anything.
             reset.settle();
-            return Err(store_error(error));
+            return reset_replayed(record, account, computer);
         }
-    };
-    if let Some(record) = claimed {
-        reset.settle();
-        return reset_replayed(record, account, computer);
+        Some(_) => {
+            // An unsettled row this process does not own may belong to another
+            // Space replica that is still running the same reset, e.g. after a
+            // reconnect sent the retry to a different Pod. Give that delivery a
+            // short bounded moment to record its answer before taking the row
+            // over. Cross-Pod safety rests on one owning Space per Worker and,
+            // from PR 2 on, the drain handoff; the Supervisor's reset
+            // generation also fences a duplicate clear.
+            if let Some(outcome) =
+                recorded_reset_within(context, command_id, account, computer, RESET_TAKEOVER_GRACE)
+                    .await?
+            {
+                reset.settle();
+                return Ok(outcome);
+            }
+        }
+        None => match context.store.claim_command(command_id, &fingerprint).await {
+            Ok(None) => {}
+            Ok(Some(record)) => {
+                if record.result.is_some() {
+                    reset.settle();
+                    return reset_replayed(record, account, computer);
+                }
+                // Another process claimed the id between the read and the
+                // claim: wait for its answer instead of clearing a second
+                // time. The local mark stays until the answer, so a Run on
+                // this process cannot write into a Workspace another delivery
+                // may still be clearing.
+                let waited = recorded_reset_within(
+                    context,
+                    command_id,
+                    account,
+                    computer,
+                    RESET_ANSWER_WAIT,
+                )
+                .await;
+                reset.settle();
+                return match waited? {
+                    Some(outcome) => Ok(outcome),
+                    None => Err(ApiError::conflict(
+                        "another delivery of this reset is still running; retry the same command",
+                    )),
+                };
+            }
+            Err(error) => {
+                reset.settle();
+                return Err(store_error(error));
+            }
+        },
     }
 
+    // The result this command records once the clear is confirmed. The Worker
+    // path hands it to the manager's recovery before the clear runs, because a
+    // lost answer must still settle the row when the Supervisor later confirms
+    // the reset; otherwise the row would stay NULL and a same-id retry could
+    // clear the Workspace again after Runs resumed.
+    let result = json!({
+        "computer": computer,
+        "bots": bots,
+        "kind": "hosted",
+        "user": account.id,
+    });
     if let Some(worker) = context.worker {
         // A manager reconcile for this Computer may be in flight; a reset must
         // not interleave with its create/start/stop on the Supervisor.
@@ -922,7 +1095,15 @@ pub(crate) async fn computer_reset(
         // cleanup; afterwards recovery owns the mark.
         let registered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         reset.track(Arc::clone(&registered));
-        if let Err(error) = worker.reset(computer, Arc::clone(&registered)).await {
+        if let Err(error) = worker
+            .reset(
+                computer,
+                Arc::clone(&registered),
+                command_id,
+                result.clone(),
+            )
+            .await
+        {
             if error.is_unknown() {
                 // The Supervisor may still be clearing the Workspace, so the
                 // mark stays until its result is known, and the manager wakes
@@ -988,12 +1169,6 @@ pub(crate) async fn computer_reset(
             )));
         }
     }
-    let result = json!({
-        "computer": computer,
-        "bots": bots,
-        "kind": "hosted",
-        "user": account.id,
-    });
     let settled = context
         .store
         .settle_command(command_id, result.clone())
@@ -1065,6 +1240,185 @@ pub(crate) async fn computer_revoke(
         )),
         queued: Vec::new(),
         events: Vec::new(),
+    })
+}
+
+/// Returns one of the caller's Hosted Computers, or the refusal every Desktop
+/// action shares.
+pub(crate) async fn computer_grant_add(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    computer_grant(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        computer,
+        bot,
+        true,
+    )
+    .await
+}
+
+/// Revokes one of the caller's Bots' use of one of their Computers.
+pub(crate) async fn computer_grant_remove(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    computer_grant(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        computer,
+        bot,
+        false,
+    )
+    .await
+}
+
+/// Adds or removes one Computer Grant, idempotently.
+async fn computer_grant(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    bot: Id,
+    granted: bool,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // A grant changes who may act on a Computer, which is the assignment the
+    // Computer-assignment lock already orders against Bot creation and moves.
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let (view, present) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        // A Grant can only be added on a Local Computer; a legacy or corrupt
+        // Hosted Grant must still be removable.
+        if granted && view.kind != "local" {
+            return Err(ApiError::invalid_argument(
+                "only a Local Computer can be granted to a Bot in this version",
+            ));
+        }
+        let owned = state
+            .owned_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        if owned.computer == view.id {
+            return Err(ApiError::invalid_argument(
+                "a Bot's Home Computer needs no grant",
+            ));
+        }
+        let present = state.has_computer_grant(view.id, bot);
+        // A grant makes the Bot a user of the Computer, so an exclusive
+        // Computer stays limited to one Bot across Home and granted Bots.
+        if granted
+            && !present
+            && view.sharing == ComputerSharing::Exclusive
+            && (state.bots.values().any(|other| other.computer == view.id)
+                || state
+                    .granted_bots(view.id)
+                    .iter()
+                    .any(|known| *known != bot))
+        {
+            return Err(ApiError::invalid_argument(
+                "an exclusive Computer cannot be used by more than one Bot; set it to shared first",
+            ));
+        }
+        drop(state);
+        (view, present)
+    };
+    let changed = granted != present;
+    let result = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut view = viewed_computer(
+            &view,
+            context.runtime,
+            context.links,
+            context.worker,
+            context.compute_meter(),
+        );
+        fill_computer_roster(&state, &mut view, account.id);
+        if granted && !view.granted_bots.contains(&bot) {
+            view.granted_bots.push(bot);
+            view.granted_bots.sort_by_key(|id| id.to_string());
+        } else if !granted {
+            view.granted_bots.retain(|known| *known != bot);
+        }
+        json!(crate::commands::responses::ComputerGrantResult {
+            computer: view,
+            bot,
+            owner: account.id,
+        })
+    };
+    if !changed {
+        context
+            .store
+            .record_command_result(command_id, fingerprint.clone(), result.clone())
+            .await
+            .map_err(store_error)?;
+        return replay_owned_computer(context.store, command_id, &fingerprint, account)
+            .await?
+            .ok_or_else(|| ApiError::not_found("no such Computer"));
+    }
+    let kind = if granted {
+        EventKind::ComputerGrantAdded
+    } else {
+        EventKind::ComputerGrantRemoved
+    };
+    let draft = EventDraft::new(
+        kind,
+        Author::User(account.id),
+        json!({"computer": computer, "bot": bot}),
+    );
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.first().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
     })
 }
 
@@ -1164,10 +1518,14 @@ pub(crate) async fn computer_stop(
             .map_err(|_| ApiError::internal("state lock"))?;
         let busy = state.runs.values().any(|run| {
             run.status.is_active()
-                && run
+                && (run
                     .computer
                     .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
                     == Some(computer)
+                    || run
+                        .actions
+                        .iter()
+                        .any(|action| action.computer == Some(computer)))
         });
         if busy {
             return Err(ApiError::invalid_argument(
@@ -1450,6 +1808,17 @@ async fn computer_delete_with_space(
                 "move its Bots off the Desktop before deleting it",
             ));
         }
+        if state.runs.values().any(|run| {
+            run.status.is_active()
+                && run
+                    .actions
+                    .iter()
+                    .any(|action| action.computer == Some(computer))
+        }) {
+            return Err(ApiError::invalid_argument(
+                "a granted Run is acting on this Desktop; wait for it to finish and delete again",
+            ));
+        }
     };
     // A Hosted Computer's Workspace lives in its backend: a worker container's
     // volume or this process's sandbox. When neither is available the deletion
@@ -1532,6 +1901,125 @@ fn remove_computer_workspace(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// How long a repeat of one reset command waits for the delivery that owns it.
+///
+/// The wait is bounded so a wedged delivery can never hold a client forever;
+/// an expired wait answers a transient Conflict that the client may retry with
+/// the same command id. It stays below the client's own command wait, so a
+/// duplicate gets that clean answer instead of a bare timeout.
+const RESET_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long a takeover of an unsettled row waits for a possible remote owner.
+///
+/// The row may belong to another Space replica that is still running the same
+/// reset after a reconnect. A brief poll catches the common case (its answer
+/// lands) without stalling a genuine retry for long; the Supervisor's reset
+/// generation fences the duplicate clear when the owner is actually gone.
+const RESET_TAKEOVER_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The longest a claimed row with no owner in this process is polled before a
+/// delivery answers a transient Conflict instead of clearing twice.
+const RESET_CLAIM_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The process-local owners of reset command ids that are still unsettled.
+///
+/// One entry per command id whose delivery runs in this process. The entry is
+/// inserted before the command is claimed in the record, so a duplicate
+/// arriving at any point either owns the id or waits for the owner's answer.
+/// It lives only in memory: a restart drops every owner, and the record's NULL
+/// row then becomes takeable exactly like a definite failure's.
+static RESET_CLAIMS: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notify>>>> =
+    std::sync::Mutex::new(None);
+
+/// Runs one closure under the process-local reset claim map.
+fn with_reset_claims<R>(apply: impl FnOnce(&mut HashMap<Id, Arc<tokio::sync::Notify>>) -> R) -> R {
+    let mut claims = RESET_CLAIMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    apply(claims.get_or_insert_with(HashMap::new))
+}
+
+/// What taking a reset command id in this process decided.
+enum ResetClaim {
+    /// This delivery owns the id until its guard drops.
+    Owned(ResetClaimGuard),
+    /// Another delivery in this process owns the id; wake on this notification.
+    Busy(Arc<tokio::sync::Notify>),
+}
+
+impl ResetClaim {
+    /// Takes the process-local ownership of one reset command id, if free.
+    fn acquire(command_id: Id) -> Self {
+        with_reset_claims(|claims| match claims.get(&command_id) {
+            Some(notify) => ResetClaim::Busy(Arc::clone(notify)),
+            None => {
+                claims.insert(command_id, Arc::new(tokio::sync::Notify::new()));
+                ResetClaim::Owned(ResetClaimGuard { command_id })
+            }
+        })
+    }
+
+    /// Returns whether this delivery still holds the id's current notification.
+    ///
+    /// A released id can be taken over by a new delivery with a new
+    /// notification, so the wait must not use a notification that no longer
+    /// belongs to the map: that wait would never be woken.
+    fn is_current(command_id: Id, notify: &Arc<tokio::sync::Notify>) -> bool {
+        with_reset_claims(|claims| {
+            claims
+                .get(&command_id)
+                .is_some_and(|current| Arc::ptr_eq(current, notify))
+        })
+    }
+}
+
+/// Releases one process-local reset claim and wakes a waiting duplicate.
+struct ResetClaimGuard {
+    command_id: Id,
+}
+
+impl Drop for ResetClaimGuard {
+    fn drop(&mut self) {
+        let notify = with_reset_claims(|claims| claims.remove(&self.command_id));
+        if let Some(notify) = notify {
+            // Wake every duplicate waiting on this id, not just one: each
+            // re-reads the settled row (or takes the released id over) itself.
+            notify.notify_waiters();
+        }
+    }
+}
+
+/// Polls a claimed reset command for its recorded answer, up to `budget`.
+///
+/// Returns `Ok(None)` when the budget expires with the row still unsettled.
+/// Callers decide what that means: a delivery that lost the claim race answers
+/// a retryable Conflict, while a takeover first gives another possible owner a
+/// short grace period and then runs the reset itself.
+async fn recorded_reset_within(
+    context: &CommandContext<'_>,
+    command_id: Id,
+    account: &Account,
+    computer: Id,
+    budget: std::time::Duration,
+) -> Result<Option<Outcome>, ApiError> {
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        let record = context
+            .store
+            .command(command_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::internal("the claimed reset command vanished"))?;
+        if record.result.is_some() {
+            return reset_replayed(record, account, computer).map(Some);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        tokio::time::sleep(RESET_CLAIM_POLL).await;
+    }
+}
+
 /// Why a reset operation still holds its Computer's mark.
 enum ResetOwner {
     /// The caller owns cleanup; dropping before any side effect releases the
@@ -1584,7 +2072,14 @@ impl ResetRun {
 
     /// Leaves the mark for the worker manager, and wakes now so a queued run
     /// can be scheduled again; recovery wakes it once more after the clear.
+    ///
+    /// The unknown-outcome marker is what tells a same-id retry that the
+    /// unsettled record row is in doubt, not a failed attempt: the retry must
+    /// answer a transient Conflict until the manager resolves the doubt.
     fn handoff(&mut self) {
+        if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.mark_unknown_reset(self.computer);
+        }
         self.owner = ResetOwner::Handoff;
         if let Some(deps) = &self.wake {
             deps.plane.runs.wake_all_deps(deps);
@@ -1613,7 +2108,17 @@ impl Drop for ResetRun {
         let release = match &self.owner {
             ResetOwner::Caller => true,
             ResetOwner::Tracker(registered) => {
-                !registered.load(std::sync::atomic::Ordering::SeqCst)
+                let registered = registered.load(std::sync::atomic::Ordering::SeqCst);
+                if registered {
+                    // A cancelled delivery whose Supervisor request may still
+                    // run leaves an in-doubt result, exactly like an unknown
+                    // answer: the manager owns the mark, and a same-id retry
+                    // must not take the row over until it resolves.
+                    if let Ok(mut runtime) = self.runtime.lock() {
+                        runtime.mark_unknown_reset(self.computer);
+                    }
+                }
+                !registered
             }
             ResetOwner::Local | ResetOwner::Handoff | ResetOwner::Settled => false,
         };
@@ -1654,9 +2159,12 @@ fn reset_replayed(
     account: &Account,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
+    // Callers answer a settled record before reaching here. A NULL result that
+    // arrives anyway belongs to a reset that is still running or was
+    // interrupted, so the id stays usable and the answer says to retry.
     let Some(recorded) = record.result else {
         return Err(ApiError::conflict(
-            "a previous reset with this command id did not finish; use a new command id",
+            "the reset this command started has no recorded answer yet; retry the same command",
         ));
     };
     if recorded.get("user") != Some(&json!(account.id))

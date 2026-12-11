@@ -3679,6 +3679,7 @@ async fn space_provider_http_400_scrubs_api_key_before_record_and_chat() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,

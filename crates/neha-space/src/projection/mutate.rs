@@ -90,6 +90,7 @@ impl ProjectionPlanner {
             });
             if let RunScope::Bot { bot, .. } = scope {
                 output.delete(ProjectionMutation::ApprovalBotDelete { bot_id: *bot });
+                output.delete(ProjectionMutation::CompactionBotDelete { bot_id: *bot });
             }
             // The same cascade removes every Message and Compaction of the
             // private Chats it covers. Naming the Chat clears those tables in
@@ -538,6 +539,7 @@ fn action_row(
         tool: action.tool.clone(),
         arguments_json: text(&action.arguments)?,
         server_id: id(action.server),
+        computer_id: id(action.computer),
         skill_id: id(action.skill),
         script: action.script.clone(),
         script_sha256: action.script_sha256.clone(),

@@ -87,13 +87,18 @@ export default function Popover(props: {
         if (target && (panel()?.contains(target) || anchor.contains(target))) return;
         props.onClose();
       };
-      document.addEventListener("pointerdown", dismiss);
+      const dismissFromIframe = () => {
+        if (document.activeElement?.tagName === "IFRAME") props.onClose();
+      };
+      document.addEventListener("pointerdown", dismiss, true);
+      window.addEventListener("blur", dismissFromIframe);
       window.addEventListener("resize", place);
       window.addEventListener("scroll", place, { capture: true, passive: true });
       const release = openShortcutLayer({ id: "popover", close: props.onClose });
       return () => {
         observer?.disconnect();
-        document.removeEventListener("pointerdown", dismiss);
+        document.removeEventListener("pointerdown", dismiss, true);
+        window.removeEventListener("blur", dismissFromIframe);
         window.removeEventListener("resize", place);
         window.removeEventListener("scroll", place, { capture: true });
         release();

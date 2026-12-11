@@ -204,6 +204,10 @@ const host: Record<HostKey, string> = {
   "host.admin.tabs.spaces": "Spaces",
   "host.admin.tabs_label": "管理栏目",
   "host.admin.title": "管理",
+  "host.admin.verify.action": "验证邮箱",
+  "host.admin.verify.hint":
+    "密码重置与账号恢复都从该邮箱开始。请立即验证，以免无法取回自己的账号。",
+  "host.admin.verify.title": "验证 Operator 邮箱",
   "host.create.action": "创建 Space",
   "host.create.address": "地址",
   "host.create.address_hint": "留空则自动选择",

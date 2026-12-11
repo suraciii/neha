@@ -339,6 +339,62 @@ async fn a_refused_memory_call_records_the_refusal_as_its_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_remember_call_refuses_a_credential_and_points_at_the_vault() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        tool(
+            "remember",
+            json!({"kind": "note", "text": "deploy key sk-proj-Abc123defGHI456jkl"}),
+        ),
+        text("Noted."),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+
+    let first = send(&mut socket, chat, "remember the deploy key").await;
+    assert_eq!(first["status"], "succeeded");
+    let answer = {
+        let requests = recorded.lock().unwrap();
+        requests[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .and_then(|message| message["content"].as_str())
+            .expect("the Model read the refusal")
+            .to_owned()
+    };
+    assert!(answer.contains("Vault"), "{answer}");
+    assert!(!answer.contains("sk-proj-Abc123defGHI456jkl"), "{answer}");
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != neha::record::EventKind::MemoryAdded),
+        "a refused note writes no entry"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event.kind == neha::record::EventKind::MemoryAnswered
+                && event.data["answer"] == json!(answer)
+        }),
+        "the refusal is recorded as the memory tool's answer"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn memory_events_reach_only_a_caller_that_names_the_capability() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
@@ -799,6 +855,7 @@ async fn the_owner_sets_and_clears_the_bots_instructions() {
             manage_bots: None,
             instructions: instructions.map(str::to_owned),
             clear_instructions: clear,
+            computer: None,
         })
     };
 

@@ -40,6 +40,7 @@ use crate::model::{ModelClient, ModelError};
 use crate::ownership::OwnershipGuard;
 use crate::proxy::ProxyConfig;
 
+pub(crate) use crate::authority::{canonical_authority, same_authority, split_authority};
 use crate::secrets::SecretsError;
 pub use crate::space::Running;
 use crate::state::State as SpaceState;
@@ -80,6 +81,8 @@ pub(crate) use models::{
     ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
     DeploymentUsageDebit, HostedComputePricing,
 };
+pub(crate) use origin::{OriginKind, ResolvedOrigin};
+pub(crate) use origin::{browser_origin, resolve, resolve_headers};
 #[cfg(any(test, feature = "test-support"))]
 use pairing::MAX_PAIRING_FIELD_BYTES;
 pub use pairing::PairingAttempts;
@@ -90,11 +93,8 @@ use pairing::{
     computer_pair_start, computer_ticket,
 };
 pub(crate) use proxy::browser_host as local_browser_host;
-use proxy::{
-    browser_host, is_browser_authority, normalize_public_url, public_url_from_env,
-    refuse_unencrypted_listener, same_authority, split_authority,
-};
-pub(crate) use proxy::{canonical_authority, loopback_host};
+use proxy::{browser_host, is_browser_authority, public_url_from_env, refuse_unencrypted_listener};
+pub(crate) use proxy::{loopback_host, normalize_public_url};
 use push::{push_status, push_subscribe, push_unsubscribe};
 use sessions::logout;
 use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback};
@@ -130,6 +130,7 @@ pub(crate) mod fanout;
 mod files;
 mod guard;
 mod models;
+mod origin;
 mod pairing;
 mod proxy;
 mod push;
@@ -193,6 +194,9 @@ pub struct SpaceServer {
     uploads: Mutex<std::collections::HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     ui: Option<PathBuf>,
     session_cookie: String,
+    /// The one external HTTPS origin a Local Space also serves, when its
+    /// operator configured a trusted TLS proxy in front of it.
+    pub(crate) external_origin: Option<String>,
     /// The authority the browser uses: the public origin or the local host and port.
     browser_authority: Mutex<Option<String>>,
     /// The Gateway authentication and forwarded-address policy.
@@ -423,16 +427,39 @@ impl SpaceServer {
         }
     }
 
-    fn clear_session_headers(&self) -> HeaderMap {
+    /// Returns the canonical browser origin this Space serves.
+    pub(crate) fn browser_origin(&self) -> String {
+        self.plane.browser_origin()
+    }
+
+    /// Returns the policy of the origin this Space's browser clients use.
+    ///
+    /// Test helpers and cookie assertions name the deployment's own browser
+    /// origin without a request; the resolver still decides its shape.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn canonical_origin(&self) -> ResolvedOrigin {
+        let origin = self.browser_origin();
+        let host = origin
+            .split_once("://")
+            .map_or(origin.as_str(), |(_, rest)| rest);
+        resolve(self, host).unwrap_or_else(|| origin::local(self))
+    }
+
+    /// Returns whether the request's own origin is served over TLS.
+    ///
+    /// Session cookies a request sets must carry `Secure` exactly when the
+    /// browser reached that origin over HTTPS; the Local `.localhost` origin
+    /// and an external proxied origin differ in one request set.
+    pub(crate) fn request_secure(&self, headers: &HeaderMap) -> bool {
+        resolve_headers(self, headers).is_some_and(|origin| origin.secure_cookie)
+    }
+
+    fn clear_session_headers(&self, origin: &ResolvedOrigin) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        let secure = if self.browser_scheme() == "https" {
-            "; Secure"
-        } else {
-            ""
-        };
+        let secure = if origin.secure_cookie { "; Secure" } else { "" };
         let cookie = format!(
             "{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}",
-            self.session_cookie
+            origin.cookie_name
         );
         if let Ok(value) = axum::http::HeaderValue::from_str(&cookie) {
             headers.insert(SET_COOKIE, value);
@@ -440,19 +467,15 @@ impl SpaceServer {
         headers
     }
 
-    fn session_headers(&self, token: &str) -> HeaderMap {
+    fn session_headers(&self, origin: &ResolvedOrigin, token: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        let secure = if self.browser_scheme() == "https" {
-            "; Secure"
-        } else {
-            ""
-        };
+        let secure = if origin.secure_cookie { "; Secure" } else { "" };
         // The handoff returns from the deployment root, which a development
         // HTTP deployment reaches as a different site (`localhost` to
         // `work.localhost`). Strict would withhold the new cookie on that
         // top-level return and loop back to sign-in. Lax still keeps mutations
         // first-party, and HTTPS deployments keep Strict.
-        let same_site = if secure.is_empty()
+        let same_site = if !origin.secure_cookie
             && matches!(
                 self.config.policy.address_mode,
                 crate::config::AddressMode::Subdomain { .. }
@@ -463,7 +486,7 @@ impl SpaceServer {
         };
         let cookie = format!(
             "{}={token}; Path=/; HttpOnly; SameSite={same_site}; Max-Age={SESSION_MAX_AGE_SECONDS}{secure}",
-            self.session_cookie
+            origin.cookie_name
         );
         if let Ok(value) = axum::http::HeaderValue::from_str(&cookie) {
             headers.insert(SET_COOKIE, value);
@@ -932,7 +955,7 @@ pub mod test_support {
     pub fn session_set_cookie(running: &Running, token: &str) -> String {
         running
             .server
-            .session_headers(token)
+            .session_headers(&running.server.canonical_origin(), token)
             .get(axum::http::header::SET_COOKIE)
             .expect("the Session cookie")
             .to_str()

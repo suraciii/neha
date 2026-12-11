@@ -122,6 +122,11 @@ event_kinds! {
         ComputerRenamed(super::ComputerRenamed) => "neha.computer.renamed",
         /// A Desktop was deleted.
         ComputerDeleted(super::ComputerDeleted) => "neha.computer.deleted",
+        /// A Computer's owner let one of their Bots use it beside its Home
+        /// Computer.
+        ComputerGrantAdded(super::ComputerGrantAdded) => "neha.computer.grant.added",
+        /// A Computer's owner revoked that grant.
+        ComputerGrantRemoved(super::ComputerGrantRemoved) => "neha.computer.grant.removed",
         /// A Chat was created.
         ChatCreated(super::ChatCreated) => "neha.chat.created",
         /// A Group was created.

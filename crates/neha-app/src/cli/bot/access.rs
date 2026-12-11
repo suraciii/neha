@@ -131,6 +131,23 @@ pub(super) fn print_access(credential: &Credential, bot: &BotView) -> Result<()>
 
 /// Writes one Bot's file access: its full-access state, then its grants.
 pub(super) fn write_access(out: &mut impl Write, bot: &BotView) -> Result<()> {
+    // A Bot that may use a granted Computer prints one block per Computer:
+    // the same folder may be writable on one machine and invisible on another.
+    if !bot.granted_computers.is_empty() {
+        writeln!(out, "  home computer: {}", bot.computer)?;
+        write_one_computer(out, bot.full_access, &bot.grants, &bot.read_grants)?;
+        for computer in &bot.granted_computers {
+            let access = bot.computer_access.get(computer);
+            writeln!(out, "  granted computer: {computer}")?;
+            write_one_computer(
+                out,
+                access.is_some_and(|access| access.full_access),
+                access.map_or(&[] as &[String], |access| access.grants.as_slice()),
+                access.map_or(&[] as &[String], |access| access.read_grants.as_slice()),
+            )?;
+        }
+        return Ok(());
+    }
     let full_access = if bot.full_access { "on" } else { "off" };
     writeln!(out, "  full access: {full_access}")?;
     if bot.grants.is_empty() {
@@ -146,6 +163,28 @@ pub(super) fn write_access(out: &mut impl Write, bot: &BotView) -> Result<()> {
         writeln!(out, "  read-only grant {grant}")?;
     }
 
+    Ok(())
+}
+
+/// Writes one Computer's access lines.
+fn write_one_computer(
+    out: &mut impl Write,
+    full_access: bool,
+    grants: &[String],
+    read_grants: &[String],
+) -> Result<()> {
+    let full_access = if full_access { "on" } else { "off" };
+    writeln!(out, "    full access: {full_access}")?;
+    if grants.is_empty() {
+        writeln!(out, "    grants: none")?;
+    } else {
+        for grant in grants {
+            writeln!(out, "    grant {grant}")?;
+        }
+    }
+    for grant in read_grants {
+        writeln!(out, "    read-only grant {grant}")?;
+    }
     Ok(())
 }
 
@@ -178,21 +217,79 @@ mod tests {
         ));
         match parse(&["bot", "grant", bot_text.as_str(), "/data/shared"]) {
             Top::Bot {
-                command: BotCommand::Grant { bot: shown, path },
+                command:
+                    BotCommand::Grant {
+                        bot: shown,
+                        path,
+                        read_only,
+                        ..
+                    },
             } => {
                 assert_eq!(shown, bot);
                 assert_eq!(path, std::path::Path::new("/data/shared"));
+                assert!(!read_only);
             }
             _ => panic!("bot grant did not parse"),
         }
         match parse(&["bot", "revoke", bot_text.as_str(), "/data/shared"]) {
             Top::Bot {
-                command: BotCommand::Revoke { bot: shown, path },
+                command:
+                    BotCommand::Revoke {
+                        bot: shown,
+                        path,
+                        read_only,
+                        ..
+                    },
             } => {
                 assert_eq!(shown, bot);
                 assert_eq!(path, std::path::Path::new("/data/shared"));
+                assert!(!read_only);
             }
             _ => panic!("bot revoke did not parse"),
+        }
+        match parse(&[
+            "bot",
+            "grant",
+            bot_text.as_str(),
+            "/data/read",
+            "--read-only",
+        ]) {
+            Top::Bot {
+                command:
+                    BotCommand::Grant {
+                        bot: shown,
+                        path,
+                        read_only,
+                        ..
+                    },
+            } => {
+                assert_eq!(shown, bot);
+                assert_eq!(path, std::path::Path::new("/data/read"));
+                assert!(read_only);
+            }
+            _ => panic!("bot grant --read-only did not parse"),
+        }
+        match parse(&[
+            "bot",
+            "revoke",
+            bot_text.as_str(),
+            "/data/read",
+            "--read-only",
+        ]) {
+            Top::Bot {
+                command:
+                    BotCommand::Revoke {
+                        bot: shown,
+                        path,
+                        read_only,
+                        ..
+                    },
+            } => {
+                assert_eq!(shown, bot);
+                assert_eq!(path, std::path::Path::new("/data/read"));
+                assert!(read_only);
+            }
+            _ => panic!("bot revoke --read-only did not parse"),
         }
         match parse(&["bot", "full-access", bot_text.as_str(), "off"]) {
             Top::Bot {
@@ -201,6 +298,7 @@ mod tests {
                         bot: shown,
                         full_access,
                         yes,
+                        ..
                     },
             } => {
                 assert_eq!(shown, bot);
@@ -224,6 +322,54 @@ mod tests {
             let refused = Cli::try_parse_from(std::iter::once("neha").chain(line.iter().copied()));
             assert!(refused.is_err(), "{line:?} must be refused");
         }
+    }
+
+    #[test]
+    fn an_access_command_may_name_a_computer() {
+        let bot = Id::new();
+        let computer = Id::new();
+        let bot_text = bot.to_string();
+        let computer_text = computer.to_string();
+        match parse(&[
+            "bot",
+            "grant",
+            bot_text.as_str(),
+            "/data/shared",
+            "--computer",
+            computer_text.as_str(),
+        ]) {
+            Top::Bot {
+                command:
+                    BotCommand::Grant {
+                        bot: shown,
+                        path,
+                        read_only: _,
+                        computer: Some(named),
+                    },
+            } => {
+                assert_eq!(shown, bot);
+                assert_eq!(path, std::path::Path::new("/data/shared"));
+                assert_eq!(named, computer);
+            }
+            _ => panic!("bot grant --computer did not parse"),
+        }
+        assert!(matches!(
+            parse(&[
+                "bot",
+                "full-access",
+                bot_text.as_str(),
+                "off",
+                "--computer",
+                computer_text.as_str(),
+            ]),
+            Top::Bot {
+                command: BotCommand::FullAccess {
+                    computer: Some(named),
+                    full_access: false,
+                    ..
+                },
+            } if named == computer
+        ));
     }
 
     #[test]
@@ -313,6 +459,8 @@ mod tests {
             picture: None,
             response_mode: Default::default(),
             usage: BotUsage::default(),
+            computer_access: Default::default(),
+            granted_computers: Vec::new(),
         }
     }
 

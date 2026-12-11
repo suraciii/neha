@@ -347,7 +347,7 @@ impl<'a> StandingOps<'a> {
         .acting(account);
         draft.validate().map_err(invalid_event)?;
         let at = self.expiry.clock().now();
-        let next = work.updated(&data, at, account);
+        let next = crate::state::update_standing_work(&work, &data, at, account);
         self.append_with_result_at(
             command,
             fingerprint,
@@ -1855,6 +1855,117 @@ pub(crate) fn next_unhandled(state: &State, work: &StandingWorkView) -> Option<T
 
 pub(crate) const STALE_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
+/// A gate the hosting open provides: true once the deployment stopped opening.
+pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Test-only synthetic wake Bot that reaches the startup wake gate.
+#[cfg(feature = "test-support")]
+static FORCED_STARTUP_WAKES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
+    std::sync::Mutex::new(None);
+
+/// Test-only record of the Bots the startup scan woke.
+#[cfg(feature = "test-support")]
+static STARTUP_WAKES: std::sync::Mutex<Vec<(Id, Id)>> = std::sync::Mutex::new(Vec::new());
+
+/// One installed startup wake pause.
+#[cfg(feature = "test-support")]
+type StartupWakePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+/// Test-only pauses at the startup wake gate.
+#[cfg(feature = "test-support")]
+static STARTUP_WAKE_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, StartupWakePause>>,
+> = std::sync::Mutex::new(None);
+
+/// Forces the next startup wake to carry one Bot into the wake gate.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn force_startup_wake_for_test(space: Id, bot: Id) {
+    FORCED_STARTUP_WAKES
+        .lock()
+        .expect("forced standing wake lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(space)
+        .or_default()
+        .push(bot);
+}
+
+/// Pauses the next startup wake at its gate for one Space.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn pause_startup_wake_for_test(space: Id) -> StartupWakePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    STARTUP_WAKE_PAUSES
+        .lock()
+        .expect("startup wake pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(space, pause.clone());
+    pause
+}
+
+/// Returns the Bots the startup scan woke for one Space, and clears them.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn startup_wakes_for_test(space: Id) -> Vec<Id> {
+    let mut records = STARTUP_WAKES.lock().expect("startup wake record");
+    let taken = records
+        .iter()
+        .filter(|(recorded, _)| *recorded == space)
+        .map(|(_, bot)| *bot)
+        .collect();
+    records.retain(|(recorded, _)| *recorded != space);
+    taken
+}
+
+/// Pauses at the startup wake gate, when a test installed a pause.
+#[cfg(feature = "test-support")]
+async fn pause_startup_wake(space: Option<Id>) {
+    let Some(space) = space else { return };
+    let pause = STARTUP_WAKE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Takes the forced startup wake Bots for one Space.
+#[cfg(feature = "test-support")]
+fn take_forced_startup_wakes(space: Option<Id>) -> Vec<Id> {
+    let Some(space) = space else {
+        return Vec::new();
+    };
+    FORCED_STARTUP_WAKES
+        .lock()
+        .ok()
+        .and_then(|mut forced| forced.as_mut().and_then(|forced| forced.remove(&space)))
+        .unwrap_or_default()
+}
+
+/// Records one startup wake for the test assertion.
+#[cfg(feature = "test-support")]
+fn record_startup_wake(space: Option<Id>, bot: Id) {
+    if let Some(space) = space {
+        STARTUP_WAKES
+            .lock()
+            .expect("startup wake record")
+            .push((space, bot));
+    }
+}
+
+/// Returns the Space identifier a test hook keys on.
+#[cfg(feature = "test-support")]
+fn startup_space(server: &SpaceServer) -> Option<Id> {
+    server.space_id.parse().ok()
+}
+
+/// Returns whether a startup scan must stop before enqueueing or waking.
+fn startup_stopped(server: &SpaceServer, halt: Option<&StartupHalt>) -> bool {
+    server.is_closed() || halt.is_some_and(|halt| halt())
+}
+
 fn is_stale(now: Timestamp, scheduled_at: Timestamp) -> bool {
     now.as_microseconds()
         .saturating_sub(scheduled_at.as_microseconds())
@@ -1871,7 +1982,18 @@ fn next_backoff(current: Duration) -> Duration {
 
 /// Runs the startup scan and then the record-driven deadline watcher.
 pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, String> {
-    if server.is_closed() {
+    spawn_with_halt(server, None).await
+}
+
+/// Runs the startup scan behind a hosting stop gate, then the watcher.
+///
+/// The scan re-checks the gate before firing or waking Standing Work: an open
+/// that a shutdown refuses must not start a Run pump on an unpublished runtime.
+pub(crate) async fn spawn_with_halt(
+    server: Arc<SpaceServer>,
+    halt: Option<StartupHalt>,
+) -> Result<JoinHandle<()>, String> {
+    if startup_stopped(&server, halt.as_ref()) {
         return Ok(tokio::spawn(async {}));
     }
     let mut events = server.events.subscribe();
@@ -1880,21 +2002,28 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
         // The startup scan runs in the starting task; a spawn does not inherit
         // task-locals, so it enters its own command root here.
         crate::commands::command_root(async {
+            if startup_stopped(&server, halt.as_ref()) {
+                return Ok::<(), String>(());
+            }
             let _decision = server.standing.lock.lock().await;
             let ops = server.standing_ops();
             ops.scan_stale().await.map_err(|error| error.to_string())?;
-            tick(&server, &ops, true)
+            tick_with_halt(&server, &ops, true, halt.as_ref())
                 .await
                 .map_err(|error| error.to_string())?;
             Ok::<(), String>(())
         })
         .await?;
     }
+    // A stop that began after the scan must not start the watcher either.
+    if startup_stopped(&server, halt.as_ref()) {
+        return Ok(tokio::spawn(async {}));
+    }
     Ok(tokio::spawn(crate::commands::command_root(async move {
         let mut backoff = Duration::ZERO;
         let mut pending_check_recovery = false;
         loop {
-            if server.is_closed() {
+            if startup_stopped(&server, halt.as_ref()) {
                 return;
             }
             let now = server.expiry.clock().now();
@@ -1908,10 +2037,13 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                 _ = stopping.recv() => return,
                 result = events.recv() => match result {
                     Ok(event) => {
-                        if server.is_closed() {
+                        if startup_stopped(&server, halt.as_ref()) {
                             return;
                         }
-                        if let Err(error) = on_event(&server, &event, pending_check_recovery).await {
+                        if let Err(error) =
+                            on_event(&server, &event, pending_check_recovery, halt.as_ref())
+                                .await
+                        {
                             pending_check_recovery = true;
                             backoff = next_backoff(backoff);
                             tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot process Standing Work");
@@ -1927,7 +2059,10 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                     }
                     Err(RecvError::Lagged(_)) => {
                         let _decision = server.standing.lock.lock().await;
-                        if let Err(error) = tick(&server, &server.standing_ops(), true).await {
+                        if let Err(error) =
+                            tick_with_halt(&server, &server.standing_ops(), true, halt.as_ref())
+                                .await
+                        {
                             pending_check_recovery = true;
                             backoff = next_backoff(backoff);
                             tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot scan Standing Work");
@@ -1957,7 +2092,9 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                     if server.is_closed() {
                         return;
                     }
-                    if let Err(error) = tick(&server, &server.standing_ops(), true).await {
+                    if let Err(error) =
+                        tick_with_halt(&server, &server.standing_ops(), true, halt.as_ref()).await
+                    {
                         pending_check_recovery = true;
                         backoff = next_backoff(backoff);
                         tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot fire Standing Work");
@@ -1980,9 +2117,10 @@ async fn on_event(
     server: &Arc<SpaceServer>,
     event: &Event,
     recover_checks: bool,
+    halt: Option<&StartupHalt>,
 ) -> Result<(), String> {
     let _decision = server.standing.lock.lock().await;
-    if server.is_closed() {
+    if startup_stopped(server, halt) {
         return Ok(());
     }
     let ops = server.standing_ops();
@@ -2019,15 +2157,16 @@ async fn on_event(
             }
         }
     }
-    tick(server, &ops, recover_checks).await
+    tick_with_halt(server, &ops, recover_checks, halt).await
 }
 
-async fn tick(
+async fn tick_with_halt(
     server: &Arc<SpaceServer>,
     ops: &StandingOps<'_>,
     recover_checks: bool,
+    halt: Option<&StartupHalt>,
 ) -> Result<(), String> {
-    if server.is_closed() {
+    if startup_stopped(server, halt) {
         return Ok(());
     }
     ops.scan_stale().await.map_err(|error| error.to_string())?;
@@ -2040,7 +2179,7 @@ async fn tick(
         .copied()
         .collect();
     for work in work_ids {
-        if server.is_closed() {
+        if startup_stopped(server, halt) {
             return Ok(());
         }
         ops.maybe_auto_pause(work)
@@ -2072,7 +2211,7 @@ async fn tick(
         }
     }
     for (work, at) in due {
-        if server.is_closed() {
+        if startup_stopped(server, halt) {
             return Ok(());
         }
         let command = fire_command(work, at);
@@ -2088,7 +2227,7 @@ async fn tick(
             .await
             .map_err(|error| error.to_string())?;
         for check in checks {
-            if server.is_closed() {
+            if startup_stopped(server, halt) {
                 return Ok(());
             }
             ops.complete_check(check)
@@ -2096,11 +2235,17 @@ async fn tick(
                 .map_err(|error| error.to_string())?;
         }
     }
-    wake_standing_bots(server).await?;
+    wake_standing_bots(server, halt).await?;
     Ok(())
 }
 
-async fn wake_standing_bots(server: &Arc<SpaceServer>) -> Result<(), String> {
+async fn wake_standing_bots(
+    server: &Arc<SpaceServer>,
+    halt: Option<&StartupHalt>,
+) -> Result<(), String> {
+    if startup_stopped(server, halt) {
+        return Ok(());
+    }
     let active_ids = server
         .store
         .reader()
@@ -2122,7 +2267,20 @@ async fn wake_standing_bots(server: &Arc<SpaceServer>) -> Result<(), String> {
         bots
     };
     for bot in bots {
+        if startup_stopped(server, halt) {
+            return Ok(());
+        }
         server.runs.enqueue(server, bot);
+        #[cfg(feature = "test-support")]
+        record_startup_wake(startup_space(server), bot);
+    }
+    #[cfg(feature = "test-support")]
+    for bot in take_forced_startup_wakes(startup_space(server)) {
+        pause_startup_wake(startup_space(server)).await;
+        if startup_stopped(server, halt) {
+            return Ok(());
+        }
+        record_startup_wake(startup_space(server), bot);
     }
     Ok(())
 }

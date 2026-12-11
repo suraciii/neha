@@ -23,8 +23,8 @@ use crate::state::{BotUsage, BotView, ModelView, State, primary_bot_offer_comman
 use crate::store::Store;
 
 use crate::commands::{
-    CommandContext, Outcome, append, append_confirming, bots_on, check_thinking_capability,
-    checked_grant, discard_hosted_workspace, effective_space_default_model_id,
+    CommandContext, Outcome, append, append_confirming, check_thinking_capability, checked_grant,
+    computer_users, discard_hosted_workspace, effective_space_default_model_id,
     ensure_space_computer, existing, existing_outcome, fresh_hosted, hosted_workspace, json_error,
     load_deployment_catalog, local_computer, normalized_grants_for, read, recorded_outcome,
     replay_owned, stop_end_events, store_error, viewed_computer, viewed_computer_for,
@@ -187,6 +187,11 @@ fn viewed_bot(
     if viewer != bot.owner {
         value["full_access"] = json!(false);
         value["grants"] = json!([]);
+        value["read_grants"] = json!([]);
+        value["computer_access"] = json!({});
+        value["granted_computers"] = json!([]);
+    } else {
+        value["granted_computers"] = json!(state.granted_computers(bot.id));
     }
 
     Ok(value)
@@ -380,7 +385,9 @@ pub(crate) async fn bot_create(
                 if view.owner != account.id {
                     return Err(ApiError::not_found("no such Computer"));
                 }
-                if view.sharing == ComputerSharing::Exclusive && bots_on(&state, computer) > 0 {
+                if view.sharing == ComputerSharing::Exclusive
+                    && !computer_users(&state, computer).is_empty()
+                {
                     return Err(ApiError::invalid_argument(
                         "that Computer is exclusive and already has a Bot; make it shared first",
                     ));
@@ -508,11 +515,11 @@ pub(crate) async fn bot_create(
 /// Gives a User who has no Primary Bot one named `Neha`, and points the slot
 /// at it.
 ///
-/// The offer is the Space's, not a Bot's: a Space with no default Model has
-/// nothing to give, and a Space that turned the first Bot off offers nothing.
-/// The deterministic command is what makes the offer happen once per User:
-/// deleting the Bot leaves the recorded command behind, so the same User is
-/// never offered another.
+/// The offer is the Space's, not a Bot's: a Space offers `Neha` even before a
+/// default Model exists (unless First Bot is turned off), so first-run
+/// onboarding happens inside `Neha`'s Chat. The deterministic command is what
+/// makes the offer happen once per User: deleting the Bot leaves the recorded
+/// command behind, so the same User is never offered another.
 pub async fn ensure_primary_bot(
     context: &CommandContext<'_>,
     account: &Account,
@@ -524,7 +531,7 @@ pub async fn ensure_primary_bot(
     // a connection that races another cannot make a second Space Computer or Bot.
     let _decisions = context.locks.approvals().await;
     let _assignment = context.locks.computer_assignments().await;
-    let has_local_default = {
+    {
         let state = context
             .state
             .read()
@@ -536,38 +543,13 @@ pub async fn ensure_primary_bot(
             return Ok(None);
         }
         // The Space may have turned the first Bot off; a joining User then
-        // starts from the ordinary first-run setup.
+        // creates their own Bot after a Provider is connected.
         if !state.welcome_bot() {
             return Ok(None);
         }
         // A User who already has a Primary Bot, or who was offered one before
         // and deleted it, is not offered another.
         if state.primary_bot(account.id).is_some() || state.primary_bot_initialized(account.id) {
-            return Ok(None);
-        }
-        state.default_model().is_some()
-    };
-    if !has_local_default {
-        let deployment_ready = if let Some((space_id, delegated)) = context.delegated_models() {
-            let credit = delegated.space_credit(space_id).await.ok().flatten();
-            let funded = credit.is_some_and(|credit| {
-                !credit.global_paused && !credit.suspended && credit.remaining_micro_usd > 0
-            });
-            if funded {
-                let deployment = load_deployment_catalog(context.delegated_models()).await;
-                let policy = context.store.quota_policy().await.unwrap_or_default();
-                let state = context
-                    .state
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !deployment_ready {
             return Ok(None);
         }
     }
@@ -826,7 +808,7 @@ pub(crate) async fn bot_move(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if bots_on(&state, computer) > 0 {
+        if !computer_users(&state, computer).is_empty() {
             return Err(ApiError::invalid_argument(
                 "that Computer is exclusive and already has a Bot; make it shared first",
             ));
@@ -1602,9 +1584,10 @@ fn refuse_hosted_access_change(
         || update.read_grants.is_some()
         || update.read_grant_add.is_some()
         || update.read_grant_remove.is_some();
+    let target = update.computer.unwrap_or(bot.computer);
     let computer = state
         .computers
-        .get(&bot.computer)
+        .get(&target)
         .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
     if computer.kind == "hosted" && access_change {
         return Err(ApiError::invalid_argument(
@@ -1669,9 +1652,34 @@ fn plan_update(
         .owned_bot(update.bot, account)
         .ok_or_else(|| ApiError::not_found("no such Bot"))?
         .clone();
+    // An update names one Computer: its Home Computer when absent, or a
+    // Computer the owner granted. The fields the command edits are that
+    // Computer's, so the Bot's top-level access is re-based on it for the
+    // decision and restored before the answer is built.
+    let home = bot.computer;
+    let target = update.computer.unwrap_or(home);
+    if target != home {
+        let computer = state
+            .computers
+            .get(&target)
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if computer.owner != account || !state.has_computer_grant(target, bot.id) {
+            return Err(ApiError::invalid_argument(
+                "the Bot may not act on that Computer",
+            ));
+        }
+    }
+    let scoped = bot
+        .computer_access
+        .get(&target)
+        .cloned()
+        .unwrap_or_default();
+    bot.full_access = scoped.full_access;
+    bot.grants = scoped.grants;
+    bot.read_grants = scoped.read_grants;
     let computer = state
         .computers
-        .get(&bot.computer)
+        .get(&target)
         .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
     let access = context
         .links
@@ -1965,7 +1973,26 @@ fn plan_update(
             }
         }
     }
+    // Record which Computer the update changed, and put the Bot's top-level
+    // fields back to its Home Computer's entry: a reader that knows only the
+    // Home access must not read the granted Computer's grants as its own.
+    if target != home {
+        bot.computer_access.insert(
+            target,
+            crate::state::ComputerAccess {
+                full_access: bot.full_access,
+                grants: bot.grants.clone(),
+                read_grants: bot.read_grants.clone(),
+            },
+        );
+        let home_access = bot.computer_access.get(&home).cloned().unwrap_or_default();
+        bot.full_access = home_access.full_access;
+        bot.grants = home_access.grants;
+        bot.read_grants = home_access.read_grants;
+        data["computer"] = json!(target);
+    }
     bot.usage = usage;
+    bot.granted_computers = state.granted_computers(bot.id);
     let mut result = serde_json::to_value(bot).map_err(json_error)?;
     result["user"] = json!(account);
     let updated = data.as_object().is_some_and(|data| data.len() > 1);
@@ -2036,6 +2063,16 @@ pub(crate) async fn bot_show(
             .transpose()
             .map_err(json_error)?;
         let primary = state.primary_bot(account.id);
+        let mut computer = viewed_computer_for(
+            computer,
+            context.runtime,
+            context.links,
+            context.worker,
+            context.compute_meter(),
+            bot.owner,
+            account.id,
+        );
+        crate::commands::computers::fill_computer_roster(state, &mut computer, account.id);
         Ok(json!({
             "bot": viewed_bot(
                 state,
@@ -2044,15 +2081,7 @@ pub(crate) async fn bot_show(
                 primary,
                 usage,
             )?,
-            "computer": viewed_computer_for(
-                computer,
-                context.runtime,
-                context.links,
-                context.worker,
-                context.compute_meter(),
-                bot.owner,
-                account.id,
-            ),
+            "computer": computer,
             "chat": chat,
         }))
     })
@@ -2262,6 +2291,7 @@ mod tests {
             manage_bots: None,
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }
     }
 

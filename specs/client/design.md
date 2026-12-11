@@ -11,20 +11,22 @@ Owned by client. The Control Plane or Space serves the client, and the command s
 1. A browser client reaches a Space through the Space's origin. A Subdomain Space without a Space credential MAY pass through the root `/login` and `/__auth`; a SingleOrigin Space uses the shared Host Session directly.
 2. The Space serves client files only from the configured client directory, and a File's bytes only from its File store.
 3. A same-origin request carries the session cookie; a foreign origin requires a Bearer token.
-4. The Host Session cookie is `HttpOnly` and `SameSite=Strict`. A SingleOrigin Deployment uses one Host Session cookie for the Control Plane and default Space; a Subdomain Deployment adds a host-only Space credential after `/__auth`.
+4. The Host Session cookie is `HttpOnly` and `SameSite=Strict`, and it uses one name for each browser origin as [Space](../space/design.md#dual-origin) states. A SingleOrigin Deployment uses it for the Control Plane and default Space; a Subdomain Deployment adds a host-only Space credential after `/__auth`.
 5. The client holds no second copy of the record; the Space's record is the source of truth.
 
 ## Serving
 
 The Control Plane or Space serves the built client from a directory. The directory defaults to `ui/dist` and can be set with `--ui` or `NEHA_UI_DIR`.
 
-A Local Space listens on `127.0.0.1` and serves the browser client from a hostname stable for its home, under `.localhost`. The Host Session cookie is host-only on that hostname. The Deployment redirects browser requests on `127.0.0.1` or `localhost` to that canonical hostname and accepts no browser Session there.
+A Local Space listens on `127.0.0.1` and serves the browser client from a hostname stable for its home, under `.localhost`. A Local Space MAY also serve one external HTTPS origin through a TLS proxy; [Space](../space/design.md#dual-origin) states the routing, cookie, HSTS, and Content Security Policy rules for both origins.
 
 A Hosted Deployment sits behind a trusted TLS proxy that forwards to loopback. `SingleOrigin` uses one public origin; `Subdomain` uses the root domain and `<address>.<domain>`. The public origin is named by `NEHA_PUBLIC_URL`, a full `https://` origin, or by `--domain`/`NEHA_DOMAIN`, a host with an optional port.
 
-That origin is the browser hostname. The listener accepts its `Host` and `https` `Origin`, issues a `Secure` cookie, and redirects a loopback browser request to it. The proxy MUST preserve the public `Host` and `Origin` and terminate TLS; the Space still listens on loopback only.
+A Hosted Deployment's configured public origin is its only browser origin.
 
-The Space sends HSTS on the public origin, a Content Security Policy limited to its own origin, and cache rules that keep the shell fresh and content-named assets immutable.
+Each browser origin is a browser hostname. The listener accepts a `Host` and `Origin` only for an origin it serves, and a proxy MUST preserve the original `Host` and `Origin` and terminate TLS. The Space still listens on loopback only.
+
+Cache rules keep the shell fresh and content-named assets immutable.
 
 Without a public origin, the browser client uses its local hostname over `http`. An Origin is accepted only when it names the request's own host with the scheme the Space serves.
 
@@ -40,7 +42,7 @@ A page whose protocol the Space refuses is terminal: it sends no command, schedu
 
 `/api/shell` serves the current entry point under `/api`, which the client's worker never answers. An explicit reload reads it, verifies the shell, and navigates; the app restores the reader's route from the query before rendering. Ordinary navigations keep the cached shell and refresh it behind the page.
 
-The Space service worker MUST NOT serve or cache Control Plane pages (`/host.html`, `/admin`, and Control Plane routes) through the Space `/` shell cache. Same-origin Control Plane navigations pass straight to the server.
+The Space service worker MUST NOT serve or cache server-owned pages (`/host.html`, `/admin`, `/device`, `/login`, `/connect`, and Control Plane routes) through the Space `/` shell cache. Same-origin navigations to them pass straight to the server.
 
 The Space does not serve its home directory or any file outside the client directory, except a File's bytes from the File store. A client directory that contains the Space home, or sits inside it, is a start error.
 
@@ -74,7 +76,7 @@ A Notification click focuses an existing client and navigates it to that URL; wi
 
 Turning notifications off removes this device's subscription.
 
-The Electron desktop shell uses native notifications instead of Web Push. Its page reports the completion and waiting events it receives, while the window is not focused, and the shell's main process draws one native notification.
+The Electron desktop shell uses native notifications instead of Web Push. Its page reports the completion, failure, and waiting events it receives, while the window is not focused, and the shell's main process draws one native notification.
 
 The payload carries the Bot name and what happened, never work content; the page applies the User's Bot, Group, and Space mutes first. Choosing the notification focuses the shell and opens the named Chat. This path sends no `@` address notice and keeps no lease, and the shell asks for no browser push permission.
 
@@ -149,7 +151,7 @@ A multi-Space Deployment root loads in a separate remote view. The root view is 
 
 Only a trusted page reads or changes the saved Space list. A Space page loads
 over its own origin with the same sandbox and no Node integration. It gets
-exactly these eleven methods and never the list:
+exactly these twelve methods and never the list:
 
 | Method | What the Space page gets |
 | --- | --- |
@@ -164,6 +166,7 @@ exactly these eleven methods and never the list:
 | `openYourSpaces()` | In a multi-Space Deployment, opens that root in the root view and resolves `{ok:true}` or `{ok:false,message?}`; in SingleOrigin, resolves `{ok:false}` |
 | `notify(payload)` | Shows one native notification naming what happened; the payload carries no work content |
 | `onNotificationOpen(callback)` | Calls back with the Chat and optional Message when the User opens a notification, and returns a function that ends the subscription |
+| `onOpenPhoneConnect(callback)` | Calls back when the shell's **Connect phone…** action asks this Space to open its Connect phone dialog, and returns a function that ends the subscription |
 
 The shell exposes these methods only to a page whose origin belongs to a saved
 Space. A Space page learns no other Space's name or address. Until the saved
@@ -281,16 +284,41 @@ The trusted launcher's `nehaDesktop` bridge carries only these members. A Space 
 | `chooseLocal(useLocalComputer, useIsolatedComputers)` | Starts the Local Space with the two saved choices. Each is `true` only when the page passes `true`; a page that omits the second keeps it off |
 | `connectRemote(url)` | Adds the Space at `url` to the saved list and opens it |
 | `platform` | The shell's `process.platform` |
+| `remoteAccess()` | The saved Remote Access configuration plus the Local Space's origin and running state |
+| `setRemoteAccess(config)` | Validates and saves the configuration, then restarts the Local Space when the change needs it; a refusal carries the User-facing message |
+| `testRemoteAccess(origin)` | Probes one external origin from the main process and reports the latency or the failure class |
 
 With `useIsolatedComputers` the shell MUST follow this order and no other:
 
 1. Start `neha supervisor` with `--bind 127.0.0.1:0` and a random Bearer token, and wait until its control API and its bridge each print their address.
 2. On Linux pass no `--bridge-bind`, so the Supervisor binds the Docker bridge gateway itself; elsewhere pass `--bridge-bind 127.0.0.1`. The shell MUST NOT pass a wildcard.
-3. Start the bundled Space with `NEHA_WORKER_SUPERVISOR_URL`, `NEHA_WORKER_SUPERVISOR_TOKEN`, `NEHA_BOT_SPACE_URL=http://host.docker.internal:<bridge_port>`, and `NEHA_BOT_HOST=localhost`. It MUST NOT set `NEHA_PUBLIC_URL`.
+3. Start the bundled Space with `NEHA_WORKER_SUPERVISOR_URL`, `NEHA_WORKER_SUPERVISOR_TOKEN`, `NEHA_BOT_SPACE_URL=http://host.docker.internal:<bridge_port>`, and `NEHA_BOT_HOST=localhost`. It MUST NOT set `NEHA_PUBLIC_URL` unless Remote access is on; when on, that variable names the external origin and MUST NOT replace the loopback bot URLs.
 4. After the Space prints `127.0.0.1:<space_port>`, send `PUT http://127.0.0.1:<sup_port>/v1/local-space` with the Bearer token and `{"url":"http://host.docker.internal:<bridge_port>","host":"localhost:<space_port>"}`; only `204` completes the handshake.
 5. On a Local Space stop, a quit, or an update install, stop the Space first and the Supervisor after it.
 
 A Supervisor that cannot start, or refuses the registration, leaves the Local Space running without one, and the shell MUST tell the User. The shell starts no Supervisor while the saved choice is off, and the token MUST NOT reach a page or a log.
+
+### Remote access
+
+The trusted launcher and the menu own Remote access settings. The Space page's bridge has no member that reads, changes, or probes them.
+
+| Field | Contract |
+| --- | --- |
+| `enabled` | Whether the Local Space serves an external origin; off by default |
+| `externalOrigin` | The canonical external HTTPS origin, `https://<host>` with no path, query, fragment, credentials, or loopback host |
+| `port` | The loopback port, an integer from 1024 to 65535, default `7337` |
+| `preventSleep` | Whether to keep the computer from suspending while Remote access runs; on by default |
+| `trustedProxies` | The comma-separated proxy list passed as `NEHA_TRUSTED_PROXIES`, default `127.0.0.1,::1`; an empty list trusts no proxy |
+
+While enabled, the shell MUST start the bundled Space with `--port <port>` and the external origin, and it MUST set `NEHA_TRUSTED_PROXIES`. While disabled, it MUST start with `--port 0` and set neither variable. A bind failure MUST open a native dialog that names the port and offers the Remote Access settings; the shell MUST NOT choose another port.
+
+`testRemoteAccess` MUST send an HTTPS `GET` to `<origin>/healthz` from the main process with a five-second timeout. It MUST map a certificate failure to `tls`, a `403` or `404` to `host`, a timeout to `timeout`, and a DNS, refused, or unreachable answer to `unreachable`.
+
+The shell MAY keep the computer awake with Electron's `prevent-app-suspension` only while `enabled`, `preventSleep`, and a running Local Space all hold. It MUST release the blocker when any stops holding or the app quits.
+
+The menu MUST show `Remote access: Off` or `Remote access: On (127.0.0.1:<port>)` and offer the settings, **Connect phone**, and **Turn off Remote Access**.
+
+**Connect phone** MUST focus the Local Space and send `desktop:space-open-phone-connect`, or load the Local Space with `#connect-phone` when its window is closed. Either way the client opens Settings → Personal → Account and the QR dialog.
 
 ## Android updates
 
@@ -334,13 +362,32 @@ Every client reads `GET /api/host/config` for Deployment capabilities. The clien
 | `address_mode` | `single_origin` or `subdomain` |
 | `require_email` | Whether Hosted email is the required Account identifier |
 | `email_delivery` | Whether the Deployment can send verification and reset codes |
+| `initial_credit_enabled` | Whether the Deployment's configured one-time initial credit is nonzero; verification unlocks it when email delivery is configured |
 | `passkey_enabled` | Whether the authentication origin supports passkey ceremonies |
 | `default_space_id` | The default Space identifier, or `null` when none exists |
+| `space_name` | The default Space's readable name, when one exists |
 | `root_origin` | The Control Plane's authentication origin |
+| `external_origin` | The canonical external HTTPS origin; absent when remote access is off |
+| `deployment_mode` | `local`, `standalone`, or `cluster`; absent means a Hosted Deployment |
+| `connect_enabled` | Whether the Deployment can name a stable `/connect` origin; absent means no |
+
+`root_origin` and `origin` name the origin the request reached, so a remote client never receives the loopback listener's address. A link meant to be shared, including an invitation or a Space listing, names the external origin when the Deployment serves one.
 
 The client selects navigation and Account security placement from `ux_mode` and `address_mode`. A Subdomain Space renders Account security forms only at `root_origin`.
 
+The client shows **Connect phone** only while `connect_enabled` is `true`. The answer and every remote-facing answer MUST NOT reveal `NEHA_TRUSTED_PROXIES`, a listener port, a host path, or tunnel details.
+
 Every signed-in User reads `space_settings` for Space settings and the Space's directory name. A refused name read yields `null` without failing the Settings policies, and the client falls back to the host.
+
+### Android scanning
+
+The chooser shell, and only it, can scan a QR code. The Space WebView MUST keep receiving no native interface.
+
+The scanner MUST use an on-device CameraX preview with the ZXing core library and decode `QR_CODE` only. It MUST request the camera when the User taps the scan action and MUST leave typed entry unchanged when the permission is refused.
+
+A scanned string MUST pass `SpaceAddress.parse` before it reaches the Space WebView. That rule MUST keep a `/connect?pair=…` path and query, or an invitation path and fragment, and MUST extract the origin exactly as typed entry does.
+
+The Android app MUST NOT depend on Google Play Services.
 
 ## Navigating between a Space and its Deployment
 
@@ -361,6 +408,20 @@ Joining and signing in set the Host Session cookie. In `SingleOrigin`, that one 
 In `Subdomain`, the root holds the Host Session cookie and a Space receives its own host-only credential through `/__auth`. A Space credential grants only that Space and remains tied to its Host Session.
 
 The `Authorization` header remains for the CLI and other native clients. The browser client does not use it.
+
+## Browser connect
+
+`/connect` is a Space page the server owns, like `/device` and `/login`. It names the Space from `space_name`, falls back to the configuration's `domain`, and uses `Neha` when the configuration is unavailable. The service worker passes it to the server and never answers it from the shell cache.
+
+The page sends `POST /api/host/connect/start` with the `pair` query value when one is present. It polls `POST /api/host/connect/{device}/poll` at the returned interval until the answer is `approved` or `denied`.
+
+The page MUST NOT create, read, store, or log a Session token. The poll's session cookie is `HttpOnly`, and the page learns the outcome from the JSON answer alone.
+
+A signed-in browser leaves the page for `/`. A request that expires, is denied, or cannot reach a Local Space shows that state with Retry and a link to `/login`.
+
+The Settings dialog calls `POST /api/host/connect/pair` and polls `GET /api/host/connect/pair/{nonce}`. It approves and denies with the `POST /api/host/devices/approve` and `POST /api/host/devices/deny` requests the `/device` page uses, after `POST /api/host/devices/preview` names a typed code's client.
+
+The successful state offers the dismissible home-screen hint unless the page is already installed or notifications are granted. The hint stores no Record and sends no command.
 
 ## Pages
 

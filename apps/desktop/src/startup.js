@@ -18,6 +18,11 @@ function parseStartupLine(line) {
   const setup = line.match(/Setup: (http:\/\/\S+)/);
   if (setup) return { setup: setup[1] };
 
+  // A Dual-Origin Local Space (Remote Access on) prints the browser host it
+  // keeps for this computer instead of the single-origin browser line.
+  const localBrowser = line.match(/Local browser: (http:\/\/\S+)/);
+  if (localBrowser) return { browser: localBrowser[1] };
+
   const browser = line.match(/Open in a browser: (http:\/\/\S+)/);
   if (browser) return { browser: browser[1] };
 

@@ -2303,6 +2303,7 @@ async fn package_removal_serializes_with_rule_addition() {
             skill: None,
             script: None,
             server: Some("weekly-tools-docs".to_owned()),
+            computer: None,
         },
     ));
     assert!(futures_util::poll!(&mut rule_add).is_pending());

@@ -2033,3 +2033,49 @@ fn passive_control_wait_and_resume_leave_overlay_tasks_clean() {
         "passive Control wait and resume must not dirty OverlayState.tasks"
     );
 }
+
+#[test]
+fn a_computer_grant_projects_the_same_way_in_state_and_overlay() {
+    let (base, owner, bot, _chat) = vault_state();
+    let computer = Id::new();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/granted",
+                "name": "Laptop",
+            }),
+            4,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ComputerGrantAdded,
+            Author::User(owner),
+            serde_json::json!({"computer": computer, "bot": bot}),
+            5,
+        ),
+    );
+    assert!(direct.has_computer_grant(computer, bot));
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ComputerGrantRemoved,
+            Author::User(owner),
+            serde_json::json!({"computer": computer, "bot": bot}),
+            6,
+        ),
+    );
+    assert!(!direct.has_computer_grant(computer, bot));
+}

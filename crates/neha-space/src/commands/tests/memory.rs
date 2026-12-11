@@ -1,5 +1,6 @@
 use super::super::*;
 use super::test_support::*;
+use crate::bot::memory::{MemorySaveWrite, plan_memory_save};
 use crate::store::Projection as _;
 use neha_loop::tools::MemoryCall;
 
@@ -322,6 +323,68 @@ fn a_remember_plans_the_entry_its_kind_and_scope_name() {
 }
 
 #[test]
+fn a_remember_write_refuses_a_credential_but_a_client_save_is_kept() {
+    let (state, owner, bot, chat) = memory_space();
+    let run = Id::new();
+    for text in [
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+        "the deploy key is sk-proj-Abc123defGHI456jkl",
+    ] {
+        let MemoryWrite::Nothing(output) = plan_memory(
+            &state,
+            bot,
+            owner,
+            chat,
+            run,
+            &remember(MemoryKind::Note, MemoryScope::Owner, text, &[]),
+        ) else {
+            panic!("a credential is not a memory entry");
+        };
+        assert!(output.contains("Vault"), "{output}");
+        assert!(!output.contains(text), "{output}");
+    }
+
+    // An ordinary technical note keeps its UUID and commit hash.
+    let note = "uuid 550e8400-e29b-41d4-a716-446655440000 commit \
+                da39a3ee5e6b4b0d3255bfef95601890afd80709";
+    assert!(
+        matches!(
+            plan_memory(
+                &state,
+                bot,
+                owner,
+                chat,
+                run,
+                &remember(MemoryKind::Note, MemoryScope::Owner, note, &[]),
+            ),
+            MemoryWrite::Add { .. }
+        ),
+        "a note with a UUID and a git hash is ordinary text"
+    );
+
+    // A User's own save from a client never runs the Model's tool planner, so
+    // it is not refused.
+    assert!(
+        matches!(
+            plan_memory_save(
+                &state,
+                bot,
+                owner,
+                owner,
+                MemoryScope::Owner,
+                None,
+                MemoryKind::Note,
+                "-----BEGIN RSA PRIVATE KEY-----",
+                &[],
+                Id::new(),
+            ),
+            MemorySaveWrite::Add { .. }
+        ),
+        "the User's own save is not a Model tool call"
+    );
+}
+
+#[test]
 fn the_same_text_written_again_changes_nothing() {
     let (mut state, owner, bot, chat) = memory_space();
     let run = Id::new();
@@ -567,21 +630,10 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
     assert!(output.contains("4096"), "{output}");
 
     // The other way around: replacing a rule frees no note room.
+    // A cross-kind replacement (a rule replacing a note) does not free the
+    // written kind's room, and a note can never replace a rule at all.
     let (mut state, owner, bot, chat) = memory_space();
-    let rule = push_memory(
-        &mut state,
-        bot,
-        MemoryKind::Rule,
-        MemoryScope::Owner,
-        None,
-        owner,
-        false,
-        owner,
-        &"r".repeat(400),
-        &[],
-        4,
-    );
-    push_memory(
+    let note = push_memory(
         &mut state,
         bot,
         MemoryKind::Note,
@@ -590,7 +642,20 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
         bot,
         true,
         owner,
-        &"n".repeat(16000),
+        &"n".repeat(400),
+        &[],
+        4,
+    );
+    let _full_rules = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Rule,
+        MemoryScope::Owner,
+        None,
+        owner,
+        false,
+        owner,
+        &"r".repeat(4000),
         &[],
         5,
     );
@@ -601,15 +666,15 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
         chat,
         Id::new(),
         &remember(
-            MemoryKind::Note,
+            MemoryKind::Rule,
             MemoryScope::Owner,
-            &"x".repeat(500),
-            &[rule],
+            &"x".repeat(200),
+            &[note],
         ),
     ) else {
-        panic!("a replaced rule frees no note room");
+        panic!("a replaced note frees no rule room");
     };
-    assert!(output.contains("16384"), "{output}");
+    assert!(output.contains("4096"), "{output}");
 
     // A same-kind replacement still frees the room it replaces.
     let (mut state, owner, bot, chat) = memory_space();
@@ -867,8 +932,9 @@ fn a_remember_refuses_to_replace_an_entry_the_caller_cannot_remove() {
         &[],
         5,
     );
-    // Alice may replace her own words; the owner may replace anything; a
-    // stranger may not.
+    // Alice may replace her own rule with a rule; the owner may replace
+    // anything with a rule; a stranger may not; and a note never replaces a
+    // rule even for its author.
     assert!(matches!(
         plan_memory(
             &state,
@@ -876,11 +942,25 @@ fn a_remember_refuses_to_replace_an_entry_the_caller_cannot_remove() {
             alice,
             alice_chat,
             Id::new(),
-            &remember(MemoryKind::Note, MemoryScope::User, "a", &[rule]),
+            &remember(MemoryKind::Rule, MemoryScope::User, "a", &[rule]),
         ),
         MemoryWrite::Add { .. }
     ));
-    // The owner replaces it from the owner's Chat with an owner entry.
+    let MemoryWrite::Nothing(note_refusal) = plan_memory(
+        &state,
+        bot,
+        alice,
+        alice_chat,
+        Id::new(),
+        &remember(MemoryKind::Note, MemoryScope::User, "a", &[rule]),
+    ) else {
+        panic!("a note must never replace a rule");
+    };
+    assert!(
+        note_refusal.contains("cannot replace rule"),
+        "{note_refusal}"
+    );
+    // The owner replaces it from the owner's Chat with an owner rule.
     assert!(matches!(
         plan_memory(
             &state,
@@ -888,7 +968,7 @@ fn a_remember_refuses_to_replace_an_entry_the_caller_cannot_remove() {
             owner,
             chat,
             Id::new(),
-            &remember(MemoryKind::Note, MemoryScope::Owner, "c", &[rule]),
+            &remember(MemoryKind::Rule, MemoryScope::Owner, "c", &[rule]),
         ),
         MemoryWrite::Add { .. }
     ));
@@ -1499,10 +1579,10 @@ fn the_memory_prompt_separates_the_rules_from_the_notes() {
     let text = prompt.text();
     assert!(
         text.contains(&format!(
-            "[id={} 1970-01-01] rule one",
+            "[id={} 1970-01-01 seq=4] rule one",
             prompt.rules[0].memory
         )),
-        "a rule names its id and date: {text}"
+        "a rule names its id, date, and record seq: {text}"
     );
     let first_rule = text.find("rule one").unwrap();
     let rules = text.find("Rules from the User").unwrap();
@@ -2087,6 +2167,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
     let group = Id::new();
     let run = Id::new();
     let replaced = Id::new();
+    let rule = Id::new();
     {
         let mut state = space.plane.state.write().unwrap();
         for (id, admin, seq) in [(owner, true, 1), (member, false, 2)] {
@@ -2174,7 +2255,29 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
                 8,
             ))
             .unwrap();
-        for (kind, seq) in [(EventKind::RunQueued, 9), (EventKind::RunStarted, 10)] {
+        state
+            .apply(&event(
+                EventKind::MemoryAdded,
+                Author::Bot(bot),
+                Some(member),
+                json!({
+                    "memory": rule,
+                    "bot": bot,
+                    "kind": "rule",
+                    "scope": "group",
+                    "scope_id": group,
+                    "author": member,
+                    "author_bot": false,
+                    "acting": member,
+                    "source": Id::new(),
+                    "source_kind": "message",
+                    "text": "never drop this rule",
+                    "replaces": [],
+                }),
+                9,
+            ))
+            .unwrap();
+        for (kind, seq) in [(EventKind::RunQueued, 10), (EventKind::RunStarted, 11)] {
             state
                 .apply(&event(
                     kind,
@@ -2208,6 +2311,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         },
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2223,7 +2327,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
         },
         history_cursors: Vec::new(),
     };
-    let messages = log.flushed_conversation(&[]);
+    let messages = log.flushed_conversation(&[], "");
     let system = messages[0].content.as_deref().expect("the flush prompt");
     assert!(system.contains("Memory: `remember` writes"), "{system}");
     assert!(
@@ -2235,26 +2339,75 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
         Some("one-time resume hint"),
         "building the flush prompt consumes nothing"
     );
-    log.write_flushed_notes(vec![crate::bot::run::FlushedNote {
-        text: "merged group fact".to_owned(),
-        replaces: vec![replaced],
-    }])
+    log.write_flushed_notes(vec![
+        crate::bot::run::FlushedNote {
+            text: "merged group fact".to_owned(),
+            replaces: vec![replaced],
+        },
+        crate::bot::run::FlushedNote {
+            text: "attempted rule overwrite".to_owned(),
+            replaces: vec![rule],
+        },
+    ])
     .await;
 
-    let state = space.plane.state.read().unwrap();
-    let active = state.active_memories_of(bot);
-    assert_eq!(active.len(), 1);
-    let entry = active[0];
-    assert_eq!(entry.scope, MemoryScope::Group);
-    assert_eq!(entry.scope_id, Some(group));
-    assert_eq!(entry.text, "merged group fact");
-    assert_eq!(entry.source, run);
-    assert_eq!(entry.source_kind, MemorySourceKind::Run);
-    assert!(
-        state
-            .memories
+    {
+        let state = space.plane.state.read().unwrap();
+        let active = state.active_memories_of(bot);
+        assert_eq!(
+            active.len(),
+            2,
+            "the merged note and the protected rule both stay"
+        );
+        let entry = active
             .iter()
-            .any(|entry| entry.memory == replaced && entry.superseded)
+            .find(|entry| entry.kind == MemoryKind::Note)
+            .expect("merged group note");
+        assert_eq!(entry.scope, MemoryScope::Group);
+        assert_eq!(entry.scope_id, Some(group));
+        assert_eq!(entry.text, "merged group fact");
+        assert_eq!(entry.source, run);
+        assert_eq!(entry.source_kind, MemorySourceKind::Run);
+        assert!(
+            state
+                .memories
+                .iter()
+                .any(|entry| entry.memory == replaced && entry.superseded)
+        );
+        assert!(
+            state
+                .active_memories_of(bot)
+                .iter()
+                .any(|entry| entry.memory == rule && !entry.superseded),
+            "silent compaction flush must never supersede a User rule"
+        );
+    }
+
+    // The silent flush path plans through `plan_remember`, so a note carrying
+    // a credential is refused there exactly like an explicit `remember`.
+    log.write_flushed_notes(vec![
+        crate::bot::run::FlushedNote {
+            text: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n\
+                     -----END RSA PRIVATE KEY-----"
+                .to_owned(),
+            replaces: Vec::new(),
+        },
+        crate::bot::run::FlushedNote {
+            text: "deploy key sk-proj-Abc123defGHI456jkl".to_owned(),
+            replaces: Vec::new(),
+        },
+    ])
+    .await;
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .active_memories_of(bot)
+            .len(),
+        2,
+        "a silent note that carries a credential writes nothing"
     );
 }
 
@@ -2345,5 +2498,262 @@ fn each_scope_and_kind_has_its_own_budget() {
             .active_memories_of(bot)
             .iter()
             .any(|entry| entry.memory == group_rule)
+    );
+}
+
+#[test]
+fn remember_trims_text_deduplicates_group_notes_and_blocks_flush_credentials() {
+    let (mut state, owner, bot, chat) = memory_space();
+    let existing = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Owner,
+        None,
+        bot,
+        true,
+        owner,
+        "Prefer short release notes",
+        &[],
+        4,
+    );
+    // Leading/trailing whitespace trims before deduplication so `remember`
+    // matches `memory_save`.
+    let MemoryWrite::Nothing(output) = plan_memory(
+        &state,
+        bot,
+        owner,
+        chat,
+        Id::new(),
+        &remember_auto(MemoryKind::Note, "  Prefer short release notes \n", &[]),
+    ) else {
+        panic!("trimmed duplicate note must be a no-op");
+    };
+    assert!(output.contains(&existing.to_string()), "{output}");
+
+    // `plan_remember` (used by both `remember` and compaction silent flush)
+    // refuses API keys.
+    let MemoryWrite::Nothing(secret_refusal) = crate::bot::memory::plan_remember(
+        &state,
+        bot,
+        owner,
+        owner,
+        chat,
+        Id::new(),
+        MemoryKind::Note,
+        None,
+        "token is ghp_123456789012345678901234567890123456",
+        &[],
+    ) else {
+        panic!("flush/remember must refuse API keys");
+    };
+    assert!(secret_refusal.contains("Vault"), "{secret_refusal}");
+
+    // In a Group, two members' turns writing the same Note fold into one,
+    // while two members writing the same Rule keep one entry each.
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            None,
+            json!({"display_name": "Owner", "is_admin": true}),
+            5,
+        ))
+        .unwrap();
+    let group = group_for(&mut state, owner, bot, 6);
+    let member = Id::new();
+    joined(&mut state, member, 8);
+    group_join(&mut state, group, owner, member, 9);
+    let group_note = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Group,
+        Some(group),
+        bot,
+        true,
+        owner,
+        "Deploy window is Tuesdays",
+        &[],
+        10,
+    );
+    let MemoryWrite::Nothing(dedup_output) = plan_memory(
+        &state,
+        bot,
+        member,
+        group,
+        Id::new(),
+        &remember_auto(MemoryKind::Note, "Deploy window is Tuesdays", &[]),
+    ) else {
+        panic!("identical Group note across members must deduplicate");
+    };
+    assert!(
+        dedup_output.contains(&group_note.to_string()),
+        "{dedup_output}"
+    );
+
+    let _owner_rule = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Rule,
+        MemoryScope::Group,
+        Some(group),
+        owner,
+        false,
+        owner,
+        "Always link the PR",
+        &[],
+        11,
+    );
+    assert!(
+        matches!(
+            plan_memory(
+                &state,
+                bot,
+                member,
+                group,
+                Id::new(),
+                &remember_auto(MemoryKind::Rule, "Always link the PR", &[]),
+            ),
+            MemoryWrite::Add { .. }
+        ),
+        "two Group members keep their own rule entries"
+    );
+
+    // Client `memory_save` refuses a Note replacing a Rule, and refuses a
+    // non-owner Group poster trying to supersede another member's Group Note
+    // by folding into an identical-text duplicate.
+    let member_note = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Group,
+        Some(group),
+        bot,
+        true,
+        member,
+        "Member's own draft note",
+        &[],
+        12,
+    );
+    assert!(
+        matches!(
+            crate::bot::memory::plan_memory_save(
+                &state,
+                bot,
+                owner,
+                owner,
+                MemoryScope::Group,
+                Some(group),
+                MemoryKind::Note,
+                "Trying to overwrite rule",
+                &[_owner_rule],
+                Id::new(),
+            ),
+            crate::bot::memory::MemorySaveWrite::Refused(_)
+        ),
+        "client memory_save must refuse a Note replacing a Rule"
+    );
+    assert!(
+        matches!(
+            crate::bot::memory::plan_memory_save(
+                &state,
+                bot,
+                owner,
+                member,
+                MemoryScope::Group,
+                Some(group),
+                MemoryKind::Note,
+                "Deploy window is Tuesdays",
+                &[member_note],
+                Id::new(),
+            ),
+            crate::bot::memory::MemorySaveWrite::Refused(_)
+        ),
+        "client memory_save must not fold and supersede another member's non-removable Group Note"
+    );
+
+    // Legacy untrimmed entry text remains forgettable by trimmed text.
+    let legacy = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Owner,
+        None,
+        bot,
+        true,
+        owner,
+        "  legacy untrimmed note  ",
+        &[],
+        13,
+    );
+    let MemoryWrite::Remove { drafts, .. } = plan_memory(
+        &state,
+        bot,
+        owner,
+        chat,
+        Id::new(),
+        &MemoryCall::Forget {
+            ids: Vec::new(),
+            text: Some("legacy untrimmed note".to_owned()),
+        },
+    ) else {
+        panic!("trimmed forget text must match a legacy untrimmed entry");
+    };
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].data["memory"], json!(legacy));
+}
+
+#[test]
+fn memory_prompt_warns_only_when_scope_is_nearly_full() {
+    let (mut state, owner, bot, chat) = memory_space();
+    let _small = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Owner,
+        None,
+        bot,
+        true,
+        owner,
+        "small note",
+        &[],
+        4,
+    );
+    let pending_small = pending(&state, bot, chat, owner);
+    let small_text = memory_prompt(
+        &crate::state::SharedState::from_state(state.clone()),
+        &pending_small,
+    )
+    .text();
+    assert!(
+        !small_text.contains("nearly full"),
+        "plenty of room stays quiet: {small_text}"
+    );
+
+    let _large = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Owner,
+        None,
+        bot,
+        true,
+        owner,
+        &"n".repeat(neha::memory::MAX_NOTE_BYTES - 500),
+        &[],
+        5,
+    );
+    let pending_full = pending(&state, bot, chat, owner);
+    let prompt_full = memory_prompt(&crate::state::SharedState::from_state(state), &pending_full);
+    let full_text = prompt_full.text();
+    assert!(
+        full_text.contains("nearly full") && full_text.contains("16384 bytes used"),
+        "near-full section surfaces used/limit bytes and consolidation cue: {full_text}"
+    );
+    let subagent_text = prompt_full.text_for(false);
+    assert!(
+        !subagent_text.contains("remember"),
+        "read-only Subagents omit the remember consolidation cue: {subagent_text}"
     );
 }

@@ -85,7 +85,10 @@ async fn a_subscription_returns_the_record() {
 
     match frame {
         ServerFrame::Snapshot { events, .. } => {
-            assert_eq!(events.len(), 1);
+            // Joining records UserJoined plus the initial Primary Bot (Space
+            // Computer, BotCreated, ChatCreated; UserPrimaryBotSet is gated on
+            // the primary-bot capability not advertised by this raw socket).
+            assert_eq!(events.len(), 4);
             assert_eq!(events[0].kind, neha::record::EventKind::UserJoined);
         }
         other => panic!("expected a snapshot, got {other:?}"),
@@ -358,7 +361,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_socket_rejects_a_bad_greeting() {
+async fn the_socket_checks_the_protocol_window() {
     let (_dir, running, invite) = running().await;
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
@@ -372,11 +375,53 @@ async fn the_socket_rejects_a_bad_greeting() {
         ServerFrame::ProtocolError { .. }
     ));
 
-    let mut outdated = raw_socket(&running, token).await;
-    outdated
+    // Version 28 added closed-enum values a 27 reader cannot decode, so the
+    // shipped window is 28..=28: the previous version and a future one are
+    // both refused.
+    for unsupported in [
+        neha::surface::MIN_PROTOCOL_VERSION - 1,
+        PROTOCOL_VERSION + 1,
+    ] {
+        let mut socket = raw_socket(&running, token).await;
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&ClientFrame::Hello {
+                    version: unsupported,
+                    capabilities: Vec::new(),
+                    time_zone: None,
+                    release: None,
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        match next_frame(&mut socket).await {
+            ServerFrame::ProtocolError {
+                message,
+                code,
+                release,
+            } => {
+                assert_eq!(code, Some(ErrorCode::UnsupportedVersion));
+                assert_eq!(release, None);
+                assert_eq!(
+                    message,
+                    format!(
+                        "protocol version mismatch: client speaks {unsupported}, Space supports {}..={PROTOCOL_VERSION}",
+                        neha::surface::MIN_PROTOCOL_VERSION
+                    )
+                );
+            }
+            other => panic!("unexpected protocol response for {unsupported}: {other:?}"),
+        }
+    }
+
+    // The shipped version is accepted, and the reply echoes it.
+    let mut current = raw_socket(&running, token).await;
+    current
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Hello {
-                version: 24,
+                version: PROTOCOL_VERSION,
                 capabilities: Vec::new(),
                 time_zone: None,
                 release: None,
@@ -386,24 +431,15 @@ async fn the_socket_rejects_a_bad_greeting() {
         ))
         .await
         .unwrap();
-    let error = next_frame(&mut outdated).await;
-    match error {
-        ServerFrame::ProtocolError {
-            message,
-            code,
-            release,
-        } => {
-            assert_eq!(code, Some(ErrorCode::UnsupportedVersion));
-            assert_eq!(release, None);
-            assert_eq!(
-                message,
-                format!(
-                    "protocol version mismatch: client speaks 24, Space speaks {PROTOCOL_VERSION}"
-                )
-            );
+    assert_eq!(
+        next_frame(&mut current).await,
+        ServerFrame::Hello {
+            version: PROTOCOL_VERSION,
+            capabilities: vec![neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
+            release: None,
         }
-        other => panic!("unexpected protocol response: {other:?}"),
-    }
+    );
+    current.close(None).await.unwrap();
     running.shutdown().await;
 }
 
@@ -455,16 +491,20 @@ async fn a_cursor_skips_the_events_it_already_holds() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut socket).await else {
+    let ServerFrame::Snapshot {
+        cursor: first_cursor,
+        events,
+    } = next_frame(&mut socket).await
+    else {
         panic!("expected a snapshot");
     };
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 6);
 
     socket
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
-                cursor: Some(cursor),
+                cursor: Some(first_cursor),
                 tail: false,
                 limit: Some(100),
             })
@@ -477,7 +517,7 @@ async fn a_cursor_skips_the_events_it_already_holds() {
         panic!("expected a snapshot");
     };
     assert!(events.is_empty());
-    assert_eq!(cursor, neha::seq::Seq::from_i64(4).unwrap());
+    assert_eq!(cursor, first_cursor);
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -833,14 +873,15 @@ async fn a_long_history_streams_in_pages_without_gaps() {
     let expected: Vec<i64> = recorded
         .iter()
         .filter(|event| {
-            matches!(event.author, Author::User(author) if author == admin)
-                || event.acting == Some(admin)
-                || matches!(
-                    event.kind,
-                    EventKind::UserJoined
-                        | EventKind::ProviderAdded
-                        | EventKind::ProviderModelsUpdated
-                )
+            event.kind != EventKind::UserPrimaryBotSet
+                && (matches!(event.author, Author::User(author) if author == admin)
+                    || event.acting == Some(admin)
+                    || matches!(
+                        event.kind,
+                        EventKind::UserJoined
+                            | EventKind::ProviderAdded
+                            | EventKind::ProviderModelsUpdated
+                    ))
         })
         .map(|event| event.seq.as_i64())
         .collect();
@@ -1027,6 +1068,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -1177,6 +1219,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -1224,6 +1267,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
             manage_bots: None,
             instructions: Some("Keep answers very short.".to_owned()),
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -1258,6 +1302,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
             manage_bots: None,
             instructions: None,
             clear_instructions: true,
+            computer: None,
         }),
     )
     .await;
@@ -1471,6 +1516,7 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
     command(&mut owner, Id::new(), update(8, None)).await;
@@ -1546,6 +1592,9 @@ async fn provider_metadata_follows_the_readers_capability() {
             base_url: None,
             protocol: None,
             thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: None,
             personal: false,
         }),
     )

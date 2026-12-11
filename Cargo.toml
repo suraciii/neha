@@ -5,8 +5,11 @@ members = [
     "crates/neha-app",
     "crates/neha-computer",
     "crates/neha-gateway",
+    "crates/neha-host-api",
     "crates/neha-loop",
+    "crates/neha-mcp",
     "crates/neha-space",
+    "crates/neha-space-api",
     "crates/neha-supervisor-docker",
     "crates/neha-supervisor-k8s",
     "crates/neha-wire",
@@ -29,6 +32,7 @@ base64 = "0.23"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 data-encoding = "2"
+flate2 = "1"
 futures-util = "0.3"
 hmac = "0.13"
 http-body-util = "0.1"
@@ -41,6 +45,7 @@ sha1 = "0.11"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false }
 subtle = "2"
+tar = "0.4"
 tempfile = "3"
 tokio-tungstenite = "0.30"
 tower = "0.5"
@@ -65,9 +70,10 @@ tracing-opentelemetry = { version = "0.34", default-features = false, features =
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# Bump the CI profile cache keys (`test-profile-v*` / `rust-checks-v*` /
-# `macos-intel-v*` / `msrv-v*` / `canary-v*` / `release-profile-v*`)
-# in `.github/workflows/` when changing optimization settings below.
+# Bump the CI profile cache keys (`test-profile-v*` / `rust-lint-v*` /
+# `rust-build-v*` / `macos-intel-v*` / `msrv-v*` / `canary-v*` /
+# `release-profile-v*`) in `.github/workflows/` when changing optimization
+# settings below.
 # Keep Cargo's default parallel codegen units (16) so ThinLTO optimizes across
 # units in parallel instead of serializing every crate on one core.
 [profile.release]

@@ -7,7 +7,7 @@ use neha::time::Timestamp;
 use sqlx::Row;
 use subtle::ConstantTimeEq as _;
 
-use super::{HostError, SqliteHostStore, liveness_cutoffs};
+use super::{FromSqliteRow as _, HostError, SqliteHostStore, liveness_cutoffs};
 use crate::hosting::store::host_rows::{
     inserted_session, passkey_insert_error, passkey_limit,
     sqlite_security::{authenticator_from_row, passkey_from_row, passkey_view_from_row},

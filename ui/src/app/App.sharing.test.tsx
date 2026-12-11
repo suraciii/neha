@@ -296,7 +296,8 @@ describe("who may use a Bot", () => {
     expect(view.container.querySelector('select[name="move_target"]')).toBeNull();
     expect(view.container.querySelector('input[name="full_access"]')).toBeNull();
     expect(panelText(view, "Computer")).not.toContain("/w");
-    expect(panelText(view, "Computer")).not.toContain("Write folders");
+    expect(panelText(view, "Computer")).not.toContain("Folders");
+    expect(panelText(view, "Computer")).not.toContain("Read & write folders");
 
     // Rules & memory keeps the reader's own memory and drops the rules and the
     // owner's library reads.

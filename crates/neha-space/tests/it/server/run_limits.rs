@@ -985,6 +985,7 @@ async fn bot_update_and_move_return_the_same_fresh_usage_windows_as_bot_show() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;

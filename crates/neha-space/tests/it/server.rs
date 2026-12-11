@@ -8,6 +8,7 @@ mod access;
 mod accounts;
 mod approval_records;
 mod approvals;
+mod attention;
 mod auto_review;
 mod auxiliary;
 mod billing;
@@ -916,6 +917,7 @@ fn provider_add(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
@@ -946,6 +948,7 @@ fn provider_add_images(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
@@ -985,6 +988,7 @@ fn provider_add_reading_and_text(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
@@ -1014,6 +1018,7 @@ fn provider_add_two(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
@@ -1038,6 +1043,7 @@ fn provider_add_on(
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol,
@@ -1953,6 +1959,7 @@ fn provider_add_limits(base_url: String, context_limit: u32, max_output: u32) ->
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
@@ -1980,6 +1987,7 @@ fn provider_add_models(base_url: String, models: Vec<ModelSpec>) -> CommandCall 
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
@@ -2211,6 +2219,7 @@ fn mapped_provider_add(
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol,
@@ -3410,6 +3419,7 @@ fn add_rule_to_server(
         skill: None,
         script: None,
         server: Some(server.to_owned()),
+        computer: None,
     }
 }
 
@@ -3429,6 +3439,7 @@ fn add_rule(
         skill: None,
         script: None,
         server: None,
+        computer: None,
     }
 }
 
@@ -3462,21 +3473,32 @@ fn bot_update(
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     })
 }
 
 /// Returns the one `neha.run.access` event an event names.
+///
+/// The Run starts asynchronously after the message command answers, so a
+/// loaded machine can look before the start and its access event land. Wait
+/// for the record instead of sampling it once.
 async fn run_access_event(running: &Running, run: Id) -> neha::record::Event {
-    running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events
-        .into_iter()
-        .find(|event| event.kind == EventKind::RunAccess && event.data["run"] == json!(run))
-        .unwrap_or_else(|| panic!("run {run} recorded no access"))
+    for _ in 0..300 {
+        let found = running
+            .test_fields()
+            .store
+            .events_from(Seq::ZERO, 100_000)
+            .await
+            .unwrap()
+            .events
+            .into_iter()
+            .find(|event| event.kind == EventKind::RunAccess && event.data["run"] == json!(run));
+        if let Some(event) = found {
+            return event;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("run {run} recorded no access")
 }
 
 /// Answers the next action a fake Computer receives.
@@ -4562,6 +4584,7 @@ fn add_script_rule(
         skill: Some(skill.to_owned()),
         script: Some(script.to_owned()),
         server: None,
+        computer: None,
     }
 }
 
@@ -4646,6 +4669,23 @@ fn system_text(request: &Value) -> String {
                 .iter()
                 .filter(|message| message["role"] == "system")
                 .map(|message| message["content"].as_str().unwrap_or_default().to_owned())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// The text of every Message in one recorded Model request.
+///
+/// A one-shot sentence rides the request projection rather than the system
+/// prompt, so a test that looks for it reads the whole request.
+fn request_text(request: &Value) -> String {
+    request["messages"]
+        .as_array()
+        .map(|messages| {
+            messages
+                .iter()
+                .filter_map(|message| message["content"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n")
         })

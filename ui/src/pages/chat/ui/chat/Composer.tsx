@@ -32,6 +32,9 @@ type ComposerProps = Pick<
   status: ChatStatusView;
   composer: ComposerController;
   placeholder?: string;
+  // When set, the Bot has no usable Model yet: the composer stays visible in
+  // place but locked with this calm placeholder until a Model is ready.
+  modelBlockedPlaceholder?: string;
   // The Space's resolved default thinking level, when the Chat's Bot follows
   // the default Model.
   defaultThinking?: ThinkingLevel | null;
@@ -44,7 +47,9 @@ type ComposerProps = Pick<
 // picker and reply target, queue/send captions, and send control. The page
 // owns the draft; the composer controller owns everything local to this visit.
 export default function Composer(props: ComposerProps) {
-  const canPost = () => !props.group || canPostGroup(props.group, props.account);
+  const modelBlocked = () => Boolean(props.modelBlockedPlaceholder);
+  const canPost = () =>
+    !modelBlocked() && (!props.group || canPostGroup(props.group, props.account));
   const { composer, identity, status } = props;
   // The Chat's Model value sits under the composer's pill, beside the field it
   // affects. Its one stable pair of inputs lets the element below mount once:
@@ -69,6 +74,7 @@ export default function Composer(props: ComposerProps) {
   // The visible placeholder is the field's name too, stated explicitly so the
   // control never relies on a placeholder for its accessible name.
   const fieldLabel = () =>
+    props.modelBlockedPlaceholder ??
     props.placeholder ??
     (props.group
       ? t("group.composer.newThread")
@@ -102,7 +108,7 @@ export default function Composer(props: ComposerProps) {
   return (
     <form
       ref={composer.setForm}
-      class={`composer${composer.dragging() ? " composer--dragging" : ""}`}
+      class={`composer${composer.dragging() ? " composer--dragging" : ""}${modelBlocked() ? " composer--blocked" : ""}`}
       onSubmit={(event) => void composer.send(event)}
       onDragOver={(event) => {
         if (canPost()) composer.onDragOver(event);

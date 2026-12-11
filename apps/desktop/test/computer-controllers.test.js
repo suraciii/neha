@@ -145,6 +145,20 @@ async function publish(child, event, fields = {}) {
   await flush();
 }
 
+/** Reports one finished Action, the only action record the daemon emits. */
+async function publishAction(child, botId, status = "success", phase = "finished") {
+  child.stderr.write(`${JSON.stringify({
+    service: "neha-computer",
+    target: "neha::computer",
+    event: "computer.action",
+    phase,
+    bot_id: botId,
+    status,
+  })}\n`);
+  await flush();
+  await flush();
+}
+
 async function until(check, message, timeoutMs = 4000) {
   const deadline = Date.now() + timeoutMs;
   let last = null;
@@ -427,6 +441,63 @@ test("the menu, tray summary, and updater read every controller", async (t) => {
   assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
   assert.equal(vm.runInContext("updaterLocalState().computerRunning", main.context), false);
   assert.equal(vm.runInContext("cleanupDone", main.context), true);
+});
+
+test("a remote Action names its Space in the menu and keeps Stop available", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  seedSpace(main, STUDIO);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  pair(main.home, STUDIO, "p-studio", path.join(main.home, "workspaces", "studio"));
+  vm.runInContext(`activeKey = ${JSON.stringify(ACME)};`, main.context);
+  run(main, ACME);
+  run(main, STUDIO);
+  // The managed daemon must report its action records, not only its status.
+  assert.match(spawned.calls[0].options.env.NEHA_LOG, /neha::computer=debug/);
+  await publish(spawned.children[0], "computer.connected");
+  await publish(spawned.children[1], "computer.connected");
+  assert.equal(menuSubmenu(main)[0].label, "Online");
+  assert.equal(
+    vm.runInContext("aggregateComputerStatus()", main.context),
+    "Online (2 Spaces)",
+  );
+
+  await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
+  assert.equal(menuSubmenu(main)[0].label, "In use by acme.example.com");
+  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "In use by acme.example.com");
+  assert.equal(
+    vm.runInContext(
+      `controllerInUse(computerController(${JSON.stringify(ACME)}))`,
+      main.context,
+    ),
+    true,
+  );
+  const workingStop = menuSubmenu(main).find((item) => item.label === "Stop for acme.example.com");
+  assert.ok(workingStop);
+  assert.equal(workingStop.enabled, true);
+
+  await publishAction(spawned.children[1], computerId("p-studio"), "running", "started");
+  assert.equal(
+    vm.runInContext("aggregateComputerStatus()", main.context),
+    "In use by acme.example.com, studio.example.com",
+  );
+  assert.equal(
+    menuSubmenu(main).find((item) => item.label === "Stop for studio.example.com")?.enabled,
+    true,
+  );
+
+  await publishAction(spawned.children[1], computerId("p-studio"), "cancelled", "cancelled");
+  assert.equal(controllerState(main, STUDIO, "activity"), undefined);
+  assert.equal(
+    vm.runInContext("aggregateComputerStatus()", main.context),
+    "In use by acme.example.com",
+  );
+  await publish(spawned.children[0], "computer.disconnected");
+  await publish(spawned.children[1], "computer.disconnected");
+  assert.equal(controllerState(main, ACME, "activity"), undefined);
+  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Offline");
 });
 
 test("a Local Space pairing follows the new port without pairing again", async (t) => {

@@ -3,15 +3,18 @@ const { test } = require("node:test");
 
 const {
   LOCAL_KEY,
+  REMOTE_ACCESS_DEFAULTS,
   addressOf,
   canonicalRootLogin,
   catalogRoots,
   emptyModel,
+  emptyRemoteAccess,
   evictionVictim,
   hasOtherViewOnHost,
   hostedRootFor,
   nextAfterRemoval,
   savedViews,
+  normalizeExternalOrigin,
   normalizeRemoteUrl,
   normalizedRoot,
   probeUrl,
@@ -20,6 +23,7 @@ const {
   isRootEntryPath,
   mergeCatalog,
   readModel,
+  remoteAccessConfig,
   rememberedRemoteUrl,
   rootOriginFor,
   rootHandoff,
@@ -35,7 +39,9 @@ const {
   withLocal,
   withIsolatedComputers,
   withRemote,
+  withRemoteAccess,
   withoutRemote,
+  validateRemoteAccess,
 } = require("../src/selection");
 
 test("accepts an https Space and keeps its path", () => {
@@ -60,6 +66,223 @@ test("refuses addresses carrying credentials", () => {
 
 test("refuses values that are not URLs", () => {
   assert.throws(() => normalizeRemoteUrl("space.example.com"), /address/);
+});
+
+test("Remote Access is off with fixed defaults and old files read them", () => {
+  assert.deepEqual(emptyRemoteAccess(), {
+    enabled: false,
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+  });
+  assert.deepEqual(emptyModel().remoteAccess, REMOTE_ACCESS_DEFAULTS);
+  // A file written before Remote Access existed reads the off defaults at
+  // every saved version.
+  for (const body of [
+    { version: 3 },
+    { version: 3, local: {} },
+    { version: 2, local: { localComputer: false } },
+    { version: 1, mode: "local" },
+  ]) {
+    assert.deepEqual(readModel(body).remoteAccess, emptyRemoteAccess(), JSON.stringify(body));
+  }
+});
+
+test("Remote Access settings round-trip through the saved file", () => {
+  const model = withRemoteAccess(emptyModel(), {
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 8443,
+    preventSleep: false,
+    trustedProxies: "10.0.0.0/8,fd00::/8",
+  });
+  const body = serialize(model);
+  assert.deepEqual(body.remoteAccess, {
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 8443,
+    preventSleep: false,
+    trustedProxies: "10.0.0.0/8,fd00::/8",
+  });
+  assert.deepEqual(readModel(body), model);
+});
+
+test("the external origin is one canonical https origin without a trailing slash", () => {
+  assert.equal(normalizeExternalOrigin("https://my-pc.tailnet.ts.net"), "https://my-pc.tailnet.ts.net");
+  assert.equal(normalizeExternalOrigin(" https://my-pc.tailnet.ts.net/ "), "https://my-pc.tailnet.ts.net");
+  assert.equal(normalizeExternalOrigin("https://pc.example:8443/"), "https://pc.example:8443");
+});
+
+test("Remote Access refuses every external address a proxy cannot front", () => {
+  const base = {
+    ...emptyRemoteAccess(),
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+  };
+  const refusals = [
+    ["http://my-pc.tailnet.ts.net", /https/],
+    ["my-pc.tailnet.ts.net", /address/],
+    ["https://user:secret@my-pc.tailnet.ts.net", /credentials/],
+    ["https://my-pc.tailnet.ts.net/chat", /origin/],
+    ["https://my-pc.tailnet.ts.net/?space=1", /origin/],
+    ["https://my-pc.tailnet.ts.net/#fragment", /origin/],
+    ["https://localhost", /computer/],
+    ["https://localhost.", /computer/],
+    ["https://space.localhost:8443", /computer/],
+    ["https://127.0.0.1", /computer/],
+    ["https://127.10.0.2:8443", /computer/],
+    ["https://[::1]:8443", /computer/],
+    ["https://[::ffff:127.0.0.1]", /computer/],
+  ];
+  for (const [externalOrigin, pattern] of refusals) {
+    const result = validateRemoteAccess({ ...base, externalOrigin });
+    assert.equal(result.ok, false, externalOrigin);
+    assert.match(result.message, pattern, externalOrigin);
+  }
+});
+
+test("Remote Access refuses ports outside 1024 to 65535", () => {
+  const base = {
+    ...emptyRemoteAccess(),
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+  };
+  for (const port of [0, 80, 1023, 65536, 3.5, "7337", null, Number.NaN]) {
+    const result = validateRemoteAccess({ ...base, port });
+    assert.equal(result.ok, false, String(port));
+    assert.match(result.message, /port/);
+  }
+  assert.equal(validateRemoteAccess({ ...base, port: 1024 }).ok, true);
+  assert.equal(validateRemoteAccess({ ...base, port: 65535 }).ok, true);
+});
+
+test("Remote Access refuses a proxy list the Space could not parse", () => {
+  const base = {
+    ...emptyRemoteAccess(),
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+  };
+  for (const trustedProxies of [
+    "127.0.0.1;::1",
+    "127.0.0.1 ::1",
+    "proxy.example.com?x=1",
+    "x".repeat(513),
+    // A prefix must fit the address family and be complete.
+    "127.0.0.1/99",
+    "::1/129",
+    "1.2.3.4/",
+    "1.2.3.4/-1",
+    "127.0.0.1/024",
+    // Empty entries and malformed hostnames are refused, not passed on.
+    "a,,b",
+    ",127.0.0.1",
+    "proxy..example.com",
+    "proxy.example.com.",
+    "host_name.example.com",
+    `${"a".repeat(64)}.example.com`,
+    `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(63)}.example`,
+    42,
+    null,
+  ]) {
+    const result = validateRemoteAccess({ ...base, trustedProxies });
+    assert.equal(result.ok, false, String(trustedProxies));
+    assert.match(result.message, /trusted proxies/);
+  }
+  for (const trustedProxies of [
+    "127.0.0.1,::1",
+    "10.0.0.0/8,192.168.0.0/16",
+    "fd00::/8",
+    "127.0.0.1/32,fd00::/128",
+    "0.0.0.0/0,::/0",
+    "proxy.example.com,my-pc.tailnet.ts.net",
+    "LOCALHOST",
+    // An empty list is valid: the Space trusts no proxy at all.
+    "",
+  ]) {
+    assert.equal(validateRemoteAccess({ ...base, trustedProxies }).ok, true, trustedProxies);
+  }
+});
+
+
+test("an empty trusted-proxy list means trust no proxy and survives a save", () => {
+  const base = {
+    ...emptyRemoteAccess(),
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    trustedProxies: "",
+  };
+  const validated = validateRemoteAccess(base);
+  assert.equal(validated.ok, true);
+  assert.equal(validated.config.trustedProxies, "");
+
+  const model = withRemoteAccess(emptyModel(), validated.config);
+  assert.equal(model.remoteAccess.trustedProxies, "");
+  const reloaded = readModel(serialize(model));
+  assert.equal(reloaded.remoteAccess.trustedProxies, "");
+  assert.equal(remoteAccessConfig(reloaded).trustedProxies, "");
+
+  // Disabling keeps an empty list as the User's choice, not the default.
+  const off = validateRemoteAccess({ ...base, enabled: false }, validated.config);
+  assert.equal(off.ok, true);
+  assert.equal(off.config.trustedProxies, "");
+});
+
+test("turning Remote Access off keeps the last address for the next enable", () => {
+  const base = {
+    ...emptyRemoteAccess(),
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 8443,
+  };
+  const enabled = validateRemoteAccess(base);
+  assert.equal(enabled.ok, true);
+  const disabled = validateRemoteAccess(
+    { ...base, enabled: false, preventSleep: false },
+    enabled.config,
+  );
+  assert.equal(disabled.ok, true);
+  assert.deepEqual(disabled.config, {
+    enabled: false,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 8443,
+    preventSleep: false,
+    trustedProxies: "127.0.0.1,::1",
+  });
+
+  // A disabled form may still carry a half-typed address; it must not erase
+  // the usable one.
+  const junk = validateRemoteAccess(
+    { ...base, enabled: false, externalOrigin: "https://" },
+    disabled.config,
+  );
+  assert.equal(junk.ok, true);
+  assert.equal(junk.config.externalOrigin, "https://my-pc.tailnet.ts.net");
+
+  // Enabling again can leave the address out and start from the saved value.
+  const again = validateRemoteAccess({ enabled: true }, junk.config);
+  assert.equal(again.ok, true);
+  assert.equal(again.config.externalOrigin, "https://my-pc.tailnet.ts.net");
+  assert.equal(again.config.port, 8443);
+});
+
+test("a hand-edited Remote Access record never reaches a start with bad values", () => {
+  const config = remoteAccessConfig({
+    remoteAccess: {
+      enabled: true,
+      externalOrigin: "http://my-pc.tailnet.ts.net",
+      port: 1,
+      preventSleep: "yes",
+      trustedProxies: "not a proxy",
+    },
+  });
+  assert.deepEqual(config, {
+    enabled: true,
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+  });
 });
 
 test("probes a localhost Space through loopback", () => {
@@ -315,6 +538,7 @@ test("setQuitOnClose is the single strict-boolean write rule", () => {
   assert.deepEqual(serialize(enabled), {
     version: 3,
     quitOnClose: true,
+    remoteAccess: emptyRemoteAccess(),
     remotes: [{ url: "https://acme.example/" }],
     last: "https://acme.example",
   });

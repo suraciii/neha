@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createSignal,
@@ -17,17 +18,21 @@ import type {
   ChatStatus,
   Computer,
   Group,
+  Model,
   NotificationScope,
   PlanProgress,
   Preview,
+  Provider,
   User,
 } from "@/shared/api";
+import { isGroup } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { rollD20 } from "@/shared/lib/d20";
 import { compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
+import { botModelReadiness } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
@@ -70,6 +75,9 @@ interface RosterProps {
   previews: Record<string, Preview>;
   // What each Chat is doing right now, from the Space and the record's events.
   statuses: Record<string, ChatStatus>;
+  // A shell-owned note above the list, such as the home-screen hint a phone
+  // gets after its first browser connect.
+  homeBanner?: JSX.Element;
   // How many entries of each working Chat's plan are done, when the page knows
   // the plan.
   progress: Record<string, PlanProgress>;
@@ -95,6 +103,11 @@ interface RosterProps {
   automationsOpen?: boolean;
   // The Computers a new Bot may work on.
   computers: Computer[];
+  // The Space's Models and Providers once the workspace read has landed, so a
+  // row whose Bot has no usable Model shows a quiet readiness line instead of a
+  // normal preview. Omitted while the workspace is still opening.
+  models?: Model[];
+  providers?: Provider[];
   // Whether the Space has a Provider to work with: the client creates no Bot
   // before one exists.
   canCreateBot: boolean;
@@ -464,7 +477,7 @@ export default function Roster(props: RosterProps) {
     if (!spaces) return;
     const rect = spaceChip?.getBoundingClientRect();
     if (!rect) return;
-    spaces.openSpaces({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+    spaces.openSpaces({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }, locale());
     setSpacesOpen(true);
   }
 
@@ -499,23 +512,44 @@ export default function Roster(props: RosterProps) {
   }
 
   // The one state a row says, from the client's shared precedence: an unanswered
-  // Approval or Question first, then a working Run, then the unread answer, and
-  // otherwise no state (the row shows the preview). A waiting approval or
-  // credential request in the notification list makes its Chat wait even when
-  // the Space's own projection has not caught up yet.
-  function stateOf(chat: Chat | null, entry: AttentionEntry | undefined) {
-    if (chat === null) return botStateOf({});
-    const status = props.statuses[chat.id] ?? null;
-    return botStateOf({
-      status,
-      waiting:
-        entry !== undefined ||
-        status === "waiting" ||
-        (chat.background ?? []).some((item) => item.status === "waiting"),
-      unread: props.unread[chat.id] === true,
-      detail: entry?.detail ?? null,
-      progress: props.progress[chat.id] ?? null,
-    });
+  // Approval or Question first, then a working Run, then the unread answer, then
+  // a Bot that lacks a usable Model, and otherwise no state (the row shows the
+  // preview). A waiting approval or credential request in the notification list
+  // makes its Chat wait even when the Space's own projection has not caught up yet.
+  function stateOf(bot: Bot, chat: Chat | null, entry: AttentionEntry | undefined) {
+    const base = (() => {
+      if (chat === null) {
+        // A Bot with no private Chat can still wait in a Group: the authoritative
+        // entry, not the Chat's own status, is what the row reads.
+        return botStateOf(entry === undefined ? {} : { waiting: true, detail: entry.detail });
+      }
+      const status = props.statuses[chat.id] ?? null;
+      return botStateOf({
+        status,
+        waiting:
+          entry !== undefined ||
+          status === "waiting" ||
+          (chat.background ?? []).some((item) => item.status === "waiting"),
+        unread: props.unread[chat.id] === true,
+        detail: entry?.detail ?? null,
+        progress: props.progress[chat.id] ?? null,
+      });
+    })();
+    if (base.text !== null || props.models === undefined || chat?.bot_usable === false) {
+      return base;
+    }
+    const readiness = botModelReadiness(bot, props.models, props.providers ?? []);
+    if (readiness === "needs_setup") {
+      return { tone: "attention" as const, mark: "waiting" as const, text: t("roster.needsModel") };
+    }
+    if (readiness === "model_unavailable") {
+      return {
+        tone: "attention" as const,
+        mark: "waiting" as const,
+        text: t("roster.modelUnavailable"),
+      };
+    }
+    return base;
   }
 
   function backgroundLabel(chat: Chat | null): string {
@@ -805,7 +839,15 @@ export default function Roster(props: RosterProps) {
       }
     };
     document.addEventListener("pointerdown", cancelLongPressElsewhere, true);
-    const dismiss = (event: MouseEvent) => {
+    const dismiss = (event: Event) => {
+      if (
+        event.type === "mousedown" &&
+        longPressMouseDown !== null &&
+        event.target instanceof Node &&
+        longPressMouseDown.contains(event.target)
+      ) {
+        return;
+      }
       if (
         botMenu() !== null &&
         event.target instanceof Element &&
@@ -830,10 +872,20 @@ export default function Roster(props: RosterProps) {
         setMenuOpen(false);
       }
     };
-    document.addEventListener("mousedown", dismiss);
+    const dismissFromIframe = () => {
+      if (document.activeElement?.tagName !== "IFRAME") return;
+      if (botMenu() !== null) setBotMenu(null);
+      if (newMenuOpen()) setNewMenuOpen(false);
+      if (menuOpen()) setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("mousedown", dismiss, true);
+    window.addEventListener("blur", dismissFromIframe);
     return () => {
       document.removeEventListener("pointerdown", cancelLongPressElsewhere, true);
-      document.removeEventListener("mousedown", dismiss);
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("mousedown", dismiss, true);
+      window.removeEventListener("blur", dismissFromIframe);
     };
   });
 
@@ -845,7 +897,8 @@ export default function Roster(props: RosterProps) {
           ref={account}
           onFocusOut={(event) => {
             const next = event.relatedTarget;
-            if (!(next instanceof Node) || !event.currentTarget.contains(next)) setMenuOpen(false);
+            if (!(next instanceof Node)) return;
+            if (!event.currentTarget.contains(next)) setMenuOpen(false);
           }}
         >
           <button
@@ -932,8 +985,8 @@ export default function Roster(props: RosterProps) {
             ref={newWrap}
             onFocusOut={(event) => {
               const next = event.relatedTarget;
-              if (!(next instanceof Node) || !event.currentTarget.contains(next))
-                setNewMenuOpen(false);
+              if (!(next instanceof Node)) return;
+              if (!event.currentTarget.contains(next)) setNewMenuOpen(false);
             }}
           >
             <button
@@ -984,6 +1037,8 @@ export default function Roster(props: RosterProps) {
           </div>
         </Show>
       </header>
+
+      {props.homeBanner}
 
       <button
         class="roster__search"
@@ -1065,11 +1120,21 @@ export default function Roster(props: RosterProps) {
                   const chat = () => chatOf(bot);
                   const entry = () => {
                     const known = chat();
-                    return known
-                      ? props.attention.find((candidate) => candidate.chat.id === known.id)
+                    const own = known
+                      ? props.attention.find((candidate) => candidate.conversation?.id === known.id)
                       : undefined;
+                    if (own) return own;
+                    // A request may wait in a Group this Bot works in. The
+                    // authoritative entry's bot names the row, so a Group
+                    // Question, credential request, or takeover still marks it.
+                    return props.attention.find(
+                      (candidate) =>
+                        candidate.bot === bot.id &&
+                        candidate.conversation !== null &&
+                        isGroup(candidate.conversation),
+                    );
                   };
-                  const state = () => stateOf(chat(), entry());
+                  const state = () => stateOf(bot, chat(), entry());
                   const active = () =>
                     chatSurfaceActive() && chat() !== null && props.activeChat?.id === chat()?.id;
                   const preview = () => previewOf(bot, chat());
@@ -1222,10 +1287,17 @@ export default function Roster(props: RosterProps) {
                       <button
                         class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
                         type="button"
+                        data-bot-menu={bot.id}
                         aria-label={t("notify.rowMenu", { name: bot.name })}
                         aria-haspopup="menu"
                         aria-expanded={botMenu() === bot.id ? "true" : "false"}
-                        onClick={(event) => openBotMenu(bot, event.currentTarget)}
+                        onClick={(event) => {
+                          if (botMenu() === bot.id) {
+                            closeBotMenu();
+                            return;
+                          }
+                          openBotMenu(bot, event.currentTarget);
+                        }}
                       >
                         <Icon name="more" />
                       </button>

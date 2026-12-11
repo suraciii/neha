@@ -615,13 +615,22 @@ impl LocalRuntime {
 
                         // A write root the scan refuses is not mounted writable
                         // for the shell: a hard link or symlink in it could
-                        // otherwise change a file outside the root. The accepted
-                        // roots are deduped here, after the scan: an outer root
-                        // the scan refuses must not take a clean inner root down
-                        // with it.
+                        // otherwise change a file outside the root. Only the
+                        // owner's standing grants and the run's own directory
+                        // are shell mounts; a one-off answer for one write
+                        // action serves that action's file tool alone. The
+                        // accepted roots are deduped here, after the scan: an
+                        // outer root the scan refuses must not take a clean
+                        // inner root down with it.
                         let mut mounted: Vec<&(PathBuf, std::fs::File)> = self
                             .write_roots
                             .iter()
+                            .filter(|(root, _)| {
+                                self.standing_write_roots
+                                    .iter()
+                                    .any(|standing| standing == root)
+                                    || self.cwd.as_deref() == Some(root.as_path())
+                            })
                             .filter(|(root, file)| scan_bot_folder(file, root).is_ok())
                             .collect();
                         mounted.sort_by(|(left, _), (right, _)| left.cmp(right));
@@ -713,6 +722,30 @@ impl LocalRuntime {
                         // exec'ing without the descriptors.
                         unsafe {
                             process.pre_exec(move || {
+                                // Defense in depth: every descriptor the
+                                // daemon opens is close-on-exec, but one that
+                                // another request inherited must not reach the
+                                // sandbox either. Mark the whole range
+                                // close-on-exec first; the descriptors bwrap
+                                // is meant to read have their flag cleared
+                                // below. A kernel without close_range leaves
+                                // the parent's own flags in effect.
+                                #[cfg(target_os = "linux")]
+                                {
+                                    // The raw system call avoids a new glibc
+                                    // symbol requirement on an older machine;
+                                    // a kernel without it returns `ENOSYS`,
+                                    // and the parent's close-on-exec flags
+                                    // still keep other descriptors out.
+                                    let _ = libc::syscall(
+                                        libc::SYS_close_range,
+                                        libc::c_long::from(3_i32),
+                                        libc::c_long::from(u32::MAX),
+                                        libc::c_long::from(
+                                            libc::CLOSE_RANGE_CLOEXEC as libc::c_int,
+                                        ),
+                                    );
+                                }
                                 if folder_fd != MOUNT_FD && libc::dup2(folder_fd, MOUNT_FD) < 0 {
                                     return Err(std::io::Error::last_os_error());
                                 }
@@ -1043,6 +1076,9 @@ impl LocalRuntime {
         process.env("TMP", &temporary).env("TEMP", &temporary);
         let root = self.root.clone();
         let system_hidden = self.system_hidden.clone();
+        // The token carries a capability SID per read-only grant the owner
+        // still holds, so a revoked grant's SID never reaches a new token.
+        let read_grants = self.standing_read_roots.clone();
         let mut extra = Vec::new();
         for (path, file) in &self.write_roots {
             if self
@@ -1066,7 +1102,7 @@ impl LocalRuntime {
             extra.push(super::windows_sandbox::ExtraRoot {
                 path: path.clone(),
                 file,
-                standing: self.standing_roots.contains(path),
+                standing: self.standing_write_roots.contains(path),
             });
         }
         // Commands sharing an external directory must finish restoring a one-off
@@ -1080,8 +1116,14 @@ impl LocalRuntime {
         // Tuple fields drop in order, including when the future is cancelled
         // during initialization: restore the descriptor before releasing the lease.
         let fenced = match tokio::task::spawn_blocking(move || {
-            super::windows_sandbox::WindowsSandbox::new(&root, &temporary, extra, &system_hidden)
-                .map(|sandbox| (sandbox, lease))
+            super::windows_sandbox::WindowsSandbox::new(
+                &root,
+                &temporary,
+                extra,
+                &system_hidden,
+                &read_grants,
+            )
+            .map(|sandbox| (sandbox, lease))
         })
         .await
         {
@@ -1481,6 +1523,11 @@ fn os_arguments<const N: usize>(arguments: [&'static str; N]) -> Vec<OsString> {
 pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>, String> {
     let mut arguments: Vec<OsString> = Vec::new();
     let mut system_mounts = Vec::new();
+    // The roots this sandbox actually mounts. An overlay below one of them is
+    // the only overlay that has anything to hide: a path outside every mount
+    // does not exist in the sandbox, and creating a tmpfs for it would make
+    // `/home/<user>/.ssh` appear merely because the machine lists it.
+    let mut mounted: Vec<&Path> = Vec::new();
     for directory in SYSTEM_READ_ROOTS {
         let path = Path::new(directory);
         if !path.is_dir() {
@@ -1488,12 +1535,29 @@ pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>,
         }
         arguments.extend(os_arguments(["--ro-bind", directory, directory]));
         system_mounts.push(path.to_path_buf());
+        mounted.push(path);
     }
+    // The resolver helper must refuse a target inside any directory this
+    // sandbox hides, so it receives the complete hidden set — the Computer's
+    // configuration roots, denied credential files, and protected stores — not
+    // only `system_hidden`.
+    let mut hidden: Vec<&Path> = Vec::new();
+    for root in policy
+        .system_hidden
+        .iter()
+        .chain(policy.denied)
+        .chain(policy.protected)
+    {
+        if !hidden.contains(&root.as_path()) {
+            hidden.push(root.as_path());
+        }
+    }
+    let hidden_paths: Vec<PathBuf> = hidden.iter().map(|root| root.to_path_buf()).collect();
     // A resolver configuration that names a file outside those mounts — the
     // systemd-resolved, NetworkManager, or NixOS layout — is bound as that one
     // file. The whole `/run` is never mounted.
     arguments.extend(
-        resolver_mount_args(policy.system_hidden, &system_mounts)
+        resolver_mount_args(&hidden_paths, &system_mounts)
             .map_err(|error| format!("the sandbox cannot see the host's resolver: {error}"))?,
     );
     // The CLI and the toolchain are mounted by their host paths, before the
@@ -1506,6 +1570,7 @@ pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>,
         arguments.push(OsString::from("--ro-bind"));
         arguments.push(cli_dir.as_os_str().to_owned());
         arguments.push(cli_dir.as_os_str().to_owned());
+        mounted.push(cli_dir);
     }
     for root in policy.toolchain {
         if !root.is_dir() {
@@ -1514,6 +1579,7 @@ pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>,
         arguments.push(OsString::from("--ro-bind"));
         arguments.push(root.as_os_str().to_owned());
         arguments.push(root.as_os_str().to_owned());
+        mounted.push(root);
     }
     arguments.extend(os_arguments([
         "--dev",
@@ -1539,29 +1605,29 @@ pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>,
         arguments.push(OsString::from("--ro-bind"));
         arguments.push(source.clone());
         arguments.push(target.as_os_str().to_owned());
+        mounted.push(target);
     }
     arguments.push(OsString::from("--bind"));
     arguments.push(policy.source.to_owned());
     arguments.push(policy.folder.as_os_str().to_owned());
+    mounted.push(policy.folder);
     for (source, target) in policy.write_roots {
         arguments.push(OsString::from("--bind"));
         arguments.push(source.clone());
         arguments.push(target.as_os_str().to_owned());
+        mounted.push(target);
     }
     // The overlays go last, after every grant: a protected path inside a
-    // granted folder is still covered.
-    let mut overlays: Vec<&Path> = Vec::new();
-    for root in policy
-        .system_hidden
-        .iter()
-        .chain(policy.denied)
-        .chain(policy.protected)
-    {
-        if !overlays.contains(&root.as_path()) {
-            overlays.push(root.as_path());
+    // granted folder is still covered. Only a hidden path below a mounted root
+    // needs one; an overlay on a path the sandbox never mounts would create
+    // directories the machine does not expose through the sandbox at all.
+    for root in hidden {
+        let below_mount = mounted
+            .iter()
+            .any(|mount| root != *mount && root.starts_with(*mount));
+        if !below_mount {
+            continue;
         }
-    }
-    for root in overlays {
         if hidden_is_file(root) {
             arguments.push(OsString::from("--ro-bind"));
             arguments.push(OsString::from("/dev/null"));

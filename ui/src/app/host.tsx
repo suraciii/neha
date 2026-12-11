@@ -4,7 +4,9 @@ import { render } from "@solidjs/web";
 
 import HostApp from "@/pages/hosting";
 import { useCatalogs } from "@/shared/i18n";
+import { installPreloadReload } from "@/shared/lib/pwa";
 
+installPreloadReload();
 const root = document.getElementById("root");
 if (!root) throw new Error("The root element is missing.");
 

@@ -37,7 +37,17 @@ where
     if !waits::can_enter_request_status(run.status) {
         return Err("an approval must belong to a working run".to_owned());
     }
-    let target = data.server.is_some() || run.computer == Some(data.computer);
+    // A card names the Run's Home Computer, or one the Bot's owner granted it.
+    // A server-served call names the server in the Computer field.
+    let target = data.server.is_some()
+        || run.computer == Some(data.computer)
+        || (state
+            .bot(&run.bot)
+            .is_some_and(|bot| bot.owner == run.acting)
+            && state.contains_computer_grant(&(data.computer, run.bot))
+            && state
+                .computer(&data.computer)
+                .is_some_and(|computer| computer.owner == run.acting));
     if data.bot != run.bot || data.chat != run.chat || data.acting != run.acting || !target {
         return Err("an approval must name its run's Bot, Chat, Computer, and User".to_owned());
     }
@@ -269,7 +279,15 @@ where
             state.insert_owner_computer_allowed((acting, computer));
         }
         if reason == ApprovalReason::FirstAppControl {
-            state.insert_app_control_run(data.run);
+            // The card named the Computer it covered; the decision itself
+            // carries no Computer field, so the projected card answers.
+            let computer = state
+                .approvals()
+                .find(|view| view.approval == data.approval)
+                .map(|view| view.computer);
+            if let Some(computer) = computer {
+                state.insert_app_control_run((data.run, computer));
+            }
         }
         if reason == ApprovalReason::FirstScreenUse {
             // The answer covers every later screen action of the run it was
@@ -366,6 +384,7 @@ where
         script: data.script,
         screen: data.screen,
         app_computer: data.app_computer,
+        computer: data.computer,
         seq: event.seq,
     });
     Ok(())
@@ -398,6 +417,61 @@ where
     }
     state.remove_rule(&data.rule);
     Ok(())
+}
+
+/// Why one account may not answer an Approval, when it may not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApprovalRefusal {
+    /// Refused: the Approval is in a Chat and the account is not its acting
+    /// User.
+    NotActing,
+    /// Refused: the Approval is in a Group and the account lacks `Post`.
+    NotWriter,
+    /// Refused: a Space management Approval belongs to the acting User or the
+    /// Bot's owner.
+    ManagementOnly,
+    /// Refused: the account cannot reach the Conversation or its Bot.
+    Unreachable,
+}
+
+/// The Group facts one Approval's answerability depends on.
+///
+/// [`State::approval_refusal`] builds these from Hot state, and the live and
+/// catch-up Event projection builds them from its [`crate::audience::Visibility`]
+/// snapshot, so both read the same rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GroupApprovalFacts {
+    /// Whether the Approval is a Space management write.
+    pub(crate) management: bool,
+    /// The User the Run acts for.
+    pub(crate) acting: Id,
+    /// The Bot that asks.
+    pub(crate) bot: Id,
+    /// Whether the reader's Group role includes `Post`.
+    pub(crate) member_post: bool,
+    /// Whether the Bot still holds a Group grant.
+    pub(crate) bot_in_group: bool,
+    /// Whether the reader owns the Bot.
+    pub(crate) owns_bot: bool,
+}
+
+impl GroupApprovalFacts {
+    /// Returns why one account may not answer the Group Approval, if it may not.
+    pub(crate) fn refusal(self, account: Id) -> Option<ApprovalRefusal> {
+        if self.management {
+            // A management Approval skips the Post rule; the acting User or the
+            // Bot's owner answers it, and the Bot's grant is not the permission.
+            return (account != self.acting && !self.owns_bot)
+                .then_some(ApprovalRefusal::ManagementOnly);
+        }
+        if !self.member_post {
+            return Some(ApprovalRefusal::NotWriter);
+        }
+        if !self.bot_in_group {
+            return Some(ApprovalRefusal::Unreachable);
+        }
+        None
+    }
 }
 
 impl State {
@@ -435,6 +509,49 @@ impl State {
                 call.tool == tool && call.server == server && &call.arguments == arguments
             })
         })
+    }
+
+    /// Returns why one account may not answer an Approval, when it may not.
+    ///
+    /// This is the one authoritative answerability rule: `approval_decide`
+    /// maps a refusal to the error it has always reported, `approval_list`
+    /// filters its Chat cards with it, and `attention_list` offers only the
+    /// approvals it admits. A Chat Approval belongs to its acting User; a
+    /// Group Approval to a `Post` member, except a Space management Approval,
+    /// which only the acting User or the Bot's owner answers. Every answer
+    /// also needs the account's current access to the Conversation and its
+    /// Bot, so an access or membership change closes a card the record still
+    /// lists.
+    pub(crate) fn approval_refusal(
+        &self,
+        view: &ApprovalView,
+        account: Id,
+    ) -> Option<ApprovalRefusal> {
+        let management = view.reason == ApprovalReason::SpaceManagement;
+        if self.groups.contains_key(&view.chat) {
+            return GroupApprovalFacts {
+                management,
+                acting: view.acting,
+                bot: view.bot,
+                member_post: self
+                    .group_role(view.chat, account)
+                    .is_some_and(|role| role.includes(GroupRole::Post)),
+                bot_in_group: self.bot_role(view.chat, view.bot).is_some(),
+                owns_bot: self.bot(&view.bot).is_some_and(|bot| bot.owner == account),
+            }
+            .refusal(account);
+        }
+        if view.acting != account {
+            return Some(ApprovalRefusal::NotActing);
+        }
+        if management {
+            if !self.may_answer_space_management(view.bot, view.acting, account) {
+                return Some(ApprovalRefusal::Unreachable);
+            }
+        } else if !self.can_act_in_conversation(view.chat, view.bot, account) {
+            return Some(ApprovalRefusal::Unreachable);
+        }
+        None
     }
 
     /// Returns whether a run's User already allowed a screen action in it.
@@ -492,49 +609,51 @@ impl State {
         self.approvals
             .iter()
             .filter(|view| view.chat == conversation)
-            .filter(|view| {
-                self.runs.get(&view.run).is_some_and(|run| {
-                    run.status == RunStatus::Waiting && run.approval == Some(view.approval)
-                })
-            })
-            .map(|view| ApprovalAudienceView {
-                approval: view.approval,
-                conversation,
-                thread: self
-                    .runs
-                    .get(&view.run)
-                    .map(|run| self.run_thread_id(run).unwrap_or(run.message)),
-                bot: view.bot,
-                computer: view.computer,
-                subagent_title: view.subagent_title.clone(),
-                action: view.action,
-                tool: view.tool.clone(),
-                server: view.server,
-                arguments: Some(view.arguments.clone()),
-                summary: view.summary.clone(),
-                reason: view.reason,
-                review_reason: view.review_reason.clone(),
-                cautions: view.cautions.clone(),
-                lasting_scope: view.lasting_scope.clone(),
-                cwd: view.cwd.clone(),
-                waiting_on: view.acting,
-                decided: view.decided,
-                expires_at: view.expires_at,
-                expired: view.expired,
-                can_answer: (if view.reason == ApprovalReason::SpaceManagement {
-                    self.may_answer_space_management(view.bot, view.acting, account)
-                } else if self.groups.contains_key(&conversation) {
-                    self.group_role(conversation, account)
-                        .is_some_and(|role| role.includes(GroupRole::Post))
-                } else {
-                    view.acting == account
-                }) && view.decided.is_none()
-                    && !view.expired
-                    && self.runs.get(&view.run).is_some_and(|run| {
-                        run.status == RunStatus::Waiting && run.approval == Some(view.approval)
-                    }),
-            })
+            .filter_map(|view| self.approval_audience(view, account))
             .collect()
+    }
+
+    /// Returns the bounded projection of one Approval whose Run still waits.
+    ///
+    /// `can_answer` is decided by [`State::approval_refusal`], the one rule the
+    /// answering command, `approval_list`, and `attention_list` share. A
+    /// reader who cannot act in the Conversation or whose access to the Bot
+    /// changed reads the card without an answer.
+    #[must_use]
+    pub(crate) fn approval_audience(
+        &self,
+        view: &ApprovalView,
+        account: Id,
+    ) -> Option<ApprovalAudienceView> {
+        let run = self.runs.get(&view.run)?;
+        if run.status != RunStatus::Waiting || run.approval != Some(view.approval) {
+            return None;
+        }
+        Some(ApprovalAudienceView {
+            approval: view.approval,
+            conversation: view.chat,
+            thread: Some(self.run_thread_id(run).unwrap_or(run.message)),
+            bot: view.bot,
+            computer: view.computer,
+            subagent_title: view.subagent_title.clone(),
+            action: view.action,
+            tool: view.tool.clone(),
+            server: view.server,
+            arguments: Some(view.arguments.clone()),
+            summary: view.summary.clone(),
+            reason: view.reason,
+            review_reason: view.review_reason.clone(),
+            cautions: view.cautions.clone(),
+            lasting_scope: view.lasting_scope.clone(),
+            cwd: view.cwd.clone(),
+            waiting_on: view.acting,
+            decided: view.decided,
+            expires_at: view.expires_at,
+            expired: view.expired,
+            can_answer: self.approval_refusal(view, account).is_none()
+                && view.decided.is_none()
+                && !view.expired,
+        })
     }
 
     /// Returns the rules of one Bot.

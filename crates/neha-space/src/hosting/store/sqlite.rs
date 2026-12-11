@@ -21,8 +21,8 @@ use super::{
     DATABASE_FILE, DELETED_SPACE_RETENTION, Handoff, HostAccount, HostBackend, HostBackendInternal,
     HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
     HostSpaceInvitationSummary, HostSpaceMember, HostStore, OfflineRecovery, SCHEMA_VERSION,
-    SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
-    normalize_username, pairwise_subject, space_invitation_token,
+    SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_email,
+    normalize_invitation_label, normalize_username, pairwise_subject, space_invitation_token,
 };
 
 /// The SQLite Hosting backend.
@@ -34,7 +34,11 @@ pub(crate) struct SqliteHostStore {
 mod billing;
 mod security;
 
-impl HostAccount {
+pub(super) trait FromSqliteRow: Sized {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error>;
+}
+
+impl FromSqliteRow for HostAccount {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         Ok(Self {
@@ -51,7 +55,7 @@ impl HostAccount {
     }
 }
 
-impl HostInvitation {
+impl FromSqliteRow for HostInvitation {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         let created_by: String = row.try_get("created_by")?;
@@ -72,7 +76,7 @@ impl HostInvitation {
     }
 }
 
-impl HostSpaceMember {
+impl FromSqliteRow for HostSpaceMember {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let account_id: String = row.try_get("account_id")?;
         Ok(Self {
@@ -89,7 +93,7 @@ impl HostSpaceMember {
     }
 }
 
-impl HostSpaceInvitation {
+impl FromSqliteRow for HostSpaceInvitation {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         let space_id: String = row.try_get("space_id")?;
@@ -113,7 +117,7 @@ impl HostSpaceInvitation {
     }
 }
 
-impl HostSpace {
+impl FromSqliteRow for HostSpace {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         let id: String = row.try_get("id")?;
         let owner: String = row.try_get("owner_account_id")?;
@@ -5095,20 +5099,6 @@ async fn sealed_address_in(
             .fetch_optional(&mut *connection)
             .await?;
     Ok(sealed.is_some())
-}
-
-/// Normalizes and checks an email address.
-pub(crate) fn normalize_email(email: &str) -> Result<String, HostError> {
-    let email = email.trim().to_ascii_lowercase();
-    if email.len() > 254
-        || !email.contains('@')
-        || email.starts_with('@')
-        || email.ends_with('@')
-        || email.chars().any(char::is_whitespace)
-    {
-        return Err(HostError::InvalidEmail);
-    }
-    Ok(email)
 }
 
 /// Makes a random URL-safe secret.

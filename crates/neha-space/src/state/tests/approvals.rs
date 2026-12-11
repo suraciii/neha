@@ -1030,7 +1030,7 @@ fn a_group_answer_keeps_its_consent_inside_the_run() {
         seq,
     );
     seq += 1;
-    assert!(state.app_control_runs.contains(&run));
+    assert!(state.app_control_runs.contains(&(run, computer)));
     assert!(state.rules.is_empty(), "a Group answer writes no rule");
 
     // A historical screen answer behaves the same way.
@@ -1072,7 +1072,7 @@ fn a_group_answer_keeps_its_consent_inside_the_run() {
             seq,
         ))
         .unwrap();
-    assert!(!state.app_control_runs.contains(&run));
+    assert!(!state.app_control_runs.contains(&(run, computer)));
     assert!(!state.screen_run_allowed(run));
     assert!(!state.local_run_allowed(run));
 }

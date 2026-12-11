@@ -65,7 +65,7 @@ describe("the static style audit", () => {
       ["pages/chat/ui/RunDetailsView.css", ".run-details__page", "40px"],
       ["pages/chat/ui/RunDetailsView.css", ".run-details__image", "40px"],
       ["pages/chat/ui/RunDetailsView.css", ".run-details__subagent", "40px"],
-      ["pages/setup/ui/SetupPage.css", ".setup__help-inline summary", "40px", "40px"],
+      ["shared/ui/HelpPopover/HelpPopover.css", ".help-popover__trigger", "40px", "40px"],
       // The Hosted Space chip and its inline invitation form keep the same
       // floor on a phone as the rest of the roster.
       ["app/shell/Roster.css", ".spacechip", "44px"],

@@ -191,7 +191,7 @@ describe("the roster's Space chip", () => {
     } as DOMRect);
     flush(() => fireEvent.click(chip(view)));
 
-    expect(shell.openSpaces).toHaveBeenCalledWith(rect);
+    expect(shell.openSpaces).toHaveBeenCalledWith(rect, "en-US");
     expect(chip(view).getAttribute("aria-expanded")).toBe("true");
   });
 
@@ -438,6 +438,31 @@ describe("the roster's row action", () => {
     const wide = render(() => <Roster {...base} bots={[space.bot]} chats={[space.chat]} />);
     const wideAction = wide.container.querySelector<HTMLElement>(".roster__item .roster__row-more");
     expect(wideAction?.classList.contains("roster__row-more--always")).toBe(false);
+  });
+
+  it("toggles the Bot row menu closed on a second press of its … button", () => {
+    const view = render(() => <Roster {...base} bots={[space.bot]} chats={[space.chat]} />);
+    const trigger = view.container.querySelector<HTMLButtonElement>(".roster__row-more");
+    if (!trigger) throw new Error("no row menu trigger");
+    flush(() => fireEvent.click(trigger));
+    expect(view.container.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`)).toBeTruthy();
+
+    // Pointerdown + click on the same trigger must toggle closed instead of
+    // closing on pointerdown and immediately re-opening on click.
+    flush(() => fireEvent.pointerDown(trigger));
+    flush(() => fireEvent.click(trigger));
+    expect(view.container.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`)).toBeNull();
+  });
+
+  it("keeps the account menu open when clicking its non-focusable header", () => {
+    const view = render(() => <Roster {...base} />);
+    const trigger = view.container.querySelector<HTMLButtonElement>(".roster__account");
+    if (!trigger) throw new Error("no account trigger");
+    flush(() => fireEvent.click(trigger));
+    const head = view.container.querySelector<HTMLElement>(".roster__menu-head");
+    if (!head) throw new Error("no account menu head");
+    flush(() => fireEvent.focusOut(head, { relatedTarget: null }));
+    expect(view.container.querySelector(".roster__menu")).toBeTruthy();
   });
 });
 

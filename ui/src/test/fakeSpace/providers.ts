@@ -349,39 +349,51 @@ export function providerCommand(
     }
     case "provider_preview": {
       const asked = args as {
-        base_url: string;
-        protocol: ProviderProtocol;
+        vendor?: string | null;
+        base_url?: string;
+        protocol?: ProviderProtocol | null;
         api_key?: string | null;
         metadata_vendor?: string | null;
         models?: ModelDeclaration[];
         discover?: boolean;
       };
       state.providerPreviews.push(asked as unknown as Record<string, unknown>);
-      const models = asked.discover
-        ? state.discoveredModels.map((entry) => {
-            const inherited = asked.metadata_vendor
-              ? catalogPreview(state, asked.metadata_vendor).models.find(
-                  (known) => known.name === entry.name,
-                )
-              : undefined;
-            return inherited ? { ...inherited, source: inherited.source } : { ...entry };
-          })
-        : (asked.models ?? []).map((declaration) => {
-            return previewOfStored(
-              declaredModel(
-                state,
-                declaration,
-                asked.metadata_vendor ?? null,
-                "preview",
-                "preview",
-              ),
-            );
-          });
+      const vendorEntry = asked.vendor
+        ? state.vendors.find((known) => known.id === asked.vendor)
+        : undefined;
+      const catalogFallback =
+        Boolean(asked.vendor) && (!asked.discover || state.discoveredModels.length === 0);
+      const metaVendor = catalogFallback ? null : (asked.vendor ?? asked.metadata_vendor ?? null);
+      const models = asked.vendor
+        ? catalogFallback
+          ? catalogPreview(state, asked.vendor).models
+          : state.discoveredModels.map((entry) => {
+              const inherited = catalogPreview(state, asked.vendor as string).models.find(
+                (known) => known.name === entry.name,
+              );
+              return inherited ? { ...inherited, source: inherited.source } : { ...entry };
+            })
+        : asked.discover
+          ? state.discoveredModels.map((entry) => {
+              const inherited = asked.metadata_vendor
+                ? catalogPreview(state, asked.metadata_vendor).models.find(
+                    (known) => known.name === entry.name,
+                  )
+                : undefined;
+              return inherited ? { ...inherited, source: inherited.source } : { ...entry };
+            })
+          : (asked.models ?? []).map((declaration) => {
+              return previewOfStored(
+                declaredModel(state, declaration, metaVendor, "preview", "preview"),
+              );
+            });
       const answer: ProviderPreviewResult = {
-        protocol: asked.protocol,
-        base_url: asked.base_url,
-        metadata_vendor: asked.metadata_vendor ?? null,
-        discovery_mode: asked.discover ? "discover" : "named",
+        ...(asked.vendor ? { vendor: asked.vendor } : {}),
+        protocol: asked.protocol ?? vendorEntry?.protocol ?? "chat_completions",
+        base_url:
+          asked.base_url && asked.base_url !== "" ? asked.base_url : (vendorEntry?.api ?? ""),
+        metadata_vendor: metaVendor,
+        discovery_mode: catalogFallback ? "catalog" : asked.discover ? "discover" : "named",
         models,
         default_model: models.find((entry) => entry.tools)?.name ?? null,
       };
@@ -408,6 +420,7 @@ export function providerCommand(
         metadata_vendor?: string | null;
         discover?: boolean;
         selected_models?: string[];
+        enabled_models?: string[];
         default_model?: string | null;
       };
       state.providerAdds.push(asked as unknown as Record<string, unknown>);
@@ -462,16 +475,33 @@ export function providerCommand(
                 tools: spec.tools ?? true,
               },
             }));
-      const added: Model[] = previews.map((preview, index) =>
-        storedModel(preview, `m${state.models.length + index + 1}`, provider.id, false),
-      );
+      const added: Model[] = previews.map((preview, index) => {
+        const stored = storedModel(
+          preview,
+          `m${state.models.length + index + 1}`,
+          provider.id,
+          false,
+        );
+        if (
+          asked.enabled_models &&
+          asked.enabled_models.length > 0 &&
+          !asked.enabled_models.includes(stored.name)
+        ) {
+          stored.overrides = { ...(stored.overrides ?? {}), enabled: false };
+        }
+        return stored;
+      });
+      const enabledAdded = added.filter((entry) => entry.overrides?.enabled !== false);
       const defaultName =
         asked.default_model ??
-        added.find((entry) => entry.tools && entry.status !== "deprecated")?.name ??
-        added.find((entry) => entry.tools)?.name;
+        enabledAdded.find((entry) => entry.tools && entry.status !== "deprecated")?.name ??
+        enabledAdded.find((entry) => entry.tools)?.name;
       for (const entry of added) entry.is_default = entry.name === defaultName;
       if (asked.selected_models?.some((name) => !previews.some((entry) => entry.name === name))) {
         throw new Error("a selected Model was not discovered");
+      }
+      if (asked.enabled_models?.some((name) => !previews.some((entry) => entry.name === name))) {
+        throw new Error("an enabled Model was not discovered");
       }
       // A Provider write makes one of its Models the Space default, so the
       // previous default loses that marker in the same answer.
@@ -497,32 +527,75 @@ export function providerCommand(
       } satisfies CommandResultMap["provider_add"];
     }
     case "provider_connect": {
-      const asked = args as Record<string, unknown> & { vendor: string; api_key: string };
+      const asked = args as Record<string, unknown> & {
+        vendor: string;
+        api_key: string;
+        discover?: boolean;
+        personal?: boolean;
+        enabled_models?: string[];
+        default_model?: string | null;
+      };
       state.connects.push(asked);
       const vendor = state.vendors.find((known) => known.id === asked.vendor);
+      const useDiscovered = asked.discover === true && state.discoveredModels.length > 0;
+      const scope = asked.personal ? "personal" : "space";
       const provider: Provider = {
         id: `v${state.providers.length + 1}`,
         protocol:
-          vendor?.protocol ?? (asked.protocol as Provider["protocol"]) ?? "chat_completions",
+          (asked.protocol as Provider["protocol"]) ?? vendor?.protocol ?? "chat_completions",
         base_url: (asked.base_url as string) ?? vendor?.api ?? "http://vendor",
         vendor: asked.vendor,
-        discovery_mode: "catalog",
+        metadata_vendor: useDiscovered ? asked.vendor : null,
+        discovery_mode: useDiscovered ? "discover" : "catalog",
+        scope,
       };
+      const previews = useDiscovered
+        ? state.discoveredModels.map((entry) => {
+            const inherited = catalogPreview(state, asked.vendor).models.find(
+              (known) => known.name === entry.name,
+            );
+            return inherited ?? entry;
+          })
+        : catalogPreview(state, asked.vendor).models;
+      if (asked.enabled_models?.some((name) => !previews.some((entry) => entry.name === name))) {
+        throw new Error("an enabled Model was not listed by the Provider");
+      }
       state.providers = [...state.providers, provider];
-      const previews = catalogPreview(state, asked.vendor).models;
-      const models = previews.map((preview, index) =>
-        storedModel(preview, `m-${provider.id}-${index}`, provider.id, false),
-      );
+      const models = previews.map((preview, index) => {
+        const stored = storedModel(preview, `m-${provider.id}-${index}`, provider.id, false);
+        stored.scope = scope;
+        if (
+          asked.enabled_models &&
+          asked.enabled_models.length > 0 &&
+          !asked.enabled_models.includes(stored.name)
+        ) {
+          stored.overrides = { ...(stored.overrides ?? {}), enabled: false };
+        }
+        return stored;
+      });
+      const enabledModels = models.filter((entry) => entry.overrides?.enabled !== false);
+      const catalogDefault = catalogPreview(state, asked.vendor).default_model;
       const defaultName =
-        catalogPreview(state, asked.vendor).default_model ??
-        models.find((entry) => entry.tools)?.name;
-      for (const entry of models) entry.is_default = entry.name === defaultName;
-      state.models = [
-        ...state.models.map((known) =>
-          known.is_default ? { ...known, is_default: false } : known,
-        ),
-        ...models,
-      ];
+        scope === "personal"
+          ? null
+          : (asked.default_model ??
+            (catalogDefault && enabledModels.some((entry) => entry.name === catalogDefault)
+              ? catalogDefault
+              : undefined) ??
+            enabledModels.find((entry) => entry.tools && entry.status !== "deprecated")?.name ??
+            enabledModels.find((entry) => entry.tools)?.name ??
+            null);
+      for (const entry of models)
+        entry.is_default = defaultName !== null && entry.name === defaultName;
+      state.models =
+        scope === "personal"
+          ? [...state.models, ...models]
+          : [
+              ...state.models.map((known) =>
+                known.is_default ? { ...known, is_default: false } : known,
+              ),
+              ...models,
+            ];
       emit("neha.provider.added", { provider: provider.id });
       ensureInitialBot();
       return {

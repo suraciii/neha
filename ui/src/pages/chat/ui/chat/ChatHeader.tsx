@@ -11,6 +11,7 @@ import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
@@ -385,8 +386,11 @@ export default function ChatHeader(props: ChatHeaderProps) {
           close(false);
         }
       };
+      const onIframeBlur = () => {
+        if (document.activeElement?.tagName === "IFRAME") close(false);
+      };
       const onKey = (event: KeyboardEvent) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !event.defaultPrevented) {
           event.preventDefault();
           close(true);
           return;
@@ -410,7 +414,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
         event.preventDefault();
         items[next]?.focus();
       };
+      const releaseLayer = openShortcutLayer({ id: "group-menu", close: () => close(true) });
       document.addEventListener("pointerdown", onPointer, true);
+      window.addEventListener("blur", onIframeBlur);
       document.addEventListener("keydown", onKey);
       queueMicrotask(() =>
         groupMenuWrap
@@ -418,7 +424,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
           ?.focus(),
       );
       return () => {
+        releaseLayer();
         document.removeEventListener("pointerdown", onPointer, true);
+        window.removeEventListener("blur", onIframeBlur);
         document.removeEventListener("keydown", onKey);
       };
     },

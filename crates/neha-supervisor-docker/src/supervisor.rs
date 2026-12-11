@@ -26,10 +26,10 @@ use crate::docker::{
 };
 use crate::error::Error;
 use crate::worker::{
-    CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WORKER_EGRESS_GUARD_LABEL,
-    WORKER_EGRESS_GUARD_LABEL_VALUE, WorkerTarget, container_name, local_worker_filters,
-    owner_labels, owns_volume, plan_worker, reset_container_config, space_volume_filters,
-    space_worker_filters, volume_name,
+    CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WORKER_EGRESS_GUARD_ENV,
+    WORKER_EGRESS_GUARD_LABEL, WORKER_EGRESS_GUARD_LABEL_VALUE, WorkerTarget, container_name,
+    local_worker_filters, owner_labels, owns_volume, plan_worker, reset_container_config,
+    space_volume_filters, space_worker_filters, volume_name,
 };
 use crate::workspace;
 
@@ -44,9 +44,15 @@ const IMAGE_PULL_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
 /// How long a guarded Worker has to finish its startup guard.
 ///
 /// The guard resolves the Space and applies one nftables table before the
-/// daemon starts; a Worker that has exited by the end of this grace failed
-/// closed, and the Supervisor removes it so the Space retries a fresh create.
-const EGRESS_GUARD_GRACE: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 300 });
+/// daemon starts. A single 300ms sample missed a guard that stalls in DNS or
+/// `nft` and exits later, leaving a container the Supervisor had already
+/// reported as started. The window now lasts a second and polls the container
+/// throughout, so an exit during it is seen at once and the container is
+/// removed instead of becoming an orphan.
+const EGRESS_GUARD_GRACE: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1_000 });
+
+/// How often [`Supervisor::verify_egress_guard`] samples the starting Worker.
+const EGRESS_GUARD_POLL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 100 });
 
 #[derive(Clone, Copy, Debug)]
 struct ResetEntry {
@@ -400,46 +406,74 @@ impl Supervisor {
                 plan_worker(&request, &target)?
             }
         };
-        let existing = self
+        let mut existing = self
             .find_worker_info(request.computer, request.space_id)
             .await?;
         // A running Worker is never replaced, so it needs no local image: it
         // keeps serving whatever image it was created from. Resolving the
         // image first would fail a create for a Worker that needs nothing and
         // could start a pull no container is waiting for.
-        if let Some(existing) = &existing
-            && worker_running(existing)
-        {
+        if existing.as_ref().is_some_and(worker_running) {
             // An already-running Worker from an image without the guard would
             // already be serving unguarded; refuse to keep handing it work
             // instead of silently retrying an unsafe lifecycle.
-            if self.egress_guard() {
-                self.ensure_egress_guard_image(container_image(existing)?)
+            let recreate = if self.egress_guard() {
+                let info = existing
+                    .as_ref()
+                    .expect("a worker that reports running exists");
+                self.ensure_egress_guard_image(container_image(info)?)
                     .await?;
+                // `open -> auto` keeps the running container created under the
+                // old mode. Its image may now carry the guard label, but the
+                // container's own environment decides whether the image's
+                // entry point installs the guard: a container without
+                // `NEHA_WORKER_EGRESS_GUARD=1` never ran it. Reusing it would
+                // silently serve the Space's traffic unguarded.
+                !worker_has_egress_guard(info)
+            } else {
+                false
+            };
+            if recreate {
+                let id = container_id(
+                    existing
+                        .as_ref()
+                        .expect("a worker that reports running exists"),
+                )?;
+                self.remove_container(&id).await?;
+                tracing::warn!(
+                    target: "neha::supervisor",
+                    event = "supervisor.worker.unguarded_recreated",
+                    computer_id = request.computer,
+                    space_id = request.space_id.unwrap_or(""),
+                    "a running Worker without the egress guard was stopped and is being recreated"
+                );
+                existing = None;
             }
-            if self.settings.mode == RuntimeMode::Standalone {
-                self.prepare_standalone_workspace(
-                    request.workspace,
-                    request.space_id,
-                    request.computer,
-                )
-                .await?;
+            if let Some(running) = &existing {
+                if self.settings.mode == RuntimeMode::Standalone {
+                    self.prepare_standalone_workspace(
+                        request.workspace,
+                        request.space_id,
+                        request.computer,
+                    )
+                    .await?;
+                }
+                return container_id(running);
             }
-            return container_id(existing);
         }
-        // In Local mode a missing Worker image is pulled by a background task.
-        // A pull of the 1.83 GB image takes far longer than the Space's HTTP
-        // timeout, so the create answers `503 image_pulling` and never creates,
-        // removes, or replaces anything while the pull runs.
-        let local_pull = self.settings.mode == RuntimeMode::Local && self.settings.pull_missing;
+        // A missing Worker image is pulled by a background task whenever
+        // `pull_missing` is enabled (Local or Standalone). A pull of the
+        // 1.83 GB image takes far longer than the Space's HTTP timeout, so the
+        // create answers `503 image_pulling` and never creates, removes, or
+        // replaces anything while the pull runs.
         // An unreadable inspect cannot prove the image is missing. A stopped
         // Worker whose drift check still matches is reused exactly as before;
         // a create that needs the image reports the failure. The plan keeps
         // the reference until the create, so the drift check compares the same
         // tag it always did and only the create names the id.
         let mut unreadable_image = None;
-        let pulled_image_id = if local_pull {
-            match self.local_image_id(&plan.config.image).await {
+        let pulled_image_id = if self.settings.pull_missing {
+            match self.resolve_image_id(&plan.config.image).await {
                 Ok(LocalImage::Present(image_id)) => Some(image_id),
                 Ok(LocalImage::Unreadable(error)) => {
                     if existing.is_none() {
@@ -481,14 +515,7 @@ impl Supervisor {
             }
             replaced = Some(id);
         }
-        // Pull missing images before creating any Workspace volume/directory or
-        // removing a stopped Worker, so a failed pull leaves nothing behind.
-        // A Local Supervisor pulled in the background above; only Standalone
-        // deployments that opted into pulling wait here.
-        if self.settings.pull_missing && !local_pull {
-            let image = self.ensure_image(&plan.config.image).await?;
-            plan.config.image = image;
-        } else if let Some(image_id) = pulled_image_id {
+        if let Some(image_id) = pulled_image_id {
             plan.config.image = image_id;
         }
         // The guard is the Worker image's entry point. Refuse an image that
@@ -569,12 +596,35 @@ impl Supervisor {
             if self.egress_guard() {
                 self.ensure_egress_guard_image(container_image(&info)?)
                     .await?;
+                if !worker_has_egress_guard(&info) {
+                    // `open -> auto`: the running container was created
+                    // without the guard variable, so its entry point never
+                    // installed the policy. Remove it; the Space's retry
+                    // creates a guarded Worker instead of reusing this one.
+                    self.remove_container(&id).await?;
+                    return Err(Error::Docker(
+                        "the running Worker was created without the egress guard; it was removed \
+                         so the next create starts a guarded Worker"
+                            .to_owned(),
+                    ));
+                }
             }
             return Ok(());
         }
         if self.egress_guard() {
             self.ensure_egress_guard_image(container_image(&info)?)
                 .await?;
+            if !worker_has_egress_guard(&info) {
+                // A stopped Worker created under `open` never installed the
+                // guard, so starting it now would serve unguarded. Remove it;
+                // the Space's retry creates a guarded Worker instead.
+                self.remove_container(&id).await?;
+                return Err(Error::Docker(
+                    "the stopped Worker was created without the egress guard; it was removed so \
+                     the next create starts a guarded Worker"
+                        .to_owned(),
+                ));
+            }
         }
         self.container_action(&id, "start").await?;
         if self.egress_guard() {
@@ -646,15 +696,41 @@ impl Supervisor {
         space_id: Option<&str>,
         id: &str,
     ) -> Result<(), Error> {
-        tokio::time::sleep(EGRESS_GUARD_GRACE).await;
-        let Some(info) = self.find_worker_info(computer, space_id).await? else {
-            return Err(Error::Docker(
-                "the Worker egress guard removed the container".to_owned(),
-            ));
-        };
-        if info.pointer("/State/Running").and_then(Value::as_bool) == Some(true) {
-            return Ok(());
+        // Sample the starting container throughout the grace instead of once
+        // at its end. A guard that is slow to resolve or to install its rules
+        // exits later than one sample would notice; polling sees that exit
+        // while the Supervisor still owns the start, and the failure path
+        // removes the container. A Worker still running at the deadline passed.
+        let deadline = tokio::time::Instant::now() + EGRESS_GUARD_GRACE;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            tokio::time::sleep(EGRESS_GUARD_POLL.min(remaining)).await;
+            let Some(info) = self.find_worker_info(computer, space_id).await? else {
+                return Err(Error::Docker(
+                    "the Worker egress guard removed the container".to_owned(),
+                ));
+            };
+            if info.pointer("/State/Running").and_then(Value::as_bool) == Some(true) {
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(());
+                }
+                continue;
+            }
+            return self.fail_egress_guard(computer, space_id, id, &info).await;
         }
+    }
+
+    /// Removes a Worker whose startup guard failed and reports the failure.
+    async fn fail_egress_guard(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        id: &str,
+        info: &Value,
+    ) -> Result<(), Error> {
         let exit = info
             .pointer("/State/ExitCode")
             .and_then(Value::as_i64)
@@ -1244,25 +1320,26 @@ impl Supervisor {
         }
     }
 
-    /// Reads what a Local create can do with the Worker image, starting one
-    /// background pull when the image is absent.
+    /// Resolves one Worker image id, starting one background pull when the
+    /// image is absent.
     ///
     /// The Space's Supervisor client gives up after ten seconds; a first pull
     /// of the Worker image takes minutes. A pull therefore never runs under
-    /// the per-Computer lock: the request that finds the image missing starts
-    /// one process-wide pull (shared by every Computer that needs that image)
-    /// and answers `503` with [`Error::ImagePulling`]. Later requests reuse the
-    /// pull and answer the same way until the image is present or the pull
-    /// fails. A present image's id, not the tag, is what the create names,
-    /// exactly as the synchronous path does. An inspect that fails for another
-    /// reason is neither absence nor presence, so it starts no pull.
+    /// the per-Computer lock in either Local or Standalone mode: the request
+    /// that finds the image missing starts one process-wide pull (shared by
+    /// every Computer that needs that image) and answers `503` with
+    /// [`Error::ImagePulling`]. Later requests reuse the pull and answer the
+    /// same way until the image is present or the pull fails. A present
+    /// image's id, not the tag, is what the create names. An inspect that
+    /// fails for another reason is neither absence nor presence, so it starts
+    /// no pull.
     ///
     /// The inspect and the registry transition it drives run under one
     /// per-image gate. Without that, a slow inspect could observe the image
     /// missing while the pull task published Ready, and then turn a successful
     /// pull into a reported failure; the same gate also keeps a create from
     /// removing a Pulling slot a live task still owns.
-    async fn local_image_id(&self, image: &str) -> Result<LocalImage, Error> {
+    async fn resolve_image_id(&self, image: &str) -> Result<LocalImage, Error> {
         let reference =
             ImageReference::parse(image).map_err(|error| Error::BadRequest(error.to_string()))?;
         let key = reference.inspect_name();
@@ -1427,55 +1504,6 @@ impl Supervisor {
         // keeps a restart of a failed pull from accumulating finished tasks.
         tasks.retain(|task| !task.is_finished());
         tasks.push(task);
-    }
-
-    /// Ensures one Worker image is present and returns the id the engine holds.
-    ///
-    /// This is the Standalone path: such a deployment has no Space HTTP client
-    /// waiting on the create's deadline, so the pull may run inside the
-    /// request. Docker's `POST /containers/create` refuses a missing image with
-    /// `404` and creates nothing, so the image is inspected before the
-    /// Workspace volume exists. A pull that fails therefore leaves no
-    /// container and no volume behind; the retry starts from the same state. A
-    /// completed pull stream is not proof that the engine holds the reference,
-    /// so the image is inspected again and a still-missing image is a readable
-    /// `502` before anything is created. The returned id is what the create
-    /// names, so the image that was verified is the image the container runs.
-    async fn ensure_image(&self, image: &str) -> Result<String, Error> {
-        let reference =
-            ImageReference::parse(image).map_err(|error| Error::BadRequest(error.to_string()))?;
-        let (image_id, pulled) = match inspect_image(self.docker.as_ref(), &reference).await? {
-            Some(image_id) => (image_id, false),
-            None => {
-                tracing::info!(
-                    target: "neha::supervisor",
-                    event = "supervisor.image.pull",
-                    image = %reference.inspect_name(),
-                    "the Worker image is not present; pulling it"
-                );
-                self.docker.stream(reference.pull_request()).await?;
-                // The pull reached the end of its stream, which is not a
-                // promise that the reference now resolves in this engine.
-                // Re-inspect so the create and every later drift comparison
-                // use the image the engine holds; a reference that is still
-                // absent after the pull is a readable 502 and leaves no
-                // container and no Workspace volume behind.
-                let image_id = inspect_image(self.docker.as_ref(), &reference)
-                    .await?
-                    .ok_or_else(|| Error::Docker(still_missing_image_message(&reference)))?;
-                (image_id, true)
-            }
-        };
-        if pulled {
-            tracing::info!(
-                target: "neha::supervisor",
-                event = "supervisor.image.pulled",
-                image = %reference.inspect_name(),
-                image_id,
-                "the Worker image was pulled"
-            );
-        }
-        Ok(image_id)
     }
 
     /// Lists the Workspace volumes one Space owns, by their label.
@@ -1666,10 +1694,9 @@ impl Supervisor {
                 {
                     return true;
                 }
-                // When the image is absent locally, Local mode pulls it and
-                // rebuilds; Standalone (`pull_missing = false`) keeps the
-                // existing working container rather than deleting it with no
-                // replacement.
+                // When `pull_missing` is enabled, the missing image is pulled
+                // and rebuilt; when disabled, keep the existing working
+                // container rather than deleting it with no replacement.
                 Ok(None) => return self.settings.pull_missing,
                 // Without pulling, an unreadable image inspect is not
                 // actionable drift.
@@ -1953,6 +1980,22 @@ fn foreign_volume(volume: &str) -> Error {
 
 fn worker_running(info: &Value) -> bool {
     info.pointer("/State/Running").and_then(Value::as_bool) != Some(false)
+}
+
+/// Whether one Worker container was created with the `auto` egress guard.
+///
+/// The image label proves the image can guard; this proves the container's
+/// entry point was actually asked to. A container created under `open` carries
+/// no such variable, so switching the Supervisor to `auto` must not reuse it.
+fn worker_has_egress_guard(info: &Value) -> bool {
+    let wanted = format!("{WORKER_EGRESS_GUARD_ENV}=1");
+    info.pointer("/Config/Env")
+        .and_then(Value::as_array)
+        .is_some_and(|environment| {
+            environment
+                .iter()
+                .any(|entry| entry.as_str() == Some(wanted.as_str()))
+        })
 }
 
 /// Whether an inspect array is the same set of strings the plan carries.
@@ -4214,12 +4257,53 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn standalone_pulls_a_missing_image_synchronously() {
+        async fn standalone_pulls_a_missing_image_in_the_background_and_the_next_create_uses_it() {
             let fx = StandaloneFixture::new();
+            let gate = fx.fake.gate_pull();
             let sup = fx.pulling_supervisor();
             let ws = workspace(COMPUTER);
-            // The pull runs inside this one request: Standalone has no Space
-            // HTTP client waiting on the create's ten-second deadline.
+            // A Standalone Compose deployment also calls the Supervisor from
+            // the Space's ten-second HTTP client, so a missing Worker image
+            // pulls in the background and answers `503 image_pulling` without
+            // creating a container or Workspace directory.
+            let first = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(first, Error::ImagePulling), "{first:?}");
+            gate.reached.notified().await;
+            assert!(fx.fake.calls_matching("/containers/create").is_empty());
+            assert!(
+                !fx.workspaces.path().join(COMPUTER).exists(),
+                "a background pull creates no Workspace directory before the image exists"
+            );
+
+            // A second create while the pull runs reuses the same background
+            // pull instead of starting a second one.
+            let second = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(second, Error::ImagePulling), "{second:?}");
+            assert_eq!(fx.fake.calls_matching("/images/create").len(), 1);
+
+            gate.release.notify_one();
+            wait_for_pull(&sup, IMAGE, |state| matches!(state, ImagePull::Ready)).await;
+
             let id = sup
                 .ensure_worker(CreateWorker {
                     computer: COMPUTER,
@@ -4235,10 +4319,7 @@ mod tests {
             assert_eq!(fx.fake.calls_matching("/images/create").len(), 1);
             let create = fx.fake.calls_matching("/containers/create").pop().unwrap();
             assert_eq!(create.body.unwrap()["Image"], PULLED_IMAGE_ID);
-            assert!(
-                sup.image_pulls.lock().await.is_empty(),
-                "the synchronous path records no background pull"
-            );
+            assert!(fx.workspaces.path().join(COMPUTER).is_dir());
         }
 
         #[tokio::test]
@@ -4743,6 +4824,121 @@ mod tests {
                 matches!(&error, Error::Docker(message) if message.contains("same version")),
                 "{error:?}"
             );
+        }
+
+        /// Starting a stopped Worker created under `open` is the other way an
+        /// unguarded container could be brought back. `auto` removes it before
+        /// start and asks the Space to create a guarded replacement.
+        #[tokio::test]
+        async fn standalone_auto_start_removes_a_stopped_worker_without_the_guard_env() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "sha256:current");
+            let mut unguarded = fx.bind_worker_info(COMPUTER, None, false, "sha256:current");
+            unguarded["Config"]["Env"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry.as_str() != Some(&format!("{WORKER_EGRESS_GUARD_ENV}=1")));
+            fx.fake.push_container(unguarded);
+            let sup = fx.bind_supervisor("neha-workers", None);
+
+            let error = sup.start_worker(COMPUTER, None).await.unwrap_err();
+            assert!(
+                matches!(&error, Error::Docker(message) if message.contains("without the egress guard")),
+                "{error:?}"
+            );
+            assert!(
+                fx.fake.calls_matching("/start").is_empty(),
+                "the unguarded Worker is never started"
+            );
+            assert_eq!(
+                fx.fake.calls_matching("force=1").len(),
+                1,
+                "the stopped unguarded container is removed"
+            );
+            assert!(
+                fx.fake.state.lock().unwrap().containers.is_empty(),
+                "the Space's retry starts from a fresh create"
+            );
+        }
+
+        /// A Worker created under `open` carries no guard variable, so its
+        /// entry point never installed the policy. Switching the Supervisor to
+        /// `auto` must stop and rebuild it, not reuse it just because its image
+        /// now carries the guard label.
+        #[tokio::test]
+        async fn standalone_auto_recreates_a_running_worker_without_the_guard_env() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "sha256:current");
+            let mut unguarded = fx.bind_worker_info(COMPUTER, None, true, "sha256:current");
+            unguarded["Config"]["Env"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry.as_str() != Some(&format!("{WORKER_EGRESS_GUARD_ENV}=1")));
+            fx.fake.push_container(unguarded);
+            let sup = fx.bind_supervisor("neha-workers", None);
+            let ws = workspace(COMPUTER);
+
+            let id = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap();
+
+            assert_eq!(id, "container-1", "the unguarded Worker is replaced");
+            assert_eq!(
+                fx.fake.calls_matching("force=1").len(),
+                1,
+                "the running unguarded container is removed"
+            );
+            let create = fx
+                .fake
+                .calls_matching("/containers/create")
+                .pop()
+                .expect("a guarded Worker is created");
+            assert!(
+                create.body.unwrap()["Env"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(format!("{WORKER_EGRESS_GUARD_ENV}=1"))),
+                "the replacement asks its entry point for the guard"
+            );
+        }
+
+        /// The same check must not rebuild a Worker that already carries the
+        /// guard variable: every connect would then restart a healthy Worker.
+        #[tokio::test]
+        async fn standalone_auto_reuses_a_running_worker_with_the_guard_env() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "sha256:current");
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, true, "sha256:current"));
+            let sup = fx.bind_supervisor("neha-workers", None);
+            let ws = workspace(COMPUTER);
+
+            let id = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap();
+
+            assert_eq!(id, format!("seeded-{}", container_name(COMPUTER)));
+            assert!(
+                fx.fake.calls_matching("/containers/create").is_empty(),
+                "a guarded running Worker is reused"
+            );
+            assert!(fx.fake.calls_matching("force=1").is_empty());
         }
 
         /// `open` is the explicit unfiltered mode and keeps working with an

@@ -51,6 +51,7 @@ impl SingleFixture {
                 storage: Storage::Local,
                 domain: domain.clone(),
                 origin: origin.clone(),
+                external_origin: None,
                 ui: Some(ui),
                 multi_space: false,
                 worker_config: None,
@@ -574,6 +575,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             storage: Storage::Local,
             domain,
             origin: format!("http://{authority}"),
+            external_origin: None,
             ui: Some(ui),
             multi_space: false,
             worker_config: None,
@@ -1271,6 +1273,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
         storage: Storage::Local,
         domain: DOMAIN.to_owned(),
         origin: ORIGIN.to_owned(),
+        external_origin: None,
         ui: None,
         multi_space: false,
         worker_config: None,
@@ -1476,6 +1479,7 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
             storage: Storage::Local,
             domain: DOMAIN.to_owned(),
             origin: ORIGIN.to_owned(),
+            external_origin: None,
             ui: None,
             multi_space: false,
             worker_config: None,
@@ -1578,6 +1582,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
         storage: Storage::Local,
         domain: DOMAIN.to_owned(),
         origin: ORIGIN.to_owned(),
+        external_origin: None,
         ui: None,
         multi_space: false,
         worker_config: None,
@@ -1692,6 +1697,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
         storage: Storage::Local,
         domain: DOMAIN.to_owned(),
         origin: ORIGIN.to_owned(),
+        external_origin: None,
         ui: None,
         multi_space: false,
         worker_config: None,
@@ -1846,6 +1852,7 @@ async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
             storage: Storage::Local,
             domain: DOMAIN.to_owned(),
             origin: ORIGIN.to_owned(),
+            external_origin: None,
             ui: None,
             multi_space: true,
             worker_config: None,
@@ -2197,6 +2204,7 @@ async fn single_origin_refuses_an_invalid_host_space_layout() {
             storage: Storage::Local,
             domain: domain.clone(),
             origin: format!("http://{domain}:{}", address.port()),
+            external_origin: None,
             ui: None,
             multi_space: false,
             worker_config: None,
@@ -2329,6 +2337,7 @@ async fn single_origin_start_recovers_a_missing_or_creating_default_space() {
                 storage: Storage::Local,
                 domain,
                 origin,
+                external_origin: None,
                 ui: None,
                 multi_space: false,
                 worker_config: None,
@@ -3283,4 +3292,74 @@ async fn a_single_space_operator_prices_hosted_compute_but_cannot_edit_directory
         rejected.json::<Value>().await.expect("the refusal")["message"],
         json!("a single-Space deployment hosts its default Space only")
     );
+}
+
+#[tokio::test]
+async fn a_hosted_single_space_offers_the_browser_connect_ceremony_on_its_public_origin() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Standalone, true).await;
+    let cookie = fixture.set_up(true).await;
+
+    let pair = fixture
+        .post("/api/host/connect/pair", Some(&cookie), json!({}))
+        .await;
+    assert_eq!(
+        pair.status(),
+        StatusCode::OK,
+        "{}",
+        pair.text().await.unwrap()
+    );
+    let pair: Value = pair.json().await.expect("the pairing");
+    let nonce = pair["nonce"].as_str().expect("a nonce").to_owned();
+    assert_eq!(
+        pair["connect_url"],
+        json!(format!("{ORIGIN}/connect?pair={nonce}"))
+    );
+
+    let start = fixture
+        .post("/api/host/connect/start", None, json!({"pair": nonce}))
+        .await;
+    assert_eq!(
+        start.status(),
+        StatusCode::OK,
+        "{}",
+        start.text().await.unwrap()
+    );
+    let binding = session_cookie(&start, "__Secure-neha_connect");
+    let started: Value = start.json().await.expect("the started request");
+    let device = started["device"].as_str().expect("a device").to_owned();
+    let code = started["code"].as_str().expect("a code").to_owned();
+
+    let approved = fixture
+        .post(
+            "/api/host/devices/approve",
+            Some(&cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(
+        approved.status(),
+        StatusCode::OK,
+        "{}",
+        approved.text().await.unwrap()
+    );
+
+    let polled = fixture
+        .post(
+            &format!("/api/host/connect/{device}/poll"),
+            Some(&binding),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        polled.status(),
+        StatusCode::OK,
+        "{}",
+        polled.text().await.unwrap()
+    );
+    let host_cookie = session_cookie(&polled, "__Host-neha_host");
+    let polled: Value = polled.json().await.expect("the poll answer");
+    assert_eq!(polled["status"], json!("approved"));
+
+    let me = fixture.get("/api/host/me", Some(&host_cookie)).await;
+    assert_eq!(me.status(), StatusCode::OK, "{}", me.text().await.unwrap());
 }

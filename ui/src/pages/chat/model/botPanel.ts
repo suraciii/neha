@@ -28,6 +28,8 @@ export interface Draft {
   model: string;
   thinking: string;
   grant: string;
+  // The read-only folder being added, beside the read-write draft above.
+  readGrant: string;
   // The Computer a move would send the Bot to.
   target: string;
   effect: Rule["effect"];
@@ -110,6 +112,7 @@ export function draftOf(bot: Bot | null): Draft {
     model,
     thinking,
     grant: "",
+    readGrant: "",
     target: "",
     effect: "ask",
     tool: "",

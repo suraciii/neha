@@ -31,6 +31,10 @@ arguments: unknown,
  */
 server?: string | null, 
 /**
+ * The Computer the action ran on, when it is a Computer action.
+ */
+computer?: string | null, 
+/**
  * The skill a `run_skill_script` action ran.
  */
 skill?: string | null, 
@@ -435,6 +439,21 @@ grants: Array<string>,
  */
 read_grants: Array<string>, 
 /**
+ * The file access its owner granted on each Computer it may use.
+ *
+ * The Home Computer's entry mirrors the three fields above. A Bot that
+ * may use only its Home Computer has one entry, and a reader written
+ * before this map existed reads the top-level fields.
+ */
+computer_access: { [key in string]: ComputerAccess }, 
+/**
+ * The Computers a Computer Grant lets this Bot use beside its Home.
+ *
+ * The projection leaves it empty; a command fills it for the Bot's owner,
+ * because a non-owner must never learn the owner's other machines.
+ */
+granted_computers?: Array<string>, 
+/**
  * Its thinking level; absent uses the Space's default.
  */
 thinking: ThinkingLevel | null, 
@@ -597,6 +616,23 @@ waiting?: RunWaitView | null,
 background?: Array<SubagentView>, };
 
 /**
+ * The file access a Bot's owner granted on one Computer.
+ */
+export type ComputerAccess = { 
+/**
+ * Whether it may write outside its Workspace fence there.
+ */
+full_access: boolean, 
+/**
+ * Extra folders outside its Workspace it may write there.
+ */
+grants: Array<string>, 
+/**
+ * Extra folders outside its Workspace it may read but not write there.
+ */
+read_grants: Array<string>, };
+
+/**
  * A Computer.
  */
 export type ComputerView = { 
@@ -677,7 +713,7 @@ draining_reason?: string | null,
  * Whether its owner may grant it folders and name a run's directory.
  *
  * A real Computer declares this in its channel greeting; the projection
- * keeps the broad default and [`crate::commands`] overlays what the
+ * keeps the broad default and command handlers overlay what the
  * machine said.
  */
 supports_grants: boolean, 
@@ -700,7 +736,21 @@ path_style: PathStyle,
  * Local Computer); `None` means this Space process has not seen the
  * machine's handshake yet, so a client must not assume either.
  */
-sandboxed?: boolean | null, };
+sandboxed?: boolean | null, 
+/**
+ * The Bots that live on this Computer.
+ *
+ * The projection leaves it empty; a command fills it for the Computer's
+ * owner when it answers, because only the owner knows its Bots.
+ */
+home_bots?: Array<string>, 
+/**
+ * The Bots a Computer Grant lets use this Computer.
+ *
+ * The projection leaves it empty; a command fills it for the Computer's
+ * owner, and a reader who is not the owner never sees it.
+ */
+granted_bots?: Array<string>, };
 
 /**
  * A Conversation a client can open.
@@ -1266,6 +1316,13 @@ screen: boolean,
  */
 app_computer?: string, 
 /**
+ * The Computer whose actions this rule covers.
+ *
+ * Absent covers the Bot's Home Computer only, so a rule written before a
+ * Bot could use a second Computer never reaches a granted one.
+ */
+computer?: string | null, 
+/**
  * The cursor of `rule.added`.
  */
 seq: string, };
@@ -1427,7 +1484,11 @@ answer?: TakeoverAnswer | null,
  * A request keeps one identity until it is answered or the Space
  * restarts the wait; a record written before requests had one has none.
  */
-request?: string | null, };
+request?: string | null, 
+/**
+ * The Computer whose screen the Run stands aside for.
+ */
+computer?: string | null, };
 
 /**
  * One Standing Work occurrence in history.

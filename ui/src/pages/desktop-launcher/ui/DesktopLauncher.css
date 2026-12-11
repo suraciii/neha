@@ -222,4 +222,87 @@
   .desktop__choice:not(:disabled):active {
     transform: translateY(1px);
   }
+
+  /* Remote Access: a trusted-shell setting below the Space choices. The card
+     keeps one quiet rhythm; the section's forms reuse the client's fields. */
+  .desktop__remote-access {
+    margin-top: var(--sp-6);
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .desktop__remote-title {
+    margin: 0 0 var(--sp-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  /* The heading takes focus only to place the screen reader's cursor after the
+     shell's menu opens this page; it is not a control. */
+  .desktop__remote-title:focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  .desktop__remote-hint,
+  .desktop__remote-note {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .desktop__remote-hint {
+    margin-bottom: var(--sp-3);
+  }
+
+  .desktop__remote-form {
+    display: grid;
+    gap: var(--sp-3);
+    margin-top: var(--sp-3);
+  }
+
+  .desktop__remote-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .desktop__remote-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .desktop__remote-security {
+    display: grid;
+    gap: 3px;
+    margin-top: var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+  }
+
+  .desktop__tunnel-toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin-top: var(--sp-4);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .desktop__tunnel {
+    display: grid;
+    gap: var(--sp-2);
+    margin-top: var(--sp-3);
+  }
+
+  .desktop__remote-advanced {
+    margin-top: var(--sp-3);
+  }
 }

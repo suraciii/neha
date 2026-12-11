@@ -6,6 +6,7 @@
 //! and stands aside while a User holds the Bot's screen. The MCP answers it
 //! records live in [`super::mcp`].
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
@@ -14,6 +15,7 @@ use neha_computer::screen_driver::{Pointer, ScreenCommand};
 use neha_computer::{Action, ActionResult, ComputerRuntime, ToolOutput};
 use neha_loop::model::ReasoningCapture;
 use neha_loop::run::Runtime;
+use neha_loop::tools::TransferFileCall;
 use neha_loop::{LoopError, ScreenBatch, SpaceCall, Yield};
 use serde_json::json;
 
@@ -42,7 +44,7 @@ use super::redaction::{
 /// comes from the record, and a skill's script goes to the Computer as one
 /// delivered action.
 pub(crate) struct RedactingRuntime<'a> {
-    pub(crate) inner: RunRuntime,
+    pub(crate) inner: Arc<RunRuntime>,
     pub(crate) secret: Option<String>,
     /// The Space's own variables every action starts with. The Vault's are
     /// resolved for each action, so an entry removed while the run works drops
@@ -81,6 +83,14 @@ pub(crate) struct RedactingRuntime<'a> {
     pub(crate) plane: Option<Arc<CommandPlane>>,
     /// Why a served call wants the run to wait, once.
     pub(crate) standing_aside: Mutex<Option<Yield>>,
+    /// Every other Computer this Run bound, by identifier.
+    ///
+    /// A slot is created only when an action names its Computer, so a Run
+    /// that never leaves its Home Computer pays nothing and wakes no Worker.
+    pub(crate) granted: Mutex<HashMap<Id, Arc<RunRuntime>>>,
+    /// The Computer the last action ran on, so its picture is taken from the
+    /// runtime that made it.
+    pub(crate) last: Mutex<Option<Id>>,
 }
 
 impl RedactingRuntime<'_> {
@@ -225,7 +235,11 @@ impl RedactingRuntime<'_> {
     /// The audit is written before the action runs: a use that cannot be
     /// recorded stops the action, so a credential never runs unaudited. An
     /// action whose selection is empty records nothing.
-    pub(crate) async fn audit_vault_use(&self, entries: &[Id]) -> Result<(), LoopError> {
+    pub(crate) async fn audit_vault_use(
+        &self,
+        entries: &[Id],
+        computer: Id,
+    ) -> Result<(), LoopError> {
         if entries.is_empty() {
             return Ok(());
         }
@@ -239,7 +253,7 @@ impl RedactingRuntime<'_> {
             .map(|entry| {
                 log.bot_draft(
                     EventKind::VaultUsed,
-                    json!({"entry": entry, "bot": self.bot, "computer": self.computer}),
+                    json!({"entry": entry, "bot": self.bot, "computer": computer}),
                 )
             })
             .collect();
@@ -858,88 +872,596 @@ impl RedactingRuntime<'_> {
     }
 }
 
+impl RedactingRuntime<'_> {
+    /// Returns why this Run may no longer act on one granted Computer.
+    ///
+    /// Dispatch calls it immediately before the action leaves, so a Grant
+    /// revoked while a card or a waking Worker waited cannot execute.
+    fn grant_denial(&self, target: Id) -> Option<String> {
+        if target == self.computer {
+            return None;
+        }
+        // Fail closed: a state lock or a missing Run/Bot must stop the action,
+        // never read as "the Grant is still there".
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        let run = match state.runs.get(&self.run) {
+            Some(run) => run,
+            None => return Some("the run is gone".to_owned()),
+        };
+        let bot = match state.bots.get(&run.bot) {
+            Some(bot) => bot,
+            None => return Some("the Bot is gone".to_owned()),
+        };
+        match crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target) {
+            Ok(crate::bot::computer_access::ComputerUseKind::Granted) => None,
+            Ok(crate::bot::computer_access::ComputerUseKind::Home) => None,
+            Err(error) => Some(error.message().to_owned()),
+        }
+    }
+
+    /// Runs one Computer action, binding the target Computer on first use.
+    ///
+    /// An action that names no Computer runs on the Run's Home Computer, which
+    /// is already bound. A Computer Grant's first action binds its own runtime:
+    /// a Local Computer must be online, and a Hosted Computer is woken through
+    /// Hosted Compute under the same billing admission a Run start uses.
+    pub(crate) async fn run_action(
+        &self,
+        target: Option<Id>,
+        action: neha_computer::Action,
+    ) -> neha_computer::ActionResult {
+        let target = target.unwrap_or(self.computer);
+        if self.is_closed() {
+            return neha_computer::ActionResult::failed("the Space is closed");
+        }
+        // The Computer may have begun to drain since the loop authorized this
+        // Action. Nothing more may reach a Worker that is going away.
+        if let Some(reason) = self.draining_refusal() {
+            return neha_computer::ActionResult::failed(reason);
+        }
+        // The grant is checked again here, after the answer and before the
+        // bytes leave: an owner who revoked it while the card waited must not
+        // see the action run.
+        if let Some(reason) = self.grant_denial(target) {
+            return neha_computer::ActionResult::failed(reason);
+        }
+        // The last word on a screen input belongs to the screen's guard: a
+        // handoff that landed after the loop's generation check means the
+        // action must not run, so it fails here instead of reaching the
+        // Computer with an old decision. The refusal leaves the run owing a
+        // fresh screenshot: asking the Model again is not a look at the
+        // screen. An action that never runs records no Vault use.
+        if matches!(&action, neha_computer::Action::Screen { command } if command.is_app())
+            && !self.log.as_ref().is_some_and(|log| {
+                self.state.read().is_ok_and(|state| {
+                    state
+                        .computers
+                        .get(&target)
+                        .is_some_and(|view| log.links().offers_apps(view, self.acting))
+                })
+            })
+        {
+            return neha_computer::ActionResult::failed(
+                "Local app control requires the Computer owner and a ready driver",
+            );
+        }
+        let screen_generation = self.screen_input_generation(&action);
+        let screen_input = matches!(
+            &action,
+            neha_computer::Action::Screen { command } if command.is_input()
+        );
+        if screen_input
+            && target == self.computer
+            && self.screen_input_is_refused(screen_generation).await
+        {
+            self.require_observation();
+            return neha_computer::ActionResult::failed(neha_computer::SCREEN_CHANGED_WHILE_READY);
+        }
+        if self.is_closed() {
+            return neha_computer::ActionResult::failed("the Space is closed");
+        }
+        // One selection decides the environment, the audit, and the scrubber
+        // of this action: the Vault may have changed since the one before it.
+        let selection = match self.vault_selection().await {
+            Ok(selection) => selection,
+            Err(error) => return neha_computer::ActionResult::failed(error),
+        };
+        if self.is_closed() {
+            return neha_computer::ActionResult::failed("the Space is closed");
+        }
+        let runtime = match self.runtime_for(target).await {
+            Ok(runtime) => runtime,
+            Err(error) => return neha_computer::ActionResult::failed(error),
+        };
+        runtime.set_env(selection.environment.clone());
+        runtime.set_secret_files(selection.secret_files.clone());
+        // A refused call never reaches here, so the audit marks only the
+        // actions that actually run.
+        if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
+            return neha_computer::ActionResult::failed(format!(
+                "the Vault's use could not be recorded: {error}"
+            ));
+        }
+        if self.is_closed() {
+            return neha_computer::ActionResult::failed("the Space is closed");
+        }
+        if let Ok(mut last) = self.last.lock() {
+            *last = Some(target);
+        }
+        if let Some(worker) = self
+            .plane
+            .as_ref()
+            .and_then(|plane| plane.worker_runtime.as_ref())
+            .or_else(|| {
+                self.deps
+                    .and_then(|deps| deps.plane.worker_runtime.as_ref())
+            })
+            && let Some(reason) = worker.draining_reason(target)
+        {
+            return neha_computer::ActionResult::failed(reason);
+        }
+        // The final check: everything the action needed to build is ready,
+        // and a revocation that landed while a Worker woke or the Vault was
+        // read still stops it here.
+        if let Some(reason) = self.grant_denial(target) {
+            return neha_computer::ActionResult::failed(reason);
+        }
+        let result = runtime.execute_screen(action, screen_generation).await;
+
+        self.finalize_result(result, &selection).await
+    }
+
+    /// Returns the runtime for one Computer, binding a granted one on first use.
+    async fn runtime_for(&self, computer: Id) -> Result<Arc<RunRuntime>, String> {
+        if computer == self.computer {
+            return Ok(Arc::clone(&self.inner));
+        }
+        // A granted Computer is checked again when its runtime is bound: a
+        // skill's script reaches this path after the answer, and the owner may
+        // have revoked the Grant while the card waited.
+        if let Some(reason) = self.grant_denial(computer) {
+            return Err(reason);
+        }
+        if let Ok(granted) = self.granted.lock()
+            && let Some(runtime) = granted.get(&computer)
+        {
+            return Ok(Arc::clone(runtime));
+        }
+        let plane = self
+            .plane
+            .as_ref()
+            .map(Arc::clone)
+            .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)))
+            .ok_or_else(|| "the Space has no command plane".to_owned())?;
+        let (kind, owner) = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| "the Space state is locked".to_owned())?;
+            let view = state
+                .computers
+                .get(&computer)
+                .ok_or_else(|| "that Computer does not exist".to_owned())?;
+            (view.kind.clone(), view.owner)
+        };
+        if plane
+            .runtime
+            .lock()
+            .map(|runtime| runtime.is_resetting(computer))
+            .unwrap_or(true)
+        {
+            return Err("the Computer is resetting".to_owned());
+        }
+        // A Hosted Computer this process runs has no channel of its own: it is
+        // a sandbox directory, and its runtime is built like the Home
+        // Computer's.
+        if kind == "hosted" && !plane.links.hosted_workers() {
+            let local = plane
+                .local_hosted
+                .as_ref()
+                .ok_or_else(|| "this Space has no local sandbox root".to_owned())?;
+            let workspace = plane
+                .runtime
+                .lock()
+                .ok()
+                .and_then(|runtime| runtime.hosted_workspace(computer).cloned())
+                .unwrap_or_else(|| local.workspace_dir(computer));
+            let bot_dir = local.bot_workspace_dir(computer, self.bot);
+            std::fs::create_dir_all(&bot_dir).map_err(|error| error.to_string())?;
+            let bot_path = bot_dir.to_string_lossy().into_owned();
+            let runtime = neha_computer::LocalRuntime::hosted_with_hidden(
+                &workspace,
+                vec![local.root().to_path_buf()],
+            )
+            .and_then(|runtime| runtime.with_working_dir(&bot_path))
+            .map_err(|error| error.to_string())?
+            .with_timeout(self.deps.map(|deps| deps.tool_timeout).unwrap_or_default())
+            .with_env(self.system_env.clone());
+            let runtime = Arc::new(RunRuntime::Managed(runtime));
+            if let Ok(mut granted) = self.granted.lock() {
+                granted.insert(computer, Arc::clone(&runtime));
+            }
+            return Ok(runtime);
+        }
+        if kind == "hosted" && !plane.links.online(computer) {
+            wake_granted_hosted(&plane, computer, owner, self.acting).await?;
+        }
+        let link = plane
+            .links
+            .link(computer)
+            .ok_or_else(|| "the Computer is offline".to_owned())?;
+        let access = self
+            .log
+            .as_ref()
+            .map(|log| log.access.scoped(self.computer, computer))
+            .unwrap_or_default();
+        let timeout = self
+            .deps
+            .map(|deps| deps.tool_timeout)
+            .unwrap_or_default()
+            .saturating_add(crate::remote::TIMEOUT_GRACE);
+        let runtime = Arc::new(RunRuntime::Remote(
+            crate::remote::RemoteRuntime::new(link, self.bot, plane.links.ids(), timeout)
+                .with_access(crate::bot::run::run_access(&access, None))
+                .with_env(self.system_env.clone()),
+        ));
+        if let Ok(mut granted) = self.granted.lock() {
+            granted.insert(computer, Arc::clone(&runtime));
+        }
+        Ok(runtime)
+    }
+
+    /// Writes one transferred file through a one-shot write root.
+    ///
+    /// A full-access destination must not be demoted by the daemon's narrower
+    /// delivery runtime, and an ordinary destination must not widen. The
+    /// temporary frame names the file's own directory, so both cases write
+    /// exactly the path the User approved.
+    async fn write_transfer(&self, computer: Id, path: &str, bytes: Vec<u8>) -> Result<(), String> {
+        let access = self
+            .log
+            .as_ref()
+            .map(|log| log.access.scoped(self.computer, computer))
+            .unwrap_or_default();
+        let style = self
+            .log
+            .as_ref()
+            .map(|log| log.links().path_style(computer))
+            .unwrap_or_default();
+        let absolute =
+            path.starts_with('/') || path.starts_with('\\') || path.get(1..2) == Some(":");
+        let roots = if absolute {
+            let lexical = neha::folder::lexical_for(path, style);
+            vec![neha::folder::parent_for(&lexical, style)]
+        } else {
+            Vec::new()
+        };
+        let plane = self
+            .plane
+            .as_ref()
+            .map(Arc::clone)
+            .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)))
+            .ok_or_else(|| "the Space has no command plane".to_owned())?;
+        let Some(link) = plane.links.link(computer) else {
+            if computer == self.computer {
+                return self
+                    .inner
+                    .write_bytes(path, bytes)
+                    .await
+                    .map_err(|error| error.to_string());
+            }
+            return Err("the Computer is offline".to_owned());
+        };
+        let timeout = self
+            .deps
+            .map(|deps| deps.tool_timeout)
+            .unwrap_or_default()
+            .saturating_add(crate::remote::TIMEOUT_GRACE);
+        crate::remote::RemoteRuntime::new(link, self.bot, plane.links.ids(), timeout)
+            .with_access(neha_computer::channel::AccessFrame {
+                full_access: false,
+                write_roots: roots,
+                read_roots: access.read_grants,
+                current_grants: None,
+                current_read_grants: None,
+            })
+            .with_env(self.system_env.clone())
+            .write_bytes(path, bytes)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Answers `list_computers` from the projection and the live links.
+    fn list_computers(&self) -> neha_computer::ActionResult {
+        let Ok(state) = self.state.read() else {
+            return neha_computer::ActionResult::failed("the Space state is locked");
+        };
+        let Some(run) = state.runs.get(&self.run) else {
+            return neha_computer::ActionResult::failed("the run is gone");
+        };
+        let Some(bot) = state.bots.get(&run.bot) else {
+            return neha_computer::ActionResult::failed("the Bot is gone");
+        };
+        let home = crate::bot::computer_access::home_computer(run, bot);
+        let mut computers = Vec::new();
+        for (role, id) in std::iter::once(("home", home)).chain(
+            crate::bot::computer_access::eligible_granted_computers(&state, run, bot)
+                .into_iter()
+                .map(|id| ("granted", id)),
+        ) {
+            let Some(view) = state.computers.get(&id) else {
+                continue;
+            };
+            let online = match (view.kind.as_str(), self.log.as_ref()) {
+                ("local", Some(log)) => log.links().online(id),
+                ("hosted", Some(log)) => !log.links().hosted_workers() || log.links().online(id),
+                _ => view.online,
+            };
+            let status = if online {
+                "online"
+            } else if matches!(
+                self.plane
+                    .as_ref()
+                    .and_then(|plane| plane.worker_runtime.as_ref())
+                    .map(|worker| worker.phase(id)),
+                Some(crate::workers::WorkerPhase::Starting)
+            ) {
+                "starting"
+            } else if view.kind == "hosted" {
+                "asleep"
+            } else {
+                "offline"
+            };
+            let (screen, _) = self
+                .log
+                .as_ref()
+                .map(|log| log.links().screen(id, &view.kind))
+                .unwrap_or((false, Vec::new()));
+            let capabilities = self
+                .log
+                .as_ref()
+                .and_then(|log| log.links().access_capabilities(id))
+                .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
+            computers.push(json!({
+                "id": id,
+                "name": view.name,
+                "role": role,
+                "kind": view.kind,
+                "path_style": self
+                    .log
+                    .as_ref()
+                    .map(|log| log.links().path_style(id))
+                    .unwrap_or_default(),
+                "status": status,
+                "capabilities": {
+                    "screen": screen,
+                    "app_control": self
+                        .log
+                        .as_ref()
+                        .is_some_and(|log| {
+                            state
+                                .computers
+                                .get(&id)
+                                .is_some_and(|view| log.links().offers_apps(view, self.acting))
+                        }),
+                    "grants": capabilities.grants,
+                    "full_access": capabilities.full_access,
+                }
+            }));
+        }
+        neha_computer::ActionResult::succeeded(ToolOutput::full(
+            json!({ "computers": computers }).to_string(),
+        ))
+    }
+
+    /// Serves one cross-Computer file copy.
+    ///
+    /// Both ends are resolved and re-checked here, after the approval, so a
+    /// revoked grant cannot let a copy run. The bytes never reach the Model:
+    /// only the sizes and paths it asked about are answered.
+    async fn transfer_file(
+        &self,
+        call: &TransferFileCall,
+    ) -> Result<neha_computer::ActionResult, LoopError> {
+        let (home, from, to) = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.run)
+                .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+            let bot = state
+                .bots
+                .get(&run.bot)
+                .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+            let home = crate::bot::computer_access::home_computer(run, bot);
+            let resolve = |named: &Option<String>| {
+                let arguments = match named {
+                    Some(named) => json!({ "computer": named }),
+                    None => json!({}),
+                };
+                crate::bot::computer_access::resolve_tool_target(&state, run, bot, &arguments)
+            };
+            let from = resolve(&call.from_computer).map_err(LoopError::Record)?;
+            let to = resolve(&call.to_computer).map_err(LoopError::Record)?;
+            for target in [from, to] {
+                crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target)
+                    .map_err(|error| LoopError::Record(error.message().to_owned()))?;
+            }
+            (home, from, to)
+        };
+        if from == to {
+            return Ok(neha_computer::ActionResult::failed(
+                "transfer_file needs two different Computers",
+            ));
+        }
+        // The destination write fence is checked before any bytes cross: the
+        // channel's write frame carries no folder roots, so the Space must
+        // refuse a path outside the Bot's grants itself.
+        if let Some(log) = self.log.as_ref() {
+            let access = log.access.scoped(home, to);
+            if !access.full_access {
+                let style = log.links().path_style(to);
+                let mut roots = access.grants.clone();
+                if access.cwd_writable && log.cwd.is_some() && to == home {
+                    roots.extend(log.cwd.clone());
+                }
+                // The Bot's own directory inside the Computer's Workspace is
+                // always writable and is not a grant.
+                if let Ok(state) = self.state.read()
+                    && let Some(computer) = state.computers.get(&to)
+                    && !computer.workspace.is_empty()
+                {
+                    let separator = if style == neha::folder::PathStyle::Windows {
+                        '\\'
+                    } else {
+                        '/'
+                    };
+                    roots.push(format!(
+                        "{}{separator}{}",
+                        computer.workspace.trim_end_matches(['/', '\\']),
+                        self.bot
+                    ));
+                }
+                // A relative destination resolves inside the Bot's Workspace,
+                // which the daemon already allows; only an absolute path needs
+                // the roots comparison.
+                let absolute = call.to_path.starts_with('/')
+                    || call.to_path.starts_with('\\')
+                    || call.to_path.get(1..2) == Some(":");
+                if absolute
+                    && !roots.iter().any(|root| {
+                        crate::bot::approval::under_root_for(&call.to_path, root, style)
+                    })
+                {
+                    return Ok(neha_computer::ActionResult::failed(
+                        "the destination path is outside what this Bot may write on that Computer",
+                    ));
+                }
+            }
+        }
+        let source = match self.runtime_for(from).await {
+            Ok(runtime) => runtime,
+            Err(error) => return Ok(neha_computer::ActionResult::failed(error)),
+        };
+        let bytes = match source.read_bytes(&call.from_path).await {
+            Ok(bytes) => bytes,
+            Err(error) => return Ok(neha_computer::ActionResult::failed(error.to_string())),
+        };
+        if bytes.len() > neha_loop::tools::MAX_TRANSFER_FILE_BYTES {
+            return Ok(neha_computer::ActionResult::failed(format!(
+                "the file is larger than {} bytes",
+                neha_loop::tools::MAX_TRANSFER_FILE_BYTES
+            )));
+        }
+        let size = bytes.len();
+        // The read may have waited on a Worker or a channel. Re-check the Run,
+        // the Grant, and the Space before the destination changes.
+        if self.is_closed() {
+            return Ok(neha_computer::ActionResult::failed("the Space is closed"));
+        }
+        if let Some(reason) = self.grant_denial(to) {
+            return Ok(neha_computer::ActionResult::failed(reason));
+        }
+        let run_active = self.state.read().is_ok_and(|state| {
+            state
+                .runs
+                .get(&self.run)
+                .is_some_and(|run| run.status.is_active())
+        });
+        if !run_active {
+            return Ok(neha_computer::ActionResult::failed(
+                "the run is no longer active",
+            ));
+        }
+        match self.write_transfer(to, &call.to_path, bytes).await {
+            Ok(()) => Ok(neha_computer::ActionResult::succeeded(ToolOutput::full(
+                json!({
+                    "from_computer": from,
+                    "from_path": call.from_path,
+                    "to_computer": to,
+                    "to_path": call.to_path,
+                    "bytes": size,
+                })
+                .to_string(),
+            ))),
+            Err(error) => Ok(neha_computer::ActionResult::failed(error.to_string())),
+        }
+    }
+}
+
+/// Wakes a granted worker-backed Computer for one action.
+///
+/// The actor is the Run's acting User, not the machine's owner: Hosted Compute
+/// pricing follows the person the work is for. The wake is the same hold a
+/// `computer wake` command takes, so the manager starts the Worker and the
+/// channel comes up; the action waits for it under a bounded deadline.
+async fn wake_granted_hosted(
+    plane: &CommandPlane,
+    computer: Id,
+    owner: Id,
+    acting: Id,
+) -> Result<(), String> {
+    if let Some(meter) = &plane.compute_meter
+        && let Err(refusal) = meter.check_allowed(owner, acting).await
+    {
+        return Err(refusal.privacy_safe().message());
+    }
+    let worker = plane
+        .worker_runtime
+        .as_ref()
+        .ok_or_else(|| "this Space does not run managed Desktops".to_owned())?;
+    worker.clear_draining(computer);
+    worker
+        .wake(computer)
+        .await
+        .map_err(|error| format!("the Desktop could not start: {error}"))?;
+    plane.links.notify_change(computer);
+    let mut changes = plane.links.changes();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        if plane.links.online(computer) {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err("the Desktop did not start in time".to_owned());
+        }
+        if plane.is_closed() {
+            return Err("the Space is closed".to_owned());
+        }
+        tokio::select! {
+            _ = changes.recv() => {}
+            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+        }
+    }
+}
+
 impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
-    #[allow(clippy::manual_async_fn)]
     fn execute(
         &self,
         action: neha_computer::Action,
     ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
-        async move {
-            if self.is_closed() {
-                return neha_computer::ActionResult::failed("the Space is closed");
-            }
-            // The Computer may have begun to drain since the loop authorized
-            // this Action. Nothing more may reach a Worker that is going away.
-            if let Some(reason) = self.draining_refusal() {
-                return neha_computer::ActionResult::failed(reason);
-            }
-            // The last word on a screen input belongs to the screen's guard: a
-            // handoff that landed after the loop's generation check means the
-            // action must not run, so it fails here instead of reaching the
-            // Computer with an old decision. The refusal leaves the run owing a
-            // fresh screenshot: asking the Model again is not a look at the
-            // screen. An action that never runs records no Vault use.
-            if matches!(&action, neha_computer::Action::Screen { command } if command.is_app())
-                && !self.log.as_ref().is_some_and(|log| {
-                    self.state.read().is_ok_and(|state| {
-                        state
-                            .computers
-                            .get(&self.computer)
-                            .is_some_and(|view| log.links().offers_apps(view, self.acting))
-                    })
-                })
-            {
-                return neha_computer::ActionResult::failed(
-                    "Local app control requires the Computer owner and a ready driver",
-                );
-            }
-            let screen_generation = self.screen_input_generation(&action);
-            let screen_input = matches!(
-                &action,
-                neha_computer::Action::Screen { command } if command.is_input()
-            );
-            if screen_input && self.screen_input_is_refused(screen_generation).await {
-                self.require_observation();
-                return neha_computer::ActionResult::failed(
-                    neha_computer::SCREEN_CHANGED_WHILE_READY,
-                );
-            }
-            if self.is_closed() {
-                return neha_computer::ActionResult::failed("the Space is closed");
-            }
-            // One selection decides the environment, the audit, and the
-            // scrubber of this action: the Vault may have changed since the
-            // one before it.
-            let selection = match self.vault_selection().await {
-                Ok(selection) => selection,
-                Err(error) => return neha_computer::ActionResult::failed(error),
-            };
-            if self.is_closed() {
-                return neha_computer::ActionResult::failed("the Space is closed");
-            }
-            self.inner.set_env(selection.environment.clone());
-            self.inner.set_secret_files(selection.secret_files.clone());
-            // A refused call never reaches here, so the audit marks only the
-            // actions that actually run.
-            if let Err(error) = self.audit_vault_use(&selection.entries).await {
-                return neha_computer::ActionResult::failed(format!(
-                    "the Vault's use could not be recorded: {error}"
-                ));
-            }
-            if self.is_closed() {
-                return neha_computer::ActionResult::failed("the Space is closed");
-            }
-            let result = self.inner.execute_screen(action, screen_generation).await;
-
-            self.finalize_result(result, &selection).await
-        }
+        self.run_action(None, action)
     }
 
     fn take_picture(&self) -> Option<neha_computer::Picture> {
-        self.inner.take_picture()
+        let target = self.last.lock().ok().and_then(|last| *last);
+        match target {
+            Some(computer) if computer != self.computer => self
+                .granted
+                .lock()
+                .ok()
+                .and_then(|granted| granted.get(&computer).map(Arc::clone))
+                .and_then(|runtime| runtime.take_picture()),
+            _ => self.inner.take_picture(),
+        }
     }
 
-    #[allow(clippy::manual_async_fn)]
     fn read_bytes(
         &self,
         path: &str,
@@ -948,7 +1470,6 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
         async move { self.inner.read_bytes(&path).await }
     }
 
-    #[allow(clippy::manual_async_fn)]
     fn write_bytes(
         &self,
         path: &str,
@@ -960,6 +1481,14 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
 }
 
 impl neha_loop::run::Runtime for RedactingRuntime<'_> {
+    fn execute_on(
+        &self,
+        computer: Option<Id>,
+        action: neha_computer::Action,
+    ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
+        self.run_action(computer, action)
+    }
+
     fn may_finish_silently(&self) -> bool {
         self.state
             .read()
@@ -972,8 +1501,21 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
         action: Id,
         call: SpaceCall,
     ) -> impl std::future::Future<Output = Result<ActionResult, LoopError>> + Send {
+        self.serve_on(None, action, call)
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn serve_on(
+        &self,
+        computer: Option<Id>,
+        action: Id,
+        call: SpaceCall,
+    ) -> impl std::future::Future<Output = Result<ActionResult, LoopError>> + Send {
         async move {
+            let target = computer.unwrap_or(self.computer);
             match call {
+                SpaceCall::ListComputers => Ok(self.list_computers()),
+                SpaceCall::TransferFile(call) => self.transfer_file(&call).await,
                 SpaceCall::Skill { name, reference } => {
                     Ok(match self.skill_text(&name, reference.as_deref()).await {
                         Ok(body) => ActionResult::succeeded(ToolOutput::full(body)),
@@ -1182,15 +1724,33 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(selection) => selection,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
-                    self.inner.set_env(selection.environment.clone());
-                    self.inner.set_secret_files(selection.secret_files.clone());
-                    if let Err(error) = self.audit_vault_use(&selection.entries).await {
+                    let runtime = match self.runtime_for(target).await {
+                        Ok(runtime) => runtime,
+                        Err(error) => return Ok(ActionResult::failed(error)),
+                    };
+                    runtime.set_env(selection.environment.clone());
+                    runtime.set_secret_files(selection.secret_files.clone());
+                    if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
                         return Ok(ActionResult::failed(format!(
                             "the Vault's use could not be recorded: {error}"
                         )));
                     }
-                    let result = self
-                        .inner
+                    if let Some(reason) = self.grant_denial(target) {
+                        return Ok(ActionResult::failed(reason));
+                    }
+                    if let Some(worker) = self
+                        .plane
+                        .as_ref()
+                        .and_then(|plane| plane.worker_runtime.as_ref())
+                        .or_else(|| {
+                            self.deps
+                                .and_then(|deps| deps.plane.worker_runtime.as_ref())
+                        })
+                        && let Some(reason) = worker.draining_reason(target)
+                    {
+                        return Ok(ActionResult::failed(reason));
+                    }
+                    let result = runtime
                         .execute(Action::RunScript {
                             name: identity.name,
                             content,

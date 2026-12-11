@@ -3,9 +3,10 @@ import "@/shared/styles/base.css";
 import "./styles.css";
 import { render } from "@solidjs/web";
 import { useCatalogs } from "@/shared/i18n";
-import { registerServiceWorker, restoreShellRoute } from "@/shared/lib/pwa";
+import { installPreloadReload, registerServiceWorker, restoreShellRoute } from "@/shared/lib/pwa";
 import App from "./App";
 
+installPreloadReload();
 restoreShellRoute();
 
 const root = document.getElementById("root");
@@ -63,4 +64,13 @@ function startWhenReady(): void {
   void styles.then(start, start);
 }
 
-void useCatalogs("core", "app", "host").then(startWhenReady, startWhenReady);
+void useCatalogs(
+  "core",
+  "app",
+  "host",
+  "botGrants",
+  "chatActions",
+  "chatGrants",
+  "chatTarget",
+  "settingsGrants",
+).then(startWhenReady, startWhenReady);

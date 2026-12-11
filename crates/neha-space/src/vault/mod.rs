@@ -8,12 +8,8 @@
 use std::collections::HashMap;
 
 mod collect;
-mod scrub;
 
-pub(crate) use collect::{
-    add_connection, add_plain_connection, add_run, connection as mcp_connection, run as run_scope,
-};
-pub(crate) use scrub::{REDACTED, SecretSet};
+pub(crate) use collect::connection as mcp_connection;
 
 /// Returns the value rows one Run's end deletes: its one-off entries.
 ///
@@ -77,7 +73,10 @@ pub(crate) fn scrub_field_values(
     )
 }
 #[cfg(test)]
-pub(crate) use scrub::{distinct_forms, percent_encoded, redaction_spans};
+pub(crate) use neha_mcp::redact::{REDACTED, distinct_forms, percent_encoded, redaction_spans};
+pub(crate) use neha_mcp::redact::{
+    SecretSet, add_connection, add_plain_connection, add_run, run as run_scope,
+};
 
 use neha::id::Id;
 use neha::vault::{

@@ -21,10 +21,12 @@ fn sign_in_plan() -> crate::oauth::SignInPlan {
 /// A pending sign-in a test places in the projection.
 fn pending_sign_in(account: Id, server: Option<Id>, url: &str) -> PendingSignIn {
     PendingSignIn {
+        command: Id::new(),
         account,
         server,
         name: None,
         url: url.to_owned(),
+        bind_url: String::new(),
         scope: neha::record::McpScope::Space,
         plan: sign_in_plan(),
         cli: false,
@@ -997,8 +999,14 @@ fn a_command_line_redirect_is_a_loopback_http_base() {
     }
 }
 
+/// The command's durable marker: it names the owner and that the start ran,
+/// never the process-local sign-in or bind URL.
+fn started_marker(user: Id) -> Value {
+    super::super::oauth_sign_in::sign_in_start_marker(user)
+}
+
 #[tokio::test]
-async fn a_redelivered_sign_in_start_replays_its_recorded_answer() {
+async fn a_redelivered_sign_in_start_repeats_the_flow_it_holds() {
     let space = TestSpace::open().await;
     let user = account(false);
     let command = Id::new();
@@ -1011,18 +1019,19 @@ async fn a_redelivered_sign_in_start_replays_its_recorded_answer() {
     });
     let fingerprint = super::super::fingerprint(&call).unwrap();
     let sign_in = Id::new();
-    let bind = "http://neha-test.localhost:8080/api/mcp/signin/bind";
-    let stored = json!({
-        "sign_in": sign_in,
-        "url": format!("{bind}?sign_in={sign_in}"),
-        "user": user.id,
-    });
+    let bind = format!("http://neha-test.localhost:8080/api/mcp/signin/bind?sign_in={sign_in}");
     space
         .plane
         .store
-        .record_command_result(command, fingerprint.clone(), stored)
+        .record_command_result(command, fingerprint.clone(), started_marker(user.id))
         .await
         .unwrap();
+    // The first delivery still holds the flow in this process's memory.
+    let mut pending = pending_sign_in(user.id, None, "https://example.com/mcp");
+    pending.command = command;
+    pending.bind_url = bind.clone();
+    space.plane.signins.lock().await.insert(sign_in, pending);
+
     let context = space.context();
     let replayed = super::super::mcp_sign_in_start(
         &context,
@@ -1037,18 +1046,63 @@ async fn a_redelivered_sign_in_start_replays_its_recorded_answer() {
     .await
     .unwrap();
 
-    // The recorded answer is repeated, without its owner and without
-    // planning a second flow.
-    assert_eq!(
-        replayed.result,
-        json!({
-            "sign_in": sign_in,
-            "url": format!("{bind}?sign_in={sign_in}"),
-        })
-    );
+    // The flow's identical answer is repeated, without planning a second one.
+    assert_eq!(replayed.result, json!({"sign_in": sign_in, "url": bind}));
     assert!(replayed.events.is_empty(), "a replay appends nothing");
+    let signins = space.plane.signins.lock().await;
+    assert_eq!(signins.len(), 1, "a replay allocates no second sign-in");
+    assert_eq!(
+        signins[&sign_in].command, command,
+        "the pending flow still belongs to the replayed command"
+    );
+}
+
+#[tokio::test]
+async fn a_sign_in_start_replayed_by_another_process_conflicts() {
+    // Another Space shares the command record but not the sign-ins memory, as
+    // a second Pod does. A replay there must not return the first process's
+    // sign-in: no flow on this process could finish it.
+    let space = TestSpace::open().await;
+    let user = account(false);
+    let command = Id::new();
+    let call = CommandCall::McpSignInStart(McpSignInStart {
+        server: None,
+        name: Some("docs".to_owned()),
+        url: Some("https://example.com/mcp".to_owned()),
+        scope: None,
+        redirect_uri: None,
+    });
+    let fingerprint = super::super::fingerprint(&call).unwrap();
+    space
+        .plane
+        .store
+        .record_command_result(command, fingerprint.clone(), started_marker(user.id))
+        .await
+        .unwrap();
+
+    let context = space.context();
+    let error = refused(
+        super::super::mcp_sign_in_start(
+            &context,
+            &user,
+            command,
+            fingerprint,
+            match call {
+                CommandCall::McpSignInStart(arguments) => arguments,
+                _ => unreachable!(),
+            },
+        )
+        .await,
+    );
+
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(
+        error.message().contains("start it again"),
+        "the client must learn the flow is recoverable: {}",
+        error.message()
+    );
     assert!(
         space.plane.signins.lock().await.is_empty(),
-        "a replay allocates no pending sign-in"
+        "a refused replay plans no flow"
     );
 }

@@ -199,6 +199,7 @@ pub(crate) enum WaitTransition<'a> {
         text: Option<String>,
         answer: Option<TakeoverAnswer>,
         request: Option<Id>,
+        computer: Option<Id>,
     },
     /// `neha.run.resumed`: close a matching screen wait and return to `Running`.
     ScreenResume(RunResumeReason),
@@ -333,6 +334,7 @@ pub(crate) fn transition<W: WaitSlots>(
             text,
             answer,
             request,
+            computer,
         } => match answer {
             None => {
                 if slots.status() != RunStatus::Running || slots.active_wait().is_some() {
@@ -343,6 +345,7 @@ pub(crate) fn transition<W: WaitSlots>(
                     text,
                     answer: None,
                     request,
+                    computer,
                 })));
                 slots.set_status(RunStatus::Waiting);
             }
@@ -938,6 +941,37 @@ impl WaitExpiryPolicy {
     }
 }
 
+/// Why one account may not answer a takeover request, when it may not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TakeoverRefusal {
+    /// Refused: the Run acts for another User; only its acting User answers.
+    Acting,
+    /// Refused: the account cannot reach the Conversation or its Bot.
+    Unreachable,
+}
+
+impl State {
+    /// Returns why one account may not answer a Run's takeover request.
+    ///
+    /// `takeover_decide` maps a refusal to the error it has always reported,
+    /// and the attention projection offers only the requests this rule admits.
+    /// A takeover belongs to the User the Run acts for, in a Chat it may use
+    /// and in a Group it may post to.
+    pub(crate) fn takeover_refusal(&self, run: &RunView, account: Id) -> Option<TakeoverRefusal> {
+        if run.acting != account {
+            return Some(TakeoverRefusal::Acting);
+        }
+        if self.groups.contains_key(&run.chat) {
+            if !self.can_act_in_conversation(run.chat, run.bot, account) {
+                return Some(TakeoverRefusal::Unreachable);
+            }
+        } else if self.can_use_bot(run.bot, account).is_none() {
+            return Some(TakeoverRefusal::Unreachable);
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use neha::record::{
@@ -1028,6 +1062,7 @@ mod tests {
                 text: Some("Take control".to_owned()),
                 answer: None,
                 request: Some(id),
+                computer: None,
             },
         }
     }
@@ -1085,6 +1120,7 @@ mod tests {
                     text: None,
                     answer: Some(TakeoverAnswer::NotNow),
                     request: Some(req),
+                    computer: None,
                 },
             )
             .unwrap();

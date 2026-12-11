@@ -124,6 +124,8 @@ A nonempty name contains at most 64 Unicode characters and no control or bidirec
 
 A passkey signs the User in without a password. A password remains available wherever the Deployment offers one, so removing every passkey leaves password sign-in unchanged, with an Authenticator code when one is configured.
 
+A passkey belongs to the origin that registered it, so a Local Space's loopback origin and external origin keep separate passkeys.
+
 Removing a passkey ends the Sessions it signed in. If one is the current Session, the current client is signed out immediately; a Session not attributed to that passkey stays.
 
 A signed-in client stays signed in until the User signs out, signs out everywhere, removes that client from the Sessions list, or its lifetime runs out.
@@ -148,7 +150,7 @@ The Members list shows which Users have an Authenticator. It reveals no seed.
 
 ## Sessions
 
-The Control Plane lists the Account's live Sessions: each client's kind, name, sign-in time, last activity, and current-client marker. The list records no address.
+The Control Plane lists the Account's live Sessions: each client's kind, name, sign-in time, last activity, and current-client marker. The list records no address. A Session that the browser connect ceremony created appears there like any other.
 
 A User MAY revoke one Session or all Sessions from the Account security page. Revocation broadcasts to every open Space, and a revoked client's socket closes immediately.
 
@@ -195,6 +197,22 @@ A Local Computer sharing direct loopback and host configuration with a host-nati
 A Local Computer joining any other Space, including a containerized Space on the same machine, prints a pairing code. A signed-in User enters that code in an app or browser to approve the machine, and the Computer belongs to that User.
 
 A Bot has no Account. The Space gives each of a Bot's Runs its own credential, which lets the Run act as the Bot in that Run's Chat for the User who asked; the credential stops working when the Run ends.
+
+## Browser connect
+
+A phone browser MAY sign in by scanning a QR link from a signed-in computer, with no typed URL or password. The browser never creates, reads, or stores a Session token.
+
+The computer creates a pairing link on the Deployment's connect origin: a Local Space's external origin, or a Hosted single-Space Deployment's public origin. The nonce lasts five minutes, and one phone request binds it. An Account keeps at most five live nonces; a sixth request is limited until one expires.
+
+A Deployment that can name no connect origin refuses the pairing request with `400`.
+
+The phone opens the link and requests a connection, or opens the Space's `/connect` page. It receives an eight-character code, polls every two seconds, and waits up to fifteen minutes.
+
+The computer's dialog names the phone's client and shows the same code; the User compares them and approves or denies. The approval is the same one the command line uses, so `/device` and `neha device approve <code>` work unchanged. A phone that started without a nonce is approved by typing its code.
+
+An approved phone receives an ordinary browser Session, which appears in the Account's Session list and can be revoked like any other. A denied, expired, or used request, an unknown code, and a disabled Account issue no Session.
+
+A leaked nonce at most surfaces an attacker's request in the computer's dialog, and grants nothing without the User's approval.
 
 ## Gaps
 

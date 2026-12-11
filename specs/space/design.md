@@ -23,7 +23,7 @@ Owned by space. Every other topic depends on a Space to hold its Record. The Con
 
 ## The listener
 
-A Local Space listens on loopback behind its stable `.localhost` origin. A Hosted Space listens behind its Deployment's origin: one origin in `SingleOrigin`, or `<address>.<domain>` in `Subdomain`.
+A Local Space listens on loopback behind its stable `.localhost` origin, and MAY also serve one external HTTPS origin in `SingleOrigin` mode. [Dual origin](#dual-origin) states both. A Hosted Space listens behind its Deployment's origin: one origin in `SingleOrigin`, or `<address>.<domain>` in `Subdomain`.
 
 A public origin names the TLS proxy in front; the Operator keeps the Space's listener off the public network. A SingleOrigin origin also serves `/api/host/*` for the Control Plane and shares one Host Session cookie with the default Space.
 
@@ -42,6 +42,45 @@ When `NEHA_GATEWAY_SECRET` is set, forwarded addresses and `/internal/*` routes 
 A Cluster TLS edge and Gateway MUST configure a WebSocket idle timeout of at least 300 seconds.
 
 It counts sign-in limits for that address; a request from any other peer is counted by its own address.
+
+## Dual origin
+
+A Local Space in `SingleOrigin` mode MAY serve one external HTTPS origin beside its loopback origin. A `Subdomain` deployment serves its configured origin alone and MUST NOT name an external origin, and every Hosted listener keeps the rules [The listener](#the-listener) states.
+
+The external origin is named by `--domain <host>` as `https://<host>`, or by `NEHA_PUBLIC_URL` as a full origin.
+
+It MUST be a canonical HTTPS origin with no path, query, fragment, or credentials, and it MUST differ from the loopback origin. A Local Space that names any other value refuses to start.
+
+The loopback origin stays `http://neha-<hash>.localhost:<port>` at the listener's current port. The external origin reaches the same listener through the User's TLS proxy, which MUST preserve the request's `Host` and terminate TLS.
+
+### Host routing
+
+| Request `Host` | Resolved origin | Response |
+| --- | --- | --- |
+| The loopback browser origin | `LocalLoopback` | Serves pages and APIs with the `neha_host` cookie and no HSTS. |
+| The configured external origin | `ExternalHttps` | Serves pages and APIs with the `__Host-neha_host` cookie and HSTS. |
+| A loopback alias: `127.0.0.1`, `localhost`, or `[::1]` with any port | `LocalAlias` | A browser navigation redirects with `307` to the loopback browser origin, preserving path and query. |
+| Any other value, including none | None | Refused before authentication. |
+
+A `LocalAlias` request owns no browser Session, so it sets and reads no session cookie.
+
+### Origin and cookie invariants
+
+A browser request that carries an `Origin` MUST name the request's resolved origin; an answer whose `Origin` names another site is refused with `403`. A top-level navigation MAY omit the header, and a request that carries a bearer token skips this check.
+
+The loopback origin sets `neha_host` without `Secure`. The external HTTPS origin sets `__Host-neha_host` with `HttpOnly`, `Secure`, and `SameSite=Strict`.
+
+A cookie from one origin MUST NOT authenticate the other. Ordinary sign-out ends the Session of the browser that asked. Sign-out everywhere ends every Session of the Account, and a password change ends every other Session, whichever origin holds it.
+
+HSTS MUST be sent only from the external HTTPS origin, and the loopback origin MUST NOT send it.
+
+The Content Security Policy's `connect-src` MUST name the request's resolved origin and its `ws://` or `wss://` form.
+
+The `Local Computer` ticket endpoint MUST answer only a direct loopback peer on a local authority with no forwarding marker. It MUST refuse an external-origin request, even one a same-host proxy forwards.
+
+A passkey ceremony takes the RP ID from the host of the request's resolved origin. The external origin therefore uses its own host, and the loopback origin uses its own host.
+
+The deployment configuration reports the external origin and the deployment mode; [Client](../client/design.md#settings-discovery) owns those fields.
 
 ## The deployment policy
 
@@ -73,9 +112,36 @@ A Chat Message send that queues a Run settles when the Message and its Run are r
 
 A command is accepted when the Space holds it, committed when the record holds it, and confirmed when its effect outside the Space is done. That effect is the run's place in the queue when the command starts a run. The Space reports each stage separately to the caller.
 
+### Reading what waits
+
+`attention_list` is a read-only command with no parameters. It answers `AttentionListResult { items: [AttentionItem] }`, the one authoritative list of requests that wait for the caller across every Chat and Group, ordered by `(created_at ASC, id ASC)`.
+
+An `AttentionItem` names the request `kind` (`approval`, `question`, `credential`, or `takeover`), its `conversation` and `conversation_kind` (`chat` or `group`), the `bot`, the waiting `run`, the request `id`, `created_at`, the `waiting_on` User, a one-line `summary`, and its optional `expires_at`.
+
+`created_at` is the request identifier's UUID version 7 creation instant. The payload field that matches `kind` is present: `approval` (the same full or bounded audience card `approval_list` answers), `question`, `request`, or `wait`.
+
+| Kind | What waits | Who reads it |
+| --- | --- | --- |
+| `approval` | An unanswered, unexpired Approval | The acting User in a Chat; any `Post` member in a Group, projected when they are not the acting User. A Space management Approval MAY be answered only by the acting User or the Bot's owner |
+| `question` | An open, unexpired, undecided Question | The acting User in a Chat; any `Post` member in a Group |
+| `credential` | An unanswered, unexpired credential request | Strictly the acting User, even in a Group |
+| `takeover` | A takeover request whose answer is not `Not now` | Strictly the acting User |
+
+Every item also requires the account's current access to its Conversation and Bot. Losing that access or the Bot's Group grant removes an item. A lost `Post` role removes an ordinary Group Approval or Question; a Space management Approval keeps the acting-User-or-owner rule.
+
+The list is derived from live state and follows the access rules of the commands that answer each kind. This command adds no Event, table, or persisted state. An answer, skip, expiry, or Run end removes its item as soon as the record applies it, so a calibrating client that then follows Events reads the same set.
+
 ### Versions
 
-A caller MUST speak the Space's protocol version 28. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
+A caller MUST speak a protocol version in `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`, which is 29 through 29. A Space MUST refuse every other version and name the window in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
+
+Version 28 added closed-enum values a 27 reader cannot decode: `ApprovalMode::Auto`, `UsageCallKind::Review`, and `ApprovalReason::Review`. The window therefore admits only this build's version. A later release widens it once the previous reader is proven to read the current payloads.
+
+A Space MUST answer `hello` in the caller's version: `ServerFrame::Hello.version` echoes the version the caller sent. A caller inside the window that asserts its own version therefore still reads the connection. Server-to-client payloads MAY gain fields, and a reader MUST ignore a field it does not know.
+
+A new variant of a closed enum the Space sends (`ServerFrame`, `ErrorCode`, `EventKind`, `DispatchTarget`, `HostFrame`) MUST be gated by a capability the caller declared, because a reader without that capability cannot decode an unknown variant.
+
+Removing a field or changing its meaning MUST keep the old form for one release before its removal advances `MIN_PROTOCOL_VERSION`.
 
 The Command surface carries none of these identity commands:
 
@@ -268,10 +334,13 @@ One `neha` binary supports role selection (`all`, `host`, `space`, `gateway`) in
 3. The Gateway routes a known `space_id` to its cached `owner_addr`. For a miss or cold Space, HRW selects a healthy, non-draining Pod by the highest `SHA1(space_id || NUL || pod_addr)` score, with `pod_addr` as the tie-breaker.
 4. The Gateway sends the selected Pod a signed wake request before it forwards the original request.
 5. The Gateway refreshes node membership every 1 to 2 seconds (or via `LISTEN/NOTIFY`) and enforces a 500ms to 1s backend connect timeout so dead nodes fail fast.
-6. A Pod that does not own the requested Space answers `421 Misdirected Request` with `X-Neha-Owner-Addr`. The Gateway MUST validate `X-Neha-Owner-Addr` against active `cluster_nodes` before caching it.
-7. On `421`, the Gateway retries once only for replayable requests (WebSocket upgrades, bodyless requests, or requests using `Expect: 100-continue` before body transmission). Once body streaming has started, the Gateway returns `421` to the caller.
-8. On upstream connection failure before request writes, the Gateway refreshes once and retries replayable requests once: same Owner returns `502`, changed Owner receives it, cold Space uses HRW/single-wake; HTTP responses alone trigger neither. A later valid `421` MAY still retry once, for at most three sends total; neither refresh nor retry repeats.
-9. The Gateway bounds waiting for upstream response headers (`504 Gateway Timeout`) and does not retry timed-out requests. Active request-body streaming extends that deadline, while response streams and upgraded WebSockets remain unbounded by it.
+6. A Pod that no longer owns the requested Space answers `421 Misdirected Request`. The answer carries `X-Neha-Owner-Addr` when a new owner is known, and is a bare `421` when the Space was just released or is still cold.
+7. The Gateway MUST validate `X-Neha-Owner-Addr` against active `cluster_nodes` before caching it. A validated owner needs no directory read: the Gateway caches it and replays a replayable request once.
+8. A headerless or unknown-owner `421` MUST clear the cached owner and trigger one directory refresh, shared by concurrent `421` answers and limited to one per cooldown. The Gateway then routes to the refreshed owner, or falls back to HRW on a non-draining Pod and wakes it.
+9. On `421`, the Gateway retries once only for replayable requests (WebSocket upgrades, bodyless requests, or requests using `Expect: 100-continue` before body transmission). Once body streaming has started, the Gateway returns `421` to the caller.
+10. On upstream connection failure before request writes, the Gateway refreshes once and retries replayable requests once: same Owner returns `502`, changed Owner receives it, cold Space uses HRW/single-wake; HTTP responses alone trigger neither. A later valid `421` MAY still retry once, for at most three sends total.
+11. The connection-failure refresh and the `421` refresh are each bounded to one and never repeat. One request that first fails to connect and then receives a `421` MAY therefore perform two refreshes, one per cause.
+12. The Gateway bounds waiting for upstream response headers (`504 Gateway Timeout`) and does not retry timed-out requests. Active request-body streaming extends that deadline, while response streams and upgraded WebSockets remain unbounded by it.
 
 Cross-Pod administrative actions MUST commit durable state in PostgreSQL first, then send a signed internal control request. Hosts send this request directly to the Owner Pod; the Gateway `/internal/*` entry requires a valid signature from a configured trusted-proxy CIDR (`NEHA_GATEWAY_TRUSTED_PROXIES` or `NEHA_TRUSTED_PROXIES`).
 
@@ -626,5 +695,5 @@ A real N-1 binary started after contract MUST be refused as too new. Expand and 
 
 ## Gaps
 
-- Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
+- Version negotiation covers only the shipped window: a Space accepts `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION` and echoes the caller's version. Arbitrary or forward negotiation does not exist; a caller outside the window, including one release behind while it is closed, receives the upgrade refusal.
 - `host_config` is not implemented. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.

@@ -62,6 +62,24 @@
     overflow-wrap: anywhere;
   }
 
+  /* The machine the action would run on, and whether it is Local or Hosted:
+   the card says where a lasting answer would reach, at the top. */
+
+  .approval__computer {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    margin: 6px 0 0;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--sunken);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
   /* The MCP server an action belongs to. The summary beside it names the server
    in the Space's own words; this line says the tool is not a built-in one. */
 

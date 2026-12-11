@@ -7,6 +7,7 @@ import type {
   ActionStatus,
   Approval,
   ApprovalMode,
+  AttentionItem,
   BoardView,
   Bot,
   BotAccess,
@@ -20,6 +21,7 @@ import type {
   CommandCall,
   CommandCallTuple,
   CommandName,
+  CommandOptions,
   CommandResultMap,
   Computer,
   EventKind,
@@ -265,6 +267,7 @@ const bot: Bot = {
   full_access: false,
   grants: [] as string[],
   read_grants: [],
+  computer_access: {},
   // The Space holds these as absent until a Bot names one, and a test may give
   // the Bot either.
   thinking: null as ThinkingLevel | null,
@@ -288,6 +291,7 @@ const otherBot: Bot = {
   full_access: false,
   grants: [] as string[],
   read_grants: [],
+  computer_access: {},
   thinking: null,
   model: null,
   response_mode: "mentions",
@@ -308,6 +312,7 @@ const thirdBot: Bot = {
   full_access: false,
   grants: [] as string[],
   read_grants: [],
+  computer_access: {},
   thinking: null,
   model: null,
   response_mode: "mentions",
@@ -331,6 +336,7 @@ const sharedBot: Bot = {
   full_access: false,
   grants: [],
   read_grants: [],
+  computer_access: {},
   thinking: null,
   model: null,
   response_mode: "mentions",
@@ -980,6 +986,7 @@ function ensureInitialBot() {
     full_access: false,
     grants: [],
     read_grants: [],
+    computer_access: {},
     picture: null,
     thinking: null,
     model: null,
@@ -1922,6 +1929,7 @@ export const space = {
     space.bot.full_access = false;
     space.bot.manage_bots = false;
     space.bot.grants = [];
+    space.bot.read_grants = [];
     space.bot.thinking = null;
     space.bot.model = null;
     space.bot.response_mode = "mentions";
@@ -2512,13 +2520,29 @@ function checkCommandShape(name: string, args: unknown): void | Promise<void> {
 
 export class FakeCommands {
   onConnectionChange: ((connected: boolean) => void) | null = null;
+  onConnectionState: ((connected: boolean) => void) | null = null;
   onHello: ((release: string | null) => void) | null = null;
   onOutdated: ((release: string | null) => void) | null = null;
   onComputerChanged: ((computer: string) => void) | null = null;
   static current: FakeCommands | null = null;
+  // The fake holds the same connection state contract as the real transport:
+  // false until the session greets, true afterwards, and callbacks fire only on
+  // a change.
+  private connected = false;
 
   constructor() {
     FakeCommands.current = this;
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  private setConnected(connected: boolean): void {
+    if (this.connected === connected) return;
+    this.connected = connected;
+    this.onConnectionChange?.(connected);
+    this.onConnectionState?.(connected);
   }
 
   supportsStandingWork(): boolean {
@@ -2537,7 +2561,7 @@ export class FakeCommands {
     space.handlers = handlers;
     if (space.outdatedRelease !== null) this.onOutdated?.(space.outdatedRelease);
     this.onHello?.(space.helloRelease);
-    this.onConnectionChange?.(true);
+    this.setConnected(true);
     // A real Space answers a subscribe with one snapshot frame, which a page
     // that asked for no cursor reads as its first page of the record.
     await Promise.resolve();
@@ -2546,12 +2570,18 @@ export class FakeCommands {
 
   async close(): Promise<void> {
     space.handlers = null;
-    this.onConnectionChange?.(false);
+    this.setConnected(false);
   }
 
   async command<K extends CommandName>(...call: CommandCallTuple<K>): Promise<CommandResultMap[K]>;
   async command(
-    ...call: [name: CommandName, args?: unknown, timeoutMs?: number, commandId?: string]
+    ...call: [
+      name: CommandName,
+      args?: unknown,
+      timeoutMs?: number,
+      commandId?: string,
+      options?: CommandOptions,
+    ]
   ): Promise<unknown> {
     const [name, args, timeoutMs] = call;
     // A refused protocol fails every read the way the real connection does.
@@ -2592,6 +2622,96 @@ export class FakeCommands {
           user: account.id,
           approval_mode: mode,
         } satisfies CommandResultMap["preference_approval_mode_set"];
+      }
+      case "attention_list": {
+        // The Space derives one list from live state; the fake answers the
+        // waiting items its fixtures hold.
+        const at = "2026-01-01T00:00:00.000Z";
+        const kindOf = (id: string): "group" | "chat" =>
+          space.groups.some((group) => group.id === id) ? "group" : "chat";
+        const items: AttentionItem[] = [];
+        for (const question of space.questions) {
+          if (question.decision || question.expired || question.closed === true) continue;
+          if (question.acting !== account.id) continue;
+          items.push({
+            kind: "question",
+            conversation: question.chat,
+            conversation_kind: kindOf(question.chat),
+            bot: question.bot,
+            run: question.run,
+            id: question.question,
+            created_at: at,
+            waiting_on: question.acting,
+            summary: question.input.text,
+            question: { ...question },
+          });
+        }
+        for (const approval of space.approvals) {
+          if (approval.decided != null || approval.expired === true) continue;
+          items.push({
+            kind: "approval",
+            conversation: approval.chat,
+            conversation_kind: kindOf(approval.chat),
+            bot: approval.bot,
+            run: approval.run,
+            id: approval.approval,
+            created_at: at,
+            waiting_on: approval.acting ?? account.id,
+            summary: approval.summary,
+            approval: { ...approval },
+          });
+        }
+        for (const card of space.groupApprovals) {
+          // A bounded projection names no Run, so the fake cannot place it as
+          // an answerable item; the App tests use the acting User's full card.
+          if ("conversation" in card) continue;
+          if (card.decided != null || card.expired === true) continue;
+          items.push({
+            kind: "approval",
+            conversation: card.chat,
+            conversation_kind: "group",
+            bot: card.bot,
+            run: card.run,
+            id: card.approval,
+            created_at: at,
+            waiting_on: card.acting ?? account.id,
+            summary: card.summary,
+            approval: { ...card },
+          });
+        }
+        for (const request of space.vaultRequests) {
+          if (request.saved || request.declined || request.expired === true) continue;
+          items.push({
+            kind: "credential",
+            conversation: request.chat,
+            conversation_kind: kindOf(request.chat),
+            bot: request.bot,
+            run: request.run,
+            id: request.request,
+            created_at: at,
+            waiting_on: account.id,
+            summary: request.label,
+            request: { ...request },
+          });
+        }
+        for (const [run, wait] of Object.entries(space.waiting)) {
+          if (!wait || wait.reason !== "takeover" || wait.answer === "not_now") continue;
+          const chat = space.chats.find((known) => space.activeRuns[known.id] === run);
+          if (!chat) continue;
+          items.push({
+            kind: "takeover",
+            conversation: chat.id,
+            conversation_kind: "chat",
+            bot: chat.bot,
+            run,
+            id: wait.request ?? run,
+            created_at: at,
+            waiting_on: account.id,
+            summary: wait.text ?? "Take over the screen",
+            wait: { ...wait },
+          });
+        }
+        return { items } satisfies CommandResultMap["attention_list"];
       }
       case "provider_list":
         return space.providers.map(providerEntry) satisfies CommandResultMap["provider_list"];
@@ -3272,6 +3392,7 @@ export class FakeCommands {
           full_access: false,
           grants: [],
           read_grants: [],
+          computer_access: {},
           picture: asked.picture ?? null,
           thinking: null,
           model: null,
@@ -3346,6 +3467,19 @@ export class FakeCommands {
         if (typeof asked.grant_remove === "string") {
           known.grants = known.grants.filter((known2) => known2 !== asked.grant_remove);
           changed.grants = known.grants;
+        }
+        if (
+          typeof asked.read_grant_add === "string" &&
+          !(known.read_grants ?? []).includes(asked.read_grant_add)
+        ) {
+          known.read_grants = [...(known.read_grants ?? []), asked.read_grant_add].sort();
+          changed.read_grants = known.read_grants;
+        }
+        if (typeof asked.read_grant_remove === "string") {
+          known.read_grants = (known.read_grants ?? []).filter(
+            (known2) => known2 !== asked.read_grant_remove,
+          );
+          changed.read_grants = known.read_grants;
         }
         if (typeof asked.full_access === "boolean") {
           known.full_access = asked.full_access;
@@ -4996,6 +5130,8 @@ export class FakeCommands {
           | "group_threads_list"
           | "group_canvas_save"
           | "computer_add"
+          | "computer_grant_add"
+          | "computer_grant_remove"
           | "conversation_list"
           | "mcp_sign_in_finish"
           | "model_reset"

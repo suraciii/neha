@@ -274,7 +274,6 @@ impl UsageCallKind {
 /// Per-million-token rates in micro-USD applied above the long-context threshold.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "usage.ts")]
-#[serde(deny_unknown_fields)]
 pub struct TierPricing {
     /// Uncached input rate in micro-USD per 1,000,000 tokens.
     pub input: u64,
@@ -296,7 +295,6 @@ pub struct TierPricing {
 /// an unpriced Model whose pricing is `None`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "usage.ts")]
-#[serde(deny_unknown_fields)]
 pub struct ModelPricing {
     /// Uncached input rate in micro-USD per 1,000,000 tokens.
     pub input: u64,
@@ -535,7 +533,6 @@ pub fn format_signed_micro_usd(delta_micro_usd: i64) -> String {
 /// The normalized usage of one Model call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "usage.ts")]
-#[serde(deny_unknown_fields)]
 pub struct Usage {
     /// Input tokens that were not cached.
     pub uncached_input: u64,
@@ -704,5 +701,48 @@ mod tests {
         }
         assert_eq!(billed_seconds, 3_600);
         assert_eq!(charged, whole);
+    }
+
+    #[test]
+    fn payloads_ignore_fields_a_later_release_adds() {
+        // A Space one release ahead may widen a server-to-client payload; an
+        // older reader keeps every field it knows and ignores the rest.
+        let usage: Usage = serde_json::from_value(serde_json::json!({
+            "uncached_input": 10,
+            "cache_read": 20,
+            "cache_write": 30,
+            "output": 40,
+            "reasoning": 50,
+            "future_field": true,
+        }))
+        .expect("a later release's Usage field is ignored");
+        assert_eq!(
+            usage,
+            Usage {
+                uncached_input: 10,
+                cache_read: 20,
+                cache_write: 30,
+                output: 40,
+                reasoning: 50,
+            }
+        );
+
+        let pricing: ModelPricing = serde_json::from_value(serde_json::json!({
+            "input": 3_000_000,
+            "output": 15_000_000,
+            "future_field": "value",
+        }))
+        .expect("a later release's ModelPricing field is ignored");
+        assert_eq!(pricing.input, 3_000_000);
+        assert_eq!(pricing.output, 15_000_000);
+
+        let tier: TierPricing = serde_json::from_value(serde_json::json!({
+            "input": 6_000_000,
+            "output": 22_500_000,
+            "future_field": null,
+        }))
+        .expect("a later release's TierPricing field is ignored");
+        assert_eq!(tier.input, 6_000_000);
+        assert_eq!(tier.output, 22_500_000);
     }
 }

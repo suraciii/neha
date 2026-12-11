@@ -481,6 +481,9 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
     let (server, _url, _invite) = serve_on(&home, port);
     run(&home, &credential, &["catalog", "refresh"]);
 
+    // Establish the first socket session so the initial Neha offer lands
+    // before measuring that `provider preview` writes nothing to the Record.
+    let _ = run(&home, &credential, &["bot", "list"]);
     let before = record_last_seq(&home, &credential).await;
     let shown = run(&home, &credential, &["catalog", "show", "fake"]);
     assert!(shown.contains("Protocol: chat_completions"), "{shown}");
@@ -701,6 +704,9 @@ async fn provider_preview_and_discovery_need_no_write_and_old_flags_override() {
     run(&home, &credential, &["join", &invite, "--name", "Ada"]);
     let (endpoint, _served) = models_endpoint(r#"[{"id":"discovered"}]"#);
 
+    // Establish the first socket session so the initial Neha offer lands
+    // before measuring that `provider preview` writes nothing to the Record.
+    let _ = run(&home, &credential, &["bot", "list"]);
     let before = record_last_seq(&home, &credential).await;
     let preview = run(
         &home,

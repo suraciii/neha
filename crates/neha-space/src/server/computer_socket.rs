@@ -344,6 +344,36 @@ pub(super) fn hello_access(
     }
 }
 
+/// What the Computer writer does with its socket when the channel ends.
+enum WriterTeardown {
+    /// A revoke or replacement closed the channel: drop buffered bytes.
+    DropUnflushed,
+    /// The socket may say goodbye with this frame.
+    Close(Message),
+}
+
+/// Returns whether the Space's stop ends this channel.
+///
+/// The reader may observe the stop and close the link before the writer polls
+/// its subscription. Reading the Space's own stop state as well keeps the 1012
+/// from being missed by that ordering.
+fn writer_saw_stop(subscribed: bool, closed: bool, restart: bool) -> bool {
+    subscribed || (closed && restart)
+}
+
+/// Chooses the writer's last act, so a Space stop outranks a cancelled send.
+///
+/// A cancelled send drops the sink so a buffered Action cannot leave after a
+/// revoke reports success. A drain must still deliver the standard 1012 so the
+/// Computer reconnects to the new Owner, which is safe after the safe point.
+fn writer_teardown(cancelled_mid_send: bool, stopping: bool, restart: bool) -> WriterTeardown {
+    if cancelled_mid_send && !(stopping && restart) {
+        WriterTeardown::DropUnflushed
+    } else {
+        WriterTeardown::Close(super::socket::stopping_close(restart))
+    }
+}
+
 async fn handle_computer_socket(
     mut socket: WebSocket,
     server: Arc<SpaceServer>,
@@ -358,7 +388,14 @@ async fn handle_computer_socket(
         return;
     }
     let hello = tokio::select! {
-        _ = stopping.recv() => return,
+        _ = stopping.recv() => {
+            // A Computer that connected while the Space drains gets the same
+            // 1012 as one already connected: it reconnects to the new Owner.
+            let _ = socket
+                .send(super::socket::stopping_close(server.pod_draining()))
+                .await;
+            return;
+        }
         received = tokio::time::timeout(COMPUTER_HELLO, socket.recv()) => {
             match received {
                 Ok(Some(Ok(Message::Text(text)))) => {
@@ -613,12 +650,16 @@ async fn handle_computer_socket(
     // Computer that stopped reading. Every frame has a deadline; one that
     // misses it closes the link, which fails its request and wakes this loop.
     let writer_server = Arc::clone(&server);
+    // A Space stop must outrank a mid-send cancellation: the Computer still
+    // needs the standard 1012 so it reconnects to the new Owner.
+    let mut writer_stopping = server.subscribe_stopping();
     let mut writer = tokio::spawn({
         let link = Arc::clone(&link);
         let mut closing = link.closed_signal();
         let mut sink = sink;
         async move {
             let mut cancelled_mid_send = false;
+            let mut stopping = false;
             loop {
                 if !computer_member_active(&writer_server, link.computer).await {
                     link.close();
@@ -632,6 +673,10 @@ async fn handle_computer_socket(
                 }
                 tokio::select! {
                     biased;
+                    _ = writer_stopping.recv() => {
+                        stopping = true;
+                        break;
+                    }
                     _ = closing.changed() => break,
                     frame = outgoing.recv() => {
                         let Some(mut frame) = frame else { break; };
@@ -655,9 +700,13 @@ async fn handle_computer_socket(
                         if is_action {
                             crate::computer_link::pause_writer(link.computer).await;
                         }
-                        if access.path_style == neha::folder::PathStyle::Windows
-                            && let HostFrame::Action { bot, access, .. } = &mut frame
-                        {
+                        // Every Local Action carries the Bot's complete
+                        // standing grant lists. The daemon separates a
+                        // persistent grant from a one-off answer: only the
+                        // former becomes a shell mount or a lasting
+                        // capability, and an offline revocation is honoured
+                        // because the next action carries the new list.
+                        if let HostFrame::Action { bot, access, .. } = &mut frame {
                             let Ok(state) = writer_server.state.read() else { break; };
                             if state.computers.get(&computer).is_some_and(|view| view.kind == "local") {
                                 let Ok(bot) = bot.parse::<Id>() else { break; };
@@ -685,6 +734,11 @@ async fn handle_computer_socket(
                             tokio::pin!(feed);
                             tokio::select! {
                                 biased;
+                                _ = writer_stopping.recv() => {
+                                    stopping = true;
+                                    cancelled_mid_send = true;
+                                    break;
+                                }
                                 _ = closing.changed() => {
                                     cancelled_mid_send = true;
                                     break;
@@ -713,6 +767,11 @@ async fn handle_computer_socket(
                         }
                         let flushed = tokio::select! {
                             biased;
+                            _ = writer_stopping.recv() => {
+                                stopping = true;
+                                cancelled_mid_send = true;
+                                break;
+                            }
                             _ = closing.changed() => {
                                 cancelled_mid_send = true;
                                 break;
@@ -727,22 +786,36 @@ async fn handle_computer_socket(
                     }
                 }
             }
-            if cancelled_mid_send {
-                // The sink may hold a partially sent or buffered frame. Drop
-                // it without flushing, then tell the revoke it can answer.
-                drop(sink);
-                link.mark_writer_stopped();
-            } else {
-                // Every earlier frame was flushed, so no Action is buffered:
-                // the revoke can answer before the courtesy Close is sent.
-                link.mark_writer_stopped();
-                // Close from our side so a replaced Computer learns its
-                // channel moved instead of discovering it on its next write.
-                let _ = tokio::time::timeout(
-                    computer_link::FRAME_TIMEOUT,
-                    sink.send(Message::Close(None)),
-                )
-                .await;
+            let restart = writer_server.pod_draining();
+            let stopping = writer_saw_stop(stopping, writer_server.is_closed(), restart);
+            match writer_teardown(cancelled_mid_send, stopping, restart) {
+                WriterTeardown::DropUnflushed => {
+                    // The sink may hold a partially sent or buffered frame.
+                    // Drop it without flushing, then tell the revoke it can
+                    // answer.
+                    drop(sink);
+                    link.mark_writer_stopped();
+                }
+                WriterTeardown::Close(frame) => {
+                    if cancelled_mid_send {
+                        // The stop overrode a cancelled send, so a partially
+                        // sent or buffered frame still occupies the sink. Flush
+                        // it and the close before publishing writer completion:
+                        // a revoke waiting on that signal must not acknowledge a
+                        // channel whose buffered Action has not left.
+                        let _ =
+                            tokio::time::timeout(computer_link::FRAME_TIMEOUT, sink.send(frame))
+                                .await;
+                        link.mark_writer_stopped();
+                    } else {
+                        // Nothing is buffered: the revoke may answer before the
+                        // courtesy Close is sent.
+                        link.mark_writer_stopped();
+                        let _ =
+                            tokio::time::timeout(computer_link::FRAME_TIMEOUT, sink.send(frame))
+                                .await;
+                    }
+                }
             }
         }
     });
@@ -1117,14 +1190,44 @@ pub(super) async fn pause_inherit(computer: Id) {
 mod tests {
     use std::sync::Arc;
 
+    use axum::extract::ws::Message;
     use neha::id::Id;
     use tokio::sync::mpsc;
 
-    use super::restate_controls;
+    use super::{WriterTeardown, restate_controls, writer_saw_stop, writer_teardown};
     use crate::clock::ManualClock;
     use crate::computer_link::{AccessCapabilities, ComputerLinks};
     use crate::home::Home;
     use crate::server::{start_with_clock, test_support::server_for_test};
+
+    #[test]
+    fn a_stopping_space_outranks_a_cancelled_computer_send() {
+        // A revoke mid-send keeps the no-flush semantics.
+        assert!(matches!(
+            writer_teardown(true, writer_saw_stop(false, false, false), false),
+            WriterTeardown::DropUnflushed
+        ));
+        // A fatal close (stopping, but not a drain) keeps them too.
+        assert!(matches!(
+            writer_teardown(true, writer_saw_stop(false, true, false), false),
+            WriterTeardown::DropUnflushed
+        ));
+        // The reader may close the link before the writer polls the stopping
+        // subscription; the Space's own state still identifies the drain.
+        let closed_stop = writer_saw_stop(false, true, true);
+        assert!(closed_stop, "a drain's closed Space is still a stop");
+        let WriterTeardown::Close(Message::Close(Some(frame))) =
+            writer_teardown(true, closed_stop, true)
+        else {
+            panic!("a draining Space sends a close frame");
+        };
+        assert_eq!(frame.code, 1012);
+        // An idle writer keeps the historical plain close for other stops.
+        assert!(matches!(
+            writer_teardown(false, writer_saw_stop(false, false, false), false),
+            WriterTeardown::Close(Message::Close(None))
+        ));
+    }
 
     #[tokio::test]
     async fn a_poisoned_state_restates_no_control_mode() {

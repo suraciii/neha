@@ -2117,8 +2117,8 @@ async fn upgrades_a_version_thirty_eight_database_and_drops_retired_identity_tab
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(
         min_reader_version(&mut connection).await,
-        SCHEMA_VERSION,
-        "a direct N-2 upgrade runs the v39 retirement, so only this build may read it"
+        38,
+        "a v38 database is now N-3: it upgrades, but keeps its older reader gate"
     );
     for table in RETIRED_V39_TABLES {
         assert!(
@@ -2169,7 +2169,11 @@ async fn upgrades_a_version_thirty_eight_database_and_drops_retired_identity_tab
     // Re-running migration on the upgraded database is idempotent.
     migrate(&mut connection).await.unwrap();
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        38,
+        "an N-3 upgrade keeps its older reader gate on every later open"
+    );
 }
 
 #[tokio::test]

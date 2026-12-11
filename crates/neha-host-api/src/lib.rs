@@ -1,0 +1,112 @@
+//! External wire contracts for the Control Plane's HTTP surface (`/api/host/*`),
+//! admission policy, passkey views, and Deployment billing/provider management.
+//!
+//! This crate carries only zero-I/O data shapes shared between the Control
+//! Plane, CLI/clients, and the TypeScript wire generator (`neha-wire`).
+
+pub mod credits;
+pub mod providers;
+pub mod routes;
+pub mod store;
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+pub use credits::{
+    AdminBillingConfigPatch, AdminComputerUsageRow, AdminCreditAdjustmentResponse,
+    AdminCreditBalanceView, AdminCreditsOverview, AdminDailyUsage, AdminModelUsageRow,
+    AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUsageSummary,
+};
+pub use providers::{
+    AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
+    AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderView, AdminUpdateModelRequest,
+};
+pub use routes::{
+    AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
+    AdminModelUpdatedResponse, AdminModelsResponse, AdminPreviewModelsResponse,
+    AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
+    AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
+    BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe,
+    HostSpaceMemberView, HostSpaceMembersResponse, InvitationsResponse, MailTestResponse,
+    SessionView, SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse,
+    UrlResponse,
+};
+pub use store::{
+    HostAccount, HostDeploymentConfig, HostInvitation, HostSpace, HostSpaceCreditGrant,
+    HostSpaceInvitation, HostSpaceInvitationSummary, SpaceInvitationStatus,
+};
+
+/// Who may register a new Account on a Deployment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum RegistrationMode {
+    /// Accounts are admitted only through invitations.
+    #[default]
+    InviteOnly,
+    /// Anyone may create an Account without an invitation.
+    Open,
+}
+
+impl RegistrationMode {
+    /// Parses a registration mode from its wire or configuration spelling.
+    pub fn parse(value: &str) -> Result<Self, &'static str> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "invite_only" | "invite-only" => Ok(Self::InviteOnly),
+            "open" => Ok(Self::Open),
+            _ => Err("NEHA_REGISTRATION_MODE must be \"invite_only\" or \"open\""),
+        }
+    }
+
+    /// Returns the canonical wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InviteOnly => "invite_only",
+            Self::Open => "open",
+        }
+    }
+}
+
+/// One passkey as the client lists it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct PasskeyView {
+    /// The credential's identifier, as the browser spells it.
+    pub id: String,
+    /// When the account added it.
+    pub created_at: i64,
+    /// The name the User gave it, or none for an unnamed credential.
+    pub name: Option<String>,
+    /// Whether this credential signed the current session in.
+    pub current_session: bool,
+    /// How many live sessions this credential signed in, including the current
+    /// one when it belongs to this credential.
+    pub session_count: u32,
+}
+
+/// The public facts a Space invitation reveals before it is accepted.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct SpaceInvitationInfo {
+    /// The Space's readable name.
+    pub space_name: String,
+    /// The Space's subdomain prefix.
+    pub space_address: String,
+    /// The inviting Owner's display name.
+    pub inviter: String,
+    /// The role the invitation grants.
+    pub role: String,
+}
+
+/// Resolved Deployment admission settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdmissionSettings {
+    /// Whether new Accounts require an invitation (`invite_only`) or may self-register (`open`).
+    pub registration_mode: RegistrationMode,
+    /// Space quota granted to self-registered Accounts (`0` in single-Space Deployments).
+    pub default_space_quota: u32,
+}

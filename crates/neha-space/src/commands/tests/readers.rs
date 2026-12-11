@@ -3378,6 +3378,21 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
             None,
         )
         .await;
+    // Remove any Bots the Member owns (such as their initial Neha) before
+    // recording UserRemoved, matching the real departure invariant.
+    for owned in fixture
+        .command_ok(&base.member, CommandCall::BotList)
+        .await
+        .as_array()
+        .unwrap()
+    {
+        if owned["owner"] == json!(base.member.account.id) {
+            let bot: Id = serde_json::from_value(owned["id"].clone()).unwrap();
+            fixture
+                .command_ok(&base.member, CommandCall::BotDelete { bot })
+                .await;
+        }
+    }
     fixture
         .append(
             vec![draft(
@@ -3797,6 +3812,7 @@ async fn run_contract(fixture: &Fixture) {
             omitted_bytes: 0,
             error: None,
             image: Some(active_image),
+            computer: None,
         });
     }
     assert!(

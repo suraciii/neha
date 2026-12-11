@@ -17,7 +17,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/neha-product-space.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 git -C "$repo" archive --format=tar "$commit" | tar -x -C "$tmp"
 
-python3 - "$tmp/crates/neha-space/src/net.rs" <<'PY'
+python3 - "$tmp/crates/neha-mcp/src/net.rs" <<'PY'
 from pathlib import Path
 import sys
 
@@ -34,8 +34,8 @@ PY
 if [[ -n "$patch_output" ]]; then
   mkdir -p "$(dirname "$patch_output")"
   set +e
-  diff -u --label a/crates/neha-space/src/net.rs --label b/crates/neha-space/src/net.rs \
-    "$tmp/crates/neha-space/src/net.rs.orig" "$tmp/crates/neha-space/src/net.rs" > "$patch_output"
+  diff -u --label a/crates/neha-mcp/src/net.rs --label b/crates/neha-mcp/src/net.rs \
+    "$tmp/crates/neha-mcp/src/net.rs.orig" "$tmp/crates/neha-mcp/src/net.rs" > "$patch_output"
   set -e
 fi
 

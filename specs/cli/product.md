@@ -28,11 +28,23 @@ A Bot's shell runs the same CLI with a short-lived run token instead of a sign-i
 
 `neha serve --multi-space --domain <domain>` runs a multi-Space Deployment. It prints the root address and the one-time Operator token's file. The root creates the first Operator Account and every Space answers on its own address.
 
+On a Local Deployment, `neha serve --domain <host>` keeps the loopback origin and adds the external HTTPS origin `https://<host>`. `NEHA_PUBLIC_URL=https://<host>` does the same through the environment. Startup prints both addresses, and an invalid or duplicate external origin refuses startup.
+
+A Hosted Deployment serves its configured public origin alone. `--domain`, `NEHA_DOMAIN`, or `NEHA_PUBLIC_URL` name that origin, as [Space](../space/design.md#dual-origin) states.
+
 A Deployment that keeps its state on disk uses `$NEHA_HOME/host/` for Control Plane state and `$NEHA_HOME/spaces/<space_id>/` for each Space. An old flat single-Space home is refused with an error that names the required layout. `NEHA_MASTER_KEY` is not read.
 
 Cluster `neha serve --role host|space|all` reads `NEHA_HOST_KEY`; a missing or empty key refuses startup instead of creating a Pod-local key. Every Cluster Space-owning process also declares its Worker subsystem with exactly one of `NEHA_WORKER_SUPERVISOR_URL` or `NEHA_WORKERS_DISABLED=true`.
 
 The Host role is exempt, never calls the Supervisor, and delegates Worker cleanup to a Space Pod. Local and Standalone deployments keep the Supervisor optional.
+
+## Browser connect
+
+`neha connect-qr` reads the selected Deployment's configuration and prints the `/connect` URL a phone can reach as a QR code and as text. A Local Space uses its external origin; a Hosted single-Space Deployment uses its public origin. A Deployment that names no such origin refuses the command and names `neha serve --domain <host>`.
+
+Without `--watch`, the command tells the operator to approve the phone's code with `neha device approve <code>`. With `--watch`, it waits for a phone, then asks `Approve <client> (CODE)? [y/N]` in the terminal; `y` approves and any other answer denies.
+
+`neha device approve <code>` signs in a browser connect request through the same path it signs in a terminal. [Identity](../identity/product.md#browser-connect) owns the ceremony.
 
 ## Users and invitations
 
@@ -44,6 +56,7 @@ Every sign-in saves a `HostCredential`. The same Host Session token authenticate
 | --- | --- | --- |
 | Account | `neha login [--url ROOT] [--name IDENTIFIER] [--password] [--device-code] [--code CODE]`, `neha join <link> [--email EMAIL] [--name DISPLAY_NAME]`, `neha logout [--all]`, `neha whoami` | Control Plane |
 | Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha device approve` | Control Plane |
+| Browser connect | `neha connect-qr [--watch]` | Selected Deployment |
 | Space Members and invitations | `neha user list\|role\|transfer\|remove`, `neha invitation create [--for LABEL]\|list\|revoke` | Selected Space, or `--target` |
 | Space lifecycle | `neha space list\|create\|use\|rename\|leave\|delete` | Selected Space or deployment directory |
 | Operator | `neha operator *`, including `neha operator account reset-authenticator <account>` | Control Plane Operator |
@@ -304,11 +317,17 @@ On the Space's own machine it finds the startup ticket under Neha's configuratio
 
 A worker-backed Hosted Computer shows `awake 14m`, `asleep`, or `starting` and a `draining` mark, with the rate when it is above zero. A process-local Hosted Computer shows `online` and carries no `[default]` mark.
 
+A Computer with Bots shows a `home:` line listing the Bots that live there, and a `granted:` line listing the Bots a Computer Grant lets use it. A line with no Bots is omitted. Only the Computer's owner reads either line.
+
 `neha computer reset <computer>` clears a Hosted Computer's Workspace: every Bot's directory and every file inside it are deleted, and the Workspace root stays.
 
 Only the Computer's owner resets it, and only a Hosted Computer is reset. A Computer with a Bot whose run is queued, running, or waiting refuses a reset until that run ends, and a second reset of an empty Workspace succeeds.
 
 `neha computer revoke <computer>` withdraws a Local Computer's credential and disconnects its Computer process. Only the Computer's owner revokes it, and a Hosted Computer is withdrawn by its Worker instead. The record stays listed offline, and pairing the machine again creates a new Computer.
+
+`neha computer grant <computer> <bot>` lets one of the User's own Bots use one of their own Local Computers beside its Home Computer, and `neha computer ungrant <computer> <bot>` revokes that use. Both are idempotent and name only the caller's Computer and Bot.
+
+Neither command touches the machine's pairing credential. A grant that would put a second Bot on an exclusive Computer is refused with the reason, and a revoke takes effect at the next action that names that Computer.
 
 `neha computer create` makes a Hosted Computer. `--name` names it, and `--shared` or `--exclusive` chooses who MAY use it; exclusive is the default. `neha computer update <computer> --shared` makes an exclusive Computer shared; `--exclusive` is refused while more than one Bot uses it.
 
@@ -330,6 +349,10 @@ Without the option, a new Bot starts on its owner's Default Computer. A machine 
 
 A Bot on a Hosted Computer has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
 
+`neha bot grant`, `neha bot revoke`, and `neha bot full-access` take `--computer <computer>` to change the access of a Computer the Bot has a Grant for. Without it they change the Home Computer.
+
+`neha bot access` and `neha bot show` print one block per Computer when the Bot has a Grant: the Home Computer first, then each granted Computer. A grant, a read-only grant, and full access on one Computer mean nothing on another.
+
 A Bot cannot be created on, or changed to, a paused Model or a Model from a paused Provider.
 
 `neha bot create --model <model>` chooses the Bot's Model, `--thinking off|minimal|low|medium|high|max` its level, and `--instructions <text>` its lasting instructions. Without them the Bot follows the Space's default and starts without instructions. `neha model list` shows the Models and their levels.
@@ -349,6 +372,10 @@ A reset names no value: giving `--model` with `--reset-model`, or `--thinking` w
 The access commands below change file access for a Bot on a Local Computer. Only the Bot's owner can change it, and the next Run uses the new access. A Bot on a Hosted Computer refuses a file-access change because its Workspace is its only write range.
 
 `neha bot grant <bot> <path>` adds write access to one folder, and `neha bot revoke <bot> <path>` takes that access away. The folder MUST exist on the Local Computer, which resolves the absolute path when it opens the write root; the client that grants it does not need to hold that folder.
+
+`--read-only` names the read-only level instead: `neha bot grant <bot> <path> --read-only` records a read-only grant, and `neha bot revoke <bot> <path> --read-only` removes it without touching a write grant for the same folder.
+
+`neha bot access <bot>` prints the write grants and the read-only grants separately.
 
 A revoke matches the path `neha bot access` shows, so it also removes a grant whose folder is gone.
 
@@ -411,6 +438,8 @@ A non-empty error follows the line as ` — <summary>`. Line breaks and control 
 `neha run show <run> [--step <N>] [--reasoning] [--raw] [--json]` reads a Run's trace. The first line is `Run <run>: <status>`.
 
 The header prints `position` for a queued Run, `approval` or `question` for a waiting Run, and `reply` when present.
+
+An action that ran on a granted Computer prints its Computer id after the tool name (`shell on <computer>`). An action on the Home Computer keeps the line it always had.
 
 The next lines show the working directory when set, then the duration and total tokens:
 
@@ -729,6 +758,29 @@ The step and call index follow. An answered Question also prints its answer Mess
 
 At a terminal, `neha chat send` prints a waiting Question and says that a new `neha chat send` in the same Chat or Group answers it. It also prints the `neha question skip` command. Without a terminal, it prints the Run and Question ids and exits while the Run waits.
 
+## Attention
+
+`neha attention` lists every request that waits for the signed-in User in the selected Space: Approvals, Questions, Credential requests, and screen takeover requests, in Chats as well as Groups. It reads `attention_list`, the same authoritative projection the browser client uses for its roster rows, cross-Space count, and window title.
+
+Each row names the request id, its kind, the Bot, the Chat or Group, the waiting Run, and a one-line summary. Rows appear oldest first, ordered by `(created_at, id)`. A request with an unattended expiry also shows the remaining minutes.
+
+| Kind | What waits |
+| --- | --- |
+| `approval` | An Allow or Deny that resumes the Run |
+| `question` | An answer or a skip |
+| `credential` | A saved Vault value or a decline |
+| `takeover` | Take control or Not now |
+
+`neha attention --json` prints the typed `attention_list` answer as JSON, including each item's payload (the Approval card, Question, credential request, or Run wait), so a script reads the same shape the browser client receives.
+
+Only requests the User MAY answer appear. A Chat request belongs to its acting User. A Group Approval or Question appears for a member with `Post`, except a Space management Approval, which only the acting User or the Bot's owner answers.
+
+A Credential request and a takeover request stay private to the acting User even in a Group.
+
+A lost Conversation or Bot access removes the item. A lost `Post` role removes an ordinary Group Approval or Question; a Space management Approval keeps the acting-User-or-owner rule.
+
+The list is live: answering, skipping, an expiry, or a Run ending removes the item from the next read, and no command records attention state.
+
 ## Automations
 
 [Bot](../bot/product.md#automations) owns what an Automation does and who MAY manage it. The CLI lists and manages the same Automations as the Bot's details panel.
@@ -884,6 +936,10 @@ On a multi-Space Deployment, `neha operator invite [--quota N]` makes an Account
 A single-Space Hosted Deployment sets the same rate and pause with `neha operator compute`. The `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` environment setting supplies the rate when the Control Plane names none.
 
 `neha operator usage [--space <space>] [--period today|7d|month|30d|all] [--kind all|model|compute] [--json]` prints Deployment hosted spend split into Models and Computers. It also reports total committed remaining exposure, and only an Operator MAY run these commands.
+
+`neha operator mail test <email> [--json]` sends one test message through the Deployment's configured mail gateway and reports whether it was accepted. A failed delivery reports the gateway's sanitized answer. An unconfigured mail gateway reports that email delivery is not configured.
+
+`--json` prints the answer as JSON. Only an Operator MAY run it.
 
 ## Gaps
 

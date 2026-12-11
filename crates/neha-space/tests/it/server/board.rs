@@ -667,6 +667,7 @@ async fn board_task_space_management_approval_blocks_and_resolves() {
             manage_bots: Some(true),
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -739,6 +740,7 @@ async fn an_allow_rule_never_covers_an_unattended_management_write() {
             manage_bots: Some(true),
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;

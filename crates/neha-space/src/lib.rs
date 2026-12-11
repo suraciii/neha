@@ -9,11 +9,12 @@
 mod audience;
 pub mod auth_state;
 pub mod authenticator;
+mod authority;
 pub mod billing;
 pub mod blobs;
 mod board;
 pub(crate) mod bot;
-pub mod builtin_plugins;
+pub use neha_mcp::builtin_plugins;
 pub(crate) mod clock;
 pub mod commands;
 mod commit;
@@ -35,16 +36,16 @@ pub mod identity;
 pub mod kek;
 mod legacy;
 mod local;
-pub mod mcp;
+pub use neha_mcp::mcp;
 pub mod metrics;
 pub mod model;
-pub(crate) mod net;
+pub(crate) use neha_mcp::net;
 mod ownership;
 pub use model::catalog;
-pub mod oauth;
-pub mod package_index;
+pub use neha_mcp::oauth;
+pub use neha_mcp::package_index;
 pub mod passkey;
-pub mod plugins;
+pub use neha_mcp::plugins;
 #[cfg(feature = "postgres")]
 mod postgres;
 mod presence;
@@ -57,20 +58,37 @@ pub mod screens;
 mod search;
 pub mod secrets;
 pub mod server;
-pub mod skills;
+pub use neha_mcp::skills;
 mod space;
 mod space_backend;
 mod space_tasks;
 pub mod state;
-pub mod stdio;
+pub use neha_mcp::stdio;
 pub mod store;
 pub mod ticket;
 mod vault;
 pub mod workers;
 
+pub use neha_space_api::with_command_results;
+
 /// The package index API under its former module path.
 pub mod plugin_index {
     pub use crate::package_index::*;
+}
+
+#[cfg(test)]
+mod plugin_index_alias_tests {
+    #[test]
+    fn the_legacy_module_path_keeps_the_package_index_api() {
+        let cache: crate::plugin_index::PluginIndexCache =
+            crate::package_index::PackageIndexCache::default();
+        let _: crate::plugin_index::PackageIndexCache = cache;
+        let _: crate::plugin_index::PackageBrowseView = crate::package_index::PackageBrowseView {
+            indexes: Vec::new(),
+            packages: Vec::new(),
+            truncated: false,
+        };
+    }
 }
 
 pub use blobs::{Blobs, BlobsError};
@@ -123,6 +141,31 @@ pub mod test_support {
     /// instead of duplicating the version literal.
     pub fn manifest_version() -> &'static str {
         super::projection::HOT_STATE_MANIFEST_VERSION
+    }
+
+    /// Installs a pause before one Bot's next Subagent tool call runs.
+    ///
+    /// The Model reply is already recorded when the pause is reached, so a
+    /// restart test can stop the Space where `neha.subagent.answered` is still
+    /// missing.
+    pub fn pause_subagent_call_for_test(
+        bot: neha::id::Id,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        super::bot::run::journal::subagent_pause::pause_for_test(bot)
+    }
+
+    /// Returns whether a replayed projection still marks one Run tainted.
+    ///
+    /// The live flag is not part of the record; a restart test replays the
+    /// store into a fresh [`super::state::State`] and asks this rule.
+    pub fn run_tainted(state: &super::state::State, run: neha::id::Id) -> bool {
+        state
+            .runs
+            .get(&run)
+            .is_some_and(|view| super::bot::run::auto_review::run_tainted(state, view))
     }
 
     /// The clock seam used by expiry integration tests.

@@ -1166,6 +1166,42 @@ async fn a_preexisting_read_grant_file_is_readable_and_revocation_takes_it_back(
     assert!(!after.output.text.contains("grant notes"), "{after:?}");
 }
 
+/// A revocation that happens while no daemon is connected leaves the folder's
+/// ACE behind, because no reconcile ran. A token built afterwards must still
+/// not read it: the grant's capability SID is derived per grant and only the
+/// current list reaches a new token.
+#[tokio::test]
+async fn a_restarted_token_without_a_read_grant_cannot_read_the_folder() {
+    let bot = tempfile::tempdir().unwrap();
+    let grant = tempfile::tempdir().unwrap();
+    let file = grant.path().join("notes.txt");
+    std::fs::write(&file, "grant notes").unwrap();
+    let grant_text = grant.path().to_string_lossy().into_owned();
+
+    let first = LocalRuntime::machine_with_hidden(bot.path(), Vec::new()).unwrap();
+    reconcile_read_grants(first.workspace(), std::slice::from_ref(&grant_text));
+    let granted =
+        request_access(&first, false, &[], std::slice::from_ref(&grant_text), None).unwrap();
+    let read = granted
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&file)),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+
+    // The daemon restarts and the Space's next action no longer names the
+    // grant. The old ACE is still on the directory; the new token is not.
+    let restarted = LocalRuntime::machine_with_hidden(bot.path(), Vec::new()).unwrap();
+    let after = request_access(&restarted, false, &[], &[], None).unwrap();
+    let read = after
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&file)),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
+    assert!(!read.output.text.contains("grant notes"), "{read:?}");
+}
+
 #[tokio::test]
 async fn a_one_off_run_directory_restores_its_existing_children() {
     let folder = tempfile::tempdir().unwrap();

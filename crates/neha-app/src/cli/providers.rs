@@ -50,6 +50,14 @@ pub(super) enum ProviderCommand {
         /// A discovered Model to keep; repeat for more, or omit to keep all.
         #[arg(long, value_name = "NAME", requires = "discover")]
         select: Vec<String>,
+        /// A discovered Model to keep enabled while keeping the rest disabled.
+        #[arg(
+            long = "enable-model",
+            value_name = "NAME",
+            requires = "discover",
+            conflicts_with = "select"
+        )]
+        enable_models: Vec<String>,
         /// The Model's context window in tokens (deprecated; prefers catalog metadata).
         #[arg(long)]
         context_limit: Option<u32>,
@@ -75,22 +83,25 @@ pub(super) enum ProviderCommand {
         #[arg(long)]
         personal: bool,
     },
-    /// Preview a custom Provider without connecting it or saving its key.
+    /// Preview a catalog vendor or custom Provider without connecting it or saving its key.
     Preview {
+        /// A catalog vendor preset to preview, such as openai or deepseek.
+        #[arg(long, conflicts_with = "models")]
+        vendor: Option<String>,
         /// The Provider's base URL, such as http://127.0.0.1:8000/v1.
-        #[arg(long)]
-        base_url: String,
+        #[arg(long, required_unless_present = "vendor")]
+        base_url: Option<String>,
         /// The protocol: chat-completions, openai-responses, or anthropic-messages.
-        #[arg(long, default_value = "chat-completions", value_parser = parse_protocol)]
-        protocol: ProviderProtocol,
+        #[arg(long, value_parser = parse_protocol)]
+        protocol: Option<ProviderProtocol>,
         /// The catalog vendor whose metadata the Models inherit.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "vendor")]
         metadata_vendor: Option<String>,
         /// A Model name at the Provider; repeat for more, or use --discover.
         #[arg(
             long = "model",
             value_name = "NAME",
-            required_unless_present = "discover"
+            required_unless_present_any = ["discover", "vendor"]
         )]
         models: Vec<String>,
         /// Ask the endpoint for its Models instead of naming them.
@@ -116,6 +127,15 @@ pub(super) enum ProviderCommand {
         /// The Space's default thinking level.
         #[arg(long, value_parser = parse_thinking)]
         thinking: Option<ThinkingLevel>,
+        /// Keep only these discovered Models enabled (disabling the rest); repeat for more.
+        #[arg(long = "enable-model", value_name = "NAME")]
+        enable_models: Vec<String>,
+        /// The default Model name among the enabled Models.
+        #[arg(long)]
+        default_model: Option<String>,
+        /// Use the local catalog snapshot instead of calling the endpoint's `/models`.
+        #[arg(long)]
+        offline_catalog: bool,
         /// Connect as a Personal Provider visible only to you on private Bots.
         #[arg(long)]
         personal: bool,
@@ -304,6 +324,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             metadata_vendor,
             default_model,
             select,
+            enable_models,
             context_limit,
             max_output,
             no_images,
@@ -341,6 +362,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     models: Vec::new(),
                     default_model,
                     selected_models: select,
+                    enabled_models: enable_models,
                     thinking,
                     vendor: None,
                     discover,
@@ -354,6 +376,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             }
         }
         ProviderCommand::Preview {
+            vendor,
             base_url,
             protocol,
             metadata_vendor,
@@ -368,10 +391,16 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     overrides: ModelOverrides::default(),
                 })
                 .collect();
+            let protocol = if vendor.is_some() {
+                protocol
+            } else {
+                Some(protocol.unwrap_or(ProviderProtocol::ChatCompletions))
+            };
             let result: ProviderPreviewResult = client::command_typed(
                 &credential,
                 CommandCall::ProviderPreview(ProviderPreview {
-                    base_url,
+                    vendor,
+                    base_url: base_url.unwrap_or_default(),
                     protocol,
                     api_key: discover.then(provider_key_optional).flatten(),
                     metadata_vendor,
@@ -389,6 +418,9 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                 result.default_model.as_deref(),
                 &result.models,
             )?;
+            if let Some(suggested) = &result.suggested_base_url {
+                println!("  Suggested base URL: {}", visible_text(suggested));
+            }
             if let Some(wanted) = default_thinking {
                 let effective = result
                     .default_model
@@ -415,6 +447,9 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             base_url,
             protocol,
             thinking,
+            enable_models,
+            default_model,
+            offline_catalog,
             personal,
         } => {
             let api_key = provider_key()?;
@@ -427,6 +462,9 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     base_url,
                     protocol,
                     thinking,
+                    discover: !offline_catalog,
+                    enabled_models: enable_models,
+                    default_model,
                     personal,
                 }),
             )

@@ -135,8 +135,11 @@ Multiple gates govern a Bot's Runs and Actions: the Computer's owner grants what
 ```text
 crates/
   neha/           domain, record, and command-surface types; no I/O
+  neha-space-api/ Space projections, directory views, and command response wire contracts; no I/O
+  neha-host-api/  Control Plane HTTP wire contracts (`/api/host/*`); no I/O
   neha-loop/      the built-in Bot loop
-  neha-space/     the server: HTTP, command surface, storage, MCP client
+  neha-mcp/       tool access: MCP HTTP/OAuth/stdio clients, plugins, package indexes, skills, and secret scrubbing
+  neha-space/     the server: HTTP, command surface, and storage
   neha-gateway/   stateless Cluster HTTP and WebSocket router
   neha-supervisor-docker/  Docker Worker lifecycle Supervisor (Local and Standalone)
   neha-supervisor-k8s/     Kubernetes Worker lifecycle Supervisor

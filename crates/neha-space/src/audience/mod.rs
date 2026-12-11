@@ -228,8 +228,8 @@ pub(crate) enum Kind {
     ConversationStream,
     /// An Approval follows its Conversation, redacted for non-actors.
     ApprovalStream,
-    /// A terminal Question reaches its Conversation's readers.
-    QuestionTerminal,
+    /// A Question or its terminal outcome reaches its Conversation's readers.
+    QuestionReaders,
     /// A Run's own stream: the Acting User, while the Conversation is readable.
     RunStream,
     /// Page content follows the Page's own ACL.
@@ -324,7 +324,9 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired => {
             Kind::ApprovalStream
         }
-        EventKind::QuestionDecided | EventKind::QuestionExpired => Kind::QuestionTerminal,
+        EventKind::QuestionRequested | EventKind::QuestionDecided | EventKind::QuestionExpired => {
+            Kind::QuestionReaders
+        }
         EventKind::MemoryAdded | EventKind::MemoryAnswered | EventKind::RuleAdded => {
             Kind::BotRestricted
         }
@@ -339,6 +341,8 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         | EventKind::ComputerUpdated
         | EventKind::ComputerRenamed
         | EventKind::ComputerDeleted
+        | EventKind::ComputerGrantAdded
+        | EventKind::ComputerGrantRemoved
         | EventKind::ChatCreated
         | EventKind::GroupStateChanged
         | EventKind::RuleRemoved
@@ -357,7 +361,6 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         | EventKind::VaultUpdated
         | EventKind::VaultRequestGranted
         | EventKind::ScreenControl
-        | EventKind::QuestionRequested
         | EventKind::StandingWorkAdded
         | EventKind::StandingWorkUpdated
         | EventKind::StandingWorkRemoved
@@ -418,6 +421,8 @@ pub(crate) struct Visibility {
     pub(crate) posting_groups: HashSet<Id>,
     /// Every Group the projection knows.
     pub(crate) known_groups: HashSet<Id>,
+    /// The (Group, Bot) pairs where the Bot still holds a Group grant.
+    pub(crate) group_bots: HashSet<(Id, Id)>,
     /// The Runs the account acts for.
     pub(crate) readable_runs: HashSet<Id>,
     /// The Conversation that holds each Approval.
@@ -720,6 +725,7 @@ impl Visibility {
             }
         }
 
+        let bot_ids: Vec<Id> = bots.iter().copied().collect();
         for bot in bots {
             if let Some(bot) = state.bots.get(&bot) {
                 if bot.access.allows(bot.owner, account) {
@@ -754,6 +760,11 @@ impl Visibility {
                     .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 {
                     view.posting_groups.insert(conversation);
+                }
+                for bot in &bot_ids {
+                    if state.bot_role(conversation, *bot).is_some() {
+                        view.group_bots.insert((conversation, *bot));
+                    }
                 }
             }
         }
@@ -1473,7 +1484,7 @@ pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool 
             // reveal a Run's work through a readable Chat.
             gates(account, event, view)
         }
-        Kind::QuestionTerminal => conversation_of_event(event, view).is_some_and(|conversation| {
+        Kind::QuestionReaders => conversation_of_event(event, view).is_some_and(|conversation| {
             if view.known_groups.contains(&conversation) {
                 view.readable_groups.contains(&conversation)
             } else {
@@ -1599,7 +1610,7 @@ fn gates(account: Id, event: &Event, view: &Visibility) -> bool {
     if view.readable_chats_known
         && !matches!(
             event.kind,
-            EventKind::QuestionDecided | EventKind::QuestionExpired
+            EventKind::QuestionRequested | EventKind::QuestionDecided | EventKind::QuestionExpired
         )
         && let Some(run) = event_id(event, "run")
         && !view.readable_runs.contains(&run)
@@ -1948,18 +1959,28 @@ pub(crate) fn project_for_viewer(
     {
         let management =
             event.data.get("reason").and_then(Value::as_str) == Some("space_management");
-        let can_answer = if management {
-            let id = |field: &str| {
-                event
-                    .data
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .and_then(|id| id.parse::<Id>().ok())
-            };
-            id("acting") == Some(account)
-                || id("bot").is_some_and(|bot| view.owned_bots.contains(&bot))
-        } else {
-            view.posting_groups.contains(&conversation)
+        let id = |field: &str| {
+            event
+                .data
+                .get(field)
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse::<Id>().ok())
+        };
+        // The Group's own rule, built from the projection's snapshot exactly as
+        // `State::approval_refusal` builds it from Hot state. A Bot removed from
+        // the Group closes the answer here too.
+        let can_answer = match (id("acting"), id("bot")) {
+            (Some(acting), Some(bot)) => crate::state::GroupApprovalFacts {
+                management,
+                acting,
+                bot,
+                member_post: view.posting_groups.contains(&conversation),
+                bot_in_group: view.group_bots.contains(&(conversation, bot)),
+                owns_bot: view.owned_bots.contains(&bot),
+            }
+            .refusal(account)
+            .is_none(),
+            _ => false,
         };
         let approval = event_id(&event, "approval");
         let run = event_id(&event, "run")

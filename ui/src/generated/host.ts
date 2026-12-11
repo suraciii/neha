@@ -301,6 +301,87 @@ export type AuthenticatorSetup = { uri: string, secret: string, algorithm: strin
 export type BillingConfigResponse = { config: HostDeploymentConfig, };
 
 /**
+ * What one phone poll answers.
+ */
+export type BrowserConnectPolled = { 
+/**
+ * `pending`, `approved`, or `denied`.
+ */
+status: string, 
+/**
+ * The Account that approved, once it did.
+ */
+account?: HostAccount, };
+
+/**
+ * One phone's request to connect.
+ */
+export type BrowserConnectStart = { 
+/**
+ * The desktop nonce the scan carried, when it carried one.
+ */
+pair: string | null, };
+
+/**
+ * The answer that starts one browser connection.
+ */
+export type BrowserConnectStarted = { 
+/**
+ * The poll identifier.
+ */
+device: string, 
+/**
+ * The normalized code the phone shows.
+ */
+code: string, 
+/**
+ * How long the request stays open.
+ */
+expires_in: number, 
+/**
+ * How often the phone should poll, in seconds.
+ */
+interval: number, };
+
+/**
+ * The QR link a desktop hands to a phone.
+ */
+export type ConnectPairResponse = { 
+/**
+ * The one-time nonce riding in the link.
+ */
+nonce: string, 
+/**
+ * The external URL the phone opens.
+ */
+connect_url: string, 
+/**
+ * How long the nonce stays usable.
+ */
+expires_in: number, };
+
+/**
+ * The state of one desktop pairing nonce.
+ */
+export type ConnectPairState = { 
+/**
+ * `idle`, `waiting`, `approved`, `denied`, or `expired`.
+ */
+state: string, 
+/**
+ * The code the phone displays, while a request waits.
+ */
+code?: string, 
+/**
+ * The phone's derived client name, while a request waits.
+ */
+client?: string, 
+/**
+ * The request's remaining lifetime.
+ */
+expires_in: number, };
+
+/**
  * One Account invitation and its one-time link.
  */
 export type CreatedInvitation = { url: string, invitation: HostInvitation, };
@@ -350,7 +431,31 @@ groups_needing_successor: number, };
 /**
  * The Deployment's public configuration, and the signed-in Account when one exists.
  */
-export type DeploymentConfig = { initialized: boolean, ux_mode: string, address_mode: string, mode?: string, require_email: boolean, email_delivery: boolean, email_otp_enabled: boolean, registration_mode: RegistrationMode, default_space_quota: number, passkey_enabled: boolean, default_space_id: string | null, root_origin: string, domain: string, origin: string, email_verification: boolean, account: HostAccount | null, };
+export type DeploymentConfig = { initialized: boolean, ux_mode: string, address_mode: string, mode?: string, require_email: boolean, email_delivery: boolean, email_otp_enabled: boolean, registration_mode: RegistrationMode, default_space_quota: number, 
+/**
+ * Whether the deployment grants a new Account an initial credit once it
+ * verifies its email. Optional on the wire so an N-1 client still decodes.
+ */
+initial_credit_enabled?: boolean, passkey_enabled: boolean, default_space_id: string | null, 
+/**
+ * The default Space's readable name, when one exists.
+ */
+space_name?: string, root_origin: string, domain: string, origin: string, 
+/**
+ * The external HTTPS origin a Local Space also serves, when its operator
+ * configured a trusted TLS proxy. Absent on every other deployment.
+ */
+external_origin?: string, 
+/**
+ * `local`, `standalone`, or `cluster`. A server that predates the field
+ * sends none; the client treats that as hosted, never as Local.
+ */
+deployment_mode?: string, 
+/**
+ * Whether this Deployment offers Browser connect. A server that predates
+ * the field sends none, and the client offers nothing.
+ */
+connect_enabled?: boolean, email_verification: boolean, account: HostAccount | null, };
 
 /**
  * The Account a terminal device code was approved for.
@@ -686,6 +791,15 @@ export type HostSpaceMembersResponse = { members: Array<HostSpaceMemberView>, };
  * The Operator's Account invitation listing.
  */
 export type InvitationsResponse = { invitations: Array<HostInvitation>, };
+
+/**
+ * The answer to an Operator's mail-delivery test.
+ */
+export type MailTestResponse = { 
+/**
+ * Whether the gateway accepted the message.
+ */
+sent: boolean, };
 
 /**
  * One passkey as the client lists it.

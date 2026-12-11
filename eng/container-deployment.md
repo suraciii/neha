@@ -153,7 +153,7 @@ Reset clears every entry in the Computer's Workspace and keeps the root, and onl
 
 The Supervisor does not delete orphan containers on its own. An operator who deletes the Space's data directory must remove `neha-worker-*` containers explicitly; the guide says how.
 
-Space, Supervisor, and worker images ship as one version. A worker with a mismatched channel version refuses to serve; a mixed-version deployment is not supported. In `auto` egress mode the Supervisor additionally refuses a Worker image without the `org.neha.egress-guard=1` label, because an older image would ignore the guard request and serve without the network policy; the create or start fails with a readable `502` and starts nothing.
+Space, Supervisor, and worker images ship as one version. A worker with a mismatched channel version refuses to serve; a mixed-version deployment is not supported. In `auto` egress mode the Supervisor additionally refuses a Worker image without the `org.neha.egress-guard=1` label, because an older image would ignore the guard request and serve without the network policy; the create or start fails with a readable `502` and starts nothing. A running Worker created under `open` carries no `NEHA_WORKER_EGRESS_GUARD=1`, so switching the deployment to `auto` stops and rebuilds it instead of reusing an unguarded container; the start then samples the container for a full second, so a guard that fails slow is removed rather than left behind.
 
 ## Images and Compose
 

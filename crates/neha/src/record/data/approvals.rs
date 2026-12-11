@@ -72,6 +72,12 @@ pub enum ApprovalReason {
     /// Auto review asked about a call Standard would have run, because the
     /// Run had read untrusted text first.
     Review,
+    /// The Run read something outside the granted Local Computer and now asks
+    /// to run or write there, so the User must answer once for this Run.
+    ///
+    /// It cannot be skipped by Minimal prompts or Auto review, and it never
+    /// becomes a lasting rule.
+    CrossComputerPivot,
 }
 
 impl ApprovalReason {
@@ -89,6 +95,7 @@ impl ApprovalReason {
             Self::FirstMcpCall => "first_mcp_call",
             Self::SpaceManagement => "space_management",
             Self::Review => "review",
+            Self::CrossComputerPivot => "cross_computer_pivot",
         }
     }
 }

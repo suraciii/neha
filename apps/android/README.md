@@ -20,6 +20,11 @@ Space's session and a provider sign-in still work.
   The address form accepts `https://`, an invitation link, or loopback `http://`
   for development. The exact page is loaded, so an invitation's fragment
   reaches the Space's own join screen.
+- **Scan to connect.** The chooser's address form can scan the
+  `https://<external-origin>/connect?pair=...` QR code from the desktop's
+  Connect a phone dialog. Camera access is requested only for that tap; the
+  scanned text goes through the same address rules and saved-Space flow as a
+  typed address, and the Space WebView still has no native bridge.
 - **A plain Space WebView.** The remote page gets no JavaScript interface and
   no Capacitor bridge; it may use its own client and session, not the shell's
   native operations.

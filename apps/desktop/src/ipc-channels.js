@@ -10,6 +10,11 @@ const CHANNELS = Object.freeze({
   localSettings: "desktop:local-settings",
   localSettingsSet: "desktop:local-settings-set",
   connectRemote: "desktop:connect-remote",
+  // Remote Access is configured only from a trusted `neha:` page. The probe
+  // runs in the main process; a Space page never sees any of the three.
+  remoteAccess: "desktop:remote-access",
+  remoteAccessSet: "desktop:remote-access-set",
+  remoteAccessTest: "desktop:remote-access-test",
   spacesRoot: "desktop:spaces-root",
   spacesOpenRoot: "desktop:spaces-open-root",
   spacesList: "desktop:spaces-list",
@@ -20,6 +25,7 @@ const CHANNELS = Object.freeze({
   spacesSync: "desktop:spaces-sync",
   spacesClose: "desktop:spaces-close",
   spacesChanged: "desktop:spaces-changed",
+  spacesLayout: "desktop:spaces-layout",
 
   // A Space page's narrow bridge.
   spaceOpenPicker: "desktop:space-open-picker",
@@ -34,6 +40,8 @@ const CHANNELS = Object.freeze({
   // A Space page's native notification and the shell's open request back.
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",
+  // The shell asks the Local Space page to open its Connect phone dialog.
+  spaceOpenPhoneConnect: "desktop:space-open-phone-connect",
 
   // The shell's updater.
   updaterState: "updater:state",

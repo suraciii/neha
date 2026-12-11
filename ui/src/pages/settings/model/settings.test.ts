@@ -79,6 +79,7 @@ function harness(
 ) {
   const hostConfig = vi.spyOn(api, "deploymentConfig").mockResolvedValue(deploymentConfig);
   const [state, setState] = createStore(emptySettingsState());
+  const setComputers = vi.fn();
   const command = vi.fn(async (name: string, args?: unknown): Promise<unknown> => {
     const handled = answer?.(name, args);
     if (handled !== undefined) return handled;
@@ -102,7 +103,7 @@ function harness(
       setState,
       account: () => viewer,
       setAccount: vi.fn(),
-      setComputers: vi.fn(),
+      setComputers,
       setProvidersModels: vi.fn(),
       refreshVault: vi.fn(async () => "ready" as const),
       peopleEvents: () => 0,
@@ -119,7 +120,7 @@ function harness(
     return () => end();
   });
   disposers.push(dispose);
-  return { settings, state, setState, command, hostConfig };
+  return { settings, state, setState, command, setComputers, hostConfig };
 }
 
 describe("Usage reads", () => {
@@ -340,5 +341,46 @@ describe("Space Settings requests", () => {
     expect(state.deployment?.passkey_enabled).toBe(true);
     expect(state.deployment?.require_email).toBe(false);
     expect(state.accountUrl).toBeNull();
+  });
+});
+
+describe("Computer Grants", () => {
+  const grant = { computer: { id: "c1" }, bot: "b1", owner: "u1" };
+
+  it("adds and revokes a grant through the Computer Grant commands", async () => {
+    const seen: Array<{ name: string; args: unknown }> = [];
+    const { settings, state, command, setComputers } = harness(account, config, (name, args) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_grant_add" || name === "computer_grant_remove") {
+        seen.push({ name, args });
+        return grant;
+      }
+      return undefined;
+    });
+
+    expect(await settings.grantBot("c1", "b1")).toBe(true);
+    expect(await settings.revokeBotGrant("c1", "b1")).toBe(true);
+
+    expect(seen).toEqual([
+      { name: "computer_grant_add", args: { computer: "c1", bot: "b1" } },
+      { name: "computer_grant_remove", args: { computer: "c1", bot: "b1" } },
+    ]);
+    // Every grant write rereads the Computers list the open rows show.
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(2);
+    expect(setComputers).toHaveBeenCalledTimes(2);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("reports a refused grant and leaves the write retryable", async () => {
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_grant_add") throw new Error("refused");
+      return undefined;
+    });
+
+    expect(await settings.grantBot("c1", "b1")).toBe(false);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeInstanceOf(Error);
   });
 });

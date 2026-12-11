@@ -80,6 +80,7 @@ async fn serve(
                 BotUpdate {
                     picture: None,
                     bot: arguments.bot,
+                    computer: None,
                     name: arguments.name,
                     full_access: None,
                     full_access_consent: None,

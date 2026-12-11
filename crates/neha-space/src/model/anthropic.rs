@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::{
     ChatMessage, ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError,
     ProviderProtocol, Reasoning, ReasoningCapture, Usage, protocol_wire, provider_error,
-    says_input_too_long, send,
+    rejects_named_field, says_input_too_long, send,
 };
 
 /// The Anthropic API version this adapter speaks.
@@ -25,18 +25,170 @@ pub(super) async fn anthropic_messages(
     reasoning: &Reasoning,
 ) -> Result<ChatReply, ModelError> {
     let url = format!("{}/messages", request.base_url.trim_end_matches('/'));
-    let (body, thinking_budget) = anthropic_body(request, reasoning);
-    let response = send(
-        client
-            .post(&url)?
-            .header("x-api-key", request.api_key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .json(&body),
-        request,
-    )
-    .await?;
+    // The optional controls degrade one way only. Each field is tried at
+    // most once, so a compatible endpoint that refuses several of them still
+    // gets a request without every control it named.
+    let mut include_cache = true;
+    let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
+    let has_system = !system_text(request).trim().is_empty();
+    let (response, thinking_budget) = loop {
+        let (body, thinking_budget) =
+            anthropic_body(request, reasoning, include_cache, include_disabled_tools);
+        match send(
+            client
+                .post(&url)?
+                .header("x-api-key", request.api_key)
+                .header("anthropic-version", ANTHROPIC_VERSION)
+                .json(&body),
+            request,
+        )
+        .await
+        {
+            Ok(response) => break (response, thinking_budget),
+            Err(error) if error.http_status() == Some(400) => {
+                // An older proxy may refuse the cached system block only
+                // because it is an array; a blank system is never the field
+                // to drop because this request sends none.
+                let rejected_cache = include_cache
+                    && (rejects_named_field(&error, "cache_control")
+                        || (has_system && rejects_system_field(&error)));
+                let rejected_tools =
+                    include_disabled_tools && rejects_named_field(&error, "tool_choice");
+                if !rejected_cache && !rejected_tools {
+                    return Err(error);
+                }
+                include_cache &= !rejected_cache;
+                include_disabled_tools &= !rejected_tools;
+            }
+            Err(error) => return Err(error),
+        }
+    };
 
     read_anthropic_stream(response, request, thinking_budget).await
+}
+
+/// The system instruction one request sends, joined the way the body sends it.
+fn system_text(request: &ChatRequest<'_>) -> String {
+    let mut texts = Vec::new();
+    for message in &request.messages {
+        if message.role == ChatRole::System
+            && let Some(text) = message.content.as_deref()
+            && !text.trim().is_empty()
+        {
+            texts.push(text);
+        }
+    }
+
+    texts.join("\n\n")
+}
+
+/// Whether a 400 says the Anthropic `system` field itself is unacceptable.
+///
+/// A structured `param` names the field authoritatively. A prose error only
+/// matches when `system` stands alone as a field and the text names a type
+/// complaint or a refusal: a message that merely contains the substring
+/// (`system_prompt`, or another field's value) never costs a retry.
+fn rejects_system_field(error: &ModelError) -> bool {
+    let ModelError::Request { body, .. } = error else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return names_rejected_system(body);
+    };
+    for base in ["/error", "/response/error", ""] {
+        let Some(error) = value.pointer(base) else {
+            continue;
+        };
+        if let Some(param) = error.get("param").and_then(Value::as_str)
+            && !param.is_empty()
+        {
+            // A structured parameter is authoritative: the `system`
+            // fallback never answers for a sibling such as `messages`.
+            if param == "system" {
+                return true;
+            }
+            continue;
+        }
+        if ["message", "code", "type"]
+            .iter()
+            .filter_map(|name| error.get(*name).and_then(Value::as_str))
+            .any(names_rejected_system)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether one attempt text names `system` itself as a rejected field.
+///
+/// The word must stand on its own: `system_prompt` is a different field. A
+/// field-naming text either describes the type the field should have or
+/// refuses the field next to its name.
+fn names_rejected_system(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    for (at, _) in text.match_indices("system") {
+        let before = text.get(..at).unwrap_or_default();
+        let after = text.get(at + "system".len()..).unwrap_or_default();
+        let starts_a_token = before
+            .chars()
+            .next_back()
+            .is_none_or(|character| !is_field_character(character));
+        let ends_a_token = after
+            .chars()
+            .next()
+            .is_none_or(|character| !is_field_character(character));
+        if !starts_a_token || !ends_a_token {
+            continue;
+        }
+        let rest = after.trim_start_matches(['`', '\'', '"', ':', ' ', '=']);
+        let type_complaint = (rest.starts_with("must be")
+            || rest.starts_with("should be")
+            || rest.starts_with("expected "))
+            && (rest.contains("string") || rest.contains("array") || rest.contains("text block"));
+        let refusal = [
+            "is not supported",
+            "not supported",
+            "is unsupported",
+            "unsupported",
+            "is unknown",
+            "unknown parameter",
+            "unknown field",
+            "invalid parameter",
+            "invalid field",
+            "extra inputs",
+            "not permitted",
+        ]
+        .iter()
+        .any(|phrase| rest.starts_with(phrase));
+        let named_after_refusal = {
+            let head = before
+                .trim_end_matches(['`', '\'', '"', ':', ' ', '='])
+                .rsplit(['.', ';', ','])
+                .next()
+                .unwrap_or_default()
+                .trim();
+            [
+                "unsupported parameter",
+                "unknown parameter",
+                "invalid parameter",
+                "unsupported field",
+                "unknown field",
+                "invalid field",
+            ]
+            .iter()
+            .any(|phrase| head.ends_with(phrase))
+        };
+        if type_complaint || refusal || named_after_refusal {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether one character continues a field identifier.
+fn is_field_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
 }
 
 /// Whether an Anthropic error inside the stream is worth retrying.
@@ -61,13 +213,57 @@ struct AnthropicBody<'a> {
     model: &'a str,
     max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<String>,
+    system: Option<AnthropicSystem>,
     messages: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<AnthropicTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<AnthropicToolChoice>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<AnthropicThinking>,
+}
+
+/// The system instruction, with or without its cache breakpoint.
+///
+/// The cached form is one text block carrying `cache_control`; the fallback
+/// form is the plain string a proxy that refuses the marker reads. Anthropic's
+/// prefix order is `tools → system → messages`, so the system breakpoint
+/// caches the whole tool table with it.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum AnthropicSystem {
+    /// The plain form a fallback request sends.
+    Text(String),
+    /// The cached form: one text block with its breakpoint.
+    Blocks(Vec<AnthropicSystemBlock>),
+}
+
+/// One system text block.
+#[derive(Serialize)]
+struct AnthropicSystemBlock {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<AnthropicCacheControl>,
+}
+
+/// The breakpoint marker an Anthropic content block carries.
+#[derive(Serialize, Clone, Copy)]
+struct AnthropicCacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+/// The one breakpoint marker a request reuses.
+const EPHEMERAL: AnthropicCacheControl = AnthropicCacheControl { kind: "ephemeral" };
+
+/// How Anthropic Messages should choose a tool to call.
+#[derive(Serialize)]
+struct AnthropicToolChoice {
+    #[serde(rename = "type")]
+    kind: &'static str,
 }
 
 /// A tool as Anthropic Messages declares it.
@@ -269,6 +465,8 @@ impl AnthropicBlock {
 fn anthropic_body<'a>(
     request: &'a ChatRequest<'_>,
     reasoning: &Reasoning,
+    cache: bool,
+    disable_tools: bool,
 ) -> (AnthropicBody<'a>, Option<u32>) {
     let native_assistant = request
         .messages
@@ -320,18 +518,11 @@ fn anthropic_body<'a>(
         }
     };
 
-    let mut system_texts = Vec::new();
     let mut messages = Vec::new();
     let mut tool_results = Vec::new();
     for (index, message) in request.messages.iter().enumerate() {
         match message.role {
-            ChatRole::System => {
-                if let Some(text) = message.content.as_deref()
-                    && !text.is_empty()
-                {
-                    system_texts.push(text);
-                }
-            }
+            ChatRole::System => {}
             ChatRole::User => {
                 flush_tool_results(&mut messages, &mut tool_results);
                 messages.push(serde_json::json!({
@@ -385,16 +576,30 @@ fn anthropic_body<'a>(
     }
     flush_tool_results(&mut messages, &mut tool_results);
 
-    let system = system_texts.join("\n\n");
-    let tools = request
-        .tools
-        .iter()
-        .map(|tool| AnthropicTool {
-            name: &tool.name,
-            description: &tool.description,
-            input_schema: &tool.parameters,
-        })
-        .collect();
+    let system = system_text(request);
+    // A private call that an endpoint refused gets no tools at all: sending
+    // them back without `tool_choice: none` would let the Model call one.
+    let tools_off = request.disable_tools && !request.tools.is_empty();
+    let tools = if tools_off && !disable_tools {
+        Vec::new()
+    } else {
+        request
+            .tools
+            .iter()
+            .map(|tool| AnthropicTool {
+                name: &tool.name,
+                description: &tool.description,
+                input_schema: &tool.parameters,
+            })
+            .collect()
+    };
+    // The message breakpoint goes on the last message whose content can carry
+    // one, so the whole conversation before it is cached. Together with the
+    // system breakpoint the request stays at Anthropic's two-breakpoint bound.
+    if cache {
+        attach_message_cache_control(&mut messages);
+    }
+    let tool_choice = (tools_off && disable_tools).then_some(AnthropicToolChoice { kind: "none" });
     let thinking = thinking_budget.map(|budget_tokens| AnthropicThinking {
         kind: "enabled",
         budget_tokens,
@@ -406,16 +611,65 @@ fn anthropic_body<'a>(
             max_tokens: request.max_output,
             system: if system.is_empty() {
                 None
+            } else if cache {
+                Some(AnthropicSystem::Blocks(vec![AnthropicSystemBlock {
+                    kind: "text",
+                    text: system,
+                    cache_control: Some(EPHEMERAL),
+                }]))
             } else {
-                Some(system)
+                Some(AnthropicSystem::Text(system))
             },
             messages,
             tools,
+            tool_choice,
             stream: true,
             thinking,
         },
         thinking_budget,
     )
+}
+
+/// Attaches the message breakpoint to the last content block that can carry it.
+///
+/// A message whose blocks are all empty text or thinking state would make
+/// Anthropic reject the marker, so the search continues to the message before
+/// it. A string content becomes a one-block array, which is the only form that
+/// can carry the marker.
+fn attach_message_cache_control(messages: &mut [Value]) {
+    for message in messages.iter_mut().rev() {
+        let Some(content) = message.get_mut("content") else {
+            continue;
+        };
+        let block = match content {
+            Value::String(text) if !text.trim().is_empty() => {
+                let text = std::mem::take(text);
+                *content = serde_json::json!([
+                    {
+                        "type": "text",
+                        "text": text,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ]);
+                return;
+            }
+            Value::Array(blocks) => blocks.iter_mut().rev().find(|block| {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| !text.trim().is_empty()),
+                    Some("tool_result") => true,
+                    _ => false,
+                }
+            }),
+            _ => None,
+        };
+        if let Some(block) = block {
+            block["cache_control"] = serde_json::json!({"type": "ephemeral"});
+            return;
+        }
+    }
 }
 
 /// Whether a native assistant turn carries a signed thinking block.

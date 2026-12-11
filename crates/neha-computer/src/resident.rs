@@ -132,8 +132,8 @@ fn machine(
             &access.write_roots,
             &access.read_roots,
             working_dir,
-            access.current_grants.as_deref().unwrap_or_default(),
-            access.current_read_grants.as_deref().unwrap_or_default(),
+            access.current_grants.as_deref(),
+            access.current_read_grants.as_deref(),
         )
         .map_err(|error| error.to_string())?;
 
@@ -269,6 +269,7 @@ pub fn open_delivery(
     runtimes: &Runtimes,
     bot: &str,
     full_access: bool,
+    write_roots: &[String],
     worker: bool,
 ) -> Result<LocalRuntime, String> {
     if worker {
@@ -288,7 +289,9 @@ pub fn open_delivery(
             full_access,
         )
         .and_then(|base| {
-            base.with_machine_access(false, &[], None)
+            // A delivery always stays inside the Bot folder, even for a
+            // full-access Bot; only an explicit transfer root widens it.
+            base.with_machine_access(false, write_roots, None)
                 .map_err(|error| error.to_string())
         })
     }

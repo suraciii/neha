@@ -147,6 +147,12 @@ The record keeps the complete Approval. Every Group reader receives the same App
 
 Any User with effective `Post` or `Manage` MAY answer. A Read-only User is refused.
 
+## Question projection
+
+`neha.question.requested` reaches every reader of the Conversation, like the Card Message it accompanies. A Read-only User reads both and cannot answer.
+
+The answer rule is the acting User's in a Chat and any effective `Post` or `Manage` member's in a Group. `question_list`, the attention projection, live frames, and catch-up share that rule.
+
 ## Model context
 
 The acting User's Messages enter the Model as instructions. The target Bot's own older Messages remain assistant output. Other Users' and Bots' Messages enter as user-role data blocks labelled with their authors.

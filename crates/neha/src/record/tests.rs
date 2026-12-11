@@ -652,6 +652,7 @@ fn a_run_access_round_trips() {
             grants: vec!["/data/shared".to_owned(), "/var/tmp/notes".to_owned()],
             read_grants: vec!["/data/library".to_owned()],
             cwd_writable: true,
+            computers: Vec::new(),
         }
     );
 
@@ -2147,6 +2148,7 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
         request: Some(request_id),
         skipped: Vec::new(),
         decision: None,
+        computer: None,
     };
 
     assert_eq!(
@@ -2182,6 +2184,7 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
             request: None,
             skipped: Vec::new(),
             decision: None,
+            computer: None,
         })
     );
     let answered = serde_json::json!({
@@ -2201,6 +2204,7 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
             request: Some(request_id),
             skipped: Vec::new(),
             decision: None,
+            computer: None,
         })
     );
     let accepted = serde_json::json!({
@@ -2220,6 +2224,7 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
             request: Some(request_id),
             skipped: Vec::new(),
             decision: None,
+            computer: None,
         })
     );
     // A record written before requests had an identity still reads: the
@@ -2473,6 +2478,7 @@ fn a_screen_control_event_names_who_held_the_screen() {
         bot,
         controller,
         action: ScreenControlAction::Claimed,
+        computer: None,
     };
 
     assert_eq!(

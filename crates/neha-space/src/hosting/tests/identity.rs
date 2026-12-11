@@ -199,8 +199,9 @@ async fn mail_gateway_errors_are_hidden_and_redirects_are_not_followed() {
         json!(true)
     );
 
-    for expected_calls in 2_usize..=3 {
-        response_mode.store((expected_calls - 1) as u8, Ordering::Relaxed);
+    // A redirect is terminal (one attempt); a 5xx is transient (one retry).
+    for (response, expected_calls) in [(1_u8, 2_usize), (2, 4)] {
+        response_mode.store(response, Ordering::Relaxed);
         let verified = fixture
             .post(
                 "/api/host/invitations/verify",
@@ -225,9 +226,17 @@ async fn mail_gateway_errors_are_hidden_and_redirects_are_not_followed() {
                 .await
                 .len(),
             expected_calls,
-            "a redirect must never deliver the message to its target"
+            "every attempt targets the gateway, never the redirect target"
         );
     }
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|body| body.get("redirected").is_none()),
+        "the redirect target must never receive the message"
+    );
     response_mode.store(0, Ordering::Relaxed);
     for email in ["owner@example.com", "unknown@example.com"] {
         let requested = fixture
@@ -245,12 +254,133 @@ async fn mail_gateway_errors_are_hidden_and_redirects_are_not_followed() {
         );
     }
     assert_eq!(
-        wait_for_recorded(4, || calls.lock().unwrap().clone())
+        wait_for_recorded(5, || calls.lock().unwrap().clone())
             .await
             .len(),
-        4
+        5,
+        "the account verification, both invitation attempts, and the reset message"
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn mail_delivery_records_the_gateway_headers_and_the_rendered_parts() {
+    let mail = MailServer::start().await;
+    let fixture = Fixture::start_with_mailer(Mailer {
+        url: mail.url().to_owned(),
+        token: Some("mail-token".to_owned()),
+        from: "Neha <no-reply@neha.test>".to_owned(),
+    })
+    .await;
+    let root_cookie = fixture.set_up().await;
+    let requested = fixture
+        .post(
+            "/api/host/email/verify/request",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(requested.status(), StatusCode::OK);
+
+    let messages = wait_for_messages(&mail, 1).await;
+    assert_eq!(messages.len(), 1);
+    let message = &messages[0];
+    let user_agent = message.user_agent.as_deref().expect("a User-Agent header");
+    assert!(
+        user_agent.starts_with("neha/"),
+        "the gateway must see the client identity, not a bare reqwest default: {user_agent}"
+    );
+    assert_eq!(message.authorization.as_deref(), Some("Bearer mail-token"));
+    assert_eq!(message.body["from"], json!("Neha <no-reply@neha.test>"));
+    assert_eq!(message.body["to"], json!("owner@example.com"));
+    assert_eq!(
+        message.body["subject"],
+        json!("Your Neha email verification code")
+    );
+    let text = message.body["text"].as_str().expect("the message text");
+    assert!(!text.is_empty());
+    let html = message.body["html"].as_str().expect("the message HTML");
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(
+        html.contains(&email_code_text(text)),
+        "the HTML part carries the same code as the text part"
+    );
+}
+
+#[tokio::test]
+async fn mail_delivery_retries_one_transient_gateway_failure() {
+    let mail = MailServer::start_with(vec![
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::NO_CONTENT,
+    ])
+    .await;
+    let fixture = Fixture::start_with_mailer(Mailer {
+        url: mail.url().to_owned(),
+        token: None,
+        from: "no-reply@neha.test".to_owned(),
+    })
+    .await;
+    let root_cookie = fixture.set_up().await;
+    let created = fixture.create_invitation(&root_cookie, 2).await;
+    let verified = fixture
+        .post(
+            "/api/host/invitations/verify",
+            DOMAIN,
+            None,
+            json!({
+                "token": invitation_token(&created),
+                "email": "member@example.com",
+            }),
+        )
+        .await;
+    assert_eq!(verified.status(), StatusCode::OK);
+    assert_eq!(
+        verified.json::<Value>().await.expect("the verification"),
+        json!({"verification_required": true})
+    );
+
+    let messages = wait_for_messages(&mail, 2).await;
+    assert_eq!(messages.len(), 2, "one retry after the 5xx answer");
+    assert_eq!(messages[0].body["to"], json!("member@example.com"));
+    assert_eq!(messages[1].body["to"], json!("member@example.com"));
+}
+
+#[tokio::test]
+async fn mail_delivery_does_not_retry_a_permanent_gateway_failure() {
+    let mail = MailServer::start_with(vec![StatusCode::FORBIDDEN]).await;
+    let fixture = Fixture::start_with_mailer(Mailer {
+        url: mail.url().to_owned(),
+        token: None,
+        from: "no-reply@neha.test".to_owned(),
+    })
+    .await;
+    let root_cookie = fixture.set_up().await;
+    let created = fixture.create_invitation(&root_cookie, 2).await;
+    let verified = fixture
+        .post(
+            "/api/host/invitations/verify",
+            DOMAIN,
+            None,
+            json!({
+                "token": invitation_token(&created),
+                "email": "member@example.com",
+            }),
+        )
+        .await;
+    assert_eq!(verified.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        verified.json::<Value>().await.expect("the mail failure"),
+        json!({
+            "code": "invalid_argument",
+            "message": "the email could not be sent",
+        })
+    );
+    assert_eq!(
+        mail.messages().len(),
+        1,
+        "a 4xx answer is terminal and must not be retried"
+    );
 }
 
 #[tokio::test]

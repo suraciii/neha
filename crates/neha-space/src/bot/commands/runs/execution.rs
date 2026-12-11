@@ -23,9 +23,9 @@ use crate::bot::run::RunDeps;
 use crate::bot::run::{
     Compactor, Finished, McpCatalog, McpCredentialFuture, OfferedTools, PendingRun, PromptParts,
     RunExecution, RunLog, RunMcpCapabilities, RunQueue, RunRecorder, RunRuntime, StdioSpecFuture,
-    bot_environment, build_history_from_snapshot, compact_history, discover_tools, exceeded_budget,
-    execute_run, finish_completion, load_history_snapshot, run_access, run_is_active,
-    screens_offered,
+    bot_environment, build_history_from_snapshot, cache_key_for_run, compact_history,
+    discover_tools, exceeded_budget, execute_run, finish_completion, load_history_snapshot,
+    run_access, run_is_active, screens_offered,
 };
 use crate::commands::provider_protocol;
 use crate::commands::{selected_mcp_credential, stdio_spec};
@@ -216,7 +216,7 @@ pub(crate) async fn finish_quiet_run(
         pending.run,
     );
     let runtime = RedactingRuntime {
-        inner,
+        inner: Arc::new(inner),
         secret,
         system_env,
         computer: pending.computer,
@@ -235,16 +235,21 @@ pub(crate) async fn finish_quiet_run(
         mcp: McpCatalog::default(),
         screens,
         standing_aside: Mutex::new(None),
+        granted: Mutex::new(HashMap::new()),
+        last: Mutex::new(None),
         plane: Some(Arc::clone(plane)),
     };
     // A quiet check reads no history: its own shell result taints it while it
     // runs, and a recorded Action rebuilds that from the record.
-    let tainted = match state.read() {
-        Ok(state) => state
-            .runs
-            .get(&pending.run)
-            .is_some_and(|run| crate::bot::run::auto_review::run_tainted(&state, run)),
-        Err(_) => true,
+    let (tainted, externally_tainted) = match state.read() {
+        Ok(state) => match state.runs.get(&pending.run) {
+            Some(run) => (
+                crate::bot::run::auto_review::run_tainted(&state, run),
+                crate::bot::run::auto_review::run_externally_tainted(&state, run),
+            ),
+            None => (false, false),
+        },
+        Err(_) => (true, true),
     };
     let mut recorder = RunRecorder {
         log: log.clone(),
@@ -261,6 +266,9 @@ pub(crate) async fn finish_quiet_run(
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted,
+        externally_tainted,
+        frozen_instruction: None,
+        instruction_refresh: false,
     };
     let arguments = json!({"command": command});
     let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())
@@ -301,6 +309,11 @@ pub(crate) async fn finish_quiet_run(
     if let Some(reason) = log.draining_refusal() {
         return finish_quiet_terminal(store, state, &pending, runs, false, &reason).await;
     }
+    // A Pod handing the Space to a new owner dispatches no Action here: the
+    // quiet check stops at its safe point and its new owner resumes it.
+    if log.pod_draining() {
+        return Ok(Finished::Draining);
+    }
     let action = approval
         .as_ref()
         .map(|approval| approval.action)
@@ -329,21 +342,28 @@ pub(crate) async fn finish_quiet_run(
             )
             .await;
         }
-        recorder
-            .authorized_action(action, &call)
-            .await
-            .map_err(quiet_error)?
+        match recorder.authorized_action(action, &call).await {
+            Ok(authorization) => authorization,
+            Err(LoopError::Draining) => return Ok(Finished::Draining),
+            Err(error) => return Err(quiet_error(error)),
+        }
     } else {
-        recorder
-            .approve(1, &call, action, &[], false)
-            .await
-            .map_err(quiet_error)?
+        match recorder.approve(1, &call, action, &[], false).await {
+            Ok(authorization) => authorization,
+            Err(LoopError::Draining) => return Ok(Finished::Draining),
+            Err(error) => return Err(quiet_error(error)),
+        }
     };
     let mut refused = None;
     match authorization {
         neha_loop::Authorization::Wait(_) => return Ok(Finished::Waiting),
         neha_loop::Authorization::Refuse(reason) => refused = Some(reason),
         neha_loop::Authorization::Allow(_) => {}
+    }
+    // The approval gate can wait on Auto review or the record. A drain that
+    // landed meanwhile starts no Action.
+    if log.pod_draining() {
+        return Ok(Finished::Draining);
     }
     if let Some(budget) = log.budget_exceeded() {
         return finish_quiet_terminal(store, state, &pending, runs, false, &budget.message()).await;
@@ -363,6 +383,7 @@ pub(crate) async fn finish_quiet_run(
         .await
     {
         Ok(()) => {}
+        Err(LoopError::Draining) => return Ok(Finished::Draining),
         Err(LoopError::Refused(reason)) => {
             return finish_quiet_terminal(store, state, &pending, runs, false, &reason).await;
         }
@@ -542,9 +563,12 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
     let links: &ComputerLinks = &plane.links;
 
+    let prerequisite_previews =
+        crate::bot::run::load_prerequisite_previews(store, state, pending.run).await;
     let (history_snapshot, history) = {
         let (snapshot, state_guard) = load_history_snapshot(store, state, pending.run).await?;
-        let history = build_history_from_snapshot(&snapshot, &state_guard, &pending);
+        let history =
+            build_history_from_snapshot(&snapshot, &state_guard, &pending, &prerequisite_previews);
         (snapshot, history)
     };
     let history_cursors =
@@ -565,9 +589,8 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
+    offer_multi_computer_tools(&mut offered, state, &pending);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
-    let prerequisite_previews =
-        crate::bot::run::load_prerequisite_previews(store, state, pending.run).await;
     let log = RunLog {
         plane: plane.as_ref(),
         deps,
@@ -591,19 +614,29 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         },
         history_cursors: history_cursors.clone(),
     };
-    let budget = || match log.draining_refusal() {
-        // A drained Computer pays for no more Model work: the compaction
-        // before the first step ends the Run with the drain reason instead.
-        Some(reason) => Err(reason),
-        None => match log.budget_exceeded() {
-            Some(budget) => Err(budget.message()),
-            None => Ok(()),
-        },
+    let budget = || {
+        // The Pod is handing this Run to a new owner: the compaction before
+        // the first step pays for no Model work. The Run's own loop turns the
+        // refusal into a clean drain stop.
+        if log.pod_draining() {
+            return Err("the Pod is draining".to_owned());
+        }
+        match log.draining_refusal() {
+            // A drained Computer pays for no more Model work: the compaction
+            // before the first step ends the Run with the drain reason instead.
+            Some(reason) => Err(reason),
+            None => match log.budget_exceeded() {
+                Some(budget) => Err(budget.message()),
+                None => Ok(()),
+            },
+        }
     };
     let meter = build_run_usage_meter(deps, &pending);
+    let cache_key = cache_key_for_run(state, pending.run);
     let compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
         .with_budget_guard(&budget)
-        .with_usage_meter(meter.for_compaction());
+        .with_usage_meter(meter.for_compaction())
+        .with_cache_key(cache_key);
     let (history, history_cursors) = compact_history(
         store,
         state,
@@ -848,7 +881,7 @@ pub(crate) async fn finish_run_with(
         pending.run,
     );
     let runtime = RedactingRuntime {
-        inner: runtime,
+        inner: Arc::new(runtime),
         secret,
         system_env,
         computer,
@@ -867,6 +900,8 @@ pub(crate) async fn finish_run_with(
         mcp: offered.mcp.clone(),
         screens,
         standing_aside: Mutex::new(None),
+        granted: Mutex::new(HashMap::new()),
+        last: Mutex::new(None),
         plane: Some(Arc::clone(plane)),
     };
     let meter = meter.unwrap_or_else(|| build_run_usage_meter(deps, &pending));
@@ -966,6 +1001,37 @@ pub(crate) fn offer_subagent_tools(
     } else if origin != neha::record::RunOrigin::BoardTask {
         offered.tools.extend(neha_loop::tools::subagent_specs());
     }
+}
+
+/// Adds the multi-Computer offer when this Run may act on a granted Computer.
+///
+/// A Run with no grant keeps exactly the schemas it always had, so a single
+/// Computer Bot pays no token and its prompt prefix does not move.
+pub(crate) fn offer_multi_computer_tools(
+    offered: &mut OfferedTools,
+    state: crate::state::StateRef<'_>,
+    pending: &PendingRun,
+) {
+    let Ok(state) = state.read() else {
+        return;
+    };
+    let Some(run) = state.runs.get(&pending.run) else {
+        return;
+    };
+    let Some(bot) = state.bots.get(&pending.bot.id) else {
+        return;
+    };
+    if crate::bot::computer_access::eligible_granted_computers(&state, run, bot).is_empty() {
+        return;
+    }
+    for tool in &mut offered.tools {
+        if neha_loop::tools::offers_computer_parameter(&tool.name) {
+            neha_loop::tools::with_computer_parameter(tool);
+        }
+    }
+    offered
+        .tools
+        .extend(neha_loop::tools::multi_computer_specs());
 }
 
 pub(crate) struct CommandMcp<'a> {

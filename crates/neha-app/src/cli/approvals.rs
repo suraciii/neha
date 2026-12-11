@@ -679,6 +679,7 @@ pub(super) async fn rule(command: RuleCommand) -> Result<()> {
                 &credential,
                 CommandCall::RuleAdd {
                     bot,
+                    computer: None,
                     effect: effect.into(),
                     tool: tool.clone(),
                     command_prefix: command_prefix.clone(),

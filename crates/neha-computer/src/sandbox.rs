@@ -14,7 +14,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The host file that configures the resolver.
 pub const RESOLVER_CONF: &str = "/etc/resolv.conf";
@@ -126,17 +126,28 @@ pub fn resolver_mount_args_for(
             return Err(ResolverError::Hidden { target, root });
         }
     }
-    // A target inside a directory the sandbox already mounts is visible
-    // without another mount: bind nothing.
-    if system_mounts
+    // The path the sandbox's `/etc/resolv.conf` symlink actually names. The
+    // host may resolve an intermediate link on the way (`/var/run -> /run`);
+    // the sandbox does not mount that intermediate directory, so binding the
+    // canonical file at its canonical path would leave the sandbox's own
+    // symlink pointing at a path that does not exist there. Bind the one file
+    // at the literal path the first link names instead.
+    let visible = literal_target(resolver).unwrap_or_else(|| target.clone());
+    // A path inside a directory the sandbox already mounts is visible without
+    // another mount: bind nothing. A mounted directory's own symlinks resolve
+    // as they do on the host, so the canonical target is the one to test.
+    let target_mounted = system_mounts
         .iter()
-        .any(|mount| target.starts_with(resolved(mount)))
-    {
+        .any(|mount| target.starts_with(resolved(mount)));
+    let visible_mounted = system_mounts
+        .iter()
+        .any(|mount| visible.starts_with(resolved(mount)));
+    if target_mounted && (visible_mounted || visible == target) {
         return Ok(Vec::new());
     }
     // Only this one file is bound, so every parent directory from the root
     // down has to exist first. `/` always exists.
-    let mut directories: Vec<PathBuf> = target
+    let mut directories: Vec<PathBuf> = visible
         .ancestors()
         .skip(1)
         .filter(|directory| *directory != Path::new("/"))
@@ -150,8 +161,34 @@ pub fn resolver_mount_args_for(
     }
     arguments.push(OsString::from("--ro-bind"));
     arguments.push(target.as_os_str().to_owned());
-    arguments.push(target.into_os_string());
+    arguments.push(visible.into_os_string());
     Ok(arguments)
+}
+
+/// The path a symlink names, without resolving that path's own links.
+///
+/// A relative link is joined to the directory holding the configuration and
+/// the result is folded lexically, so `/etc/resolv.conf -> ../var/run/x`
+/// names `/var/run/x` rather than an unreadable `..` spelling.
+fn literal_target(resolver: &Path) -> Option<PathBuf> {
+    let link = std::fs::read_link(resolver).ok()?;
+    let joined = if link.is_absolute() {
+        link
+    } else {
+        resolver.parent()?.join(link)
+    };
+    let mut folded = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => folded.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                folded.pop();
+            }
+            Component::Normal(part) => folded.push(part),
+        }
+    }
+    Some(folded)
 }
 
 /// Resolves one path for comparison, keeping it unchanged when it does not
@@ -271,6 +308,52 @@ mod tests {
         );
 
         assert!(arguments.is_empty());
+    }
+
+    #[test]
+    fn a_resolver_through_an_unmounted_intermediate_link_binds_its_literal_path() {
+        // `/etc/resolv.conf -> ../var/run/resolv.conf` with
+        // `/var/run -> ../run`: canonicalize resolves the final file to
+        // `run/resolv.conf`, but the sandbox never mounts `var/run`, so the
+        // file has to be bound where the sandbox's own symlink points.
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let etc = base.join("etc");
+        let var = base.join("var");
+        let run = base.join("run");
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(&var).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let target = run.join("resolv.conf");
+        std::fs::write(&target, "nameserver 127.0.0.53\n").unwrap();
+        std::os::unix::fs::symlink("../run", var.join("run")).unwrap();
+        let resolver = etc.join("resolv.conf");
+        std::os::unix::fs::symlink("../var/run/resolv.conf", &resolver).unwrap();
+
+        let literal = var.join("run/resolv.conf");
+        let target = std::fs::canonicalize(&target).unwrap();
+        let arguments = strings(
+            &resolver_mount_args_for(&resolver, &[], std::slice::from_ref(&etc))
+                .expect("a resolver through an intermediate link is usable"),
+        );
+        let literal_text = literal.to_string_lossy().into_owned();
+        let target_text = target.to_string_lossy().into_owned();
+        assert!(
+            has_triple(&arguments, "--ro-bind", &target_text, &literal_text),
+            "the file is bound where the sandbox's symlink points: {arguments:?}"
+        );
+        assert!(
+            !has_triple(&arguments, "--ro-bind", &target_text, &target_text),
+            "the canonical path is not what the sandbox follows: {arguments:?}"
+        );
+        assert!(
+            has_pair(&arguments, "--dir", &var.to_string_lossy()),
+            "{arguments:?}"
+        );
+        assert!(
+            has_pair(&arguments, "--dir", &var.join("run").to_string_lossy()),
+            "{arguments:?}"
+        );
     }
 
     #[test]

@@ -194,12 +194,6 @@ fn unknown_handoff_target(name: &str, members: &[(Id, String)], source: Id) -> S
     }
 }
 
-/// Rebuilds one run's prompt from the current record.
-pub(crate) trait PromptPartsSystem {
-    /// Returns the instruction the next Model request reads.
-    fn system(&self, state: crate::state::StateRef<'_>) -> String;
-}
-
 /// Why the Computer a Run works on stopped admitting new work.
 ///
 /// Hosted Compute can revoke a Computer's eligibility while a Run is in
@@ -316,6 +310,14 @@ impl<'a> RunLog<'a> {
     /// Returns whether the owning Space has begun a fatal or normal close.
     pub(crate) fn is_closed(&self) -> bool {
         self.plane.is_closed()
+    }
+
+    /// Returns whether the owning Pod began handing this Space to another owner.
+    ///
+    /// A drain is not a close: the Run stops at its next safe point and keeps
+    /// its place in the record instead of failing or being cancelled.
+    pub(crate) fn pod_draining(&self) -> bool {
+        self.plane.runs.draining()
     }
 
     /// The Task event that follows a Run into or out of a person's wait.
@@ -436,6 +438,22 @@ impl<'a> RunLog<'a> {
     /// Appends the events of the run and streams them to subscribers.
     pub(crate) async fn append(&self, drafts: Vec<EventDraft>) -> Result<(), LoopError> {
         self.record_with_vault(drafts, Vec::new()).await
+    }
+
+    /// Appends one Action's start under the Bot's gate.
+    ///
+    /// The drain check runs after the gate is held: a drain that begins while
+    /// the append waits for the gate must not record an Action that the Pod
+    /// will not run. Returning [`LoopError::Draining`] leaves the Run Running
+    /// for its new owner, which replays this call.
+    async fn append_action_started(&self, drafts: Vec<EventDraft>) -> Result<(), LoopError> {
+        let command = Id::new();
+        let request = AppendRequest::new(command, format!("run.record:{command}"), drafts);
+        let _gate = self.runs().gate(self.bot).await;
+        if self.pod_draining() {
+            return Err(LoopError::Draining);
+        }
+        self.record_locked(request).await
     }
 
     /// Appends events at one explicit time.
@@ -607,9 +625,11 @@ impl<'a> RunLog<'a> {
         &self,
         compactor: &Compactor<'_>,
         conversation: &[LoopMessage],
+        tools: &[neha_loop::model::ToolSpec],
+        mcp_catalog: &str,
     ) {
-        let messages = self.flushed_conversation(conversation);
-        self.write_flushed_notes(compactor.flush(&messages).await)
+        let messages = self.flushed_conversation(conversation, mcp_catalog);
+        self.write_flushed_notes(compactor.flush(&messages, tools).await)
             .await;
     }
 
@@ -674,8 +694,13 @@ impl<'a> RunLog<'a> {
     /// The turn reads the memory section, so it can name the notes it
     /// replaces. A start-of-run compaction passes the Chat history alone; a
     /// mid-run one already carries the system prompt. The prompt is rebuilt
-    /// without taking the one-time resume note.
-    pub(crate) fn flushed_conversation(&self, conversation: &[LoopMessage]) -> Vec<LoopMessage> {
+    /// from the record alone: the one-time resume note rides one request's
+    /// projection and never enters a prompt.
+    pub(crate) fn flushed_conversation(
+        &self,
+        conversation: &[LoopMessage],
+        mcp_catalog: &str,
+    ) -> Vec<LoopMessage> {
         let mut messages = conversation.to_vec();
         if !messages
             .first()
@@ -691,7 +716,7 @@ impl<'a> RunLog<'a> {
                     self.parts.run,
                     self.parts.acting,
                     &self.parts.skills,
-                    &self.parts.prerequisite_previews,
+                    mcp_catalog,
                 )),
             );
         }
@@ -785,6 +810,47 @@ pub(crate) mod memory_pause {
     }
 }
 
+/// A test seam: a test pauses one Bot's next Subagent tool call, after its
+/// Model reply is recorded and before the call runs or records its answer.
+#[cfg(feature = "test-support")]
+pub(crate) mod subagent_pause {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use neha::id::Id;
+    use tokio::sync::Notify;
+
+    /// The (reached, release) pair one test waits on and opens.
+    pub(crate) type SubagentPause = (Arc<Notify>, Arc<Notify>);
+
+    static SUBAGENT_PAUSES: Mutex<Option<HashMap<Id, SubagentPause>>> = Mutex::new(None);
+
+    /// Installs a pause for one Bot's next Subagent tool call; returns
+    /// (reached, release).
+    pub(crate) fn pause_for_test(bot: Id) -> SubagentPause {
+        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        SUBAGENT_PAUSES
+            .lock()
+            .expect("subagent pause lock")
+            .get_or_insert_with(HashMap::new)
+            .insert(bot, pause.clone());
+
+        pause
+    }
+
+    /// Waits before a Subagent tool call runs, when a test installed a pause.
+    pub(crate) async fn before_call(bot: Id) {
+        let pause = SUBAGENT_PAUSES
+            .lock()
+            .ok()
+            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            release.notified().await;
+        }
+    }
+}
+
 /// Records the steps and actions of one run.
 pub(crate) struct RunRecorder<'a> {
     pub(crate) log: RunLog<'a>,
@@ -820,6 +886,21 @@ pub(crate) struct RunRecorder<'a> {
     /// A resumed Run rebuilds this flag from its recorded Actions, so a
     /// restart cannot launder a tainted Run.
     pub(crate) tainted: bool,
+    /// Whether the Run read untrusted external tool output or a Subagent
+    /// delivery outside the Conversation itself.
+    ///
+    /// Silent compaction Note flush is skipped once this is true so external
+    /// tool output cannot persist into L0 memory without review.
+    pub(crate) externally_tainted: bool,
+    /// The system Message this Run sends.
+    ///
+    /// Built once at Run start and kept byte-identical across steps; only a
+    /// compaction, which replaces the history the prompt described, rebuilds
+    /// it.
+    pub(crate) frozen_instruction: Option<String>,
+    /// Whether a compaction rebuilt the frozen instruction for the next
+    /// request.
+    pub(crate) instruction_refresh: bool,
 }
 
 /// The object-safe asynchronous scrubber one Run applies to Provider reasoning.
@@ -881,6 +962,7 @@ async fn approve_mcp(
     let dispatched = neha_loop::Dispatched {
         script: None,
         mcp: Some(identity),
+        computer: None,
     };
     let (bot, chat, server_name, matching, cross_allow, read_only, approval_mode, may_skip) = {
         let state = recorder
@@ -989,6 +1071,11 @@ async fn approve_mcp(
     // silently.
     let mode_skips = never_ask && ask_rule.is_none() && may_skip;
     let tainted_write = recorder.tainted && !read_only && !trusted && ask_rule.is_none();
+    // Only the place Minimal prompts already skips routine calls hands a
+    // tainted first write to a reviewer. A Group or unattended Run must keep
+    // its human card: a configured review Model must never turn the mandatory
+    // first-call confirmation into an automatic allow.
+    let tainted_review = mode_skips && tainted_write;
     let mut allowed = if mode_skips && !tainted_write {
         true
     } else if read_only {
@@ -1008,8 +1095,7 @@ async fn approve_mcp(
     let tainted_untrusted = recorder.tainted && !trusted;
     // An Ask rule the User wrote stays their decision: neither a routine
     // review nor a tainted Run's review may answer it.
-    let review_due = (approval_mode == neha::record::ApprovalMode::Auto
-        || (never_ask && tainted_write))
+    let review_due = (approval_mode == neha::record::ApprovalMode::Auto || tainted_review)
         && ask_rule.is_none()
         && !server_trusted
         && (would_ask || tainted_untrusted);
@@ -1042,7 +1128,7 @@ async fn approve_mcp(
                 Some(&server_name),
                 &call.arguments,
             )
-            .await;
+            .await?;
             if decision.allows() {
                 // The review ran off the state read before the call. A User
                 // who added an Ask rule or changed the mode meanwhile wins
@@ -1066,7 +1152,7 @@ async fn approve_mcp(
                 // Minimal prompts tainted write asks because of the taint, so
                 // the card names review rather than a first call.
                 review_reason = decision.reason().map(str::to_owned);
-                if never_ask && tainted_write {
+                if tainted_review {
                     review_card = true;
                 }
             } else {
@@ -1076,7 +1162,7 @@ async fn approve_mcp(
                 review_card = true;
                 review_reason = decision.reason().map(str::to_owned);
             }
-        } else if never_ask && tainted_write {
+        } else if tainted_review {
             // No usable reviewer: the User answers the tainted write, and the
             // card names the taint rather than a first call as why.
             review_card = true;
@@ -1148,6 +1234,7 @@ async fn approve_mcp(
             server: tool.server,
             tool: tool.tool.clone(),
         }),
+        computer: None,
     }))
 }
 
@@ -1217,19 +1304,45 @@ pub(crate) fn exceeded_budget(
 }
 
 impl RunRecorder<'_> {
-    /// Rebuilds the instruction for one request, with the Run's MCP catalog.
+    /// Rebuilds the instruction from the record as it stands now.
     ///
-    /// The catalog is fixed for the Run, so appending it keeps the prompt
-    /// prefix stable from step to step, a compaction included.
-    fn system_instruction(&self) -> String {
-        let mut instruction = self.log.parts.system(self.log.state());
+    /// The MCP catalog is fixed for the Run and sits among the static tool
+    /// instructions, so a rebuilt prompt keeps the same prefix ordering as the
+    /// one it replaces.
+    fn fresh_instruction(&self) -> String {
         let catalog = self.mcp.prompt_catalog();
-        if !catalog.is_empty() {
-            instruction.push_str("\n\n");
-            instruction.push_str(&catalog);
+        super::prompt::prompt_for_with_previews(
+            self.log.state(),
+            &self.log.parts.bot_name,
+            self.log.parts.bot,
+            self.log.parts.chat,
+            self.log.parts.run,
+            self.log.parts.acting,
+            &self.log.parts.skills,
+            &catalog,
+        )
+    }
+
+    /// The system Message this Run sends, built once from the record.
+    ///
+    /// A later step keeps the same bytes even when the Bot writes a plan or a
+    /// memory: those results are in the history the Model already read, and a
+    /// frozen prefix is what keeps the Provider's cache warm.
+    pub(crate) fn start_instruction(&mut self) -> String {
+        if self.frozen_instruction.is_none() {
+            self.frozen_instruction = Some(self.fresh_instruction());
         }
 
-        instruction
+        self.frozen_instruction.clone().unwrap_or_default()
+    }
+
+    /// Rebuilds the frozen instruction after a compaction replaced history.
+    pub(crate) fn refresh_instruction(&mut self) -> String {
+        let refreshed = self.fresh_instruction();
+        self.frozen_instruction = Some(refreshed.clone());
+        self.instruction_refresh = true;
+
+        refreshed
     }
 
     /// Rebuilds the Servers this Run already reached, once, before the first
@@ -1259,6 +1372,10 @@ impl Recorder for RunRecorder<'_> {
         })
     }
 
+    async fn draining(&mut self) -> bool {
+        self.log.pod_draining()
+    }
+
     async fn budget_exceeded(&mut self) -> Option<BudgetExceeded> {
         self.log.budget_exceeded()
     }
@@ -1274,9 +1391,28 @@ impl Recorder for RunRecorder<'_> {
     }
 
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
-        // The prompt is rebuilt from the record for every request, so a plan
-        // or memory write between two steps changes what the next one reads.
-        Ok(Some(self.system_instruction()))
+        // The instruction was frozen at Run start; only a compaction, which
+        // cut away the history it described, replaces it.
+        if !self.instruction_refresh {
+            return Ok(None);
+        }
+        self.instruction_refresh = false;
+
+        Ok(self.frozen_instruction.clone())
+    }
+
+    async fn one_shot_note(&mut self) -> Result<Option<String>, LoopError> {
+        let Ok(state) = self.log.state().read() else {
+            return Ok(None);
+        };
+
+        Ok(self
+            .log
+            .parts
+            .runtime
+            .lock()
+            .ok()
+            .and_then(|mut runtime| runtime.take_resume_note(&state, self.log.run)))
     }
 
     async fn steers(&mut self) -> Result<Vec<neha_loop::Steer>, LoopError> {
@@ -1363,18 +1499,29 @@ impl Recorder for RunRecorder<'_> {
             .map_err(|error| {
                 LoopError::Record(format!("the deliveries cannot be read: {error}"))
             })?;
-        let state = self
-            .log
-            .state()
-            .read()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        Ok(deliveries_in_thread(&state, self.log.run, candidates)
-            .into_iter()
-            .map(|run| neha_loop::Delivery {
-                run: run.id,
-                text: super::prompt::delivery_text(&run),
-            })
-            .collect())
+        let deliveries: Vec<neha_loop::Delivery> = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            deliveries_in_thread(&state, self.log.run, candidates)
+                .into_iter()
+                .map(|run| neha_loop::Delivery {
+                    run: run.id,
+                    text: super::prompt::delivery_text(&run),
+                })
+                .collect()
+        };
+        // A Subagent's answer is text this Run did not write: reading one
+        // taints the Run, so its next durable write is reviewed. The reply
+        // keeps the delivered child ids, which lets a restart rebuild the same
+        // taint from the record.
+        if !deliveries.is_empty() {
+            self.tainted = true;
+            self.externally_tainted = true;
+        }
+        Ok(deliveries)
     }
 
     async fn step(
@@ -1486,6 +1633,13 @@ impl Recorder for RunRecorder<'_> {
         if let Some(reason) = self.log.draining_refusal() {
             return Err(LoopError::Refused(reason));
         }
+        // Listing the Computers a Run may use reads the projection and wakes
+        // nothing, so it asks nobody.
+        if call.tool == neha_loop::tools::LIST_COMPUTERS {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
         if neha_loop::tools::is_space_management(&call.tool) {
             return self
                 .approve_space_management(step, call, action, skipped, handoff)
@@ -1525,9 +1679,10 @@ impl Recorder for RunRecorder<'_> {
                 neha_loop::Dispatched::default(),
             ));
         }
-        // A memory write is a durable instruction. A tainted Run asks first.
-        // Asking the User to take control asks nobody's permission: it is
-        // already a request to the User, and no lasting rule covers it.
+        // A memory write is a durable instruction. A tainted Run's write is
+        // reviewed under Auto review; Standard and Minimal prompts keep their
+        // own rules. Asking the User to take control asks nobody's permission:
+        // it is already a request to the User, and no lasting rule covers it.
         if call.server.is_none() && neha_loop::tools::is_takeover(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
@@ -1557,7 +1712,15 @@ impl Recorder for RunRecorder<'_> {
             let run = state.runs.get(&self.log.run);
             run.and_then(|run| {
                 let bot = state.bots.get(&run.bot)?;
-                let computer = run.computer.unwrap_or(bot.computer);
+                // The card that consumes this claim must be the one for the
+                // Computer the call names, not merely the Run's home.
+                let computer = crate::bot::computer_access::resolve_tool_target(
+                    &state,
+                    run,
+                    bot,
+                    &call.arguments,
+                )
+                .ok()?;
                 let view = state.computers.get(&computer)?;
                 (view.kind == "local"
                     && !state.first_use_allowed(bot.id, self.log.acting, computer)
@@ -1574,6 +1737,12 @@ impl Recorder for RunRecorder<'_> {
             ),
             None => None,
         };
+        // A drain that interrupted the claim (or began during another wait)
+        // must not record a card: the next owner asks once. Returning here
+        // leaves the Run Running with no ApprovalRequested event.
+        if self.log.pod_draining() {
+            return Err(LoopError::Draining);
+        }
         let plan = match self.log.state().read() {
             Ok(state) => match approval::plan_approval(&state, &self.log, call) {
                 Ok(plan) => plan,
@@ -1679,6 +1848,34 @@ impl Recorder for RunRecorder<'_> {
                 neha_loop::Dispatched::default(),
             ));
         };
+        let run = state
+            .runs
+            .get(&self.log.run)
+            .cloned()
+            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+        let bot = state
+            .bots
+            .get(&run.bot)
+            .cloned()
+            .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+        let home = crate::bot::computer_access::home_computer(&run, &bot);
+        // The answer was given for one Computer. A grant the owner revoked
+        // while the card waited must not execute, so the target is checked
+        // again under the decision that resumes the action.
+        if approval.server.is_none()
+            && approval.computer != home
+            && crate::bot::computer_access::resolve_run_computer_use(
+                &state,
+                &run,
+                &bot,
+                approval.computer,
+            ) != Ok(crate::bot::computer_access::ComputerUseKind::Granted)
+        {
+            return Ok(neha_loop::Authorization::Refuse(
+                "the User's Computer Grant was revoked before the action ran".to_owned(),
+            ));
+        }
+        let dispatched_computer = (approval.computer != home).then_some(approval.computer);
         if let Some(server) = approval.server {
             // The answer names one server's tool. The offer must still name
             // that identity: a replay whose call now resolves to another
@@ -1713,14 +1910,17 @@ impl Recorder for RunRecorder<'_> {
                     server,
                     tool: approval.tool.clone(),
                 }),
+                computer: None,
             }));
         }
         let Some(skill) = approval.skill else {
             // A card for a Computer action carries no identity: the recorded
             // action runs the call the record already names.
-            return Ok(neha_loop::Authorization::Allow(
-                neha_loop::Dispatched::default(),
-            ));
+            return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
+                script: None,
+                mcp: None,
+                computer: dispatched_computer,
+            }));
         };
         let trusted = |value: Option<&String>, what: &'static str| {
             value
@@ -1735,6 +1935,7 @@ impl Recorder for RunRecorder<'_> {
                 sha256: trusted(approval.script_sha256.as_ref(), "digest")?,
             }),
             mcp: None,
+            computer: dispatched_computer,
         }))
     }
 
@@ -1765,6 +1966,12 @@ impl Recorder for RunRecorder<'_> {
                 "the acting User is no longer a Member of this Space".to_owned(),
             ));
         }
+        // The membership check can wait. A drain that began meanwhile must not
+        // record an Action that will not run: the reply stays recorded and the
+        // new owner replays this call.
+        if self.log.pod_draining() {
+            return Err(LoopError::Draining);
+        }
         let script = dispatched.script.as_ref();
         // A server's tool is recorded by the server's identifier and the
         // tool's original name, never by the name the Model sees.
@@ -1785,7 +1992,7 @@ impl Recorder for RunRecorder<'_> {
         }
         self.identities.insert(action, (tool.clone(), server));
         self.log
-            .append(vec![self.log.bot_draft(
+            .append_action_started(vec![self.log.bot_draft(
                 EventKind::ActionStarted,
                 json!({
                     "run": self.log.run,
@@ -1793,6 +2000,7 @@ impl Recorder for RunRecorder<'_> {
                     "action": action,
                     "tool": tool,
                     "server": server,
+                    "computer": dispatched.computer,
                     "arguments": arguments,
                     "skill": script.map(|script| script.skill),
                     "script": script.map(|script| script.name.as_str()),
@@ -1835,6 +2043,7 @@ impl Recorder for RunRecorder<'_> {
         // every later call that writes something durable is reviewed.
         if crate::bot::run::auto_review::action_taints(&tool, server) {
             self.tainted = true;
+            self.externally_tainted = true;
         }
         if let Some(server) = server
             && matches!(status, RecordedActionStatus::Succeeded)
@@ -1960,12 +2169,23 @@ impl Recorder for RunRecorder<'_> {
                 | MemoryCall::GroupRead(_)
                 | MemoryCall::GroupSearch(_)
         ) {
-            // A Group read may return another person's Thread or Message, so
-            // the answer is untrusted text even though it is Space-served.
+            // A Group read (including `search_history` and `read_history` in a
+            // Group) may return another person's Thread or Message, so the
+            // answer is untrusted text even though it is Space-served.
+            let is_group = self
+                .log
+                .state()
+                .read()
+                .map_or(true, |state| state.groups.contains_key(&self.log.chat));
             if matches!(
                 request,
                 MemoryCall::GroupRead(_) | MemoryCall::GroupSearch(_)
-            ) {
+            ) || (is_group
+                && matches!(
+                    request,
+                    MemoryCall::SearchHistory(_) | MemoryCall::ReadHistory(_)
+                ))
+            {
                 self.tainted = true;
             }
             return self.history(step, call, request).await;
@@ -2096,7 +2316,7 @@ impl Recorder for RunRecorder<'_> {
             None,
             &call.arguments,
         )
-        .await;
+        .await?;
         if decision.allows() {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
@@ -2164,6 +2384,10 @@ impl Recorder for RunRecorder<'_> {
         call: &LoopCall,
         request: &SubagentCall,
     ) -> Result<ToolOutput, LoopError> {
+        // The Model reply is already recorded here; a test can stop the Space
+        // in this window, before the call records its answer.
+        #[cfg(feature = "test-support")]
+        subagent_pause::before_call(self.log.bot).await;
         let output = match request {
             SubagentCall::Spawn { title, prompt } => {
                 self.spawn_subagent(step, call, title, prompt).await?
@@ -2378,6 +2602,7 @@ impl Recorder for RunRecorder<'_> {
         &mut self,
         _step: u32,
         messages: &[LoopMessage],
+        tools: &[neha_loop::model::ToolSpec],
     ) -> Result<Option<neha_loop::Compaction>, LoopError> {
         // A Subagent has no Chat history to compact: its context is only its
         // delegated input, and Phase 1 leaves pruning to the loop.
@@ -2392,8 +2617,9 @@ impl Recorder for RunRecorder<'_> {
             return Ok(None);
         }
         // A run attempts one compaction: a start-of-run flush that failed
-        // after writing notes must not flush the same cut again.
-        if self.log.attempted.swap(true, Ordering::SeqCst) {
+        // after writing notes must not flush the same cut again. Check before
+        // taking the slot so an ineligible cut does not consume the attempt.
+        if self.log.attempted.load(Ordering::SeqCst) {
             return Ok(None);
         }
         let (chat, bot, thread, cutoff, group) = {
@@ -2458,12 +2684,31 @@ impl Recorder for RunRecorder<'_> {
         let Some((cut, summarized)) = mid_run_cut(messages, visible, first) else {
             return Ok(None);
         };
+        if self.log.attempted.swap(true, Ordering::SeqCst) {
+            return Ok(None);
+        }
         // The boundary is the summarized prompt entry's own record cursor.
         let up_to_seq = visible[summarized - 1].seq;
         let up_to_at = Some(visible[summarized - 1].at);
         // One silent turn writes what the Bot has not written down; then the
-        // summary replaces the Chat history before the cut.
-        self.log.write_notes(&self.compactor, messages).await;
+        // summary replaces the Chat history before the cut. A Run that read
+        // untrusted external tool output or a Subagent delivery skips silent
+        // flush so untrusted text never persists into L0 memory without review.
+        if !self.externally_tainted {
+            let catalog = self.mcp.prompt_catalog();
+            // Prune oversized old tool results only when the input exceeds the
+            // Model's budget (e.g. during `context_too_large` recovery); inputs
+            // that fit stay byte-identical to preserve the warm prefix cache.
+            let flush_messages = neha_loop::prune_for_budget(
+                messages,
+                tools,
+                self.compactor.context_window,
+                self.compactor.model_max_output,
+            );
+            self.log
+                .write_notes(&self.compactor, &flush_messages, tools, &catalog)
+                .await;
+        }
         let Some(summary) = self.compactor.summarize(&messages[1..cut]).await else {
             return Ok(None);
         };
@@ -2472,7 +2717,7 @@ impl Recorder for RunRecorder<'_> {
             .await?;
         // The silent turn may have written notes: the next request reads the
         // prompt rebuilt from the record.
-        let system = self.system_instruction();
+        let system = self.refresh_instruction();
         let mut projection = Vec::with_capacity(messages.len() - cut + 2);
         projection.push(summary_message(&summary, up_to_seq, up_to_at));
         projection.extend_from_slice(&messages[cut..]);
@@ -2567,13 +2812,17 @@ impl RunRecorder<'_> {
             call.tool.as_str(),
             neha_loop::tools::AUTOMATION_CREATE | neha_loop::tools::AUTOMATION_UPDATE
         );
-        let ask_tainted_write =
-            mode == Some(neha::record::ApprovalMode::NeverAsk) && create_or_update;
+        // A tainted create or update never runs unasked, whatever the mode:
+        // Standard is where the User says "ask me", so it asks even when a
+        // review Model is configured. Deleting or pausing an existing
+        // Automation keeps its ordinary mode behavior.
+        let ask_tainted_write = create_or_update;
         let deps = self.log.deps;
         // Auto review judges a tainted durable write. Minimal prompts has no
         // reviewer of its own, but a tainted create or update still cannot run
         // unasked: a configured reviewer may allow it, and otherwise the card
-        // below asks the User.
+        // below asks the User. Standard always asks the User directly; it
+        // never hands the call to the review Model.
         let target = match mode {
             Some(neha::record::ApprovalMode::Auto) => {
                 match crate::bot::run::auto_review::effective_gate(Some(deps), self.log.acting)
@@ -2611,7 +2860,7 @@ impl RunRecorder<'_> {
             None,
             &call.arguments,
         )
-        .await;
+        .await?;
         if decision.allows() {
             return Ok(None);
         }
@@ -2806,6 +3055,17 @@ impl RunRecorder<'_> {
                 ));
             }
             let attended = state.attended_for_management(&run);
+            // A private Chat is where a person watches the Run. A Group is
+            // not: another member may read or steer what the Bot is about to
+            // change, so its routine organization asks even when the owner is
+            // the acting User.
+            let private_chat =
+                state.chats.contains_key(&run.chat) && !state.groups.contains_key(&run.chat);
+            // Minimal prompts skips routine organization only where a person
+            // is watching: an attended private Chat. A Group Run keeps its
+            // SpaceManagement cards, so a Group Bot cannot quietly create or
+            // change Bots on the owner's behalf.
+            let may_skip = approval::minimal_prompts_may_skip(&state, &run);
             let risk = neha_loop::tools::space_management_risk(
                 &call.tool,
                 &call.arguments,
@@ -2843,12 +3103,18 @@ impl RunRecorder<'_> {
             };
             let decision = decisive_rule(&matching);
             let decided_allow = decision == Some(Decision::Allow);
+            // A routine write runs by itself only in the private Chat where a
+            // person chose it. In a Group or on the Board every management
+            // write raises its card; a lasting Allow rule the User wrote still
+            // answers later cards.
             let runs = matches!(risk, neha_loop::tools::SpaceManagementRisk::Allow)
+                && private_chat
                 && decision != Some(Decision::Wait);
             // Minimal prompts skips routine organization, never a boundary
             // action (delete, instructions, grants, adding people) or an Ask
             // rule the User wrote.
             let never_ask = attended
+                && may_skip
                 && !always_asks
                 && state.approval_mode(self.log.acting) == neha::record::ApprovalMode::NeverAsk
                 && decision != Some(Decision::Wait);
@@ -2902,7 +3168,7 @@ impl RunRecorder<'_> {
                 None,
                 &call.arguments,
             )
-            .await;
+            .await?;
             if decision.allows() {
                 let stale = self.log.state().read().map_or(true, |state| {
                     state.approval_mode(self.log.acting) != neha::record::ApprovalMode::Auto
@@ -3669,7 +3935,7 @@ impl RunRecorder<'_> {
     }
 
     /// Lists the Conversation's Subagents, or reads one in detail.
-    async fn list_subagents(&self, one: Option<Id>) -> Result<ToolOutput, LoopError> {
+    async fn list_subagents(&mut self, one: Option<Id>) -> Result<ToolOutput, LoopError> {
         let parent = self
             .log
             .store()
@@ -3689,6 +3955,12 @@ impl RunRecorder<'_> {
             })
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
+        // A detail read answers with the Subagent's output or error: text this
+        // Run did not write, so its next durable write is reviewed. A plain
+        // list keeps its per-Subagent summaries and taints nothing.
+        if one.is_some_and(|id| batch.runs.iter().any(|run| run.subagent == id)) {
+            self.tainted = true;
+        }
         Ok(ToolOutput::full(subagent_catalog_answer(&batch.runs, one)))
     }
 
@@ -4409,6 +4681,93 @@ fn subagent_latest_run_from<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_drain_while_the_bot_gate_is_held_refuses_the_action_start() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use neha::record::{Author, EventDraft, EventKind};
+
+        use super::{PromptParts, RunLog};
+        use crate::commands::fixtures::TestSpace;
+        use crate::state::AccessView;
+
+        let space = TestSpace::open().await;
+        let run = crate::commands::fixtures::run_view(None);
+        let (bot, chat, acting, run_id) = (run.bot, run.chat, run.acting, run.id);
+        space
+            .state
+            .write()
+            .expect("the Space state")
+            .runs
+            .insert(run_id, run);
+        let log = RunLog {
+            plane: space.plane.as_ref(),
+            deps: space.deps(),
+            bot,
+            acting,
+            run: run_id,
+            chat,
+            cwd: None,
+            access: AccessView {
+                full_access: false,
+                grants: Vec::new(),
+                read_grants: Vec::new(),
+                cwd_writable: false,
+                computers: Vec::new(),
+            },
+            cards: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            attempted: Arc::new(AtomicBool::new(false)),
+            parts: PromptParts {
+                bot_name: "Test Bot".to_owned(),
+                bot,
+                chat,
+                run: run_id,
+                acting,
+                skills: String::new(),
+                prerequisite_previews: std::collections::HashMap::new(),
+                runtime: space.plane.runtime.clone(),
+            },
+            history_cursors: Vec::new(),
+        };
+
+        // Hold the Bot's gate while the Action start waits for it, begin the
+        // drain, then release the gate: the start must be refused under it.
+        let gate = space.plane.runs.gate(bot).await;
+        let draft = EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            serde_json::json!({"run": run_id}),
+        )
+        .acting(acting);
+        let mut append = Box::pin(log.append_action_started(vec![draft]));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut append)
+                .await
+                .is_err(),
+            "the Action start waits for the Bot gate"
+        );
+
+        space.plane.runs.begin_drain();
+        drop(gate);
+
+        let error = append
+            .await
+            .expect_err("a drain while the gate is held refuses the Action start");
+        assert!(matches!(error, super::LoopError::Draining), "{error:?}");
+        assert!(
+            space
+                .state
+                .read()
+                .expect("the Space state")
+                .runs
+                .get(&run_id)
+                .is_some_and(|run| run.actions.is_empty()),
+            "no ActionStarted reached the record"
+        );
+    }
+
     #[test]
     fn finish_run_builds_one_decodable_terminal_event() {
         use neha::record::Author;

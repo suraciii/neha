@@ -97,7 +97,7 @@ public class InstallSessionRecordTest {
     @Test
     public void anOlderManifestClearWaitsForANewerDownload() throws Exception {
         LatchedManifestStore store = new LatchedManifestStore();
-        store.value = manifest("2026.12.1", 202612001);
+        store.value = manifest("2026.12.1", 261200199);
         AtomicReference<Boolean> cleared = new AtomicReference<>();
 
         Thread oldReceipt = new Thread(
@@ -107,7 +107,7 @@ public class InstallSessionRecordTest {
         assertTrue(store.readStarted.await(1, TimeUnit.SECONDS));
 
         Thread newerDownload = new Thread(
-            () -> InstallSessionRecord.writeManifest(store, manifest("2026.12.2", 202612002))
+            () -> InstallSessionRecord.writeManifest(store, manifest("2026.12.2", 261200299))
         );
         newerDownload.start();
         assertFalse(
@@ -126,7 +126,7 @@ public class InstallSessionRecordTest {
     @Test
     public void aManifestClearLeavesAnotherVersionAlone() {
         SimpleManifestStore store = new SimpleManifestStore();
-        store.value = manifest("2026.12.2", 202612002);
+        store.value = manifest("2026.12.2", 261200299);
         assertFalse(InstallSessionRecord.clearManifestIfVersion(store, "2026.12.1"));
         assertEquals("2026.12.2", UpdateManifest.parse(store.value).version());
     }
