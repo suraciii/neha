@@ -375,12 +375,16 @@ impl ComputerLink {
         access: &neha_computer::channel::AccessFrame,
         env: &[(String, String)],
     ) -> Answer {
-        self.act_screen(id, bot, action, working_dir, access, env, None)
+        self.act_screen(id, bot, action, working_dir, access, env, &[], None)
             .await
     }
 
     /// Runs one action, naming the screen generation a screen-input action was
     /// decided from.
+    ///
+    /// `secret_files` are the multi-line credentials the action must find as
+    /// private files; the Computer writes each one and names it in the
+    /// environment the action gets.
     ///
     /// The Computer refuses the action when its screen moved past that
     /// generation before the action ran, so a control change between the
@@ -395,6 +399,7 @@ impl ComputerLink {
         working_dir: Option<&str>,
         access: &neha_computer::channel::AccessFrame,
         env: &[(String, String)],
+        secret_files: &[(String, String)],
         screen_generation: Option<u64>,
     ) -> Answer {
         self.request(
@@ -406,6 +411,7 @@ impl ComputerLink {
                 working_dir: working_dir.map(ToOwned::to_owned),
                 access: access.clone(),
                 env: env.to_vec(),
+                secret_files: secret_files.to_vec(),
                 traceparent: crate::diagnostics::current_traceparent(),
                 screen_generation,
             },
@@ -1290,6 +1296,7 @@ mod tests {
                 working_dir: None,
                 access: Default::default(),
                 env: Vec::new(),
+                secret_files: Vec::new(),
                 traceparent: None,
                 screen_generation: None,
             }

@@ -1595,6 +1595,18 @@ impl RunRuntime {
             Self::Remote(runtime) => runtime.set_env(env),
         }
     }
+
+    /// Replaces the secret files the next action receives.
+    ///
+    /// The Space never writes these bytes itself: the Computer receives them
+    /// with the action and lands them in its own sandbox, then removes them when
+    /// the action ends.
+    pub(crate) fn set_secret_files(&self, files: Vec<(String, String)>) {
+        match self {
+            Self::Managed(runtime) => runtime.set_secret_files(files),
+            Self::Remote(runtime) => runtime.set_secret_files(files),
+        }
+    }
 }
 
 impl RunRuntime {

@@ -27,7 +27,7 @@ use crate::bot::run::{
     discover_tools, exceeded_budget, execute_run, finish_completion, load_history_snapshot,
     run_access, run_is_active, screens_offered,
 };
-use crate::commands::{append, provider_protocol};
+use crate::commands::provider_protocol;
 use crate::commands::{selected_mcp_credential, stdio_spec};
 use crate::computer_link::ComputerLinks;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
@@ -214,6 +214,7 @@ pub(crate) async fn finish_quiet_run(
         pending.computer,
         pending.bot.id,
         pending.acting,
+        pending.run,
     );
     let runtime = RedactingRuntime {
         inner: Arc::new(inner),
@@ -465,7 +466,7 @@ async fn finish_quiet_terminal(
         neha::usage::Usage::default(),
         (!succeeded).then(|| error.to_owned()),
     );
-    let appended = append(
+    let appended = crate::commit::append(
         store,
         Id::new(),
         format!("quiet.finish:{}", pending.run),
@@ -497,7 +498,7 @@ async fn finish_quiet_cancelled(
         neha::usage::Usage::default(),
         Some(error.to_owned()),
     );
-    let appended = append(
+    let appended = crate::commit::append(
         store,
         Id::new(),
         format!("quiet.cancel:{}", pending.run),
@@ -882,6 +883,7 @@ pub(crate) async fn finish_run_with(
         pending.computer,
         pending.bot.id,
         pending.acting,
+        pending.run,
     );
     let runtime = RedactingRuntime {
         inner: Arc::new(runtime),

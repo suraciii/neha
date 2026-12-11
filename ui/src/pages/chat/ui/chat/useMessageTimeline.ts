@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Message } from "@/shared/api";
+import { isRequestClosed } from "../../model/credentials";
 import type { ChatViewProps } from "./props";
 import { type ChatRow, orderRows } from "./rows";
 import type { ChatStatusView } from "./status";
@@ -247,9 +248,7 @@ export function createMessageTimeline(
       (known) =>
         known.acting === props.account.id && !known.decision && !known.expired && !known.closed,
     );
-    const request = props.credentials.find(
-      (known) => known.saved !== true && known.declined !== true,
-    );
+    const request = props.credentials.find((known) => !isRequestClosed(known));
     const wanted = question?.question ?? approval?.approval ?? request?.request ?? null;
     // A takeover Card has no wire identifier of its own; its card is the jump.
     if (wanted === null && status.takeover() !== null) return "\0takeover";

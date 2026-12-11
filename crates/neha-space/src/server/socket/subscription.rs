@@ -913,6 +913,7 @@ mod tests {
             neha::surface::STANDING_WORK_CAPABILITY,
             neha::surface::THINKING_CAPABILITY,
             neha::surface::VAULT_CAPABILITY,
+            neha::surface::VAULT_STRUCTURED_CAPABILITY,
             neha::surface::VAULT_UPDATE_CAPABILITY,
         ]
         .into_iter()
@@ -1019,6 +1020,7 @@ mod tests {
             EventKind::VaultRemoved,
             EventKind::VaultUsed,
             EventKind::VaultUpdated,
+            EventKind::VaultRequestGranted,
             EventKind::ScreenControl,
             EventKind::RunWaiting,
             EventKind::RunResumed,

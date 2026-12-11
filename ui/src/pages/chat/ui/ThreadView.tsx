@@ -9,6 +9,7 @@ import type {
   RunActivity,
   TaskView,
   ThreadSummary,
+  VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
@@ -179,6 +180,14 @@ export default function ThreadView(props: ThreadViewProps) {
     Object.fromEntries(
       Object.entries(props.questions).filter(([, question]) => messageIds().has(question.message)),
     );
+  // The credential request Cards of this Thread. A Vault request names the Run
+  // that waits, not a Thread, so a Card belongs here the way an Approval does:
+  // the Run is one this Thread's Messages started, or a Subagent Run this
+  // Thread's background read anchors here.
+  const threadCredentials = (): VaultRequest[] =>
+    (props.credentials ?? []).filter(
+      (request) => runIds().has(request.run) || threadSubagentRuns().has(request.run),
+    );
   const threadActivities = (): RunActivity[] =>
     (props.activities ?? []).filter((activity) => runIds().has(activity.run));
 
@@ -200,7 +209,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return [];
       },
       get credentials() {
-        return [];
+        return threadCredentials();
       },
       get questions() {
         return threadQuestions();
@@ -279,7 +288,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return props.onFocused;
       },
       get credentials() {
-        return [];
+        return threadCredentials();
       },
       get questions() {
         return threadQuestions();
@@ -370,7 +379,7 @@ export default function ThreadView(props: ThreadViewProps) {
     messages: messages(),
     groupApprovals: threadApprovals(),
     questions: threadQuestions(),
-    credentials: [],
+    credentials: threadCredentials(),
     activities: threadActivities(),
     status: summary()?.status ?? "idle",
     queue: null,

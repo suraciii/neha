@@ -594,7 +594,7 @@ function createUpdater(options) {
   function confirmation() {
     const local = localState();
     return {
-      required: Boolean(local.spaceRunning || local.computerRunning || local.supervisorRunning),
+      required: Boolean(local.spaceRunning || local.computerRunning),
       remoteSession: Boolean(local.remoteSession),
     };
   }

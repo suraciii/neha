@@ -217,9 +217,9 @@ test("the shell starts through a real CommonJS require", async (t) => {
   assert.deepEqual(calls.protocols, ["neha"], "the trusted ui:// scheme is installed");
   assert.equal(calls.windows.length, 1, "the shell created its window");
   const declared = new Set(Object.values(CHANNELS));
-  // 30 channels are invoked by a page; the other seven are events the main
+  // 28 channels are invoked by a page; the other eight are events the main
   // process sends, so they never reach ipcMain.handle.
-  assert.equal(calls.handlers.size, 30, "every invoked channel is registered");
+  assert.equal(calls.handlers.size, 28, "every invoked channel is registered");
   for (const name of calls.handlers.keys()) {
     assert.ok(declared.has(name), `${name} is declared in ipc-channels.js`);
   }
@@ -270,7 +270,7 @@ if (args[0] === "serve") {
     path.join(home, "desktop-space.json"),
     JSON.stringify({
       version: 3,
-      local: { localComputer: true, isolatedComputers: false },
+      local: { localComputer: true },
       remotes: [],
       last: "local",
     }),

@@ -27,7 +27,7 @@ On the roster row Waiting takes precedence over Working, and Working over Unread
 
 A Run waits for the User when a Question, an Approval, or a Credential request lands, when a Bot asks the User to take control of its screen, or when the User takes control. [Bot Questions](../bot/product.md#questions) owns Questions, [Bot asking](../bot/product.md#asking-before-an-action) owns Approvals, and [Bot design](../bot/design.md) records each wait and its reason.
 
-An answer ends the waiting Card: an Allow or a saved value lets the Run continue. A Deny rejects that one action and the Run continues without it, while a declined Credential request ends it. A Question's answer or Skip lets the Run continue, and Skip writes no Message.
+An answer ends the waiting Card: an Allow, a saved entry, or a granted entry lets the Run continue. A Deny rejects that one action and the Run continues without it. A declined Credential request lets the Run continue without the entry.
 
 An expired Approval, Question, or Credential request takes no answer, and the Run continues.
 
@@ -50,4 +50,4 @@ A Card has a kind. [Message](message/product.md) states how a Message carries a 
 | Page Card | A Page and the version its Message showed | Opens it | [Library](../library/product.md#page-card) |
 | Dashboard | A Page that shows live figures | Reads it | — |
 | App | An interactive tool from an MCP server | Uses it | [Plugin](../plugin/product.md) |
-| Credential request | A Vault entry a Bot asks for | Saves a value or declines | [Bot](../bot/product.md#credentials) |
+| Credential request | A Vault entry a Bot asks for | Fills an entry, grants one, or declines | [Bot](../bot/product.md#credentials) |

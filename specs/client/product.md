@@ -186,10 +186,19 @@ The shell reports a Local Computer connected only after the pairing table, the
 saved Space's Local Computer flag, and the daemon all succeed. A failed
 transaction MUST roll the new pairing back and leave a retryable state.
 
-**This computer** MAY start the bundled Local Space's Local Computer only when
-the User selects the explicit Local Computer checkbox in the launcher. That
-daemon starts only after the local Space has a signed-in session. Chat remains
-usable when it cannot start.
+**This computer** starts the bundled Local Space and enables this computer's
+fenced Local Computer by default so its Bots can act on this machine out of the
+box. That daemon starts only after the local Space has a signed-in session. Chat
+remains usable when it cannot start.
+
+On first run (with no saved Spaces), the launcher shows two side-by-side
+choices: starting on **This computer** and connecting to an existing Space. It
+hides Remote Access until a Local Space exists, unless opened from the **Remote
+Access** menu.
+
+Once Spaces are saved, the launcher shows the Space list and an inline **Add a
+Space** form. When a Local Space is saved, one quiet row opens the dedicated
+**Remote access** view.
 
 A Hosted Space's Workspace is `<userData>/workspaces/<slug>`; the Local Space
 keeps `<userData>/workspace`. The roots are siblings, never nested, and no two
@@ -217,15 +226,13 @@ Removing a Space stops that Space's Local Computer and forgets only that
 Space's local pairing. An update install stops every Local Computer before it
 restarts.
 
-On macOS and Windows a Local Space starts no Hosted Computer in its own process. The launcher says that Local Computer is what lets the Space's Bots run commands and use files.
+On macOS and Windows a Local Space starts no Hosted Computer in its own process;
+this computer's fenced Local Computer is what lets the Space's Bots run commands
+and use files.
 
-**This computer** also offers **Use isolated Hosted Computers**, which stays off unless the User selects it. The app starts a local Supervisor only for a Local Space saved with that choice; [Computer](../computer/product.md#worker-backed-hosted-computers) owns what the Supervisor gives the Space.
-
-When the Supervisor cannot start, the app MUST NOT fail the Local Space or stay silent. It says so in a native dialog that offers to turn the choice off, and the Space runs without isolated Hosted Computers. The dialog names what happened:
-
-- No supported container engine was found on this computer.
-- This computer's Local Computer still works.
-- Isolated Hosted Computers need Docker, OrbStack, or Colima.
+The desktop app does not bundle or start a Docker Supervisor. Users who want
+isolated, worker-backed Hosted Computers deploy a Hosted Space (for example with
+Docker Compose or Kubernetes) and connect to it from the desktop app.
 
 ### macOS window and menu bar
 
@@ -712,9 +719,17 @@ An App MAY update the Model's context silently as the reader edits it. The next 
 
 A new top-level Thread in a Group does not carry another Thread's App state.
 
-A Credential request Card names the entry's label, the Bot's purpose, and the entry's name. It warns that the value goes to the Vault and is available to the Bot's shell.
+A Credential request Card names the Bot that asked, the entry's label, the Bot's purpose, and the entry's name. The picture and name resolve from the request's Bot, so a Group Thread shows the Bot that asked rather than one Group Bot.
 
-The User types the value into a field that hides it, then saves or declines; after an answer, the Card says whether the entry is saved or the request is declined.
+The Card warns that secret values go to the Vault and are available to the Bot's shell. The non-secret fields are values the Bot reads while it MAY use the entry.
+
+The Card renders the fields the request's schema declares, in their declared order, and starts the non-secret fields from the request's defaults. A secret field takes a masked input, and a `multiline` secret takes a file the reader loads from the machine.
+
+When the User holds a readable entry, the Card offers two modes: fill a new entry or use an existing entry. The existing-entry mode lists the User's entries and asks whether to use one for this Run alone or for its Bot from now on.
+
+Filling a new entry keeps a `Save to your Vault` switch on by default. Turning it off saves the entry for this Run alone, and no Vault listing shows it afterwards.
+
+The primary control says `Save and continue` or `Grant and continue`, and `Not now` declines. After an answer, the Card says whether the entry is saved, granted, or declined.
 
 A Chat with no Messages shows the Bot's name and starting prompts.
 

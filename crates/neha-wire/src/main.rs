@@ -188,6 +188,7 @@ fn main() {
         neha::record::VaultAnswered,
         neha::record::VaultDeclined,
         neha::record::VaultRemoved,
+        neha::record::VaultRequestGranted,
         neha::record::VaultRequested,
         neha::record::VaultSaved,
         neha::record::VaultUpdated,
@@ -200,7 +201,14 @@ fn main() {
         neha::memory::MemorySourceKind,
         // The Vault vocabulary.
         neha::vault::VaultBots,
+        neha::vault::VaultFieldFormat,
+        neha::vault::VaultFieldSpec,
+        neha::vault::VaultFieldType,
         neha::vault::VaultKind,
+        neha::vault::VaultObjectType,
+        neha::vault::VaultSchema,
+        neha::vault::VaultTemplate,
+        neha::vault::VaultVariable,
         // The command surface.
         neha::surface::BotCreate,
         neha::surface::BotPicture,
@@ -274,7 +282,9 @@ fn main() {
         neha::surface::TraceReasoning,
         neha::surface::TraceStep,
         neha::surface::TraceText,
+        neha::surface::VaultGrant,
         neha::surface::VaultSet,
+        neha::surface::VaultSubmission,
         neha::surface::VaultUpdate,
         // Usage, billing, and quota wire types.
         neha::usage::ProviderScope,

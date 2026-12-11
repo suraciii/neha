@@ -1,6 +1,7 @@
 // The Vault's small rules the page keeps for itself. The Space owns the entry
 // and its value; these compare what a read says with what the page shows.
 import type { VaultBots, VaultEntry } from "@/shared/api";
+import { sameJson } from "@/shared/lib/same-json";
 
 // Whether two Bots choices allow the same Bots. The Space keeps a chosen list
 // in the order it was given, so the two are compared as sets.
@@ -38,7 +39,12 @@ export function mergeEntries(listed: VaultEntry[], shown: VaultEntry[]): VaultEn
       current.readable === entry.readable &&
       sameLastUse(current.last_used, entry.last_used) &&
       current.owner === entry.owner &&
-      sameVaultBots(current.bots, entry.bots);
+      sameVaultBots(current.bots, entry.bots) &&
+      (current.template ?? null) === (entry.template ?? null) &&
+      (current.ephemeral_run ?? null) === (entry.ephemeral_run ?? null) &&
+      sameJson(current.schema ?? null, entry.schema ?? null) &&
+      sameJson(current.values ?? null, entry.values ?? null) &&
+      sameJson(current.variables ?? null, entry.variables ?? null);
     return same ? current : entry;
   });
 }

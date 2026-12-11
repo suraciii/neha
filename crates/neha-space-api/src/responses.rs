@@ -25,8 +25,9 @@ use neha::surface::{
 pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
 use neha::time::Timestamp;
 use neha::usage::{ProviderScope, Usage};
-use neha::vault::{VaultBots, VaultKind};
+use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use ts_rs::TS;
 
 use crate::state::{
@@ -198,6 +199,7 @@ macro_rules! with_command_results {
             "vault_set" => $crate::responses::VaultEntryResult,
             "vault_remove" => $crate::responses::VaultEntryResult,
             "vault_submit" => $crate::responses::VaultSubmitResult,
+            "vault_submit_scoped" => $crate::responses::VaultSubmitResult,
             "vault_decline" => $crate::responses::VaultDeclineResult,
             "vault_update" => $crate::responses::VaultEntryResult,
             "vault_replace" => $crate::responses::VaultEntryResult,
@@ -2751,6 +2753,25 @@ pub struct VaultEntry {
     pub hint: String,
     /// Which Bots may use it.
     pub bots: VaultBots,
+    /// The built-in shape the entry takes; absent for a single value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom entry declares; absent for a built-in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub schema: Option<VaultSchema>,
+    /// The non-secret values the entry holds.
+    #[serde(default)]
+    #[ts(type = "Record<string, unknown>")]
+    pub values: BTreeMap<String, serde_json::Value>,
+    /// The environment variables the entry's secrets reach an action under.
+    #[serde(default)]
+    pub variables: Vec<VaultVariable>,
+    /// The Run a one-off entry belongs to; absent for a persistent entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub ephemeral_run: Option<Id>,
     /// Whether the sealed value opens.
     pub readable: bool,
     /// The last delivery to a Bot, or null when no Bot has used it.
@@ -2760,7 +2781,7 @@ pub struct VaultEntry {
 }
 
 /// One credential request a Bot waits on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 pub struct VaultRequest {
     /// The request.
@@ -2783,6 +2804,23 @@ pub struct VaultRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub replace: Option<Id>,
+    /// The built-in shape the request starts from; absent for a single value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom request declares; absent for a built-in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub schema: Option<VaultSchema>,
+    /// The non-secret values the card starts with; absent for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    #[ts(type = "Record<string, unknown> | null")]
+    pub defaults: Option<BTreeMap<String, serde_json::Value>>,
+    /// The entry the User granted instead of saving a new value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub granted_entry: Option<Id>,
     /// Whether the User saved the entry.
     pub saved: bool,
     /// Whether the User declined it.
@@ -2836,6 +2874,12 @@ pub enum VaultSubmitResult {
         run: Id,
         /// The User who saved it.
         user: Id,
+        /// Whether the answer reused an entry the User already held.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        granted: bool,
+        /// Whether the saved entry lives only for the request's Run.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ephemeral: bool,
         /// The expiry marker, absent when the value was saved.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -3765,6 +3809,11 @@ mod tests {
                     result_type("vault_submit").expect("the map answers vault_submit");
                     "vault_submit"
                 }
+                CommandCall::VaultSubmitScoped(_) => {
+                    result_type("vault_submit_scoped")
+                        .expect("the map answers vault_submit_scoped");
+                    "vault_submit_scoped"
+                }
                 CommandCall::VaultDecline { .. } => {
                     result_type("vault_decline").expect("the map answers vault_decline");
                     "vault_decline"
@@ -3878,6 +3927,11 @@ mod tests {
                 label: "Key".to_owned(),
                 hint: "Use it".to_owned(),
                 bots: VaultBots::All,
+                template: None,
+                schema: None,
+                values: BTreeMap::new(),
+                variables: Vec::new(),
+                ephemeral_run: None,
                 readable: true,
                 last_used: None,
                 owner: Id::new(),

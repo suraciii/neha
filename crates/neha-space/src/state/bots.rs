@@ -360,6 +360,17 @@ where
     }
     state.retain_approvals(|approval| approval.bot != data.bot);
     state.retain_vault_requests(|_, request| request.bot != data.bot);
+    // A deleted Bot leaves no grant behind: an entry that named it in a chosen
+    // list drops it, and an entry shared with nobody stays until its owner
+    // grants another Bot.
+    let vault_entries: Vec<Id> = state.vault().map(|entry| entry.entry).collect();
+    for entry in vault_entries {
+        if let Some(view) = state.vault_entry_mut(&entry)
+            && let neha::vault::VaultBots::Chosen(chosen) = &mut view.bots
+        {
+            chosen.retain(|bot| *bot != data.bot);
+        }
+    }
     state.retain_memories(|memory| memory.bot != data.bot);
     state.retain_rules(|rule| rule.bot != data.bot);
     state.retain_computer_grants(|(_, bot)| *bot != data.bot);

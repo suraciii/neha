@@ -3,8 +3,9 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-
+import type { VaultRequest } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
+import { VAULT_SSH_SCHEMA } from "@/test/fakeSpace/vault";
 import {
   button,
   drain,
@@ -24,7 +25,7 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 useView();
 
 // The credential request the fake Space holds for the Chat on screen.
-function waitingFor(request = "v1", label = "Site API key") {
+function waitingFor(request = "v1", label = "Site API key", overrides: Partial<VaultRequest> = {}) {
   // A Chat whose newest request waits for the entry.
   space.messages.push({
     id: "m1",
@@ -52,6 +53,7 @@ function waitingFor(request = "v1", label = "Site API key") {
     replace: null,
     saved: false,
     declined: false,
+    ...overrides,
   });
 }
 
@@ -72,7 +74,7 @@ describe("App with credential requests", () => {
     const view = await openChat();
     fireEvent.input(field(view), { target: { value: "secret" } });
     flush();
-    fireEvent.click(button(view, "Save"));
+    fireEvent.click(button(view, "Save and continue"));
     await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
     await drain();
     expect(card(view)).not.toContain("Saved in your Vault");
@@ -130,11 +132,14 @@ describe("App with credential requests", () => {
     expect(space.vaultSubmits).toHaveLength(0);
     // The Space has not answered yet, so the page shows what it sent and waits.
     space.holdVault();
-    fireEvent.click(button(view, "Save"));
+    fireEvent.click(button(view, "Save and continue"));
     await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
     // The exact request and the value went to the Space, together, and the
     // field is empty at once: the page keeps no copy to show again.
-    expect(space.vaultSubmits[0]).toEqual({ request: "v1", value: "s3cret-value" });
+    expect(space.vaultSubmits[0]).toEqual({
+      request: "v1",
+      value: "s3cret-value",
+    });
     expect(field(view).value).toBe("");
     await waitFor(() => expect(button(view, "Not now").disabled).toBe(true));
     space.releaseVault();
@@ -215,7 +220,7 @@ describe("App with credential requests", () => {
 
     fireEvent.input(field(view), { target: { value: "s3cret-value" } });
     flush();
-    fireEvent.click(button(view, "Save"));
+    fireEvent.click(button(view, "Save and continue"));
     await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
     // The answer stays on the record, so a Chat's read can bring it back.
     expect(space.vaultRequests[0]?.saved).toBe(true);
@@ -396,5 +401,130 @@ describe("App with credential requests", () => {
     expect(view.container.querySelector(".credential input")).toBeNull();
     expect(space.vaultSubmits).toHaveLength(0);
     flush();
+  });
+
+  it("saves a structured request's readable values and secrets apart", async () => {
+    waitingFor("v1", "Bastion SSH key", {
+      name: "prod-bastion",
+      purpose: "Reach the production bastion.",
+      template: "ssh",
+      schema: VAULT_SSH_SCHEMA,
+      defaults: { host: "10.0.1.5", port: 22, username: "ubuntu" },
+    });
+    const view = await openChat();
+    expect(card(view)).toContain("Template: SSH key");
+    // The readable defaults arrive filled in.
+    const host = element<HTMLInputElement>(view, '[name="credential-v1-host"]');
+    expect(host.value).toBe("10.0.1.5");
+
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, '[name="credential-v1-private_key"]'), {
+        target: { value: "-----BEGIN KEY-----" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Save and continue")));
+
+    await waitFor(() => expect(space.vaultScopedSubmits).toHaveLength(1));
+    expect(space.vaultSubmits).toHaveLength(0);
+    expect(space.vaultScopedSubmits[0]).toEqual({
+      request: "v1",
+      secrets: { private_key: "-----BEGIN KEY-----" },
+      values: { host: "10.0.1.5", port: 22, username: "ubuntu" },
+      ephemeral: false,
+    });
+    await waitFor(() => expect(card(view)).toContain("Saved in your Vault"));
+  });
+
+  it("answers a structured request by granting a saved entry", async () => {
+    // A same-name entry the request would replace is still a reuse candidate.
+    waitingFor("v1", "Bastion SSH key", {
+      name: "prod-bastion",
+      purpose: "Reach the production bastion.",
+      template: "ssh",
+      schema: VAULT_SSH_SCHEMA,
+      replace: "e1",
+    });
+    space.vaultEntries = [
+      {
+        entry: "e1",
+        kind: "secret",
+        name: "prod-bastion",
+        label: "Bastion key",
+        hint: "Reach the production bastion.",
+        bots: "all",
+        values: {},
+        readable: true,
+        last_used: null,
+        owner: "u1",
+        template: "ssh",
+        schema: VAULT_SSH_SCHEMA,
+        variables: [
+          { field: "private_key", variable: "PROD_BASTION_PRIVATE_KEY_FILE", file: true },
+        ],
+      },
+    ];
+    const view = await openChat();
+    // The filling path names the entry it would update, but the reuse path is
+    // still one click away. The Vault read lands with the waiting Card.
+    await waitFor(() => expect(card(view)).toContain("Bastion key"));
+    expect(view.container.querySelector('input[name="vault_save"]')).toBeNull();
+    await waitFor(() => expect(button(view, "Use an existing entry")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Use an existing entry")));
+    expect(element<HTMLInputElement>(view, 'input[name="vault_entry"]').checked).toBe(true);
+
+    flush(() => fireEvent.click(button(view, "Grant and continue")));
+    await waitFor(() => expect(space.vaultScopedSubmits).toHaveLength(1));
+    expect(space.vaultSubmits).toHaveLength(0);
+    expect(space.vaultScopedSubmits[0]).toEqual({
+      request: "v1",
+      grant: { entry: "e1", persistent: false },
+      ephemeral: false,
+    });
+    await waitFor(() => expect(card(view)).toContain("Existing credential granted"));
+  });
+
+  it("uses the scoped command for a one-off single value", async () => {
+    waitingFor();
+    const view = await openChat();
+    flush(() => fireEvent.input(field(view), { target: { value: "one-run-secret" } }));
+    // Turning the save switch off makes the answer a one-off, which only the
+    // scoped shape carries.
+    flush(() => fireEvent.click(element(view, 'input[name="vault_save"]')));
+    flush(() => fireEvent.click(button(view, "Save and continue")));
+
+    await waitFor(() => expect(space.vaultScopedSubmits).toHaveLength(1));
+    expect(space.vaultSubmits).toHaveLength(0);
+    expect(space.vaultScopedSubmits[0]).toEqual({
+      request: "v1",
+      value: "one-run-secret",
+      ephemeral: true,
+    });
+  });
+
+  it("keeps the Card waiting when an older Space refuses the scoped command", async () => {
+    waitingFor("v1", "Bastion SSH key", {
+      name: "prod-bastion",
+      purpose: "Reach the production bastion.",
+      template: "ssh",
+      schema: VAULT_SSH_SCHEMA,
+      defaults: { host: "10.0.1.5", username: "ubuntu" },
+    });
+    // A Space from before the scoped answer fails the command closed instead of
+    // saving it with the wrong scope.
+    space.vaultScopedSupported = false;
+    const view = await openChat();
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, '[name="credential-v1-private_key"]'), {
+        target: { value: "-----BEGIN KEY-----" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Save and continue")));
+
+    await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
+    expect(space.vaultScopedSubmits).toHaveLength(0);
+    expect(space.vaultSubmits).toHaveLength(0);
+    // The request is still the User's to answer.
+    expect(view.container.querySelector(".credential form")).not.toBeNull();
+    expect(card(view)).not.toContain("Saved in your Vault");
   });
 });

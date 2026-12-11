@@ -8,6 +8,7 @@ import type { VaultEntry } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
+import { VAULT_LOGIN_SCHEMA, VAULT_SSH_SCHEMA } from "@/test/fakeSpace/vault";
 import {
   button,
   element,
@@ -34,6 +35,8 @@ const siteKey: VaultEntry = {
   label: "Site API key",
   hint: "Sign in to the site.",
   bots: "all",
+  values: {},
+  variables: [],
   readable: true,
   last_used: null,
   owner: "u1",
@@ -587,7 +590,7 @@ describe("App Vault entry management", () => {
     await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
   });
 
-  it("refuses an editor that allows no Bot", async () => {
+  it("allows an entry no Bot may use", async () => {
     threeBots();
     space.vaultEntries = [{ ...siteKey }];
     const view = await openVault();
@@ -599,12 +602,17 @@ describe("App Vault entry management", () => {
       flush(() => fireEvent.click(field(view, `vault_bot_${id}`)));
     }
 
-    expect(button(view, "Save").hasAttribute("disabled")).toBe(true);
+    // The Space allows an entry that no Bot may use, so the editor does too; it
+    // says so beside the choice instead of refusing the save.
+    expect(panelText(view, "Vault")).toContain("No Bot can use it");
+    expect(button(view, "Save").hasAttribute("disabled")).toBe(false);
     const form = field(view, "vault_label").closest("form");
     if (!form) throw new Error("no Vault editor");
     fireEvent.submit(form);
-    flush();
-    expect(space.vaultUpdates).toHaveLength(0);
+    await waitFor(() =>
+      expect(space.vaultUpdates).toEqual([{ entry: "e1", bots: { chosen: [] } }]),
+    );
+    await waitFor(() => expect(panelText(view, "Vault")).toContain("No Bot can use it"));
   });
 
   it("leaves an inline editor on Escape without closing Settings", async () => {
@@ -617,5 +625,119 @@ describe("App Vault entry management", () => {
     await waitFor(() => expect(view.container.querySelector(".row__editor")).toBeNull());
     expect(view.container.querySelector(".settings")).not.toBeNull();
     await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe("Edit"));
+  });
+
+  // A structured entry, as the Space lists the one a Bot asked for.
+  const structured: VaultEntry = {
+    ...siteKey,
+    entry: "e2",
+    name: "prod-bastion",
+    label: "Bastion key",
+    hint: "Reach the production bastion.",
+    template: "ssh",
+    schema: VAULT_SSH_SCHEMA,
+    values: { host: "10.0.1.5", port: 22, username: "ubuntu" },
+    variables: [
+      { field: "private_key", variable: "PROD_BASTION_PRIVATE_KEY_FILE", file: true },
+      { field: "passphrase", variable: "PROD_BASTION_PASSPHRASE", file: false },
+    ],
+  };
+
+  it("edits a structured entry's readable fields and clears an optional one with null", async () => {
+    space.vaultEntries = [{ ...structured }];
+    const view = await openVault();
+    await waitFor(() => {
+      flush(() => fireEvent.click(button(view, "Edit")));
+      expect(field(view, "vault_label")).toBeTruthy();
+    });
+
+    // The write-only fields stay out of the metadata editor; the readable ones
+    // take the schema form.
+    expect(field(view, "vault_label").value).toBe("Bastion key");
+    expect(view.container.querySelector('[name="vault-edit-e2-private_key"]')).toBeNull();
+    const host = element<HTMLInputElement>(view, '[name="vault-edit-e2-host"]');
+    expect(host.value).toBe("10.0.1.5");
+    typed(view, "vault-edit-e2-host", "10.0.2.9");
+    // Clearing an optional number field sends an explicit null.
+    typed(view, "vault-edit-e2-port", "");
+    flush(() => fireEvent.click(button(view, "Save")));
+
+    await waitFor(() =>
+      expect(space.vaultUpdates).toEqual([
+        { entry: "e2", values: { host: "10.0.2.9", port: null } },
+      ]),
+    );
+    await waitFor(() => expect(view.container.querySelector(".row__editor")).toBeNull());
+  });
+
+  it("replaces a structured entry's secrets without a legacy value", async () => {
+    space.vaultEntries = [{ ...structured }];
+    const view = await openVault();
+
+    flush(() => fireEvent.click(button(view, "Replace value")));
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="vault-replace-e2-private_key"]')).toBeTruthy(),
+    );
+    // The old single-value form is gone for this entry.
+    expect(view.container.querySelector('[name="vault_value"]')).toBeNull();
+    fireEvent.input(
+      element<HTMLTextAreaElement>(view, 'textarea[name="vault-replace-e2-private_key"]'),
+      { target: { value: "-----BEGIN KEY-----" } },
+    );
+    flush();
+    flush(() => fireEvent.click(button(view, "Replace")));
+
+    await waitFor(() =>
+      expect(space.vaultReplacements).toEqual([
+        { entry: "e2", secrets: { private_key: "-----BEGIN KEY-----" } },
+      ]),
+    );
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Value replaced"));
+    // The secret is write-only: the closed editor leaves no copy on the page.
+    expect(view.container.textContent).not.toContain("-----BEGIN KEY-----");
+  });
+
+  it("clears an optional secret through an explicit choice", async () => {
+    space.vaultEntries = [{ ...structured }];
+    const view = await openVault();
+    flush(() => fireEvent.click(button(view, "Replace value")));
+    await waitFor(() =>
+      expect(view.container.querySelector('input[name="vault_clear_private_key"]')).toBeTruthy(),
+    );
+    // The explicit clear enables the write without text; text typed into the
+    // same field is ignored, so the field is removed rather than replaced.
+    fireEvent.input(
+      element<HTMLTextAreaElement>(view, 'textarea[name="vault-replace-e2-private_key"]'),
+      { target: { value: "typed then cleared" } },
+    );
+    flush(() => fireEvent.click(element(view, 'input[name="vault_clear_private_key"]')));
+    flush(() => fireEvent.click(button(view, "Replace")));
+
+    await waitFor(() =>
+      expect(space.vaultReplacements).toEqual([{ entry: "e2", secrets: { private_key: "" } }]),
+    );
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Value replaced"));
+  });
+
+  it("offers no clear for a required secret", async () => {
+    space.vaultEntries = [
+      {
+        ...structured,
+        entry: "e3",
+        name: "site-login",
+        label: "Site login",
+        hint: "Sign in to the site.",
+        template: "login",
+        schema: VAULT_LOGIN_SCHEMA,
+        values: { url: "https://example.com", username: "ada" },
+        variables: [],
+      },
+    ];
+    const view = await openVault();
+    flush(() => fireEvent.click(button(view, "Replace value")));
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="vault-replace-e3-password"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector('input[name="vault_clear_password"]')).toBeNull();
   });
 });

@@ -1,9 +1,12 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { Bot, VaultBots, VaultEntry, VaultKind, VaultUpdate } from "@/shared/api";
+import type { Bot, VaultBots, VaultEntry, VaultKind, VaultSchema, VaultUpdate } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import { isSecretField, vaultTemplateLabel } from "@/shared/lib/vault";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import VaultFieldForm from "@/shared/ui/VaultFieldForm";
+import type { VaultReplaceChange } from "../../model/sections/vault";
 import type { SettingsReadStatus } from "../../model/store";
 import { sameVaultBots } from "../../model/vault";
 import type { SectionProps } from "./SectionProps";
@@ -15,6 +18,30 @@ function vaultKindLabel(kind: VaultKind): string {
   return kind === "secret" ? t("vault.kind.secret") : kind;
 }
 
+// One entry's kind in the User's words: its template when it has one, and the
+// legacy kind otherwise.
+function vaultEntryKindLabel(entry: VaultEntry): string {
+  return vaultTemplateLabel(entry.template) ?? vaultKindLabel(entry.kind);
+}
+
+// A structured entry carries a schema; its readable fields and its write-only
+// fields take the schema form instead of the legacy single value.
+function structuredEntry(entry: VaultEntry): boolean {
+  return entry.schema != null || (entry.template != null && entry.template !== "secret");
+}
+
+function fieldsOf(schema: VaultSchema | null, secret: boolean): VaultSchema | null {
+  if (!schema) return null;
+  const fields = schema.fields.filter((field) => isSecretField(field) === secret);
+  if (fields.length === 0) return null;
+  const keys = new Set(fields.map((field) => field.key));
+  return {
+    type: "object",
+    fields,
+    required: schema.required.filter((key) => keys.has(key)),
+  };
+}
+
 // The Bots an entry allows when it allows only some of them. A Space written
 // before the field answers no list, and the row names none rather than failing
 // the read.
@@ -23,11 +50,16 @@ function chosenBots(bots: VaultBots): string[] {
 }
 
 // Who may use a Vault entry: every Bot of this Space, or the ones the User
-// chose. A chosen Bot the Space no longer names keeps its identifier, so the row
-// never silently says fewer Bots than the entry allows.
+// chose. A deleted Bot stays in the record as a bare identifier, which is not a
+// name a reader should meet, so the row names the Bots that still exist and
+// says when none does.
 function vaultBotsLabel(bots: VaultBots, known: Bot[]): string {
   if (bots === "all") return t("settings.vault.bots.all");
-  const names = chosenBots(bots).map((id) => known.find((bot) => bot.id === id)?.name ?? id);
+  const names = chosenBots(bots).flatMap((id) => {
+    const bot = known.find((candidate) => candidate.id === id);
+    return bot ? [bot.name] : [];
+  });
+  if (names.length === 0) return t("settings.vault.bots.none");
   return t("settings.vault.bots.chosen", { names: names.join(", ") });
 }
 
@@ -68,7 +100,7 @@ function VaultRow(props: {
   onCancel: () => void;
   onRemove: () => Promise<void>;
   onUpdate: (input: VaultUpdate) => Promise<boolean>;
-  onReplace: (entry: string, value: string) => Promise<boolean>;
+  onReplace: (entry: string, change: VaultReplaceChange) => Promise<boolean>;
   onDone: (note: MessageKey) => void;
 }) {
   const entry = () => props.entry;
@@ -80,8 +112,25 @@ function VaultRow(props: {
   const [everyBot, setEveryBot] = createSignal(true);
   const [chosen, setChosen] = createSignal<string[]>([]);
   const [value, setValue] = createSignal("");
+  // A structured entry edits its readable fields in the schema form and its
+  // write-only fields apart, so a secret never mixes with the metadata draft.
+  const [publicValues, setPublicValues] = createSignal<Record<string, unknown>>({});
+  const [secretDrafts, setSecretDrafts] = createSignal<Record<string, string>>({});
+  // The optional secret fields the User asked to clear. A checked field is
+  // sent as an empty string, which removes the stored value.
+  const [clearSecrets, setClearSecrets] = createSignal<Record<string, boolean>>({});
   // The message a refused write showed, kept while that editor stays open.
   const [error, setError] = createSignal<string | null>(null);
+  const structured = () => structuredEntry(entry());
+  const publicSchema = () => fieldsOf(entry().schema ?? null, false);
+  const secretSchema = () => fieldsOf(entry().schema ?? null, true);
+  // Only a field the schema does not require may be cleared; a required secret
+  // is the part of the proof the Space must receive.
+  const optionalSecretFields = () => {
+    const schema = secretSchema();
+    if (!schema) return [];
+    return schema.fields.filter((field) => !schema.required.includes(field.key));
+  };
   let editTrigger: HTMLButtonElement | undefined;
   let replaceTrigger: HTMLButtonElement | undefined;
   // The editor that was open when the draft was last built, so opening another
@@ -116,6 +165,9 @@ function VaultRow(props: {
         // A closed editor leaves nothing of a write-only value behind in the
         // row, even though the page never shows it again.
         setValue("");
+        setSecretDrafts({});
+        setClearSecrets({});
+        setPublicValues({});
         return;
       }
       if (opened?.form === draft.form && opened.entry === draft.id) return;
@@ -124,17 +176,40 @@ function VaultRow(props: {
       // Switching editors starts from nothing: a value typed into another form
       // or row is not this form's draft.
       setValue("");
+      setSecretDrafts({});
+      setClearSecrets({});
       if (draft.form !== "edit") return;
       setLabel(draft.label);
       setHint(draft.hint);
       setEveryBot(draft.everyBot);
       setChosen(draft.chosen);
+      setPublicValues(structured() ? { ...(entry().values ?? {}) } : {});
     },
   );
 
   const labelText = () => label().trim();
   const hintText = () => hint().trim();
   const nextBots = (): VaultBots => (everyBot() ? "all" : { chosen: [...chosen()] });
+  // The readable fields the User changed. Clearing an optional field sends an
+  // explicit null; an untouched field is left out so the Space keeps it.
+  function changedValues(): Record<string, unknown> | null {
+    const schema = publicSchema();
+    if (!schema) return null;
+    const held = entry().values ?? {};
+    const changed: Record<string, unknown> = {};
+    for (const field of schema.fields) {
+      const key = field.key;
+      const now = publicValues()[key];
+      const was = held[key];
+      const blank = now === undefined || now === null || now === "";
+      if (blank) {
+        if (was !== undefined && was !== null) changed[key] = null;
+        continue;
+      }
+      if (now !== was) changed[key] = now;
+    }
+    return Object.keys(changed).length > 0 ? changed : null;
+  }
   // The args carry only what changed, so the Space keeps every field the User
   // did not touch.
   const changed = (): VaultUpdate => {
@@ -149,6 +224,8 @@ function VaultRow(props: {
     const heldBots = (): VaultBots =>
       entry().bots === "all" ? "all" : { chosen: chosenBots(entry().bots) };
     if (!sameVaultBots(nextBots(), heldBots())) input.bots = nextBots();
+    const values = changedValues();
+    if (values) input.values = values;
     return input;
   };
   const canSave = () => {
@@ -157,9 +234,10 @@ function VaultRow(props: {
       !props.busy &&
       labelText() !== "" &&
       hintText() !== "" &&
-      // A chosen list with no Bot allows no one, so the editor refuses it.
-      (everyBot() || chosen().length > 0) &&
-      (input.label !== undefined || input.hint !== undefined || input.bots !== undefined)
+      (input.label !== undefined ||
+        input.hint !== undefined ||
+        input.bots !== undefined ||
+        input.values !== undefined)
     );
   };
 
@@ -211,12 +289,37 @@ function VaultRow(props: {
     setError(props.error ?? t("error.generic"));
   }
 
+  const replaceReady = () =>
+    structured()
+      ? secretSchema() !== null &&
+        (Object.values(secretDrafts()).some((draft) => draft !== "") ||
+          Object.values(clearSecrets()).some(Boolean))
+      : value() !== "";
+
   async function saveReplace() {
-    if (props.busy || value() === "") return;
+    if (props.busy || !replaceReady()) return;
     setError(null);
-    if (await props.onReplace(entry().entry, value())) {
+    // A structured entry replaces only the write-only fields; its readable
+    // fields belong to the edit form.
+    let change: VaultReplaceChange;
+    if (structured()) {
+      const secrets: Record<string, string> = {};
+      for (const [key, draft] of Object.entries(secretDrafts())) {
+        if (draft !== "") secrets[key] = draft;
+      }
+      // An explicit clear wins over text typed into the same field.
+      for (const [key, cleared] of Object.entries(clearSecrets())) {
+        if (cleared) secrets[key] = "";
+      }
+      change = { secrets };
+    } else {
+      change = { value: value() };
+    }
+    if (await props.onReplace(entry().entry, change)) {
       // The page forgets the value with the form that held it.
       setValue("");
+      setSecretDrafts({});
+      setClearSecrets({});
       props.onDone("settings.vault.replace.done");
       return;
     }
@@ -228,8 +331,33 @@ function VaultRow(props: {
       <span class="row__text">
         <span class="row__name">{entry().label}</span>
         <span class="row__meta">
-          {vaultKindLabel(entry().kind)} · {entry().hint}
+          {vaultEntryKindLabel(entry())} · {entry().hint}
         </span>
+        <span class="row__meta">
+          {t("settings.vault.name")} <code class="mono">{entry().name}</code>
+        </span>
+        <Show when={(entry().variables ?? []).length > 0}>
+          <span class="row__meta">
+            {t("settings.vault.variables")}{" "}
+            <For each={entry().variables ?? []}>
+              {(variable, index) => (
+                <>
+                  {index() > 0 ? ", " : ""}
+                  <code
+                    class="mono"
+                    title={
+                      variable.file
+                        ? t("settings.vault.variable.file", { name: variable.variable })
+                        : t("settings.vault.variable.env", { name: variable.variable })
+                    }
+                  >
+                    {variable.variable}
+                  </code>
+                </>
+              )}
+            </For>
+          </span>
+        </Show>
         <span class="row__meta">{vaultBotsLabel(entry().bots, props.bots)}</span>
         <Show when={vaultLastUsedLabel(entry().last_used)}>
           {(label) => <span class="row__meta">{label()}</span>}
@@ -342,8 +470,31 @@ function VaultRow(props: {
                   </label>
                 )}
               </For>
+              <Show when={chosen().length === 0}>
+                <p class="field__hint">{t("settings.vault.bots.none")}</p>
+              </Show>
             </Show>
           </div>
+          {/* A structured entry's readable fields are edited here; its
+              write-only fields are replaced in the form below. */}
+          <Show when={structured() ? publicSchema() : null}>
+            {(schema) => (
+              <div class="vault-editor__values">
+                <span class="field__label">{t("settings.vault.field.values")}</span>
+                <VaultFieldForm
+                  schema={schema()}
+                  values={publicValues()}
+                  secrets={{}}
+                  disabled={props.busy}
+                  idPrefix={`vault-edit-${entry().entry}`}
+                  onChange={(next) => {
+                    setPublicValues(next);
+                    setError(null);
+                  }}
+                />
+              </div>
+            )}
+          </Show>
           <Show when={error()}>
             <p class="form__error" role="alert">
               {error()}
@@ -372,21 +523,74 @@ function VaultRow(props: {
             void saveReplace();
           }}
         >
-          <label class="field">
-            <span class="field__label">{t("settings.vault.field.value")}</span>
-            <input
-              class="input"
-              name="vault_value"
-              type="password"
-              autocomplete="off"
-              value={value()}
-              onInput={(event) => {
-                setValue(event.currentTarget.value);
-                setError(null);
-              }}
-            />
-            <span class="field__hint">{t("settings.vault.replace.note")}</span>
-          </label>
+          <Show
+            when={structured()}
+            fallback={
+              <label class="field">
+                <span class="field__label">{t("settings.vault.field.value")}</span>
+                <input
+                  class="input"
+                  name="vault_value"
+                  type="password"
+                  autocomplete="off"
+                  value={value()}
+                  onInput={(event) => {
+                    setValue(event.currentTarget.value);
+                    setError(null);
+                  }}
+                />
+                <span class="field__hint">{t("settings.vault.replace.note")}</span>
+              </label>
+            }
+          >
+            <Show
+              when={secretSchema()}
+              fallback={<p class="field__hint">{t("settings.vault.structured.replaceInCard")}</p>}
+            >
+              {(schema) => (
+                <>
+                  <VaultFieldForm
+                    schema={schema()}
+                    values={{}}
+                    secrets={secretDrafts()}
+                    disabled={props.busy}
+                    idPrefix={`vault-replace-${entry().entry}`}
+                    onChange={(_, nextSecrets) => {
+                      setSecretDrafts(nextSecrets);
+                      setError(null);
+                    }}
+                  />
+                  <Show when={optionalSecretFields().length > 0}>
+                    <div class="field">
+                      <span class="field__label">{t("settings.vault.replace.optional")}</span>
+                      <For each={optionalSecretFields()}>
+                        {(field) => (
+                          <label class="check">
+                            <input
+                              type="checkbox"
+                              name={`vault_clear_${field.key}`}
+                              checked={clearSecrets()[field.key] === true}
+                              disabled={props.busy}
+                              onChange={(event) => {
+                                setClearSecrets({
+                                  ...clearSecrets(),
+                                  [field.key]: event.currentTarget.checked,
+                                });
+                                setError(null);
+                              }}
+                            />
+                            <span>{t("settings.vault.replace.clear", { field: field.title })}</span>
+                          </label>
+                        )}
+                      </For>
+                      <span class="field__hint">{t("settings.vault.replace.clear.hint")}</span>
+                    </div>
+                  </Show>
+                  <span class="field__hint">{t("settings.vault.replace.note")}</span>
+                </>
+              )}
+            </Show>
+          </Show>
           <Show when={error()}>
             <p class="form__error" role="alert">
               {error()}
@@ -401,7 +605,7 @@ function VaultRow(props: {
             >
               {t("common.cancel")}
             </button>
-            <button class="btn btn--primary" type="submit" disabled={props.busy || value() === ""}>
+            <button class="btn btn--primary" type="submit" disabled={props.busy || !replaceReady()}>
               {t("settings.vault.replace.action")}
             </button>
           </div>
@@ -422,7 +626,7 @@ export default function VaultSection(
     onRefresh: () => Promise<void>;
     onVaultRemove: (entry: string) => Promise<boolean>;
     onVaultUpdate: (input: VaultUpdate) => Promise<boolean>;
-    onVaultReplace: (entry: string, value: string) => Promise<boolean>;
+    onVaultReplace: (entry: string, change: VaultReplaceChange) => Promise<boolean>;
   },
 ) {
   const { armedRemove, setArmedRemove, editor, setEditor } = props.state;

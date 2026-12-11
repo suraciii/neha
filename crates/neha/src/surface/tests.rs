@@ -5,7 +5,8 @@ use super::{
     PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect,
     ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking,
     ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
-    VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultUpdate, event_capability,
+    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission,
+    VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
@@ -1328,7 +1329,12 @@ fn vault_commands_round_trip() {
         name: "site-api-key".to_owned(),
         label: "Site API key".to_owned(),
         hint: "For the site's API".to_owned(),
-        value: "sk-live-4f2c".to_owned().into(),
+        value: Some("sk-live-4f2c".to_owned().into()),
+        template: None,
+        schema: None,
+        values: None,
+        secrets: None,
+        bots: None,
     });
     let text = serde_json::to_string(&set).unwrap();
     assert!(text.contains("\"name\":\"vault_set\""), "{text}");
@@ -1355,6 +1361,27 @@ fn vault_commands_round_trip() {
     );
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), submit);
 
+    // The newer answer shape carries the schema fields, a grant, or a one-off
+    // save; a Space that does not know it refuses the command.
+    let scoped = CommandCall::VaultSubmitScoped(VaultSubmission {
+        request,
+        value: None,
+        secrets: Some(std::collections::BTreeMap::from([(
+            "private_key".to_owned(),
+            "-----BEGIN KEY-----".to_owned().into(),
+        )])),
+        values: Some(std::collections::BTreeMap::from([(
+            "host".to_owned(),
+            serde_json::json!("10.0.1.5"),
+        )])),
+        grant: None,
+        ephemeral: true,
+    });
+    let text = serde_json::to_string(&scoped).unwrap();
+    assert!(text.contains("\"name\":\"vault_submit_scoped\""), "{text}");
+    assert!(text.contains("\"ephemeral\":true"), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), scoped);
+
     let decline = CommandCall::VaultDecline { request };
     let text = serde_json::to_string(&decline).unwrap();
     assert!(text.contains("\"name\":\"vault_decline\""), "{text}");
@@ -1366,6 +1393,7 @@ fn vault_commands_round_trip() {
         label: Some("Production key".to_owned()),
         hint: None,
         bots: None,
+        values: None,
     });
     let text = serde_json::to_string(&update).unwrap();
     assert!(text.contains("\"name\":\"vault_update\""), "{text}");
@@ -1383,6 +1411,7 @@ fn vault_commands_round_trip() {
             label: None,
             hint: Some("Use it for deploys".to_owned()),
             bots: Some(bots),
+            values: None,
         });
         let text = serde_json::to_string(&update).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
@@ -1400,12 +1429,14 @@ fn vault_commands_round_trip() {
             label: None,
             hint: None,
             bots: None,
+            values: None,
         })
     );
 
     let replace = CommandCall::VaultReplace {
         entry,
-        value: "sk-live-9b31".to_owned().into(),
+        value: Some("sk-live-9b31".to_owned().into()),
+        secrets: None,
     };
     let text = serde_json::to_string(&replace).unwrap();
     assert!(text.contains("\"name\":\"vault_replace\""), "{text}");
@@ -1416,7 +1447,7 @@ fn vault_commands_round_trip() {
     // refused instead of silently ignored.
     let unknown = serde_json::from_str::<VaultSet>(
         "{\"kind\":\"secret\",\"name\":\"key\",\"label\":\"Key\",\"hint\":\"Use it\",\
-         \"value\":\"v\",\"bots\":\"all\"}",
+         \"value\":\"v\",\"surprise\":true}",
     );
     assert!(unknown.is_err(), "a Vault set carries exactly its fields");
     let unknown = serde_json::from_str::<VaultUpdate>(&format!(
@@ -1447,7 +1478,12 @@ fn a_vault_value_never_prints_but_keeps_its_wire_shape() {
         name: "site-api-key".to_owned(),
         label: "Site API key".to_owned(),
         hint: "For the site's API".to_owned(),
-        value: sentinel.to_owned().into(),
+        value: Some(sentinel.to_owned().into()),
+        template: None,
+        schema: None,
+        values: None,
+        secrets: None,
+        bots: None,
     });
     let submit = CommandCall::VaultSubmit {
         request,
@@ -1455,7 +1491,8 @@ fn a_vault_value_never_prints_but_keeps_its_wire_shape() {
     };
     let replace = CommandCall::VaultReplace {
         entry,
-        value: sentinel.to_owned().into(),
+        value: Some(sentinel.to_owned().into()),
+        secrets: None,
     };
 
     // The wire keeps the value: the Space seals it and a replay answers
@@ -1507,6 +1544,11 @@ fn the_vault_capability_admits_the_vault_kinds() {
     assert_eq!(
         event_capability(crate::record::EventKind::VaultUpdated),
         Some(VAULT_UPDATE_CAPABILITY)
+    );
+    // A grant only a schema-aware client can read needs the structured one.
+    assert_eq!(
+        event_capability(crate::record::EventKind::VaultRequestGranted),
+        Some(VAULT_STRUCTURED_CAPABILITY)
     );
 }
 

@@ -578,10 +578,6 @@ fn missing_security_fields_fail_closed_instead_of_widening_access() {
 
     for (kind, json) in [
         (
-            EntityKindName::VaultEntry,
-            json!({"entity":"vault_entry","entry":id,"bots":{"chosen":[]}}),
-        ),
-        (
             EntityKindName::McpServer,
             json!({"entity":"mcp_server","server":id,"scope":"space","user":bot}),
         ),
@@ -600,6 +596,10 @@ fn missing_security_fields_fail_closed_instead_of_widening_access() {
         (
             EntityKindName::VaultEntry,
             json!({"entity":"vault_entry","entry":id,"bots":{"chosen":[bot]}}),
+        ),
+        (
+            EntityKindName::VaultEntry,
+            json!({"entity":"vault_entry","entry":id,"bots":{"chosen":[]}}),
         ),
         (
             EntityKindName::McpServer,
@@ -933,6 +933,10 @@ fn vault_saved_replacement_ordinals_match_a_full_rebuild() {
                 label: format!("Entry {index}"),
                 hint: "used by a Bot".to_owned(),
                 bots: VaultBots::All,
+                template: None,
+                schema: None,
+                values: None,
+                ephemeral_run: None,
                 sealed: None,
                 seq: seq(1),
             })

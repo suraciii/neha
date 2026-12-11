@@ -366,9 +366,11 @@ async fn bot_bearer(
     Ok((token, raw_owned))
 }
 
+/// One Vault entry whose sealed payload a Bot write must be scrubbed of.
+type VaultScrubRef = (Id, Id, Option<Id>, bool, Option<neha::vault::VaultSchema>);
+
 /// Builds a [`crate::vault::SecretSet`] covering the Bot's `NEHA_BOT_TOKEN`
-/// and the Run's accessible or Computer-delivered Vault `secret` values of at
-/// least `MIN_SCRUB_BYTES`.
+/// and every accessible or Computer-delivered Vault `secret` value.
 ///
 /// Fails closed if state cannot be locked, Vault values cannot be loaded, or
 /// a Vault entry already delivered to this Bot's Computer cannot be opened.
@@ -380,7 +382,7 @@ async fn bot_write_scrubber(
     let mut builder = crate::vault::SecretSet::builder();
     builder.add_secret(raw_token);
 
-    let vault_refs: Vec<(Id, Id, Option<Id>, bool)> = {
+    let vault_refs: Vec<VaultScrubRef> = {
         let state = server
             .state
             .read()
@@ -392,10 +394,16 @@ async fn bot_write_scrubber(
             .unwrap_or_default();
         let mut seen = std::collections::HashSet::new();
         let mut refs = Vec::new();
-        for entry in state.usable_vault_entries(token.acting, token.bot) {
+        for entry in state.usable_vault_entries(token.acting, token.bot, Some(token.run)) {
             if entry.kind == neha::vault::VaultKind::Secret && seen.insert(entry.entry) {
                 let delivered = delivered_ids.contains(&entry.entry);
-                refs.push((entry.entry, entry.owner, entry.sealed, delivered));
+                refs.push((
+                    entry.entry,
+                    entry.owner,
+                    entry.sealed,
+                    delivered,
+                    entry.entry_schema(),
+                ));
             }
         }
         for entry_id in delivered_ids {
@@ -404,21 +412,27 @@ async fn bot_write_scrubber(
                 && entry.kind == neha::vault::VaultKind::Secret
                 && seen.insert(entry.entry)
             {
-                refs.push((entry.entry, entry.owner, entry.sealed, true));
+                refs.push((
+                    entry.entry,
+                    entry.owner,
+                    entry.sealed,
+                    true,
+                    entry.entry_schema(),
+                ));
             }
         }
         refs
     };
 
     if !vault_refs.is_empty() {
-        let ids: Vec<Id> = vault_refs.iter().map(|(id, _, _, _)| *id).collect();
+        let ids: Vec<Id> = vault_refs.iter().map(|(id, ..)| *id).collect();
         let rows = server
             .store
             .record()
             .vault_values_for(&ids)
             .await
             .map_err(|_| ApiError::unavailable("cannot read Vault values for redaction"))?;
-        for (entry, owner, sealed, delivered) in vault_refs {
+        for (entry, owner, sealed, delivered, schema) in vault_refs {
             match crate::vault::open_stored_vault_value(
                 &server.secrets,
                 entry,
@@ -426,8 +440,20 @@ async fn bot_write_scrubber(
                 sealed,
                 &rows,
             ) {
-                Ok(value) => {
-                    if value.len() >= neha::vault::MIN_SCRUB_BYTES {
+                Ok(plaintext) => {
+                    // Each secret field is scrubbed on its own; the JSON
+                    // envelope that carries them is not a secret.
+                    let Some(fields) =
+                        crate::vault::scrub_field_values(schema.as_ref(), &plaintext)
+                    else {
+                        if delivered {
+                            return Err(ApiError::unavailable("cannot verify Vault redaction"));
+                        }
+                        continue;
+                    };
+                    // Short values are still secrets: the set registers every
+                    // plain spelling and only gates the encoded forms.
+                    for value in fields {
                         builder.add_secret(&value);
                     }
                 }

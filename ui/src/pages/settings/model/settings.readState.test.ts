@@ -39,6 +39,8 @@ const vaultEntry: VaultEntry = {
   label: "Site API key",
   hint: "Sign in to the site.",
   bots: "all",
+  values: {},
+  variables: [],
   readable: true,
   last_used: null,
   owner: "u1",
@@ -571,7 +573,7 @@ describe("Settings read state", () => {
 
     expect(await settings.removeVaultEntry("e1")).toBe(true);
     expect(await settings.updateVaultEntry({ entry: "e1", label: "Updated" })).toBe(true);
-    expect(await settings.replaceVaultValue("e1", "secret")).toBe(true);
+    expect(await settings.replaceVaultValue("e1", { value: "secret" })).toBe(true);
 
     expect(command.mock.calls.filter(([name]) => name === "vault_list")).toHaveLength(3);
     expect(state.vaultStatus).toBe("ready");

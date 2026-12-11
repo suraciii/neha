@@ -1,0 +1,61 @@
+@layer primitives {
+  /* The schema form: one field per row, the same field primitives every other
+     form uses, and the secrets marked without a new colour. */
+
+  .vault-field-form {
+    display: grid;
+    gap: var(--sp-3);
+  }
+
+  .vault-field {
+    gap: 6px;
+  }
+
+  .vault-field .field__label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .vault-field__title {
+    overflow-wrap: anywhere;
+  }
+
+  /* The lock beside a write-only field's name. It is decoration: the field's
+     own description and the input type carry the meaning for a reader. */
+
+  .vault-field__seal {
+    display: inline-flex;
+    color: var(--ink-4);
+  }
+
+  .vault-field__required {
+    color: var(--ink-3);
+  }
+
+  /* A multiline secret is machine data: a private key or a certificate. */
+
+  .vault-field__mono {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  .vault-field__file {
+    display: flex;
+    justify-content: flex-start;
+  }
+
+  .vault-field__file-input,
+  .vault-field__sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+}

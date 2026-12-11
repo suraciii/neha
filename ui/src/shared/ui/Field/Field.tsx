@@ -24,6 +24,7 @@ export interface InputProps {
   required?: boolean;
   readonly?: boolean;
   ariaLabel?: string;
+  ariaRequired?: boolean;
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
   onInput?: JSX.EventHandlerUnion<HTMLInputElement, InputEvent>;
@@ -50,6 +51,7 @@ export function Input(props: InputProps) {
       required={props.required}
       readonly={props.readonly}
       aria-label={props.ariaLabel}
+      aria-required={props.ariaRequired ? "true" : undefined}
       aria-invalid={props.ariaInvalid ? "true" : undefined}
       aria-describedby={props.ariaDescribedBy}
       onInput={props.onInput}
@@ -73,6 +75,8 @@ export interface TextareaProps {
   required?: boolean;
   readonly?: boolean;
   ariaLabel?: string;
+  ariaRequired?: boolean;
+  ariaInvalid?: boolean;
   ariaDescribedBy?: string;
   onInput?: JSX.EventHandlerUnion<HTMLTextAreaElement, InputEvent>;
   onKeyDown?: JSX.EventHandlerUnion<HTMLTextAreaElement, KeyboardEvent>;
@@ -99,6 +103,8 @@ export function Textarea(props: TextareaProps) {
       required={props.required}
       readonly={props.readonly}
       aria-label={props.ariaLabel}
+      aria-required={props.ariaRequired ? "true" : undefined}
+      aria-invalid={props.ariaInvalid ? "true" : undefined}
       aria-describedby={props.ariaDescribedBy}
       value={props.value ?? ""}
       onInput={props.onInput}
@@ -114,7 +120,11 @@ export interface SelectProps {
   name?: string;
   value?: string;
   disabled?: boolean;
+  required?: boolean;
   ariaLabel?: string;
+  ariaRequired?: boolean;
+  ariaInvalid?: boolean;
+  ariaDescribedBy?: string;
   onChange?: JSX.EventHandlerUnion<HTMLSelectElement, Event>;
   ref?: (element: HTMLSelectElement) => void;
   children?: JSX.Element;
@@ -131,7 +141,11 @@ export function Select(props: SelectProps) {
       name={props.name}
       value={props.value}
       disabled={props.disabled}
+      required={props.required}
       aria-label={props.ariaLabel}
+      aria-required={props.ariaRequired ? "true" : undefined}
+      aria-invalid={props.ariaInvalid ? "true" : undefined}
+      aria-describedby={props.ariaDescribedBy}
       onChange={props.onChange}
     >
       {props.children}
