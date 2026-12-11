@@ -489,6 +489,11 @@ impl super::StoreReader {
     }
 
     /// Reads the Board Task currently bound to `run`, if any.
+    ///
+    /// The commit reactor reads Hot state for the same answer, so only recovery
+    /// tests still ask the projection; the read stays part of the projection
+    /// contract both backends implement.
+    #[allow(dead_code)]
     pub(crate) async fn active_task_for_run(&self, run: Id) -> Result<Option<Id>, StoreError> {
         self.backend
             .projection_read(ReadRequest::ActiveTaskForRun { run })
@@ -654,6 +659,7 @@ impl super::StoreReader {
     }
 
     /// Reads the Task identifiers a finishing Run owns and readies.
+    #[allow(dead_code)]
     pub(crate) async fn completion_task_ids(
         &self,
         run: Id,
@@ -863,6 +869,7 @@ pub(crate) struct PendingDeliveryQuery {
 /// The caller point-reads each identifier from Hot, which stays the authority
 /// for the row's fields and rechecks its state before writing a transition.
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub(crate) struct CompletionTaskIds {
     /// The Task whose `active_run_id` names the finishing Run.
     pub(crate) active: Option<Id>,

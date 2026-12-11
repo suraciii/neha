@@ -164,7 +164,15 @@ pub(crate) fn may_stop_run(
     run: &crate::state::RunView,
     account: Id,
 ) -> Result<(), ApiError> {
-    may_stop_run_identity(state, run.bot, run.chat, run.acting, run.origin, account)
+    may_stop_run_identity(
+        state,
+        run.bot,
+        run.chat,
+        run.acting,
+        run.origin,
+        state.run_in_board_task(run),
+        account,
+    )
 }
 
 /// The Bot/Chat/Group authority shared by Hot and projected stop targets.
@@ -174,9 +182,10 @@ pub(crate) fn may_stop_run_identity(
     chat: Id,
     acting: Id,
     origin: neha::record::RunOrigin,
+    board: bool,
     account: Id,
 ) -> Result<(), ApiError> {
-    if state.may_stop_run(bot_id, chat, acting, origin, account) {
+    if state.may_stop_run(bot_id, chat, acting, origin, board, account) {
         return Ok(());
     }
     Err(ApiError::not_found("no such run"))
@@ -227,9 +236,13 @@ pub(crate) async fn run_stop(
         )),
         // A Run that waits in the queue has not started, so it has no work to
         // stop: it starts or joins the queue when its turn comes.
-        RunStatus::Queued if target.origin != neha::record::RunOrigin::BoardTask => Err(
-            ApiError::invalid_argument("the run is queued; it has not started"),
-        ),
+        RunStatus::Queued
+            if target.origin != neha::record::RunOrigin::BoardTask && !target.board =>
+        {
+            Err(ApiError::invalid_argument(
+                "the run is queued; it has not started",
+            ))
+        }
         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
             let active = target
                 .active
@@ -298,6 +311,8 @@ pub(crate) fn hot_is_newer(sql_seq: Seq, sql_status: RunStatus, hot: &RunView) -
 struct StopTarget {
     bot: Id,
     origin: neha::record::RunOrigin,
+    /// The Run works a live Board Task Thread, so Board stop authority applies.
+    board: bool,
     active: Option<RunView>,
 }
 
@@ -331,6 +346,7 @@ async fn stop_target(
             StopTarget {
                 bot: target.bot,
                 origin: target.origin,
+                board: state.run_in_board_task(target),
                 active: (load_active_body && target.status.is_active()).then(|| target.clone()),
             },
             status,
@@ -346,6 +362,7 @@ async fn stop_target(
             projected.chat,
             projected.acting,
             projected.origin,
+            false,
             account.id,
         )?;
         let status = projected.status;
@@ -353,6 +370,7 @@ async fn stop_target(
             StopTarget {
                 bot: projected.bot,
                 origin: projected.origin,
+                board: false,
                 active: None,
             },
             status,

@@ -351,51 +351,7 @@ pub(crate) fn select_subagent_run<'a, T>(
     })
 }
 
-impl State {
-    /// Settles Tasks whose last Run ended before the Space restarted.
-    pub fn reconcile_board_tasks(&mut self) {
-        self.reconcile_board_tasks_with(&HashMap::new(), &std::collections::HashSet::new());
-    }
-
-    /// Settles Tasks whose last Run ended before the Space restarted, using
-    /// projected statuses for terminal Runs that have left Hot `runs`.
-    ///
-    /// A Task in `held` keeps its claim: its bound Run ended while Subagents it
-    /// spawned were still working or awaiting delivery, so the queue's
-    /// delivery reconciliation settles it after the restart instead.
-    pub(crate) fn reconcile_board_tasks_with(
-        &mut self,
-        projected_runs: &HashMap<Id, RunStatus>,
-        held: &std::collections::HashSet<Id>,
-    ) {
-        let tasks = self
-            .tasks
-            .values()
-            .filter_map(|task| task.active_run.map(|run| (task.task, run)))
-            .collect::<Vec<_>>();
-        for (task, run_id) in tasks {
-            if held.contains(&task) {
-                continue;
-            }
-            let status = self
-                .runs
-                .get(&run_id)
-                .map(|run| run.status)
-                .or_else(|| projected_runs.get(&run_id).copied());
-            let Some(status) = status else {
-                if let Some(task) = self.tasks.get_mut(&task) {
-                    task.state = neha::record::TaskState::Ready;
-                    task.active_run = None;
-                    task.claimed_by = None;
-                }
-                continue;
-            };
-            if !status.is_active() {
-                board::apply_run_finished(self, run_id, status, false);
-            }
-        }
-    }
-}
+impl State {}
 
 /// The current compaction boundary of one Chat.
 ///
@@ -1291,6 +1247,12 @@ impl State {
     }
 
     /// Returns whether `account` may stop a Run with this identity.
+    ///
+    /// `board` says the Run works a live Board Task Thread, including a Run
+    /// that ended but still holds the Task's settlement. Board stop authority
+    /// belongs to the Task's people (the Acting User, the Bot's owner, and a
+    /// Group manager) for as long as that binding exists, not only while the
+    /// Run carries a Board origin.
     #[must_use]
     pub fn may_stop_run(
         &self,
@@ -1298,6 +1260,7 @@ impl State {
         chat: Id,
         acting: Id,
         origin: neha::record::RunOrigin,
+        board: bool,
         account: Id,
     ) -> bool {
         if acting == account {
@@ -1306,7 +1269,7 @@ impl State {
         let Some(bot) = self.bots.get(&bot_id) else {
             return false;
         };
-        if origin == neha::record::RunOrigin::BoardTask {
+        if board || origin == neha::record::RunOrigin::BoardTask {
             if bot.owner == account {
                 return true;
             }
@@ -1318,6 +1281,21 @@ impl State {
             }
         }
         bot.owner == account && !bot.access.allows(bot.owner, acting)
+    }
+
+    /// Whether one Run works a live Board Task Thread.
+    ///
+    /// A Task that is `claimed` or `blocked` still binds its Run; a finished
+    /// Task releases it.
+    #[must_use]
+    pub(crate) fn run_in_board_task(&self, run: &RunView) -> bool {
+        self.task_for_thread(run.chat, self.run_thread(run))
+            .is_some_and(|task| {
+                matches!(
+                    task.state,
+                    neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
+                )
+            })
     }
 
     /// Returns the Subagents working in one Conversation.
@@ -1352,6 +1330,35 @@ impl State {
     /// Thread, exactly as [`TaskView::thread`] names a Task's Thread.
     pub(crate) fn run_thread(&self, run: &RunView) -> Id {
         self.run_thread_id(run).unwrap_or(run.message)
+    }
+
+    /// Whether one main Run may read the finished Subagent answers of its
+    /// Thread.
+    ///
+    /// A Chat or Group Thread lets any main Run of the scope read them. A
+    /// Board Task Thread belongs to one Task: its bound Run or the delivery Run
+    /// that will settle it reads the answers, and an ordinary Run of the same
+    /// Thread leaves them for the delivery instead of stranding the Task.
+    #[must_use]
+    pub(crate) fn may_consume_deliveries(&self, run: &RunView) -> bool {
+        match self.task_for_thread(run.chat, self.run_thread(run)) {
+            None => true,
+            Some(task) => {
+                run.origin == neha::record::RunOrigin::SubagentDelivery
+                    || task.active_run == Some(run.id)
+            }
+        }
+    }
+
+    /// Returns the Runs working one Thread of one Conversation.
+    pub(crate) fn thread_runs<'a>(
+        &'a self,
+        chat: Id,
+        thread: Id,
+    ) -> impl Iterator<Item = &'a RunView> + 'a {
+        self.runs
+            .values()
+            .filter(move |run| run.chat == chat && self.run_thread(run) == thread)
     }
 
     /// Returns the Task whose work log is one Thread of one Conversation.
@@ -1425,7 +1432,14 @@ impl State {
                         run: run.id,
                         started_at: run.started_at,
                         can_stop: viewer.map(|account| {
-                            self.may_stop_run(run.bot, run.chat, run.acting, run.origin, account)
+                            self.may_stop_run(
+                                run.bot,
+                                run.chat,
+                                run.acting,
+                                run.origin,
+                                self.run_in_board_task(run),
+                                account,
+                            )
                         }),
                     },
                 )

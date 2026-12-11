@@ -22,9 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use neha::id::Id;
-use neha::record::{
-    Author, EventDraft, EventKind, RunOrigin, RunQueued, TaskState, TaskStateChanged,
-};
+use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunQueued, TaskState};
 use tokio::sync::{Notify, watch};
 
 use tokio::task::JoinHandle;
@@ -2617,14 +2615,11 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
             bot,
             chat: None,
             acting: None,
-            // Stopped children never wake their parent, but the last one of a
-            // Board Task Thread still settles the Task it was working.
-            cancelled: true,
+            cancelled: false,
         })
         .await
         .map_err(crate::commit::store_error)?;
     let mut candidates = Vec::new();
-    let mut stopped = Vec::new();
     for child in children {
         // Prefer Hot if resident; terminal Subagent Runs leave Hot on eviction
         // and keep their projected row while their Bot and Conversation exist.
@@ -2654,7 +2649,6 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
                 continue;
             }
             if child.status == RunStatus::Cancelled {
-                stopped.push(child);
                 continue;
             }
             let thread = state.run_thread_id(&child);
@@ -2664,18 +2658,6 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
     }
     for child in waking_deliveries(candidates) {
         enqueue_delivery(deps, bot, &child).await?;
-    }
-    for child in stopped {
-        // Most stopped children belong to a Chat or a finished Task; only the
-        // ones whose Task still waits for an end take the Bot gate.
-        let stranded = deps
-            .plane
-            .state
-            .read()
-            .is_ok_and(|state| ended_task_binding(&state, bot, &child).is_some());
-        if stranded {
-            settle_task_without_delivery(deps, bot, &child, TaskState::Completed, None).await?;
-        }
     }
     Ok(())
 }
@@ -2758,13 +2740,9 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         delivery_needed(&state, bot, child, &context.active_runs)
     };
     if !needs {
-        // A stopped Subagent carries no result, so no delivery Run will ever
-        // settle its Board Task. When it was the last child of a Task whose
-        // bound Run already ended, this is the only writer left; settle the
-        // Task here so it cannot stay claimed forever.
-        if child.status == RunStatus::Cancelled {
-            settle_task_without_delivery(deps, bot, child, TaskState::Completed, None).await?;
-        }
+        // A Run that already reads the Thread consumes it; a stopped child
+        // carries no result. The Task's continuation is derived by the commit
+        // reactor when the child's end lands, not here.
         return Ok(());
     }
     let _admit = deps.plane.runs.admit(bot).await;
@@ -2787,21 +2765,16 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     }
     if delivery_budget_exhausted(&context, deps) {
         // The automatic wake-ups are spent, so no delivery Run of this Thread
-        // can reach the parent any more. The Task must still settle: fail it
-        // with the budget as the reason and cancel any lane still running.
+        // can be queued any more. The budget is the one settlement with no Run
+        // event behind it: the same continuation decision answers it, under
+        // the gate that holds the record still until this write lands.
         let limit = deps.plane.standing.limits.max_subagent_deliveries;
+        let settled = settle_budget_failure(deps, bot, &current, limit).await?;
         drop(_gate);
         drop(_admit);
-        settle_task_without_delivery(
-            deps,
-            bot,
-            &current,
-            TaskState::Failed,
-            Some(format!(
-                "the Task used all {limit} automatic Subagent wake-ups without a delivered result"
-            )),
-        )
-        .await?;
+        if let Some(chat) = settled {
+            schedule_after_settlement(deps, chat).await;
+        }
         return Ok(());
     }
     let run = Id::new();
@@ -2830,22 +2803,9 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     };
     let data = serde_json::to_value(data).map_err(|error| ApiError::internal(error.to_string()))?;
     let draft = EventDraft::new(EventKind::RunQueued, Author::Bot(bot), data).acting(child.acting);
-    // A Task waiting for this delivery takes the delivery Run as its binding in
-    // the same transaction that queues it: the Task and the Run that settles
-    // it never disagree about who owns the end.
-    let binding = {
-        let state = deps
-            .plane
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        delivery_binding_draft(&state, bot, child, run)?
-    };
-    let mut drafts = Vec::with_capacity(2);
-    if let Some(binding) = binding {
-        drafts.push(binding);
-    }
-    drafts.push(draft);
+    // The commit reactor binds the Task to this Run in the same transaction,
+    // so the Task and the Run that settles it never disagree.
+    let drafts = vec![draft];
     // The projected store applies a new append to Hot State and publishes it.
     // Re-applying here would run the RunQueued rule twice and fail the whole
     // delivery, losing the wake-up for the parent Run.
@@ -2896,202 +2856,122 @@ async fn delivery_context(
         .map_err(crate::commit::store_error)
 }
 
-/// Returns the Board Task binding a delivery Run takes over, if one waits.
+/// Fails the Board Task one exhausted wake-up budget leaves unsettled.
 ///
-/// Only a Task whose bound Run already ended needs the delivery Run: while the
-/// parent Run is active it settles the Task itself.
-fn delivery_binding_draft(
-    state: &crate::state::State,
-    bot: Id,
-    child: &RunView,
-    run: Id,
-) -> Result<Option<EventDraft>, ApiError> {
-    let Some(task) = ended_task_binding(state, bot, child) else {
-        return Ok(None);
-    };
-    if task.active_run == Some(run) {
-        return Ok(None);
-    }
-    let data = serde_json::to_value(TaskStateChanged {
-        task: task.task,
-        state: TaskState::Claimed,
-        run: Some(run),
-        bot: Some(bot),
-        by: task.owner,
-        reason: None,
-    })
-    .map_err(|error| ApiError::internal(error.to_string()))?;
-    Ok(Some(
-        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(child.acting),
-    ))
-}
-
-/// Returns the claimed Board Task one Thread waits to settle whose bound Run
-/// has already ended.
-fn ended_task_binding(
-    state: &crate::state::State,
-    bot: Id,
-    child: &RunView,
-) -> Option<crate::state::TaskView> {
-    let thread = state.run_thread(child);
-    let task = state.tasks.values().find(|task| {
-        task.state == TaskState::Claimed
-            && task.claimed_by == Some(bot)
-            && task.group == child.chat
-            && task.thread == thread
-    })?;
-    let bound_ended = task.active_run.is_none_or(|bound| {
-        state
-            .runs
-            .get(&bound)
-            .is_none_or(|bound| bound.status.is_terminal())
-    });
-    bound_ended.then(|| task.clone())
-}
-
-/// Whether one finished Subagent is the last of its Thread still to deliver.
-///
-/// A stopped child never delivers, so the answer decides whether its Task has
-/// any other child that could still settle it.
-async fn last_thread_child(deps: &RunDeps, bot: Id, child: &RunView) -> Result<bool, ApiError> {
-    let (chat, acting, thread) = {
-        let state = deps
-            .plane
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        (child.chat, child.acting, state.run_thread(child))
-    };
-    {
-        let state = deps
-            .plane
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        if active_thread_child(&state, bot, chat, thread).is_some() {
-            return Ok(false);
-        }
-    }
-    let pending = deps
-        .plane
-        .store
-        .reader()
-        .pending_deliveries(PendingDeliveryQuery {
-            bot,
-            chat: Some(chat),
-            acting: Some(acting),
-            cancelled: false,
-        })
-        .await
-        .map_err(crate::commit::store_error)?;
-    let state = deps
-        .plane
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
-    Ok(!pending
-        .iter()
-        .any(|other| other.id != child.id && !other.delivered && state.run_thread(other) == thread))
-}
-
-/// Records the end of a Board Task no delivery Run can settle any more.
-///
-/// The Task's bound Run already ended, so this settlement is the last writer
-/// its state will see. A failed Task also stops the Subagent lanes still
-/// running in its Thread, so no orphan child keeps working after settlement.
-async fn settle_task_without_delivery(
+/// Called with the Bot gate held, so the continuation decision and the write
+/// that records it see the same record. Returns the Task's Conversation when
+/// the Task settled, so the caller can schedule its ready dependents once the
+/// gate is released.
+async fn settle_budget_failure(
     deps: &RunDeps,
     bot: Id,
     child: &RunView,
-    target: TaskState,
-    reason: Option<String>,
-) -> Result<(), ApiError> {
-    // Only the last child's end can settle the Task: a child that still works
-    // or still owes a delivery settles it later.
-    if target == TaskState::Completed && !last_thread_child(deps, bot, child).await? {
-        return Ok(());
-    }
-    let chat = {
-        let _gate = deps.plane.runs.gate(bot).await;
-        let (draft, cancels, chat) = {
-            let state = deps
-                .plane
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            let Some(task) = ended_task_binding(&state, bot, child) else {
-                return Ok(());
-            };
-            let data = serde_json::to_value(TaskStateChanged {
-                task: task.task,
-                state: target,
-                run: None,
-                bot: None,
-                by: task.owner,
-                reason,
+    limit: u32,
+) -> Result<Option<Id>, ApiError> {
+    let task = {
+        let state = deps
+            .plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let thread = state.run_thread(child);
+        state
+            .tasks
+            .values()
+            .find(|task| {
+                crate::board::is_bound(task.state)
+                    && task.claimed_by == Some(bot)
+                    && task.group == child.chat
+                    && task.thread == thread
             })
-            .map_err(|error| ApiError::internal(error.to_string()))?;
-            let draft = EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data)
-                .acting(task.owner);
-            let cancels = (target == TaskState::Failed).then(|| {
-                crate::bot::commands::subagents::cancel_thread_subagents(
-                    &state,
-                    task.group,
-                    task.thread,
-                    bot,
-                )
-            });
-            (draft, cancels.unwrap_or_default(), task.group)
-        };
-        let mut drafts = Vec::with_capacity(1 + cancels.len());
-        drafts.push(draft);
-        drafts.extend(cancels);
-        deps.plane
-            .store
-            .append(AppendRequest::new(
-                Id::new(),
-                format!("board.task.settle:{}", child.id),
-                drafts,
-            ))
-            .await
-            .map_err(|error| ApiError::internal(error.to_string()))?;
-        chat
+            .cloned()
     };
-    // A completed Task readies its dependent Tasks in the same projection
-    // update; the scheduler must claim them without waiting for an unrelated
-    // Run to finish. The group lock comes after the Bot gate, as its rank
-    // requires, and the gate above is already released.
+    let Some(task) = task else {
+        return Ok(None);
+    };
+    let batch = crate::board::Batch::default();
+    let mut snapshot = crate::board::snapshot(
+        &deps.plane.store,
+        &deps.plane.state,
+        &task,
+        &batch,
+        &std::collections::HashMap::new(),
+    )
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?;
+    snapshot.budget_exhausted = Some(limit);
+    let steps = crate::board::continuation_steps(&snapshot);
+    let mut drafts = crate::board::continuation_drafts(&task, &steps)
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    if drafts.is_empty() {
+        return Ok(None);
+    }
+    if steps.iter().any(|step| {
+        matches!(
+            step,
+            crate::board::Step::Settle {
+                state: TaskState::Failed,
+                ..
+            }
+        )
+    }) {
+        // A failed Task leaves no child lane running.
+        let state = deps
+            .plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        drafts.extend(crate::bot::commands::subagents::cancel_thread_subagents(
+            &state,
+            task.group,
+            task.thread,
+            bot,
+        ));
+    }
+    deps.plane
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("board.task.budget:{}", child.id),
+            drafts,
+        ))
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    Ok(Some(task.group))
+}
+
+/// Claims the ready Tasks one settlement unlocks, once its gate is released.
+async fn schedule_after_settlement(deps: &RunDeps, chat: Id) {
     let in_group = deps
         .plane
         .state
         .read()
         .is_ok_and(|state| state.groups.contains_key(&chat));
-    if in_group {
-        match commands::schedule_group(
-            &deps.plane.store,
-            &deps.plane.state,
-            deps.plane.locks.groups(),
-            &deps.plane.runs,
-            chat,
-        )
-        .await
-        {
-            Ok(queued) => {
-                for bot in queued {
-                    deps.plane.runs.enqueue_deps(deps, bot);
-                }
-            }
-            Err(error) => tracing::warn!(
-                target: "neha::runs",
-                event = "board.schedule.fail",
-                chat_id = %chat,
-                error = %error,
-                "the Board scheduler could not claim a ready Task"
-            ),
-        }
+    if !in_group {
+        return;
     }
-    deps.plane.runs.enqueue_deps(deps, bot);
-    Ok(())
+    match commands::schedule_group(
+        &deps.plane.store,
+        &deps.plane.state,
+        deps.plane.locks.groups(),
+        &deps.plane.runs,
+        chat,
+    )
+    .await
+    {
+        Ok(queued) => {
+            for bot in queued {
+                deps.plane.runs.enqueue_deps(deps, bot);
+            }
+        }
+        Err(error) => tracing::warn!(
+            target: "neha::runs",
+            event = "board.schedule.fail",
+            chat_id = %chat,
+            error = %error,
+            "the Board scheduler could not claim a ready Task"
+        ),
+    }
 }
 
 /// Whether a delivery Run should wake the parent for this finished Subagent.
@@ -3121,6 +3001,7 @@ fn delivery_needed(
                 && run.subagent.is_none()
                 && run.status == RunStatus::Running
                 && state.run_thread_id(run) == thread
+                && state.may_consume_deliveries(run)
         })
     });
     let queued = active_runs.iter().any(|id| {
@@ -3135,7 +3016,9 @@ fn delivery_needed(
         })
     });
     // A User Run already queued behind the parent reads the finished child
-    // when it starts; a separate delivery Run would only duplicate it.
+    // when it starts; a separate delivery Run would only duplicate it. In a
+    // Board Task Thread only the binding Run or a delivery Run reads answers,
+    // so an ordinary User Run must not suppress the delivery.
     let user_queued = active_runs.iter().any(|id| {
         state.runs.get(id).is_some_and(|run| {
             run.origin == RunOrigin::User
@@ -3144,6 +3027,7 @@ fn delivery_needed(
                 && run.acting == child.acting
                 && run.status == RunStatus::Queued
                 && state.run_thread_id(run) == thread
+                && state.may_consume_deliveries(run)
         })
     });
     !working && !queued && !user_queued

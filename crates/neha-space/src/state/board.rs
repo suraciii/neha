@@ -337,20 +337,35 @@ where
 }
 
 /// Projects a Run standing aside on a person or resuming from one.
+///
+/// Releasing a wait returns the Task to `claimed` only when the Thread has no
+/// other Run still waiting. The commit reactor decides the same question for a
+/// live commit; this fallback keeps a record written before the reactor (or a
+/// replay of one) in the same state.
 pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting: bool) {
     let expected = if waiting {
         TaskState::Claimed
     } else {
         TaskState::Blocked
     };
-    let Some(task) = state
+    let Some((task, group, thread)) = state
         .tasks()
         .find(|task| task.active_run == Some(run))
         .filter(|task| task.state == expected)
-        .map(|task| task.task)
+        .map(|task| (task.task, task.group, task.thread))
     else {
         return;
     };
+    if !waiting {
+        let another_wait = state.runs().filter(|other| other.id != run).any(|other| {
+            other.status == neha::record::RunStatus::Waiting
+                && other.chat == group
+                && run_thread(state, other) == thread
+        });
+        if another_wait {
+            return;
+        }
+    }
     let Some(task) = state.task_mut(&task) else {
         return;
     };
@@ -359,6 +374,18 @@ pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting:
     } else {
         TaskState::Claimed
     };
+}
+
+/// Returns the Thread a Run works from any state projection.
+fn run_thread<S: StateAccess>(state: &S, run: &super::RunView) -> Id {
+    if let Some(thread) = run.thread_id {
+        return thread;
+    }
+    super::optional(state.message(run.message, run.chat))
+        .ok()
+        .flatten()
+        .and_then(|message| message.thread_id)
+        .unwrap_or(run.message)
 }
 
 /// Settles the Task one finished Run was working.
