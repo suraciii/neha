@@ -415,6 +415,48 @@ pub(crate) enum ApprovalRefusal {
     Unreachable,
 }
 
+/// The Group facts one Approval's answerability depends on.
+///
+/// [`State::approval_refusal`] builds these from Hot state, and the live and
+/// catch-up Event projection builds them from its [`crate::audience::Visibility`]
+/// snapshot, so both read the same rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GroupApprovalFacts {
+    /// Whether the Approval is a Space management write.
+    pub(crate) management: bool,
+    /// The User the Run acts for.
+    pub(crate) acting: Id,
+    /// The Bot that asks.
+    pub(crate) bot: Id,
+    /// Whether the reader's Group role includes `Post`.
+    pub(crate) member_post: bool,
+    /// Whether the Bot still holds a Group grant.
+    pub(crate) bot_in_group: bool,
+    /// Whether the reader owns the Bot.
+    pub(crate) owns_bot: bool,
+}
+
+impl GroupApprovalFacts {
+    /// Returns why one account may not answer the Group Approval, if it may not.
+    pub(crate) fn refusal(self, account: Id) -> Option<ApprovalRefusal> {
+        if self.management {
+            if account != self.acting && !self.owns_bot {
+                return Some(ApprovalRefusal::ManagementOnly);
+            }
+        } else if !self.member_post {
+            return Some(ApprovalRefusal::NotWriter);
+        }
+        if self.management {
+            if account != self.acting && !self.owns_bot {
+                return Some(ApprovalRefusal::Unreachable);
+            }
+        } else if !self.bot_in_group {
+            return Some(ApprovalRefusal::Unreachable);
+        }
+        None
+    }
+}
+
 impl State {
     /// Returns whether a Bot's first Local use for a User on one Computer was
     /// allowed.
@@ -469,19 +511,20 @@ impl State {
         account: Id,
     ) -> Option<ApprovalRefusal> {
         let management = view.reason == ApprovalReason::SpaceManagement;
-        let group = self.groups.contains_key(&view.chat);
-        if group {
-            if management {
-                if !self.may_answer_space_management(view.bot, view.acting, account) {
-                    return Some(ApprovalRefusal::ManagementOnly);
-                }
-            } else if !self
-                .group_role(view.chat, account)
-                .is_some_and(|role| role.includes(GroupRole::Post))
-            {
-                return Some(ApprovalRefusal::NotWriter);
+        if self.groups.contains_key(&view.chat) {
+            return GroupApprovalFacts {
+                management,
+                acting: view.acting,
+                bot: view.bot,
+                member_post: self
+                    .group_role(view.chat, account)
+                    .is_some_and(|role| role.includes(GroupRole::Post)),
+                bot_in_group: self.bot_role(view.chat, view.bot).is_some(),
+                owns_bot: self.bot(&view.bot).is_some_and(|bot| bot.owner == account),
             }
-        } else if view.acting != account {
+            .refusal(account);
+        }
+        if view.acting != account {
             return Some(ApprovalRefusal::NotActing);
         }
         if management {

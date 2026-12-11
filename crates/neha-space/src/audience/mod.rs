@@ -415,6 +415,8 @@ pub(crate) struct Visibility {
     pub(crate) posting_groups: HashSet<Id>,
     /// Every Group the projection knows.
     pub(crate) known_groups: HashSet<Id>,
+    /// The (Group, Bot) pairs where the Bot still holds a Group grant.
+    pub(crate) group_bots: HashSet<(Id, Id)>,
     /// The Runs the account acts for.
     pub(crate) readable_runs: HashSet<Id>,
     /// The Conversation that holds each Approval.
@@ -717,6 +719,7 @@ impl Visibility {
             }
         }
 
+        let bot_ids: Vec<Id> = bots.iter().copied().collect();
         for bot in bots {
             if let Some(bot) = state.bots.get(&bot) {
                 if bot.access.allows(bot.owner, account) {
@@ -751,6 +754,11 @@ impl Visibility {
                     .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 {
                     view.posting_groups.insert(conversation);
+                }
+                for bot in &bot_ids {
+                    if state.bot_role(conversation, *bot).is_some() {
+                        view.group_bots.insert((conversation, *bot));
+                    }
                 }
             }
         }
@@ -1876,18 +1884,28 @@ pub(crate) fn project_for_viewer(
     {
         let management =
             event.data.get("reason").and_then(Value::as_str) == Some("space_management");
-        let can_answer = if management {
-            let id = |field: &str| {
-                event
-                    .data
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .and_then(|id| id.parse::<Id>().ok())
-            };
-            id("acting") == Some(account)
-                || id("bot").is_some_and(|bot| view.owned_bots.contains(&bot))
-        } else {
-            view.posting_groups.contains(&conversation)
+        let id = |field: &str| {
+            event
+                .data
+                .get(field)
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse::<Id>().ok())
+        };
+        // The Group's own rule, built from the projection's snapshot exactly as
+        // `State::approval_refusal` builds it from Hot state. A Bot removed from
+        // the Group closes the answer here too.
+        let can_answer = match (id("acting"), id("bot")) {
+            (Some(acting), Some(bot)) => crate::state::GroupApprovalFacts {
+                management,
+                acting,
+                bot,
+                member_post: view.posting_groups.contains(&conversation),
+                bot_in_group: view.group_bots.contains(&(conversation, bot)),
+                owns_bot: view.owned_bots.contains(&bot),
+            }
+            .refusal(account)
+            .is_none(),
+            _ => false,
         };
         let approval = event_id(&event, "approval");
         let run = event_id(&event, "run")

@@ -56,7 +56,7 @@ mod access;
 mod approvals;
 mod board;
 mod overlay;
-pub(crate) use approvals::ApprovalRefusal;
+pub(crate) use approvals::{ApprovalRefusal, GroupApprovalFacts};
 pub(crate) use board::forms_cycle;
 mod bots;
 mod chats;
