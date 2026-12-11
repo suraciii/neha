@@ -108,7 +108,7 @@ An Approval rule names the Computer it covers. A rule without one covers the Hom
 
 The run engine resolves one target per call and binds lazily. It binds the Home Computer at start and a granted Local Computer only while its channel is up. A Hosted Grant is refused in this version, so no Worker wakes for a granted target.
 
-A Run that never names a granted Computer pays no wake and no bind. An offline Local Computer is refused before a card is written.
+A Run that never names a granted Computer pays no wake and no bind. An offline Local Computer is refused before a card is written; a sleeping Hosted Computer wakes only when the first Computer tool needs it.
 
 The same predicate gates the prompt, the tool offer, approval, and dispatch: the Acting User owns the Bot and the Computer and holds the Grant, and the Run is attended and private. Dispatch re-checks it after an approval answers, so a Grant revoked while a card waited cannot run.
 
@@ -307,11 +307,11 @@ A reset runs only when no Bot on the Computer has a queued, running, or waiting 
 
 A process-local Hosted Computer is online while the Space process runs. A worker-backed Hosted Computer is online while its Worker's channel is up.
 
-A worker-backed Hosted Computer is created without consuming compute. Its deployment starts it when the Computer has queued, running, or waiting work, or when its Operator configured it always on. It stops after an idle period with no such work.
+A worker-backed Hosted Computer is created without consuming compute. Its deployment starts it when a live Run demand, a Hosted Watcher check, a Watch, or a Wake needs it, or when its Operator configured it always on. It stops after an idle period with no such work.
 
 ### Billing gates
 
-A Worker start checks [Billing admission](../billing/design.md#admission) first. A refusal starts no Worker and fails the queued and waiting Runs on that Computer with the reason. A Worker that reconnects is checked again before it serves.
+A Worker start checks [Billing admission](../billing/design.md#admission) first. A refusal starts no Worker and answers the Computer tool with the reason; Runs that only chat keep working. A Worker that reconnects is checked again before it serves.
 
 `WorkerPhase` keeps `Asleep`, `Starting`, and `Awake`; [Billing](../billing/design.md#worker-draining) owns the drain mark, the entrances it refuses, the stop timing, and the Workspace a stop keeps.
 

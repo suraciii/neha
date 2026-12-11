@@ -211,15 +211,15 @@ The answer is `ok`. Caddy obtains the certificate on the first request for the d
 
 A new Bot starts on its owner's Default Computer, a shared Hosted Computer the Space creates on first use. The Space records the Computer and then asks the Supervisor to ensure its Workspace root and create a Worker. The Worker stays stopped until the Computer has work or `NEHA_WORKER_ALWAYS_ON=1` is set.
 
-Send a Message to a Bot and the first run wakes the Computer:
+Send a Message to a Bot and the Model turn starts without a Worker:
 
-1. The Space records the run as queued.
-2. The lifecycle manager starts the worker.
+1. The Space runs the Model; a purely textual turn never needs the Computer.
+2. The first Computer tool records Run demand and the lifecycle manager starts the worker.
 3. The worker connects to the Space on its private network.
-4. The queued run starts; its shell and file tools run in the worker.
-5. After `NEHA_WORKER_IDLE_SECONDS` with no queued, running, or waiting run, the manager stops the worker again.
+4. The tool and the rest of the turn run through the worker; the demand lasts until the turn ends.
+5. After `NEHA_WORKER_IDLE_SECONDS` with no Run demand, Watch, or Wake, the manager stops the worker again.
 
-A worker that has stopped starts again on the next Message. A run already in flight when its Computer goes offline is recorded as failed or unknown, as the Computer contract says.
+A worker that has stopped starts again when the next Computer tool needs it. A run already in flight when its Computer goes offline is recorded as failed or unknown, as the Computer contract says.
 
 The Space asks the Supervisor to reconcile a worker before every wake. The Supervisor reuses a container whose image and resources match the current configuration, and replaces a stopped one whose image or resources differ in place, on the same Workspace, so a rebuilt image or a changed default above reaches an existing Computer without touching its files. A running worker is never replaced under a Bot; it is replaced on a later wake, after the idle stop.
 

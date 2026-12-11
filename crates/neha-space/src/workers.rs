@@ -1054,6 +1054,9 @@ pub(crate) struct BillingRecheck {
 
 /// The one worker runtime a Space uses: the Supervisor client, each Desktop's
 /// phase, and the manual holds that keep a Desktop awake without work.
+/// Run demand per Computer: `computer -> { run -> (acting User, holders) }`.
+type RunDemands = Mutex<HashMap<Id, HashMap<Id, (Id, usize)>>>;
+
 pub struct WorkerRuntime {
     config: WorkerConfig,
     client: SupervisorClient,
@@ -1081,6 +1084,15 @@ pub struct WorkerRuntime {
     /// Set when another resource spent the shared credit or limit, so the
     /// manager re-checks every running Computer before its next slice.
     billing_recheck_all: AtomicBool,
+    /// Active Run demand per Computer: `computer -> { run -> (acting, holders) }`.
+    ///
+    /// A Run acquires one guard when it first needs a Worker-backed Computer
+    /// and releases it when that turn ends. A short-lived auxiliary runtime
+    /// (a transfer target) may hold a second guard for the same pair, so the
+    /// count keeps the demand until the last holder drops it. This is the only
+    /// evidence that a Worker must stay up for Run work; a queued, waiting, or
+    /// purely textual Run does not appear here.
+    run_demands: RunDemands,
     /// Owners whose monthly limit a Space Model call may have reached, so the
     /// manager re-checks only their running Computers.
     billing_recheck_owners: Mutex<HashSet<Id>>,
@@ -1103,6 +1115,48 @@ pub struct WorkerRuntime {
 struct PullFailure {
     message: String,
     at: Instant,
+}
+
+/// Keeps one Run's demand for one Computer until the turn ends.
+///
+/// The guard is held by the runtime that first needed the Computer, so a
+/// multi-step turn keeps its Worker up between actions. Dropping it (the Run
+/// ended, failed, was cancelled, or entered `Waiting`) releases the demand and
+/// lets the normal idle window stop the Worker.
+pub(crate) struct RunDemandGuard {
+    runtime: Arc<WorkerRuntime>,
+    computer: Id,
+    run: Id,
+}
+
+impl Drop for RunDemandGuard {
+    fn drop(&mut self) {
+        let empty = if let Ok(mut demands) = self.runtime.run_demands.lock() {
+            let empty = match demands.get_mut(&self.computer) {
+                Some(runs) => {
+                    if let Some((_, holders)) = runs.get_mut(&self.run) {
+                        *holders = holders.saturating_sub(1);
+                        if *holders == 0 {
+                            runs.remove(&self.run);
+                        }
+                    }
+                    runs.is_empty()
+                }
+                None => true,
+            };
+            if empty {
+                demands.remove(&self.computer);
+            }
+            empty
+        } else {
+            false
+        };
+        if empty {
+            // The manager re-reads demand before it stops; waking it lets the
+            // idle transition happen promptly instead of one reconcile later.
+            self.runtime.notify_demand();
+        }
+    }
 }
 
 impl WorkerRuntime {
@@ -1131,6 +1185,7 @@ impl WorkerRuntime {
             reconcile: Mutex::new(HashSet::new()),
             demand: tokio::sync::Notify::new(),
             billing_recheck_all: AtomicBool::new(false),
+            run_demands: Mutex::new(HashMap::new()),
             billing_recheck_owners: Mutex::new(HashSet::new()),
             draining: Mutex::new(HashMap::new()),
             drain_changes: tokio::sync::watch::channel(0).0,
@@ -1147,6 +1202,61 @@ impl WorkerRuntime {
     /// arrives before the manager waits is not lost.
     pub fn notify_demand(&self) {
         self.demand.notify_one();
+    }
+
+    /// Records one Run's demand for a Computer and wakes the manager.
+    ///
+    /// The caller holds the returned guard for the whole turn. The table is
+    /// only locked for the insert; the notification happens after the lock is
+    /// released, so no lock is held across a wake or an await.
+    pub(crate) fn acquire_run_demand(
+        self: &Arc<Self>,
+        computer: Id,
+        run: Id,
+        acting: Id,
+    ) -> RunDemandGuard {
+        if let Ok(mut demands) = self.run_demands.lock() {
+            let runs = demands.entry(computer).or_default();
+            match runs.get_mut(&run) {
+                Some((known, holders)) => {
+                    *known = acting;
+                    *holders += 1;
+                }
+                None => {
+                    runs.insert(run, (acting, 1));
+                }
+            }
+        }
+        self.notify_demand();
+        RunDemandGuard {
+            runtime: Arc::clone(self),
+            computer,
+            run,
+        }
+    }
+
+    /// Whether any Run currently needs this Computer.
+    #[must_use]
+    pub(crate) fn has_run_demand(&self, computer: Id) -> bool {
+        self.run_demands
+            .lock()
+            .map(|demands| demands.get(&computer).is_some_and(|runs| !runs.is_empty()))
+            .unwrap_or(false)
+    }
+
+    /// The User whose Run first asked for this Computer, in a stable order.
+    ///
+    /// The manager uses it for Hosted Compute admission. The smallest Run id
+    /// makes the choice deterministic when several Runs wait together.
+    #[must_use]
+    pub(crate) fn demand_acting(&self, computer: Id) -> Option<Id> {
+        self.run_demands.lock().ok().and_then(|demands| {
+            demands.get(&computer).and_then(|runs| {
+                runs.iter()
+                    .min_by_key(|(run, _)| **run)
+                    .map(|(_, (acting, _))| *acting)
+            })
+        })
     }
 
     /// Points the runtime at the Space's channel table after the server is
@@ -2096,7 +2206,7 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             // admission will use, so a Member-triggered Run is
                             // admitted by the same rule its first step asked.
                             let Some((owner, acting)) =
-                                compute_identities(&server, computer)
+                                compute_identities(&server, &runtime, computer)
                             else {
                                 runtime.clear_draining(computer);
                                 continue;
@@ -2548,33 +2658,20 @@ impl ComputerTickOutcome {
     }
 }
 
-/// The Computer owner and the User a refused start acts for.
+/// The Computer owner and the User a start acts for.
 ///
-/// The earliest Run that waits for this Computer, or its owner when no Run
-/// does. The manager only needs the identity to ask the single billing
-/// authority; its refusal is always made privacy-safe before it is relayed.
-fn compute_identities(server: &SpaceServer, computer: Id) -> Option<(Id, Id)> {
+/// The User is the Run whose demand asked for the Worker, or the owner when a
+/// manual Wake, Watch, or `always_on` asks for it. The manager only needs the
+/// identity to ask the single billing authority; its refusal is always made
+/// privacy-safe before it is relayed.
+fn compute_identities(
+    server: &SpaceServer,
+    runtime: &WorkerRuntime,
+    computer: Id,
+) -> Option<(Id, Id)> {
     let state = server.state.read().ok()?;
     let owner = state.computers.get(&computer)?.owner;
-    let acting = state
-        .runs
-        .values()
-        .filter(|run| {
-            matches!(
-                run.status,
-                crate::state::RunStatus::Queued
-                    | crate::state::RunStatus::Running
-                    | crate::state::RunStatus::Waiting
-            )
-        })
-        .filter(|run| {
-            run.computer
-                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
-                == Some(computer)
-        })
-        .min_by_key(|run| run.seq)
-        .map_or(owner, |run| run.acting);
-    Some((owner, acting))
+    Some((owner, runtime.demand_acting(computer).unwrap_or(owner)))
 }
 
 /// Admits one Supervisor create or start through the Hosted Compute authority.
@@ -2584,10 +2681,11 @@ fn compute_identities(server: &SpaceServer, computer: Id) -> Option<(Id, Id)> {
 /// costs no database work.
 async fn compute_admission(
     server: &SpaceServer,
+    runtime: &WorkerRuntime,
     computer: Id,
 ) -> Option<crate::billing::ComputeRefusal> {
     let meter = server.compute_meter()?;
-    let (owner, acting) = compute_identities(server, computer)?;
+    let (owner, acting) = compute_identities(server, runtime, computer)?;
     meter
         .check_allowed(owner, acting)
         .await
@@ -2609,8 +2707,7 @@ pub(crate) fn compute_drain_reason(refusal: &crate::billing::ComputeRefusal) -> 
 /// The queued Runs on it end now: waiting for a Worker that a paused policy or
 /// an exhausted credit will never start would strand their Chats and Board
 /// Tasks until the next restart.
-async fn refuse_compute_start(
-    server: &SpaceServer,
+fn refuse_compute_start(
     runtime: &WorkerRuntime,
     computer: Id,
     refusal: crate::billing::ComputeRefusal,
@@ -2618,7 +2715,6 @@ async fn refuse_compute_start(
     let code = DrainCode::for_refusal(&refusal);
     let reason = compute_drain_reason(&refusal);
     runtime.mark_draining_with_code(computer, &reason, code);
-    crate::bot::run::fail_queued_runs_on_computer(server, computer, &reason).await;
     runtime.notify_demand();
 }
 
@@ -2845,8 +2941,8 @@ async fn run_computer_tick(
         }
         // A refused create must not ask the Supervisor at all: the Worker
         // would be paid for from a credit or a policy that already said no.
-        if demand && let Some(refusal) = compute_admission(&server, computer).await {
-            refuse_compute_start(&server, &runtime, computer, refusal).await;
+        if demand && let Some(refusal) = compute_admission(&server, &runtime, computer).await {
+            refuse_compute_start(&runtime, computer, refusal);
             return refused_outcome(
                 &server,
                 computer,
@@ -2928,8 +3024,9 @@ async fn run_computer_tick(
         // phase to starting, so the next start always compares the container
         // with the current image and resources.
         let ensure_needed = !created_now && (reconcile_pending || !running);
-        if ensure_needed && let Some(refusal) = compute_admission(&server, computer).await {
-            refuse_compute_start(&server, &runtime, computer, refusal).await;
+        if ensure_needed && let Some(refusal) = compute_admission(&server, &runtime, computer).await
+        {
+            refuse_compute_start(&runtime, computer, refusal);
             return refused_outcome(
                 &server,
                 computer,
@@ -2996,8 +3093,8 @@ async fn run_computer_tick(
                 || last_start
                     .is_none_or(|attempt| now.duration_since(attempt) >= START_RETRY_BACKOFF)
             {
-                if let Some(refusal) = compute_admission(&server, computer).await {
-                    refuse_compute_start(&server, &runtime, computer, refusal).await;
+                if let Some(refusal) = compute_admission(&server, &runtime, computer).await {
+                    refuse_compute_start(&runtime, computer, refusal);
                     return refused_outcome(
                         &server,
                         computer,
@@ -3123,42 +3220,19 @@ pub(crate) fn workspace_path(space_id: Option<&str>, computer: Id) -> String {
     }
 }
 
-/// Whether this Computer has work or a User's screen.
+/// Whether this Computer has live Run demand or a User's screen.
 ///
-/// A run that is queued, running, or waiting keeps its Computer awake. So does
-/// a screen a client watches, and a screen a User still holds inside the
-/// reconnect grace: stopping the container would take the desktop away from a
-/// User who is still using it, and the User's reconnect would find a fresh
-/// desktop.
-fn computer_active(
-    state: &crate::state::State,
-    screens: &crate::screens::Screens,
-    computer: Id,
-) -> bool {
-    if screens
-        .watched_bots()
-        .iter()
-        .any(|(known, _)| *known == computer)
+/// A queued, waiting, or purely textual Run holds no demand. So does a screen
+/// a client watches, and a screen a User still holds inside the reconnect
+/// grace: stopping the container would take the desktop away from a User who
+/// is still using it.
+fn computer_active(screens: &crate::screens::Screens, demand: bool, computer: Id) -> bool {
+    demand
+        || screens
+            .watched_bots()
+            .iter()
+            .any(|(known, _)| *known == computer)
         || screens.held().iter().any(|(known, _)| *known == computer)
-    {
-        return true;
-    }
-    state.runs.values().any(|run| {
-        run.status.is_active()
-            && run
-                .computer
-                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
-                == Some(computer)
-    })
-        // A granted Computer keeps its Worker awake while one of the Run's
-        // actions names it, even though the Run's Home Computer is elsewhere.
-        || state.runs.values().any(|run| {
-            run.status.is_active()
-                && run
-                    .actions
-                    .iter()
-                    .any(|action| action.computer == Some(computer))
-        })
 }
 
 /// Whether this Computer has work or a User's screen right now.
@@ -3168,11 +3242,11 @@ fn computer_active(
 /// immediately before it stops, and that check keeps the Worker when the
 /// state is unreadable.
 fn active_now(server: &SpaceServer, computer: Id) -> bool {
-    server
-        .state
-        .read()
-        .map(|state| computer_active(&state, &server.screens, computer))
-        .unwrap_or(false)
+    let demand = server
+        .worker_runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.has_run_demand(computer));
+    computer_active(&server.screens, demand, computer)
 }
 
 /// Whether the record still holds this Computer.
@@ -3206,13 +3280,9 @@ fn resetting_computers(server: &SpaceServer, runtime: &WorkerRuntime) -> Vec<Id>
 /// watcher, a held screen, or a Wake can appear after the pass's snapshot.
 /// An unreadable state is not evidence of idleness, so it keeps the Worker.
 fn demanded(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool {
-    if runtime.held(computer) {
-        return true;
-    }
-    let Ok(state) = server.state.read() else {
-        return true;
-    };
-    computer_active(&state, &server.screens, computer)
+    runtime.always_on()
+        || runtime.held(computer)
+        || computer_active(&server.screens, runtime.has_run_demand(computer), computer)
 }
 
 /// Reads or creates the one Computer token a worker keeps.
@@ -5630,7 +5700,7 @@ mod tests {
         assert!(screens.watched_bots().is_empty(), "no viewer remains");
         assert!(state.runs.is_empty(), "no run works on the Computer");
         assert!(
-            computer_active(&state, &screens, computer),
+            computer_active(&screens, false, computer),
             "a screen held inside the grace is demand: its desktop must stay up"
         );
 
@@ -5644,9 +5714,35 @@ mod tests {
             "the grace expires"
         );
         assert!(
-            !computer_active(&state, &screens, computer),
+            !computer_active(&screens, false, computer),
             "after the grace the Computer has no demand left"
         );
+    }
+
+    #[tokio::test]
+    async fn a_run_demand_guard_keeps_and_releases_the_computer() {
+        let worker = WorkerRuntime::new(WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            Duration::from_secs(60),
+        ))
+        .unwrap();
+        let computer = Id::new();
+        let run = Id::new();
+        let acting = Id::new();
+        assert!(!worker.has_run_demand(computer));
+        let guard = worker.acquire_run_demand(computer, run, acting);
+        assert!(worker.has_run_demand(computer));
+        assert_eq!(worker.demand_acting(computer), Some(acting));
+        // A short-lived auxiliary runtime (a transfer target) holds a second
+        // guard for the same pair; the demand survives the first drop.
+        let auxiliary = worker.acquire_run_demand(computer, run, acting);
+        drop(guard);
+        assert!(worker.has_run_demand(computer));
+        drop(auxiliary);
+        assert!(!worker.has_run_demand(computer));
+        assert_eq!(worker.demand_acting(computer), None);
     }
 
     #[tokio::test]

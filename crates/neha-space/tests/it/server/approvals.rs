@@ -666,23 +666,16 @@ async fn a_waiting_run_lets_the_next_run_finish_then_resumes_once() {
     )
     .await;
 
-    // The Computer goes away before the queue forms, so the second request
-    // queues behind the first instead of stopping it.
-    local.device.close(None).await.unwrap();
-    wait_offline(&mut local.socket, local.computer).await;
+    // The first request asks before its action, so it waits while the run
+    // behind it answers: a waiting run does not hold its Bot's queue.
     let waiting = submit(&mut local.socket, local.chat, "run pwd", None).await;
     let waiting = run_of(&waiting);
-    let later = submit(&mut local.socket, local.chat, "hello", None).await;
-    let later = run_of(&later);
-
-    // The Computer returns: the first run asks before its action, and the run
-    // behind it answers.
-    local.device = connect_computer(&running, &local.machine, local.computer).await;
-    wait_online(&mut local.socket, local.computer).await;
     let approval = approval_for_run(&mut local.socket, waiting).await;
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     assert_eq!(approval["reason"], "first_use_local");
 
+    let later = submit(&mut local.socket, local.chat, "hello", None).await;
+    let later = run_of(&later);
     let finished = wait_run(&mut local.socket, later).await;
     assert_eq!(finished["status"], "succeeded");
     assert_eq!(
@@ -1734,29 +1727,19 @@ async fn an_allowed_run_waits_for_its_offline_computer() {
         serde_json::from_value(approval_for_run(&mut local.socket, run).await["approval"].clone())
             .unwrap();
 
+    // The answer is recorded while the Local Computer is away. The granted
+    // Computer action cannot resume on a machine that cannot receive it, so
+    // nothing starts there until it returns.
     local.device.close(None).await.unwrap();
-    for _ in 0..500 {
-        let listed = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;
-        if listed.as_array().is_some_and(|views| {
-            views
-                .iter()
-                .any(|view| view["id"] == json!(local.computer) && view["online"] == json!(false))
-        }) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-
+    wait_offline(&mut local.socket, local.computer).await;
     decide_approval(&mut local.socket, approval, true, false).await;
     let shown = wait_status(&mut local.socket, run, "running").await;
     assert_eq!(shown["status"], "running");
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    let shown = show_run(&mut local.socket, run).await;
-    assert_eq!(
-        shown["status"], "running",
-        "an allowed run holds while its Computer is away"
-    );
     assert!(shown["error"].is_null());
+    assert!(
+        started_actions(&running, run).await.is_empty(),
+        "the granted action does not reach the Computer that left"
+    );
 
     // The Computer comes back and the run continues where it waited.
     let mut device = connect_computer(&running, &local.machine, local.computer).await;

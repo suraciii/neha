@@ -55,7 +55,7 @@ The Bot's Computer can change, and a move changes only where its actions run.
 
 A Run MAY act on more than its Home Computer. A Computer Grant adds one target the owner allows. The Run resolves the target from the call's optional `computer` argument, checks the five grant conditions, and binds that Computer's runtime on first use.
 
-The Home Computer is always bound. A granted Local Computer is used only while its channel is up. This version grants Local Computers only, so a Hosted Computer is never woken for a granted target.
+The Home Computer binds on the first Computer tool, not at Run start; a granted Local Computer binds the same way and is used only while its channel is up. This version grants Local Computers only, so a Hosted Computer is never woken for a granted target.
 
 The target is resolved before approval and re-checked after it, so a revoked grant cannot run.
 
@@ -149,9 +149,9 @@ A compaction rebuilds the prompt from the record, and the request after it reads
 
 ## Waiting and resuming
 
-A loop stops a run when the Bot's Computer goes offline and resumes it when the Computer is back. A Message sent to an offline Computer waits in the record.
+A purely textual Run continues while its Computer is offline. A Computer tool on an offline Local Computer answers with that reason, and a Run resumes an already approved Local Computer action only after the machine is back. A Hosted Run wakes its Worker on the first Computer tool.
 
-A run stops between two actions when it waits for an Approval, a Question, or a Credential request, when its Computer goes offline, or when a User takes control of its screen. It resumes after the last recorded action, and a recorded action never runs again.
+A run stops between two actions when it waits for an Approval, a Question, or a Credential request, or when a User takes control of its screen. A Computer action interrupted by a lost channel is unknown, and a recorded action never runs again.
 
 A Run MUST wait on at most one request at a time, and one rule decides when a waiting Run expires or resumes.
 

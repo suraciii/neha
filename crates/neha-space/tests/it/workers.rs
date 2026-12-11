@@ -645,7 +645,7 @@ async fn fake_supervisor_with_reset(
     (format!("http://{addr}"), calls, task, gates)
 }
 
-async fn fake_provider() -> (String, tokio::task::JoinHandle<()>) {
+async fn fake_tool_provider() -> (String, tokio::task::JoinHandle<()>) {
     use axum::Router;
     use axum::body::Body;
     use axum::http::header::CONTENT_TYPE;
@@ -653,8 +653,7 @@ async fn fake_provider() -> (String, tokio::task::JoinHandle<()>) {
     use axum::routing::post;
 
     let body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from fake\"}}]}\n\n",
-        "data: {\"choices\":[{\"delta\":{}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf dispatched\\\"}\"}}]}}]}\n\n",
         "data: [DONE]\n\n",
     );
     let app = Router::new().route(
@@ -675,24 +674,83 @@ async fn fake_provider() -> (String, tokio::task::JoinHandle<()>) {
     (format!("http://{addr}/v1"), task)
 }
 
-async fn fake_tool_provider() -> (String, tokio::task::JoinHandle<()>) {
+/// A fake Provider whose first reply calls `shell` and whose next reply is
+/// text, so one approved Computer Action completes the Run.
+async fn fake_tool_then_text_provider() -> (String, tokio::task::JoinHandle<()>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use axum::Router;
     use axum::body::Body;
     use axum::http::header::CONTENT_TYPE;
     use axum::response::Response;
     use axum::routing::post;
 
-    let body = concat!(
+    let tool_body = concat!(
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf dispatched\\\"}\"}}]}}]}\n\n",
         "data: [DONE]\n\n",
     );
+    let text_body = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\n\
+data: [DONE]\n\n";
+    let requests = Arc::new(AtomicUsize::new(0));
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || async move {
-            Response::builder()
-                .header(CONTENT_TYPE, "text/event-stream")
-                .body(Body::from(body))
-                .unwrap()
+        post(move || {
+            let requests = Arc::clone(&requests);
+            async move {
+                let body = match requests.fetch_add(1, Ordering::SeqCst) {
+                    0 => tool_body.to_owned(),
+                    _ => text_body.to_owned(),
+                };
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}/v1"), task)
+}
+
+/// A fake Provider whose first reply is text and whose next reply calls
+/// `shell`, so one Chat answers without a Computer and a later turn needs one.
+async fn fake_text_then_tool_provider() -> (String, tokio::task::JoinHandle<()>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let text_body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from fake\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\n\
+data: [DONE]\n\n";
+    let tool_body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf dispatched\\\"}\"}}]}}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let requests = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let requests = Arc::clone(&requests);
+            async move {
+                let body = match requests.fetch_add(1, Ordering::SeqCst) {
+                    0 => text_body.to_owned(),
+                    1 => tool_body.to_owned(),
+                    _ => text_body.to_owned(),
+                };
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -912,7 +970,7 @@ async fn a_worker_is_created_and_started_on_demand() {
     let token = session["token"].as_str().unwrap().to_owned();
     let mut socket = open_socket(&running.url(), &token).await;
 
-    let (provider, _provider_task) = fake_provider().await;
+    let (provider, _provider_task) = fake_text_then_tool_provider().await;
     command(
         &mut socket,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
@@ -961,7 +1019,7 @@ async fn a_worker_is_created_and_started_on_demand() {
     assert_eq!(bot["computer"]["online"], false);
 
     // The manager creates the worker without starting it: a Hosted Computer
-    // is offline until work wakes it.
+    // is offline until a Run needs it.
     let created = wait_for_call(&calls, "/v1/workers").await;
     assert_eq!(created.authorization, "Bearer supervisor-secret");
     let body = created.body.expect("the create call carries a body");
@@ -982,19 +1040,42 @@ async fn a_worker_is_created_and_started_on_demand() {
         "the worker token is empty"
     );
     assert!(
-        !calls
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|call| call.path.ends_with("/start")),
+        actions_for(&calls, computer, "start") == 0,
         "the manager started a worker with no work"
     );
 
+    // A textual Run needs no Computer: it answers without waking the Worker.
+    let chat_run = MessageSend {
+        chat,
+        text: "hello".to_owned(),
+        file: None,
+        cwd: None,
+        cwd_writable: None,
+        mentions: Vec::new(),
+        all_bots: false,
+        reply_to: None,
+        in_flight_mode: None,
+        app_context: Vec::new(),
+    };
+    let sent = command(&mut socket, CommandCall::MessageSend(chat_run)).await;
+    let chat_run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+    let shown = wait_for_run(&mut socket, chat_run, "succeeded").await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+    // Give the manager one reconcile interval to make a wrong start visible.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "a purely textual Run woke the Worker"
+    );
+
+    // The first Computer tool records demand: the manager starts the Worker
+    // and the action runs through its channel.
     let sent = command(
         &mut socket,
         CommandCall::MessageSend(MessageSend {
             chat,
-            text: "work".to_owned(),
+            text: "dispatch".to_owned(),
             file: None,
             cwd: None,
             cwd_writable: None,
@@ -1006,13 +1087,35 @@ async fn a_worker_is_created_and_started_on_demand() {
         }),
     )
     .await;
-    assert_eq!(sent["targets"][0]["kind"], "queued");
-    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    let shown = command(&mut socket, CommandCall::RunShow { run }).await;
-    assert_eq!(shown["status"], "queued");
+    let tool_run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
     let started = wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
     assert_eq!(started.authorization, "Bearer supervisor-secret");
+
+    let mut device = connect_worker_channel(&running, &first_token, computer).await;
+    assert!(matches!(
+        next_device_frame(&mut device).await,
+        neha_computer::channel::HostFrame::Welcome
+    ));
+    let action = loop {
+        match tokio::time::timeout(Duration::from_secs(5), next_device_frame(&mut device)).await {
+            Ok(neha_computer::channel::HostFrame::Action { id, .. }) => break id,
+            Ok(_) => continue,
+            Err(_) => panic!("the Space never dispatched the shell Action"),
+        }
+    };
+    let reply = neha_computer::channel::DeviceFrame::Result {
+        id: action,
+        status: neha_computer::ActionStatus::Succeeded,
+        output: neha_computer::ToolOutput::full("dispatched"),
+        picture: None,
+    };
+    device
+        .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
+        .await
+        .unwrap();
+    let shown = wait_for_run(&mut socket, tool_run, "succeeded").await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+    device.close(None).await.ok();
 
     // The token is sealed in the database, so a restart hands the same
     // credential to the same worker without a local token file.
@@ -1038,27 +1141,8 @@ async fn a_worker_is_created_and_started_on_demand() {
         json!(first_token),
         "a restart reuses the sealed Worker token"
     );
-    let mut socket = open_socket(&restarted.url(), &token).await;
-    let sent = command(
-        &mut socket,
-        CommandCall::MessageSend(MessageSend {
-            chat,
-            text: "wake the restored worker".to_owned(),
-            file: None,
-            cwd: None,
-            cwd_writable: None,
-            mentions: Vec::new(),
-            all_bots: false,
-            reply_to: None,
-            in_flight_mode: None,
-            app_context: Vec::new(),
-        }),
-    )
-    .await;
-    assert_eq!(sent["targets"][0]["kind"], "queued");
-    wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
-    socket.close(None).await.unwrap();
     restarted.shutdown().await;
+    socket.close(None).await.unwrap();
     _provider_task.abort();
 }
 
@@ -2857,6 +2941,131 @@ async fn wait_for_call(calls: &Arc<Mutex<Vec<Call>>>, path: &str) -> Call {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// Waits until a Run reaches a status and returns its view.
+async fn wait_for_run(socket: &mut Socket, run: Id, status: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let shown = command(socket, CommandCall::RunShow { run }).await;
+        if shown["status"] == json!(status) {
+            return shown;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Run stayed {:?} instead of {status}",
+            shown["status"]
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_approval_does_not_start_the_worker_until_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+    let (provider, _provider_task) = fake_tool_then_text_provider().await;
+    command(
+        &mut socket,
+        CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: neha::surface::ProviderProtocol::ChatCompletions,
+            base_url: provider,
+            api_key: "sk-test".to_owned(),
+            models: vec![neha::surface::ModelSpec {
+                name: "test-model".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+            }],
+            default_model: Some("test-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            personal: false,
+        }),
+    )
+    .await;
+    let created = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: Some(BotComputer::Hosted),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let computer: Id = serde_json::from_value(created["bot"]["computer"].clone()).unwrap();
+    command(
+        &mut socket,
+        CommandCall::RuleAdd {
+            bot,
+            computer: None,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            server: None,
+            skill: None,
+            script: None,
+        },
+    )
+    .await;
+    let sent = command(
+        &mut socket,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "dispatch".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+    let approval = loop {
+        let listed = command(&mut socket, CommandCall::ApprovalList { chat: Some(chat) }).await;
+        if let Some(row) = listed
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["run"] == json!(run)))
+        {
+            break row["approval"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // The card exists before any Worker starts.
+    assert_eq!(actions_for(&calls, computer, "start"), 0);
+    let approval: Id = serde_json::from_value(approval).unwrap();
+    command(
+        &mut socket,
+        CommandCall::ApprovalDecide {
+            approval,
+            allow: true,
+            lasting: false,
+        },
+    )
+    .await;
+    wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_worker_stops_without_work() {
     let dir = tempfile::tempdir().unwrap();

@@ -66,16 +66,6 @@ impl RunDeps {
     pub(crate) fn is_closed(&self) -> bool {
         self.plane.is_closed()
     }
-
-    /// Wakes the worker manager: queued Run work is demand for its Desktop.
-    ///
-    /// The manager otherwise reconciles once a second; a Run that wakes a
-    /// sleeping worker reaches it without that delay.
-    fn notify_worker_demand(&self) {
-        if let Some(worker) = &self.plane.worker_runtime {
-            worker.notify_demand();
-        }
-    }
 }
 
 /// The Bot, Acting User, and Computer one Local first-use claim names.
@@ -299,6 +289,19 @@ impl RunQueue {
         }
         *self.active_work.lock().expect("drain accounting") += 1;
         Some(DrainWork { runs: self })
+    }
+
+    /// Subscribes to the Space stop signal.
+    ///
+    /// A lazy Computer wait ends when the Space stops, so it must observe the
+    /// same transition every pump observes.
+    pub(crate) fn stop_changes(&self) -> watch::Receiver<bool> {
+        self.stop.subscribe()
+    }
+
+    /// Subscribes to the Pod drain signal.
+    pub(crate) fn drain_changes(&self) -> watch::Receiver<bool> {
+        self.drain.subscribe()
     }
 
     /// Ends one Run execution and wakes a drain waiter when it was the last.
@@ -737,7 +740,6 @@ impl RunQueue {
     /// The record already holds the run, so a lost wake-up, or a pump that
     /// ended after a store failure, is healed by the next wake or start.
     pub(crate) fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
-        deps.notify_worker_demand();
         self.wake_main(deps, bot);
         self.wake_subagents_from_projection(deps, bot, None, false);
     }
@@ -854,7 +856,6 @@ impl RunQueue {
 
     /// Wakes one Subagent lane, starting its pump when it is not running.
     fn enqueue_subagent_deps(&self, deps: &RunDeps, bot: Id, subagent: Id) {
-        deps.notify_worker_demand();
         let (admit, gate) = {
             let mut bots = self.bots.lock().expect("run queue lock");
             if *self.stop.borrow() || deps.is_closed() || self.draining() {
@@ -893,7 +894,6 @@ impl RunQueue {
     /// pumps then work the record in its own order, so no wake-up has to be
     /// remembered.
     pub(crate) fn wake_all_deps(&self, deps: &RunDeps) {
-        deps.notify_worker_demand();
         if *self.stop.borrow() || deps.is_closed() || self.draining() {
             return;
         }
@@ -2355,7 +2355,7 @@ fn next_resumable(
         .runs
         .values()
         .filter(|run| run.bot == bot && lane.holds(run) && state.ready_to_resume(run))
-        .filter(|run| computer_online(state, links, runtime, run))
+        .filter(|run| resumable_can_start(state, links, runtime, run))
         .min_by_key(|run| run.seq)
         .cloned()
 }
@@ -2373,42 +2373,96 @@ pub(crate) fn bot_computer_online(
     let Some(computer) = state.bots.get(&bot).map(|bot| bot.computer) else {
         return false;
     };
+    let _ = links;
+    !runtime.is_resetting(computer)
+}
+
+/// Whether a Standing Work occurrence of this Bot waits for its Computer.
+///
+/// Local Standing Work keeps its 24h catch-up semantics: an offline machine
+/// supersedes the older occurrence instead of queuing it. A Hosted Computer
+/// wakes on the Watcher's first Action, so it never waits here.
+pub(crate) fn bot_standing_work_online(
+    state: &crate::state::State,
+    links: &crate::computer_link::ComputerLinks,
+    runtime: &crate::state::runtime::RuntimeEphemeralState,
+    bot: Id,
+) -> bool {
+    let Some(computer) = state.bots.get(&bot).map(|bot| bot.computer) else {
+        return false;
+    };
     if runtime.is_resetting(computer) {
         return false;
     }
-    let remote = state.computers.get(&computer).is_some_and(|view| {
-        view.kind == "local" || (view.kind == "hosted" && links.hosted_workers())
-    });
-
-    !remote || links.online(computer)
+    !state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| view.kind == "local")
+        || links.online(computer)
 }
 
-/// Returns whether the Computer a run works on can take the run now.
-fn computer_online(
+/// Whether one tool needs a Computer to run on.
+fn is_computer_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "shell"
+            | "read_file"
+            | "write_file"
+            | "list_files"
+            | "run_skill_script"
+            | "screenshot"
+            | "screen_act"
+            | "transfer_file"
+    ) || tool.starts_with("app_")
+}
+
+/// Whether a resumable Run must wait for its offline Local Computer.
+///
+/// Resuming a granted Approval that would run a Computer tool, or recovering
+/// an unfinished `write_file`, would spend the User's answer on a machine that
+/// cannot receive it. Local Standing Work keeps its 24h catch-up semantics.
+fn resumable_can_start(
     state: &crate::state::State,
     links: &crate::computer_link::ComputerLinks,
     runtime: &crate::state::runtime::RuntimeEphemeralState,
     run: &RunView,
 ) -> bool {
-    // A recorded final answer needs no machine: it finishes from the record.
     if state.is_final_recovered(run.id) {
         return true;
     }
     let Some(computer) = run.computer else {
         return true;
     };
-    // A reset clears the Workspace between two actions: no run may start on it
-    // until the clear finished.
     if runtime.is_resetting(computer) {
         return false;
     }
-    let remote = state.computers.get(&computer).is_some_and(|view| {
-        view.kind == "local" || (view.kind == "hosted" && links.hosted_workers())
-    });
-
-    !remote || links.online(computer)
+    let Some(view) = state.computers.get(&computer) else {
+        return true;
+    };
+    if view.kind != "local" || links.online(computer) {
+        return true;
+    }
+    if run.origin == neha::record::RunOrigin::StandingWork {
+        return false;
+    }
+    match state.resume_kind(run) {
+        Some(crate::state::waits::ResumeKind::Resumable(
+            crate::state::waits::ResumableWait::Approval(approval),
+        )) => !state
+            .approval(approval)
+            .is_some_and(|view| is_computer_tool(&view.tool)),
+        Some(crate::state::waits::ResumeKind::Recovering) => !run
+            .actions
+            .iter()
+            .any(|action| !action.finished && action.tool == "write_file"),
+        _ => true,
+    }
 }
 
+/// Returns whether the earliest queued run may start now.
+///
+/// Only a reset, or Local Standing Work whose computer is offline, holds the
+/// queue: every interactive Run starts its Model turn without a Computer.
 /// Returns the earliest queued run of a Bot whose Computer can start it.
 ///
 /// A real Computer that is offline holds the queue: the run keeps its place in
@@ -2450,10 +2504,13 @@ fn next_queued(
     if runtime.is_resetting(computer) {
         return None;
     }
-    let remote = state.computers.get(&computer).is_some_and(|view| {
-        view.kind == "local" || (view.kind == "hosted" && links.hosted_workers())
-    });
-    if remote && !links.online(computer) {
+    if run.origin == neha::record::RunOrigin::StandingWork
+        && state
+            .computers
+            .get(&computer)
+            .is_some_and(|view| view.kind == "local")
+        && !links.online(computer)
+    {
         return None;
     }
 
@@ -2602,15 +2659,6 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     if !needs {
         return Ok(());
     }
-    // A delivery Run costs one Model call and one Hosted Computer slice. When
-    // Compute already refuses this Computer (it is draining, its credit ran
-    // out, or the owner reached their limit), the Run would fail the moment it
-    // started and the next pump pass would create another one. Leave the
-    // finished Subagent undelivered until the policy allows work again; the
-    // next wake retries.
-    if delivery_blocked(deps, bot, child.acting).await {
-        return Ok(());
-    }
     let _admit = deps.plane.runs.admit(bot).await;
     let _gate = deps.plane.runs.gate(bot).await;
     let Some(current) = load_delivery_child(deps, child.id).await? else {
@@ -2677,52 +2725,6 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
 /// worker-backed Space is not billed per slice. The check reads the same
 /// admission a Run start reads, so a refusal here is the refusal the delivery
 /// Run would meet.
-async fn delivery_blocked(deps: &RunDeps, bot: Id, acting: Id) -> bool {
-    delivery_blocked_for(
-        deps.plane.worker_runtime.as_deref(),
-        &deps.plane.state,
-        deps.plane.compute_meter.as_ref(),
-        bot,
-        acting,
-    )
-    .await
-}
-
-/// Whether the Hosted Compute seams refuse the work a delivery Run would do.
-async fn delivery_blocked_for(
-    worker: Option<&crate::workers::WorkerRuntime>,
-    state: crate::state::StateRef<'_>,
-    meter: Option<&Arc<crate::compute_meter::ComputeMeter>>,
-    bot: Id,
-    acting: Id,
-) -> bool {
-    let Some(worker) = worker else {
-        return false;
-    };
-    let target = {
-        let Ok(state) = state.read() else {
-            return true;
-        };
-        let Some(computer) = state.bots.get(&bot).map(|bot| bot.computer) else {
-            return true;
-        };
-        match state.computers.get(&computer) {
-            Some(view) if view.kind == "hosted" => Some((computer, view.owner)),
-            _ => None,
-        }
-    };
-    let Some((computer, owner)) = target else {
-        return false;
-    };
-    if worker.draining_reason(computer).is_some() {
-        return true;
-    }
-    let Some(meter) = meter else {
-        return false;
-    };
-    meter.check_allowed(owner, acting).await.is_err()
-}
-
 /// Reads the Runs and cursors one delivery decision needs from the projection.
 ///
 /// The caller re-reads the child from Hot before it asks, and the anchor
@@ -3013,88 +3015,6 @@ mod tests {
         assert!(!bot_computer_online(&state, &links, &process, bot));
         process.end_reset(computer);
         assert!(bot_computer_online(&state, &links, &process, bot));
-    }
-
-    /// A finished Subagent whose delivery Run Hosted Compute refuses must stay
-    /// undelivered: queueing it would only fail it, and the next pump pass
-    /// would queue another one.
-    #[tokio::test]
-    async fn a_refused_hosted_computer_keeps_a_finished_subagent_undelivered() {
-        use std::time::Duration;
-
-        use crate::state::{HotControlState, SharedState};
-
-        let directory = tempfile::tempdir().unwrap();
-        let home = crate::home::Home::open(directory.path()).unwrap();
-        let store = crate::store::Store::open(&home).await.unwrap();
-        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
-            "http://127.0.0.1:1",
-            "secret",
-            false,
-            Duration::from_secs(60),
-        ))
-        .unwrap();
-        let computer = neha::id::Id::new();
-        let bot = neha::id::Id::new();
-        let state = SharedState::from_state(HotControlState::default());
-        {
-            let mut state = state.write().unwrap();
-            state.computers.insert(
-                computer,
-                serde_json::from_value(serde_json::json!({
-                    "id": computer,
-                    "owner": bot,
-                    "kind": "hosted",
-                    "online": false,
-                    "workspace": "workspaces/test",
-                    "name": "Test",
-                    "sharing": "exclusive",
-                    "space": false,
-                }))
-                .unwrap(),
-            );
-            state.bots.insert(
-                bot,
-                serde_json::from_value(serde_json::json!({
-                    "id": bot,
-                    "owner": bot,
-                    "name": "Test",
-                    "computer": computer,
-                    "chat": bot,
-                }))
-                .unwrap(),
-            );
-        }
-        assert!(
-            !super::delivery_blocked_for(Some(worker.as_ref()), &state, None, bot, bot).await,
-            "a Computer that is not draining admits a delivery"
-        );
-        worker.mark_draining(computer, "Hosted Computers are paused by the Operator");
-        assert!(
-            super::delivery_blocked_for(Some(worker.as_ref()), &state, None, bot, bot).await,
-            "a draining Computer takes no new delivery Run"
-        );
-        worker.clear_draining(computer);
-        assert!(!super::delivery_blocked_for(Some(worker.as_ref()), &state, None, bot, bot).await);
-
-        // A paused policy refuses the delivery Run's admission just like the
-        // Run start would, so the delivery is not queued to fail.
-        let paused = crate::compute_meter::ComputeMeter::new(
-            store,
-            state.clone(),
-            None,
-            None,
-            None,
-            neha::usage::ComputePolicy {
-                rate_micro_usd_per_hour: 60_000,
-                paused: true,
-            },
-        );
-        assert!(
-            super::delivery_blocked_for(Some(worker.as_ref()), &state, Some(&paused), bot, bot)
-                .await,
-            "a paused Hosted Compute policy blocks the delivery before it starts"
-        );
     }
 
     #[tokio::test]

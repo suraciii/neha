@@ -124,10 +124,11 @@ pub(super) fn plan_approval(
         .get(&computer)
         .cloned()
         .ok_or_else(|| LoopError::Record("the run has no Computer".to_owned()))?;
-    // A granted Local Computer that is offline answers before a card: an
-    // answer could not run, and the Model must say so instead of asking the
-    // User to approve a command the machine will never see.
-    if computer != home && computer_view.kind == "local" && !log.links().online(computer) {
+    // A Local Computer that is offline answers before a card: an answer could
+    // not run, and the Model must say so instead of asking the User to approve
+    // a command the machine will never see. Home and granted Local share this
+    // rule; a sleeping Hosted Computer still asks and wakes on approval.
+    if computer_view.kind == "local" && !log.links().online(computer) {
         return Ok(ApprovalPlan::Refuse(format!(
             "{} is offline, so nothing can run there now",
             computer_view.name
@@ -458,14 +459,18 @@ fn transfer_precheck(
     {
         return Some("transfer_file does not copy through a parent directory".to_owned());
     }
-    if source != home
-        && state
-            .computers
-            .get(&source)
-            .is_some_and(|view| view.kind == "local")
+    if state
+        .computers
+        .get(&source)
+        .is_some_and(|view| view.kind == "local")
         && !log.links().online(source)
     {
         return Some("the source Computer is offline, so nothing can be read there now".to_owned());
+    }
+    if let Some(worker) = log.plane.worker_runtime.as_ref()
+        && let Some(reason) = worker.draining_reason(source)
+    {
+        return Some(reason);
     }
     if let Err(error) =
         crate::bot::computer_access::resolve_run_computer_use(state, run, bot, source)

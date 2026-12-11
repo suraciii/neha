@@ -333,21 +333,17 @@ async fn chat_list_keeps_the_later_failure_after_an_earlier_success() {
     )
     .await;
 
-    // The Computer goes away before the queue forms: the first request queues
-    // ahead of the second instead of being redirected.
-    local.device.close(None).await.unwrap();
-    wait_offline(&mut local.socket, local.computer).await;
+    // The first request asks before its action and waits. The second request
+    // behind it answers instead of waiting: a waiting run does not hold its
+    // Bot's queue.
     let first = submit(&mut local.socket, local.chat, "run pwd", None).await;
     let first = run_of(&first);
-    let second = submit(&mut local.socket, local.chat, "second", None).await;
-    let second = run_of(&second);
-    local.device = connect_computer(&running, &local.machine, local.computer).await;
-    wait_online(&mut local.socket, local.computer).await;
-
     let approval: Id = serde_json::from_value(
         approval_for_run(&mut local.socket, first).await["approval"].clone(),
     )
     .unwrap();
+    let second = submit(&mut local.socket, local.chat, "second", None).await;
+    let second = run_of(&second);
     assert_eq!(
         chat_view(&mut local.socket, local.chat).await["status"],
         "waiting"

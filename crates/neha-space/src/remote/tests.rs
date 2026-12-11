@@ -8,7 +8,7 @@ use neha_computer::channel::{DeviceFrame, HostFrame};
 use neha_computer::{Action, ActionStatus, ByteError, ComputerRuntime, ToolOutput};
 use tokio::sync::mpsc;
 
-use super::{RemoteRuntime, TIMEOUT_GRACE};
+use super::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
 use crate::computer_link::{Answer, ComputerLink, ComputerLinks, OFFLINE, PictureBytes, answer};
 
 /// A runtime over a fresh channel, with a 50ms answer limit.
@@ -35,6 +35,76 @@ fn remote() -> (
     );
 
     (runtime, link, bot, outgoing)
+}
+
+#[tokio::test]
+async fn a_lazy_local_runtime_answers_offline_at_once_and_binds_after_connect() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let bot = Id::new();
+    let runs = Arc::new(crate::bot::run::RunQueue::new());
+    let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+    let connector = Arc::new(RemoteConnector::new(
+        computer,
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        false,
+        "action",
+        Arc::clone(&links),
+        None,
+        None,
+        Arc::clone(&runs),
+        state,
+        runs.stop_changes(),
+        None,
+    ));
+    let runtime = RemoteRuntime::lazy(connector, bot, links.ids(), Duration::from_millis(50));
+
+    // No channel yet: the Local Computer is offline and the call answers now
+    // instead of waiting out the action timeout.
+    let started = std::time::Instant::now();
+    let offline = runtime
+        .execute(Action::Shell {
+            command: "echo hi".to_owned(),
+        })
+        .await;
+    assert_eq!(offline.status, ActionStatus::Failed);
+    assert!(
+        offline.output.text.contains("offline"),
+        "{}",
+        offline.output.text
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+
+    // A later connect is still reachable: the failed bind was not cached.
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let call = tokio::spawn({
+        let runtime = Arc::new(runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
 }
 
 #[tokio::test]

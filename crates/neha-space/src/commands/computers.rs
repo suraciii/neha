@@ -1511,27 +1511,10 @@ pub(crate) async fn computer_stop(
     // before deciding whether the Desktop is still idle: a Run or a viewer
     // that appears while this command waits must refuse the Stop.
     let _lifecycle = worker.lock_lifecycle(computer).await;
-    {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let busy = state.runs.values().any(|run| {
-            run.status.is_active()
-                && (run
-                    .computer
-                    .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
-                    == Some(computer)
-                    || run
-                        .actions
-                        .iter()
-                        .any(|action| action.computer == Some(computer)))
-        });
-        if busy {
-            return Err(ApiError::invalid_argument(
-                "a Desktop with work or a watcher cannot sleep",
-            ));
-        }
+    if worker.has_run_demand(computer) {
+        return Err(ApiError::invalid_argument(
+            "a Desktop with work or a watcher cannot sleep",
+        ));
     }
     let watched = context
         .screens

@@ -10,7 +10,7 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 2. A Local Computer runs Neha and connects out to the Space.
 3. A Bot does what its Computer can do.
 4. Where Neha cannot set up an isolated environment, a Space has no Hosted Computer.
-5. A worker-backed Hosted Computer MAY be asleep, and work or its User wakes it.
+5. A worker-backed Hosted Computer MAY be asleep, and a Computer tool, Hosted Watcher check, Watch, or Wake wakes it.
 6. A worker-backed Hosted Computer runs only while [Billing](../billing/product.md#admission) admits its Hosted Compute.
 7. Every Bot has exactly one Home Computer. An action that names no Computer runs there, and so does every Watcher.
 8. A Computer Grant applies only in the Computer owner's own private Chat, during a Run that owner started.
@@ -109,7 +109,7 @@ A Computer that has not greeted yet names no access and no fence: the pairing an
 
 A Computer that is offline keeps its Bots and their memory, and its Bots work again when it comes back.
 
-A Message sent to a Bot waits while the Computer assigned to it is offline. Waiting work starts when that Computer is online, including after a move to another online Computer, and a Message wakes a worker-backed Hosted Computer.
+A Message starts its Model turn without waiting for the Computer assigned to it. A Computer tool that needs an offline Local Computer answers with that reason before any approval card, and a worker-backed Hosted Computer wakes on its first Computer tool, Hosted Watcher check, Watch, or Wake.
 
 A run that already started keeps the Computer it started on; [design](design.md#moving-a-bot) covers the move, and the Chat shows the offline Computer.
 
@@ -139,11 +139,11 @@ The Space Owner or an Admin MAY stop any Hosted Computer's Worker, even one with
 
 A Run in flight then fails or becomes unknown, as a lost channel does. Queued or waiting work wakes the Hosted Computer again on the Supervisor's next tick.
 
-A worker-backed Hosted Computer is asleep, starting, or awake. A Run wakes it, and its owner MAY wake or stop it from the Computers list. A Wake holds it awake without work for ten minutes; the idle period applies after the hold.
+A worker-backed Hosted Computer is asleep, starting, or awake. A Computer tool, Hosted Watcher check, Watch, or Wake wakes it; a purely textual Run does not. The owner MAY wake or stop it from the Computers list, and a Wake holds it awake without work for ten minutes.
 
-A worker-backed Hosted Computer with a Run or a watched Screen cannot sleep, and a Space that keeps worker-backed Hosted Computers awake refuses Stop and offers none.
+A worker-backed Hosted Computer with live Run Computer demand or a watched Screen cannot sleep. A Run that only chats or waits for an answer holds no demand, so the idle period MAY stop the Worker. A Space that keeps worker-backed Hosted Computers awake refuses Stop and offers none.
 
-A Wake, a Watch that opens a Screen, and a Run pass [Billing admission](../billing/product.md#admission) before the Worker starts. A refusal states why and starts no Worker.
+A Wake, a Watch that opens a Screen, a Hosted Watcher check, and the first Computer tool that needs a Worker pass [Billing admission](../billing/product.md#admission) before the Worker starts. A refusal states why and starts no Worker.
 
 An `always_on` Hosted Computer yields to Billing like any other: a pause, a spent credit, or a reached Member limit drains it. [Billing](../billing/product.md#draining) owns what a drain refuses and when the Computer stops.
 
@@ -320,7 +320,7 @@ A credential never appears in a Chat or a Group.
 
 The owner of a Local Computer MAY revoke its access to the Space. Revocation deletes the machine's credential and disconnects its running Computer process; the machine MUST pair again to serve the Space.
 
-The Computer record stays. It is shown offline, its Bots stay assigned and wait, and a later pairing creates a new Computer rather than restoring the old credential.
+The Computer record stays. It is shown offline, its Bots stay assigned and keep chatting, and a Computer tool answers offline until a later pairing creates a new Computer rather than restoring the old credential.
 
 ## Gaps
 

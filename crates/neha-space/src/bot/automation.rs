@@ -624,10 +624,12 @@ impl<'a> StandingOps<'a> {
                 .map_err(|_| ApiError::internal("state lock"))?;
             if let Some(server) = self.server {
                 server.runtime.lock().is_ok_and(|runtime| {
-                    crate::bot::run::bot_computer_online(&state, self.links, &runtime, work.bot)
+                    crate::bot::run::bot_standing_work_online(
+                        &state, self.links, &runtime, work.bot,
+                    )
                 })
             } else {
-                crate::bot::run::bot_computer_online(
+                crate::bot::run::bot_standing_work_online(
                     &state,
                     self.links,
                     &crate::state::runtime::RuntimeEphemeralState::default(),

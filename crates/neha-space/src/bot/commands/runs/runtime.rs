@@ -25,6 +25,7 @@ use crate::bot::run::{
 };
 use crate::commands::plane::CommandPlane;
 use crate::local::LocalPluginRoot;
+use crate::remote::RemoteConnector;
 use crate::secrets::Secrets;
 use crate::state::State;
 use crate::store::Store;
@@ -678,6 +679,24 @@ impl RedactingRuntime<'_> {
         self.log.as_ref().and_then(RunLog::draining_refusal)
     }
 
+    /// Why the target Computer stopped admitting work, when Hosted Compute
+    /// drained it. The Home check reads the Run's own Computer; a granted
+    /// target reads that target's drain state.
+    fn draining_denial(&self, target: Id) -> Option<String> {
+        if target == self.computer {
+            return self.draining_refusal();
+        }
+        let worker = self
+            .plane
+            .as_ref()
+            .and_then(|plane| plane.worker_runtime.as_ref())
+            .or_else(|| {
+                self.deps
+                    .and_then(|deps| deps.plane.worker_runtime.as_ref())
+            })?;
+        worker.draining_reason(target)
+    }
+
     /// Returns the failure that stops a `screen_act` batch, or the Run's
     /// terminal refusal when the batch stopped because the Computer drained.
     /// A drain refuses every later step, so the loop must end the Run instead
@@ -901,7 +920,7 @@ impl RedactingRuntime<'_> {
         }
         // The Computer may have begun to drain since the loop authorized this
         // Action. Nothing more may reach a Worker that is going away.
-        if let Some(reason) = self.draining_refusal() {
+        if let Some(reason) = self.draining_denial(target) {
             return neha_computer::ActionResult::failed(reason);
         }
         // The grant is checked again here, after the answer and before the
@@ -995,6 +1014,38 @@ impl RedactingRuntime<'_> {
         self.finalize_result(result, &selection).await
     }
 
+    /// Builds the lazy bind authority for one target Computer.
+    fn remote_connector(
+        &self,
+        plane: &Arc<CommandPlane>,
+        computer: Id,
+        owner: Id,
+        hosted: bool,
+        reason: &'static str,
+    ) -> Arc<RemoteConnector> {
+        let budget = self.state.read().ok().and_then(|state| {
+            state
+                .runs
+                .get(&self.run)
+                .and_then(|run| run.budget_deadline)
+        });
+        Arc::new(RemoteConnector::new(
+            computer,
+            owner,
+            self.acting,
+            self.run,
+            hosted,
+            reason,
+            Arc::clone(&plane.links),
+            plane.worker_runtime.clone(),
+            plane.compute_meter.clone(),
+            Arc::clone(&plane.runs),
+            plane.state.clone(),
+            plane.runs.stop_changes(),
+            budget,
+        ))
+    }
+
     /// Returns the runtime for one Computer, binding a granted one on first use.
     async fn runtime_for(&self, computer: Id) -> Result<Arc<RunRuntime>, String> {
         if computer == self.computer {
@@ -1067,13 +1118,6 @@ impl RedactingRuntime<'_> {
             }
             return Ok(runtime);
         }
-        if kind == "hosted" && !plane.links.online(computer) {
-            wake_granted_hosted(&plane, computer, owner, self.acting).await?;
-        }
-        let link = plane
-            .links
-            .link(computer)
-            .ok_or_else(|| "the Computer is offline".to_owned())?;
         let access = self
             .log
             .as_ref()
@@ -1084,10 +1128,16 @@ impl RedactingRuntime<'_> {
             .map(|deps| deps.tool_timeout)
             .unwrap_or_default()
             .saturating_add(crate::remote::TIMEOUT_GRACE);
+        let hosted = kind == "hosted";
         let runtime = Arc::new(RunRuntime::Remote(
-            crate::remote::RemoteRuntime::new(link, self.bot, plane.links.ids(), timeout)
-                .with_access(crate::bot::run::run_access(&access, None))
-                .with_env(self.system_env.clone()),
+            crate::remote::RemoteRuntime::lazy(
+                self.remote_connector(&plane, computer, owner, hosted, "action"),
+                self.bot,
+                plane.links.ids(),
+                timeout,
+            )
+            .with_access(crate::bot::run::run_access(&access, None))
+            .with_env(self.system_env.clone()),
         ));
         if let Ok(mut granted) = self.granted.lock() {
             granted.insert(computer, Arc::clone(&runtime));
@@ -1126,33 +1176,54 @@ impl RedactingRuntime<'_> {
             .map(Arc::clone)
             .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)))
             .ok_or_else(|| "the Space has no command plane".to_owned())?;
-        let Some(link) = plane.links.link(computer) else {
-            if computer == self.computer {
-                return self
-                    .inner
-                    .write_bytes(path, bytes)
-                    .await
-                    .map_err(|error| error.to_string());
-            }
-            return Err("the Computer is offline".to_owned());
+        let (kind, owner) = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| "the Space state is locked".to_owned())?;
+            let view = state
+                .computers
+                .get(&computer)
+                .ok_or_else(|| "that Computer does not exist".to_owned())?;
+            (view.kind.clone(), view.owner)
         };
+        // A process-local Hosted Computer has no channel: its own sandbox
+        // runtime writes inside its Workspace, never the Home Computer's.
+        if kind == "hosted" && !plane.links.hosted_workers() {
+            let runtime = if computer == self.computer {
+                Arc::clone(&self.inner)
+            } else {
+                self.runtime_for(computer).await?
+            };
+            return runtime
+                .write_bytes(path, bytes)
+                .await
+                .map_err(|error| error.to_string());
+        }
         let timeout = self
             .deps
             .map(|deps| deps.tool_timeout)
             .unwrap_or_default()
             .saturating_add(crate::remote::TIMEOUT_GRACE);
-        crate::remote::RemoteRuntime::new(link, self.bot, plane.links.ids(), timeout)
-            .with_access(neha_computer::channel::AccessFrame {
-                full_access: false,
-                write_roots: roots,
-                read_roots: access.read_grants,
-                current_grants: None,
-                current_read_grants: None,
-            })
-            .with_env(self.system_env.clone())
-            .write_bytes(path, bytes)
-            .await
-            .map_err(|error| error.to_string())
+        // A sleeping Hosted destination binds here, with its Run demand, and
+        // writes through the narrow one-shot frame: never the Home runtime.
+        crate::remote::RemoteRuntime::lazy(
+            self.remote_connector(&plane, computer, owner, kind == "hosted", "action"),
+            self.bot,
+            plane.links.ids(),
+            timeout,
+        )
+        .with_access(neha_computer::channel::AccessFrame {
+            full_access: false,
+            write_roots: roots,
+            read_roots: access.read_grants,
+            current_grants: None,
+            current_read_grants: None,
+        })
+        .with_env(self.system_env.clone())
+        .write_bytes(path, bytes)
+        .await
+        .map_err(|error| error.to_string())
     }
 
     /// Answers `list_computers` from the projection and the live links.
@@ -1372,52 +1443,6 @@ impl RedactingRuntime<'_> {
                 .to_string(),
             ))),
             Err(error) => Ok(neha_computer::ActionResult::failed(error.to_string())),
-        }
-    }
-}
-
-/// Wakes a granted worker-backed Computer for one action.
-///
-/// The actor is the Run's acting User, not the machine's owner: Hosted Compute
-/// pricing follows the person the work is for. The wake is the same hold a
-/// `computer wake` command takes, so the manager starts the Worker and the
-/// channel comes up; the action waits for it under a bounded deadline.
-async fn wake_granted_hosted(
-    plane: &CommandPlane,
-    computer: Id,
-    owner: Id,
-    acting: Id,
-) -> Result<(), String> {
-    if let Some(meter) = &plane.compute_meter
-        && let Err(refusal) = meter.check_allowed(owner, acting).await
-    {
-        return Err(refusal.privacy_safe().message());
-    }
-    let worker = plane
-        .worker_runtime
-        .as_ref()
-        .ok_or_else(|| "this Space does not run managed Desktops".to_owned())?;
-    worker.clear_draining(computer);
-    worker
-        .wake(computer)
-        .await
-        .map_err(|error| format!("the Desktop could not start: {error}"))?;
-    plane.links.notify_change(computer);
-    let mut changes = plane.links.changes();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
-    loop {
-        if plane.links.online(computer) {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err("the Desktop did not start in time".to_owned());
-        }
-        if plane.is_closed() {
-            return Err("the Space is closed".to_owned());
-        }
-        tokio::select! {
-            _ = changes.recv() => {}
-            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
         }
     }
 }
