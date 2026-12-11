@@ -319,11 +319,14 @@ impl PostgresHostStore {
         }
         let id = Id::new();
         let created_at = Timestamp::now().as_microseconds();
-        let mut connection = self.pool.acquire().await?;
-        pg_query("BEGIN IMMEDIATE")
+        let mut transaction = self.pool.begin().await?;
+        let connection = &mut *transaction;
+        let result = async {
+            pg_query(
+                "SELECT pg_advisory_xact_lock(734_220_011, hashtext(COALESCE(current_schema(), '')))",
+            )
             .execute(&mut *connection)
             .await?;
-        let result = async {
             let host_accounts: i64 = pg_query_scalar("SELECT COUNT(*) FROM host_accounts")
                 .fetch_one(&mut *connection)
                 .await?;
@@ -371,11 +374,11 @@ impl PostgresHostStore {
         .await;
         match result {
             Ok(account) => {
-                pg_query("COMMIT").execute(&mut *connection).await?;
+                transaction.commit().await?;
                 Ok(account)
             }
             Err(error) => {
-                let _ = pg_query("ROLLBACK").execute(&mut *connection).await;
+                let _ = transaction.rollback().await;
                 Err(error)
             }
         }
@@ -398,6 +401,11 @@ impl PostgresHostStore {
         let mut transaction = self.pool.begin().await?;
         let connection = &mut *transaction;
         let result = async {
+            pg_query(
+                "SELECT pg_advisory_xact_lock(734_220_011, hashtext(COALESCE(current_schema(), '')))",
+            )
+            .execute(&mut *connection)
+            .await?;
             let accounts: i64 = pg_query_scalar("SELECT COUNT(*) FROM host_accounts")
                 .fetch_one(&mut *connection)
                 .await?;
@@ -2273,7 +2281,7 @@ impl PostgresHostStore {
     /// Marks a non-Owner Membership left and revokes only this Space's
     /// credentials. The root Sessions stay live for every other Space.
     ///
-    /// `BEGIN IMMEDIATE` makes the Owner check, the left marker, and the
+    /// Serializing on the Space directory lock makes the Owner check, the left marker, and the
     /// credential deletion one decision. A concurrent second leave sees the
     /// retained Membership and can finish the same idempotent cleanup.
     pub async fn leave_space(&self, space_id: Id, account_id: Id) -> Result<SpaceLeave, HostError> {
@@ -4256,11 +4264,11 @@ impl PostgresHostStore {
         .await;
         match result {
             Ok(space) => {
-                pg_query("COMMIT").execute(&mut *connection).await?;
+                transaction.commit().await?;
                 Ok(space)
             }
             Err(error) => {
-                let _ = pg_query("ROLLBACK").execute(&mut *connection).await;
+                let _ = transaction.rollback().await;
                 Err(error)
             }
         }

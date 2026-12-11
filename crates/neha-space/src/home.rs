@@ -381,58 +381,11 @@ pub enum HomeLockError {
     Io(#[from] std::io::Error),
 }
 
-#[cfg(unix)]
 fn lock_exclusive(file: &fs::File) -> Result<(), HomeLockError> {
-    use std::os::unix::io::AsRawFd;
-
-    // SAFETY: `file` owns this descriptor for the call and the lock attaches
-    // to the open file description it names, not to memory. `flock` neither
-    // reads nor writes anything else.
-    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if result == 0 {
-        return Ok(());
-    }
-    let error = std::io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN => Err(HomeLockError::Busy),
-        _ => Err(HomeLockError::Io(error)),
-    }
-}
-
-#[cfg(windows)]
-fn lock_exclusive(file: &fs::File) -> Result<(), HomeLockError> {
-    use std::os::windows::io::AsRawHandle;
-
-    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, HANDLE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
-    };
-    use windows_sys::Win32::System::IO::OVERLAPPED;
-
-    // A zeroed `OVERLAPPED` locks the whole file from offset zero; the call
-    // only writes to it while running.
-    // SAFETY: `OVERLAPPED` is a plain Win32 struct that is valid when zeroed,
-    // and the pointer below is valid for the duration of the call.
-    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-    // SAFETY: the handle belongs to `file`, which outlives the call. The flags
-    // ask for one exclusive, non-blocking whole-file lock on that handle.
-    let locked = unsafe {
-        LockFileEx(
-            file.as_raw_handle() as HANDLE,
-            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-            0,
-            u32::MAX,
-            u32::MAX,
-            &mut overlapped,
-        )
-    };
-    if locked != 0 {
-        return Ok(());
-    }
-    let error = std::io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(code) if code == ERROR_LOCK_VIOLATION as i32 => Err(HomeLockError::Busy),
-        _ => Err(HomeLockError::Io(error)),
+    match file.try_lock() {
+        Ok(()) => Ok(()),
+        Err(fs::TryLockError::WouldBlock) => Err(HomeLockError::Busy),
+        Err(fs::TryLockError::Error(error)) => Err(HomeLockError::Io(error)),
     }
 }
 

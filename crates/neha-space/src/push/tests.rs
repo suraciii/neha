@@ -1545,18 +1545,50 @@ async fn a_standard_proxy_variable_is_not_discarded() {
 
 #[tokio::test]
 async fn an_explicit_push_proxy_receives_the_delivery() {
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "push::tests::proxy_probe_child", "--nocapture"])
-        .env("NEHA_TEST_PROXY_PROBE", "1")
-        .env("NO_PROXY", "")
-        .env_remove("HTTPS_PROXY")
-        .env_remove("ALL_PROXY")
-        .status()
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 4096];
+            let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                .await
+                .unwrap();
+            request.extend_from_slice(&chunk[..read]);
+            if read == 0 || request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        assert!(String::from_utf8_lossy(&request).starts_with("POST http://1.1.1.1/push HTTP/1.1"));
+        tokio::io::AsyncWriteExt::write_all(
+            &mut socket,
+            b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n",
+        )
+        .await
         .unwrap();
+    });
+    let status = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "push::tests::proxy_probe_child", "--nocapture"])
+            .env("NEHA_TEST_PROXY_PROBE", "1")
+            .env("NEHA_PUSH_PROXY", format!("http://{address}"))
+            .env("NO_PROXY", "")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("ALL_PROXY")
+            .status()
+            .unwrap()
+    })
+    .await
+    .unwrap();
     assert!(
         status.success(),
         "the explicit proxy must receive push delivery"
     );
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("the mock push proxy must receive the child request within 10s")
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1632,33 +1664,6 @@ fn proxy_probe_child() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        // This child process is single-threaded and exists only for this probe.
-        unsafe { std::env::set_var("NEHA_PUSH_PROXY", format!("http://{address}")) };
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            loop {
-                let mut chunk = [0_u8; 4096];
-                let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
-                    .await
-                    .unwrap();
-                request.extend_from_slice(&chunk[..read]);
-                if read == 0 || request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            assert!(
-                String::from_utf8_lossy(&request).starts_with("POST http://1.1.1.1/push HTTP/1.1")
-            );
-            tokio::io::AsyncWriteExt::write_all(
-                &mut socket,
-                b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n",
-            )
-            .await
-            .unwrap();
-        });
         let (_directory, push) = push().await;
         let subscription = Subscription {
             endpoint: "http://1.1.1.1/push".to_owned(),
@@ -1671,7 +1676,6 @@ fn proxy_probe_child() {
             push.deliver(&subscription, br#"{"kind":"finished"}"#).await,
             Delivery::Sent
         ));
-        server.await.unwrap();
     });
 }
 

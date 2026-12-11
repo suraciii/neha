@@ -905,7 +905,7 @@ mod tests {
             "neha.example.com:443",
             "team-1.neha.example.com",
             "team-1.neha.example.com:8443",
-            "a.neha.example.com",
+            "abc.neha.example.com",
             "Team-1.neha.example.com",
         ] {
             let mut req = request(&hosted_ws);
@@ -924,7 +924,9 @@ mod tests {
             "other.example.com",
             "neha.example.com.evil",
             "bad_address.neha.example.com",
+            "a.neha.example.com",
             "ab.neha.example.com",
+            "team--1.neha.example.com",
             "-team.neha.example.com",
             "team-.neha.example.com",
             "a.b.neha.example.com",

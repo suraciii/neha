@@ -120,6 +120,12 @@ impl DeploymentRuntime {
             return StatusCode::BAD_REQUEST.into_response();
         };
         let host_name = host.split(':').next().unwrap_or(&host);
+        let is_head = request.method() == axum::http::Method::HEAD;
+        let is_pod_probe = matches!(
+            *request.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD
+        ) && matches!(path, "/healthz" | "/readyz");
+        let is_ip_host = is_ip_authority(&host);
         if let AddressMode::SingleOrigin { default_address } = &hosting.cp.policy.address_mode {
             let Ok(origin) = reqwest::Url::parse(&hosting.cp.config.origin) else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -127,7 +133,11 @@ impl DeploymentRuntime {
             let external_host = hosting.cp.external_origin().is_some_and(|external| {
                 neha_space::server::same_authority(external, &host, "https")
             });
-            if !single_origin_host(&host, &origin) && !external_host {
+            let matches_origin = single_origin_host(&host, &origin) || external_host;
+            if is_pod_probe && (matches_origin || is_ip_host) {
+                return hosting.pod_health_response(path == "/readyz", is_head);
+            }
+            if !matches_origin {
                 let local_redirect = !hosting.cp.policy.security.require_email
                     && origin.scheme() == "http"
                     && origin.host_str() == Some(local_domain(&hosting.cp.config.root).as_str())
@@ -147,12 +157,10 @@ impl DeploymentRuntime {
                 }
                 return StatusCode::NOT_FOUND.into_response();
             }
-            let path = request.uri().path();
             let space_metrics = path == "/metrics"
                 && (hosting.role == Role::Space || !hosting.cp.proxy.deployment().is_cluster());
             let host_plane = path == "/api/host"
                 || path.starts_with("/api/host/")
-                || matches!(path, "/healthz" | "/readyz")
                 || (path == "/metrics" && !space_metrics);
             if host_plane {
                 if hosting.role == Role::Space {
@@ -176,7 +184,7 @@ impl DeploymentRuntime {
             let default = match hosting.cp.store.space_by_address(default_address).await {
                 Ok(Some(space)) => space,
                 Ok(None) => {
-                    if matches!(path, "/readyz" | "/metrics") {
+                    if path == "/metrics" {
                         return Self::setup_required_response();
                     }
                     if path == "/api" || path.starts_with("/api/") {
@@ -190,7 +198,7 @@ impl DeploymentRuntime {
                 Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             };
             let active = default.deleted_at.is_none() && default.status == "active";
-            if !active && matches!(path, "/readyz" | "/metrics") {
+            if !active && path == "/metrics" {
                 return Self::setup_required_response();
             }
             if !active && is_api {
@@ -225,6 +233,9 @@ impl DeploymentRuntime {
                 }
                 Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             };
+        }
+        if is_pod_probe && (host_name == hosting.cp.config.domain || is_ip_host) {
+            return hosting.pod_health_response(path == "/readyz", is_head);
         }
         if host_name == hosting.cp.config.domain {
             if hosting.role == Role::Space {
@@ -301,6 +312,22 @@ impl DeploymentRuntime {
         }
     }
 
+    /// Answers Pod liveness (`/healthz`) and readiness (`/readyz`) uniformly
+    /// across all roles (`All`, `Host`, and `Space`).
+    ///
+    /// Readiness flips to `503` as soon as shutdown starts or a Cluster Space
+    /// Pod drains or self-fences, while liveness keeps answering `200` so
+    /// in-flight drain can finish cleanly.
+    fn pod_health_response(&self, readiness: bool, head: bool) -> Response {
+        if readiness && self.cluster_fenced_or_draining() {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        } else if head {
+            StatusCode::OK.into_response()
+        } else {
+            "ok".into_response()
+        }
+    }
+
     /// Builds the canonical 421 answer for an internal activation request.
     async fn owner_moved_response(&self, space_id: Id) -> Response {
         #[cfg(feature = "postgres")]
@@ -323,7 +350,7 @@ impl DeploymentRuntime {
             Some(address) => (
                 StatusCode::MISDIRECTED_REQUEST,
                 [(
-                    "x-neha-owner-addr",
+                    neha::cluster::OWNER_ADDR_HEADER,
                     axum::http::HeaderValue::from_str(&address)
                         .unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
                 )],
@@ -332,4 +359,36 @@ impl DeploymentRuntime {
             None => StatusCode::MISDIRECTED_REQUEST.into_response(),
         }
     }
+}
+
+/// Returns whether a `Host` header authority names an IP literal (IPv4 or
+/// bracketed IPv6) with an optional valid non-zero port.
+fn is_ip_authority(value: &str) -> bool {
+    if value.contains('@') {
+        return false;
+    }
+    if let Some(rest) = value.strip_prefix('[') {
+        let Some((addr, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty() {
+            let Some(port) = tail.strip_prefix(':') else {
+                return false;
+            };
+            if port.parse::<u16>().ok().is_none_or(|port| port == 0) {
+                return false;
+            }
+        }
+        return addr.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    let (addr, port) = match value.split_once(':') {
+        Some((addr, port)) => (addr, Some(port)),
+        None => (value, None),
+    };
+    if let Some(port) = port
+        && port.parse::<u16>().ok().is_none_or(|port| port == 0)
+    {
+        return false;
+    }
+    addr.parse::<std::net::Ipv4Addr>().is_ok()
 }

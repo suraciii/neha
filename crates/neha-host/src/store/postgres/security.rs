@@ -36,9 +36,7 @@ impl PostgresHostStore {
         name: Option<&str>,
     ) -> Result<HostPasskey, HostError> {
         let mut transaction = self.pool.begin().await?;
-        pg_query("SELECT pg_advisory_xact_lock(734_220_010)")
-            .execute(&mut *transaction)
-            .await?;
+        lock_account(&mut transaction, account).await?;
         let now = Timestamp::now().as_microseconds();
         let (idle, aged) = liveness_cutoffs(now);
         let inserted = pg_query(
@@ -154,9 +152,7 @@ impl PostgresHostStore {
         name: Option<&str>,
     ) -> Result<bool, HostError> {
         let mut transaction = self.pool.begin().await?;
-        pg_query("SELECT pg_advisory_xact_lock(734_220_010)")
-            .execute(&mut *transaction)
-            .await?;
+        lock_account(&mut transaction, account).await?;
         let now = Timestamp::now().as_microseconds();
         let (idle, aged) = liveness_cutoffs(now);
         let live: Option<i64> = pg_query_scalar(
@@ -192,9 +188,7 @@ impl PostgresHostStore {
         credential_id: &[u8],
     ) -> Result<Option<SessionRevocation>, HostError> {
         let mut transaction = self.pool.begin().await?;
-        pg_query("SELECT pg_advisory_xact_lock(734_220_010)")
-            .execute(&mut *transaction)
-            .await?;
+        lock_account(&mut transaction, account).await?;
         let removed =
             pg_query("DELETE FROM host_passkeys WHERE credential_id = $1 AND account_id = $2")
                 .bind(credential_id)
@@ -253,9 +247,6 @@ impl PostgresHostStore {
         update: HostPasskeyUpdate<'_>,
     ) -> Result<HostSession, HostError> {
         let mut transaction = self.pool.begin().await?;
-        pg_query("SELECT pg_advisory_xact_lock(734_220_010)")
-            .execute(&mut *transaction)
-            .await?;
         lock_account(&mut transaction, account).await?;
         let stored: Option<String> = pg_query_scalar(
             "SELECT passkey_json FROM host_passkeys WHERE credential_id = $1 AND account_id = $2",
@@ -809,7 +800,7 @@ impl PostgresHostStore {
     }
 }
 
-/// Serializes Authenticator changes with password Session insertion.
+/// Serializes passkey and Authenticator changes with password Session insertion for one Account.
 async fn lock_account(transaction: &mut sqlx::PgConnection, account: Id) -> Result<(), HostError> {
     pg_query("SELECT id FROM host_accounts WHERE id = $1 FOR UPDATE")
         .bind(account.to_string())
@@ -944,7 +935,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_offline_recovery_clears_sessions_and_handoffs() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        let Some(url) = neha_space::postgres::test_database_url() else {
             return;
         };
         let (pool, _schema) = crate::postgres::test_pool(&url)

@@ -219,14 +219,7 @@ pub(crate) fn normalize_domain(domain: &str) -> String {
 }
 
 fn validate_address(address: &str) -> Result<(), ConfigError> {
-    let valid = (3..=48).contains(&address.len())
-        && address.as_bytes()[0].is_ascii_alphanumeric()
-        && address.as_bytes()[address.len() - 1].is_ascii_alphanumeric()
-        && address
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        && !address.contains("--");
-    if !valid {
+    if !neha::cluster::valid_space_address(address) {
         return Err(ConfigError(
             "NEHA_GATEWAY_SINGLE_SPACE_ADDRESS must be one Space address".to_owned(),
         ));
@@ -271,12 +264,7 @@ pub fn trusted_peer(config: &Config, peer: IpAddr) -> bool {
 /// Maps an IPv4-mapped IPv6 address to the IPv4 address it names.
 #[must_use]
 pub fn canonical(address: IpAddr) -> IpAddr {
-    match address {
-        IpAddr::V6(address) => address
-            .to_ipv4_mapped()
-            .map_or(IpAddr::V6(address), IpAddr::V4),
-        IpAddr::V4(address) => IpAddr::V4(address),
-    }
+    neha::cluster::canonical_ip(address)
 }
 
 /// Parses the final client address from one forwarded field.

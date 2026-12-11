@@ -679,34 +679,13 @@ fn unspecified_host(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
     bare_host(&host)
         .parse::<std::net::IpAddr>()
-        .is_ok_and(unspecified_address)
+        .is_ok_and(neha::cluster::is_unspecified_ip)
 }
 
 /// Returns whether one address is loopback, including an IPv4-mapped IPv6
 /// address such as `::ffff:127.0.0.1` that reaches the same interface.
 fn loopback_address(address: std::net::IpAddr) -> bool {
-    match address {
-        std::net::IpAddr::V4(address) => address.is_loopback(),
-        std::net::IpAddr::V6(address) => {
-            address.is_loopback()
-                || address
-                    .to_ipv4_mapped()
-                    .is_some_and(|address| address.is_loopback())
-        }
-    }
-}
-
-/// Returns whether one address is unspecified, IPv4-mapped forms included.
-fn unspecified_address(address: std::net::IpAddr) -> bool {
-    match address {
-        std::net::IpAddr::V4(address) => address.is_unspecified(),
-        std::net::IpAddr::V6(address) => {
-            address.is_unspecified()
-                || address
-                    .to_ipv4_mapped()
-                    .is_some_and(|address| address.is_unspecified())
-        }
-    }
+    neha::cluster::canonical_ip(address).is_loopback()
 }
 
 /// Returns whether a Host authority names the SingleOrigin listener's origin.
@@ -1472,7 +1451,8 @@ impl DeploymentRuntime {
             }
         });
         #[cfg(feature = "postgres")]
-        let cluster_task = {
+        let cluster_task = if self.cluster_node.is_some() || self.cp.proxy.deployment().is_cluster()
+        {
             let cluster_hosting = Arc::downgrade(&self);
             Some(tokio::spawn(async move {
                 let mut ticks = 0_u8;
@@ -1493,6 +1473,8 @@ impl DeploymentRuntime {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             }))
+        } else {
+            None
         };
 
         // The channel manager polls this deployment's Spaces from one process

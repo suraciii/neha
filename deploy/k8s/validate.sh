@@ -351,8 +351,11 @@ space_volumes = {
     volume["name"]: volume for volume in space["spec"]["template"]["spec"]["volumes"]
 }
 assert "emptyDir" in space_volumes["home"]
+assert space_container["startupProbe"]["httpGet"]["path"] == "/healthz"
+assert space_container["readinessProbe"]["httpGet"]["path"] == "/readyz"
+assert space_container["livenessProbe"]["httpGet"]["path"] == "/healthz"
 assert all(
-    "tcpSocket" in probe and "httpGet" not in probe
+    "tcpSocket" not in probe
     for probe in (
         space_container["startupProbe"],
         space_container["readinessProbe"],
@@ -462,6 +465,10 @@ for name, role in (("neha-host", "host"), ("neha-space", "space")):
     assert settings["NEHA_MULTI_SPACE"] == "0"
     assert "NEHA_MASTER_KEY" not in settings
 single_space = one(cluster_single, "Deployment", "neha-space", "neha-system")
+single_space_container = single_space["spec"]["template"]["spec"]["containers"][0]
+assert single_space_container["startupProbe"]["httpGet"]["path"] == "/healthz"
+assert single_space_container["readinessProbe"]["httpGet"]["path"] == "/readyz"
+assert single_space_container["livenessProbe"]["httpGet"]["path"] == "/healthz"
 assert single_space["spec"]["strategy"]["rollingUpdate"] == {
     "maxSurge": "100%",
     "maxUnavailable": 0,

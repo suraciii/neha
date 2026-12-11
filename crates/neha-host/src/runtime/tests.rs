@@ -930,6 +930,129 @@ async fn readiness_answers_503_while_draining_and_liveness_stays_ok() {
     assert_eq!(health.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn space_role_serves_pod_healthz_and_readyz_across_address_modes() {
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::{Request, header::HOST};
+    use tower::ServiceExt as _;
+
+    let peer = SocketAddr::from(([127, 0, 0, 1], 40_000));
+    for multi_space in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = HostStore::open(directory.path()).await.unwrap();
+        let mut hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "neha.example.com".to_owned(),
+                origin: "https://neha.example.com".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.role = Role::Space;
+        });
+        let app = hosting.deployment_router();
+        let send = |app: Router,
+                    method: axum::http::Method,
+                    path: &'static str,
+                    host: &'static str| async move {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(HOST, host)
+                .body(Body::empty())
+                .unwrap();
+            request.extensions_mut().insert(ConnectInfo(peer));
+            app.oneshot(request).await.unwrap()
+        };
+
+        for probe_host in ["neha.example.com", "10.42.0.9:7337", "[::1]:7337"] {
+            for method in [axum::http::Method::GET, axum::http::Method::HEAD] {
+                assert_eq!(
+                    send(app.clone(), method.clone(), "/healthz", probe_host)
+                        .await
+                        .status(),
+                    StatusCode::OK,
+                    "multi_space={multi_space} method={method} host={probe_host}"
+                );
+                assert_eq!(
+                    send(app.clone(), method, "/readyz", probe_host)
+                        .await
+                        .status(),
+                    StatusCode::OK,
+                    "multi_space={multi_space} host={probe_host}"
+                );
+            }
+        }
+        for invalid_host in ["::1", "[10.42.0.9]", "10.42.0.9:0", "user@10.42.0.9"] {
+            assert_eq!(
+                send(
+                    app.clone(),
+                    axum::http::Method::GET,
+                    "/healthz",
+                    invalid_host
+                )
+                .await
+                .status(),
+                StatusCode::NOT_FOUND,
+                "multi_space={multi_space} host={invalid_host}"
+            );
+        }
+        assert_eq!(
+            send(
+                app.clone(),
+                axum::http::Method::GET,
+                "/api/host/config",
+                "neha.example.com"
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        hosting.cp.begin_shutdown();
+        assert_eq!(
+            send(
+                app.clone(),
+                axum::http::Method::GET,
+                "/readyz",
+                "neha.example.com"
+            )
+            .await
+            .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            send(
+                app.clone(),
+                axum::http::Method::HEAD,
+                "/readyz",
+                "10.42.0.9:7337"
+            )
+            .await
+            .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            send(
+                app.clone(),
+                axum::http::Method::GET,
+                "/healthz",
+                "neha.example.com"
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+    }
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn drain_and_passivation_release_the_lease_and_remove_the_runtime() {

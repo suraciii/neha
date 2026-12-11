@@ -557,10 +557,10 @@ to the killed-Owner path above. Committed Events and Files survive. A client
 replays from its last cursor. An interrupted Run resumes inside its Step at the
 last completed tool index, not at the next Step.
 
-Space readiness uses a TCP probe because the Space role has no global HTTP
-health route before a Space exists. The probe proves only that the listener is
-accepting connections; it does not prove that PostgreSQL, S3, or a particular
-Space is ready.
+Space Pods answer HTTP `/healthz` (liveness) and `/readyz` (readiness), so
+Kubernetes stops routing to a Pod as soon as graceful drain starts or the
+watchdog self-fences it. The probe reflects Pod liveness, draining, and fencing
+state rather than per-Space availability.
 
 ## Monitor
 

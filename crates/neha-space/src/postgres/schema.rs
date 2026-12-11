@@ -1469,7 +1469,10 @@ pub async fn v38_tables_present(connection: &mut PgConnection) -> Result<bool, S
     if existing_column_count(connection, "proj_runs", &columns).await? != columns.len() {
         return Ok(false);
     }
-    column_exists(connection, "proj_standing_firings", "seq").await
+    if !column_exists(connection, "proj_standing_firings", "seq").await? {
+        return Ok(false);
+    }
+    column_exists(connection, "proj_messages", "automation_json").await
 }
 
 pub async fn v40_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
@@ -2892,6 +2895,15 @@ mod tests {
 
         super::ensure_v38_schema(&mut transaction).await.unwrap();
         super::ensure_v38_schema(&mut transaction).await.unwrap();
+        assert!(super::v38_tables_present(&mut transaction).await.unwrap());
+
+        sqlx::query("ALTER TABLE proj_messages DROP COLUMN automation_json")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        assert!(!super::v38_tables_present(&mut transaction).await.unwrap());
+        super::ensure_v38_schema(&mut transaction).await.unwrap();
+        assert!(super::v38_tables_present(&mut transaction).await.unwrap());
 
         assert_eq!(
             shape(&mut transaction).await,

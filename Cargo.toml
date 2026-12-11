@@ -61,7 +61,6 @@ tempfile = "3"
 tokio-tungstenite = "0.30"
 tower = "0.5"
 uuid = "1"
-windows-sys = "0.61"
 x11rb = { version = "0.13", features = ["xtest"] }
 reqwest = { version = "0.13", default-features = false }
 rustix = { version = "1", features = ["fs"] }

@@ -56,9 +56,6 @@ tracing-opentelemetry.workspace = true
 sad-web-push = { version = "0.12", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
-
 [dev-dependencies]
 hkdf = "0.13"
 neha-mcp = { path = "../neha-mcp", features = ["test-support"] }
@@ -82,8 +79,5 @@ name = "replay"
 harness = false
 test = false
 
-# The workspace forbids unsafe code; this crate narrows that to the Win32 file
-# locking calls in `home.rs`. No code path on Linux, macOS, or any other
-# platform uses unsafe.
-[lints.rust]
-unsafe_code = "allow"
+[lints]
+workspace = true

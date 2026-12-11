@@ -898,7 +898,7 @@ impl Hosting {
             Owner::Remote { address } => Ok((
                 StatusCode::MISDIRECTED_REQUEST,
                 [(
-                    "x-neha-owner-addr",
+                    neha::cluster::OWNER_ADDR_HEADER,
                     HeaderValue::from_str(&address).unwrap_or(HeaderValue::from_static("")),
                 )],
             )
