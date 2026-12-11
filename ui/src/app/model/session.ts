@@ -12,7 +12,6 @@ import type { SettingsState } from "@/pages/settings";
 import { emptySettingsState } from "@/pages/settings";
 import type { Account, Commands } from "@/shared/api";
 import { ApiError, api } from "@/shared/api";
-import { pageRelease } from "@/shared/lib/pwa";
 import { refusedSession } from "@/shared/lib/session";
 import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
 
@@ -55,20 +54,14 @@ export function createSession(deps: SessionDeps) {
   const [offline, setOffline] = createSignal(false);
   const [authMode, setAuthMode] = createSignal<AuthStep>("login");
   const [authSecret, setAuthSecret] = createSignal("");
-  // The Space serves another client build than this page runs. The page keeps
-  // working; the prompt offers the reload and remembers a dismissal for that
-  // build only.
-  const [update, setUpdate] = createSignal<string | null>(null);
   // The Space refused this page's protocol. The page cannot talk to it again
   // until it reloads, and no later connection error replaces this state.
   const [outdated, setOutdated] = createSignal<{ release: string | null } | null>(null);
-  let dismissedRelease: string | null = null;
   let workspaceEntryDone = false;
 
   async function boot() {
     setOffline(false);
     setReady(false);
-    setUpdate(null);
     setOutdated(null);
     try {
       const account = await api.me();
@@ -131,14 +124,6 @@ export function createSession(deps: SessionDeps) {
     deps.chatRuntime.finishInitialOpen();
   }
 
-  /** Keeps this page's build and stops prompting for this Space build. */
-  function dismissUpdate(): void {
-    const release = update();
-    if (release === null) return;
-    dismissedRelease = release;
-    setUpdate(null);
-  }
-
   // The route's own reset the shell hands in: leaving the workspace puts the
   // Chats view back and closes what was over it.
   function leave(): void {
@@ -151,7 +136,6 @@ export function createSession(deps: SessionDeps) {
     setShell(() => emptyShellState());
     deps.resetRoute();
     setAuthMode("login");
-    setUpdate(null);
     void commands.close();
   }
 
@@ -159,23 +143,10 @@ export function createSession(deps: SessionDeps) {
   // the connection stops reconnecting once it hears it.
   commands.onUnauthorized = () => leave();
 
-  // Every hello names the build the Space serves. Two known builds that differ
-  // mean a reload would load another client; equal or unknown builds keep the
-  // page quiet. The page never reloads on its own.
-  commands.onHello = (release) => {
-    const page = pageRelease();
-    if (release === null || page === null || release === page) {
-      setUpdate(null);
-      return;
-    }
-    setUpdate(dismissedRelease === release ? null : release);
-  };
-
   // The Space refused this build's protocol: settle the page once, and let the
   // reload the only way forward.
   commands.onOutdated = (release) => {
     setOutdated({ release });
-    setUpdate(null);
   };
 
   // A command or subscription error that says the session is gone lands the
@@ -201,9 +172,7 @@ export function createSession(deps: SessionDeps) {
     enter,
     leave,
     leaveSession: leave,
-    update,
     outdated,
-    dismissUpdate,
     retryWorkspace,
   };
 }

@@ -436,7 +436,7 @@ The client stops reporting when its window is no longer visible and focused, the
 
 The Space decides whether the lease suppresses a push. [Notification](../messaging/notification/product.md#desktop-activity) owns the suppression rules and the lease's boundaries.
 
-A new build of the client takes effect the next time the client opens. A page still on an older build than the one the Space serves says so and offers a reload; it never reloads on its own.
+A new build of the client takes effect the next time the client opens. A page still on an older build that the Space still accepts keeps working silently; it never reloads for the build change.
 
 ## First run
 
@@ -472,15 +472,17 @@ Updates have two independent layers. The Space layer replaces the browser client
 
 The Space serves the built client. Each build carries a release identity in its entry point, and the Space reports the identity of the entry point it serves when it opens a session. A page compares its own identity with the Space's.
 
-When both identities are known and differ, and the Space accepted the page's protocol, the page keeps working.
+When both identities are known and differ, and the Space accepted the page's protocol, the page keeps working silently. It opens no prompt or dialog and does not reload for the build change; the build it runs keeps talking to the Space for as long as the Space accepts that build's protocol.
 
-It says the Space version changed and offers Reload and Not now. Not now keeps this page on its own build for that Space build; a later Space build asks again, and a Space that returns to the page's build withdraws the prompt. Nothing reloads without the User's action.
+A failed dynamic import is the one automatic reload. An installed page that asks for an asset the Space no longer serves reloads itself once to load the current entry point. The client records that reload in the tab, so a chunk that stays broken cannot reload the page more than once in ten seconds.
 
-Reload loads the build the Space serves now. The page reads the entry point from a route the client's worker does not answer, verifies it, and only then leaves the page. A failed read keeps the page and offers Retry.
+That reload drops the worker's cached shell entry first, so it cannot reopen the build that asked for the missing asset. Nothing else reloads without the User's action.
+
+When the User reloads, the page loads the build the Space serves now. The page reads the entry point from a route the client's worker does not answer, verifies it, and only then leaves the page. A failed read keeps the page.
 
 When the Space refuses the page's protocol, the page cannot talk to it at all. It replaces the client with one state that says the page needs a reload; that reload loads the Space's build. It never shows first-run setup for a Space it could not read, and it does not reconnect on its own.
 
-A page that loaded before this rule existed cannot show it until it next loads. A fixed page that meets a Space without a release identity keeps working and shows no update prompt.
+A page that meets a Space without a release identity keeps working.
 
 ### Client shell updates
 
@@ -1462,7 +1464,7 @@ Counts use the same translated term, such as 聊天 for Chat. Dates follow the a
 
 Every surface distinguishes loading, empty, ready, and failed. An error states what failed and what the User can do next.
 
-A failed command keeps the record the client already shows. The client retries nothing on its own.
+A failed command keeps the record the client already shows. An idempotent command that loses its connection is resent with the same command id, so the Space returns the original result instead of running it twice. A command that is not idempotent, and any terminal error, is not retried silently.
 
 ## Gaps
 
