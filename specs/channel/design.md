@@ -11,7 +11,7 @@ Owned by channel. A Chat channel depends on [Space](../space/design.md) for stor
 1. A Chat channel is a delivery layer: it adds no Event kind, projection, command, or protocol version.
 2. The Record holds no channel protocol state, and replay rebuilds none of the three auxiliary tables.
 3. The bot token exists only in `space_secrets`, sealed under the Space's master key.
-4. One poller holds one connection at a time, and a lease names it.
+4. One poller holds one connection at a time; its lease and Pod id guard every write.
 5. A delivery failure never fails a Run.
 6. Every outbound request uses HTTPS on a WeChat host, with redirects disabled.
 
@@ -20,7 +20,7 @@ Owned by channel. A Chat channel depends on [Space](../space/design.md) for stor
 | Component | Owns |
 | --- | --- |
 | `neha-channel` | The iLink Bot protocol, the AES-128-ECB+PKCS7 media codec, CDN download, Markdown downgrade and pagination, and the Session Guard |
-| `neha-space::channel` | Connection and QR state, inbound routing, the outbound delivery matrix, `/api/channels/*`, and offline cleanup |
+| `neha-space::channel` | Connection and QR state, inbound routing, the outbound delivery matrix, `/api/channels/*`, and offline cleanup. An Approval card's tag is derived from its connection and Approval, so it survives a Space restart and cannot name a newer Approval. |
 | The Hosting channel manager (`neha-host`) | Process-level long polling, poller leases, cold-Space wakeups, and token unsealing without a Space runtime |
 | `neha-app::cli::channel` | The six `neha channel` commands |
 
@@ -40,7 +40,7 @@ A Local or Standalone process polls every active connection. A Cluster process p
 
 The poller reads connection rows and unseals the token through the offline backend. It MUST NOT activate a cold Space to poll; the Space starts only when a message arrives.
 
-Before delivering one message, the poller records its receipt. A replayed message id is skipped instead of re-reading a changed waiting state. A crash between the receipt and delivery drops that message rather than acting twice.
+Before delivering one message, the poller claims its id; only the first claim routes. A replayed id is skipped instead of re-reading a changed waiting state. A crash between the claim and delivery drops that message rather than acting twice.
 
 ## Storage
 

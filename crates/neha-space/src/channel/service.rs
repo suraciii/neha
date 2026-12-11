@@ -184,36 +184,59 @@ struct ChannelState {
 /// Short approval tags (`#A1`) scoped to one Chat, recomputed per process.
 #[derive(Default)]
 struct TagState {
-    next: HashMap<Id, u32>,
     approval: HashMap<(Id, Id), (Id, String)>,
     tag: HashMap<(Id, String), (Id, Id)>,
 }
 
 impl TagState {
-    /// Allocates one tag across every Chat of a connection.
+    /// Allocates one deterministic tag across every Chat of a connection.
     ///
     /// A User can bind one WeChat account to a Space where two Bots each have
-    /// a Chat. Reusing `#A1` per Chat would let a card from Bot B answer an
-    /// Approval of Bot A, so the tag space belongs to the connection.
+    /// a Chat, and the Space may restart between the card and the answer.
+    /// Deriving the number from `(connection, approval)` gives the same tag on
+    /// every open, so an old card can only resolve to its own Approval; an
+    /// unknown tag is refused instead of answering a newer card.
     fn tag_for(&mut self, connection: Id, chat: Id, approval: Id) -> String {
         if let Some((_, tag)) = self.approval.get(&(connection, approval)) {
             return tag.clone();
         }
-        let next = self.next.entry(connection).or_insert(0);
-        *next = next.saturating_add(1);
-        if *next == 0 {
-            *next = 1;
+        let mut next = fnv1a(&format!("{connection}:{approval}")) % 4_000_000_000 + 1;
+        loop {
+            let tag = format!("#A{next}");
+            match self.tag.get(&(connection, tag.clone())) {
+                Some((existing_chat, existing_approval))
+                    if *existing_chat == chat && *existing_approval == approval =>
+                {
+                    break;
+                }
+                Some(_) => next = next % 4_000_000_000 + 1,
+                None => {
+                    self.approval
+                        .insert((connection, approval), (chat, tag.clone()));
+                    self.tag.insert((connection, tag.clone()), (chat, approval));
+                    return tag;
+                }
+            }
         }
-        let tag = format!("#A{next}");
         self.approval
-            .insert((connection, approval), (chat, tag.clone()));
-        self.tag.insert((connection, tag.clone()), (chat, approval));
-        tag
+            .get(&(connection, approval))
+            .map(|(_, tag)| tag.clone())
+            .unwrap_or_default()
     }
 
     fn approval_for(&self, connection: Id, tag: &str) -> Option<(Id, Id)> {
         self.tag.get(&(connection, tag.to_owned())).copied()
     }
+}
+
+/// FNV-1a over one tag seed; deterministic across processes and restarts.
+fn fnv1a(seed: &str) -> u32 {
+    let mut hash = 0x811c_9dc5_u32;
+    for byte in seed.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
 }
 
 /// The result of starting one QR login.
@@ -560,38 +583,20 @@ impl Channels {
             updated_at: now,
             token: Some(credentials.bot_token.clone()),
         };
-        // A re-scan replaces the same secret row, so keep the previous sealed
-        // value: a failed row write restores it and never strands the old
-        // binding without a token.
-        let previous = self.store.secret(&secret_name(id)).await.ok().flatten();
-        self.secrets
-            .put_named_secret(&secret_name(id), credentials.bot_token.as_bytes())
+        // One transaction replaces the sealed token and the connection row,
+        // so a failure leaves either the old binding or the new one, never a
+        // generation paired with the other token.
+        let name = secret_name(id);
+        let sealed = self
+            .secrets
+            .seal_named_secret(&name, credentials.bot_token.as_bytes())
+            .map_err(|_| ApiError::internal("the channel token could not be sealed"))?;
+        self.store
+            .save_channel_connection_with_secret(connection.to_stored(), name, sealed)
             .await
-            .map_err(|_| ApiError::internal("the channel token could not be stored"))?;
-        if self
-            .store
-            .save_channel_connection(connection.to_stored())
-            .await
-            .is_err()
-        {
-            match previous {
-                Some(sealed) => {
-                    let _ = self.store.put_secret(secret_name(id), sealed).await;
-                }
-                None => {
-                    let _ = self.secrets.delete_named_secret(&secret_name(id)).await;
-                }
-            }
-            return Err(ApiError::internal(
-                "the channel connection could not be stored",
-            ));
-        }
-        {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|_| ApiError::internal("channel state lock"))?;
-            state.connections.insert(id, connection.clone());
+            .map_err(|_| ApiError::internal("the channel connection could not be stored"))?;
+        if let Ok(mut state) = self.state.write() {
+            state.connections.insert(connection.id, connection.clone());
         }
         Ok(connection)
     }
@@ -643,14 +648,8 @@ impl Channels {
         let Some(connection) = self.connection_for(user) else {
             return Ok(());
         };
-        // Remove the sealed token first: a failed row delete retries safely,
-        // while an active row without a token cannot deliver.
-        self.secrets
-            .delete_named_secret(&secret_name(connection.id))
-            .await
-            .map_err(|_| ApiError::internal("the channel token could not be removed"))?;
         self.store
-            .delete_channel_connection(connection.id)
+            .delete_channel_connection_with_secret(connection.id, secret_name(connection.id))
             .await
             .map_err(|_| ApiError::internal("the channel connection could not be removed"))?;
         if let Ok(mut state) = self.state.write() {
@@ -667,24 +666,16 @@ impl Channels {
             .filter(|connection| connection.user_id == user)
             .map(|connection| connection.id)
             .collect::<Vec<_>>();
-        // A failed token delete leaves the rows active, so the retry sees them
-        // again; deleting the rows first would strand the token.
-        for id in &ids {
-            self.secrets
-                .delete_named_secret(&secret_name(*id))
+        let mut disabled = Vec::new();
+        for id in ids {
+            let removed = self
+                .store
+                .disable_channel_connection_with_secret(id, secret_name(id))
                 .await
-                .map_err(|_| ApiError::internal("a channel token could not be removed"))?;
-        }
-        let disabled = self
-            .store
-            .disable_channel_connections_for_user(user)
-            .await
-            .map_err(|_| ApiError::internal("the channel connections could not be disabled"))?;
-        for id in &disabled {
-            self.store
-                .delete_channel_run_origins(*id)
-                .await
-                .map_err(|_| ApiError::internal("the channel origins could not be removed"))?;
+                .map_err(|_| ApiError::internal("a channel connection could not be disabled"))?;
+            if removed {
+                disabled.push(id);
+            }
         }
         if let Ok(mut state) = self.state.write() {
             for id in &disabled {
@@ -786,13 +777,7 @@ impl Channels {
     pub(crate) async fn resume_for_inbound(&self, connection: Id, generation: i64) -> bool {
         let written = matches!(
             self.store
-                .update_channel_status(
-                    connection,
-                    generation,
-                    STATUS_ACTIVE.to_owned(),
-                    None,
-                    None,
-                )
+                .resume_channel_inbound(connection, generation, now_micros())
                 .await,
             Ok(true)
         );

@@ -633,6 +633,7 @@ impl PostgresStore {
     }
 
     /// Inserts or replaces one external channel connection.
+    #[allow(dead_code)]
     pub(crate) async fn save_channel_connection(
         &self,
         row: StoredChannelConnection,
@@ -686,6 +687,7 @@ impl PostgresStore {
     }
 
     /// Removes one connection and every Run origin that points at it.
+    #[allow(dead_code)]
     pub(crate) async fn delete_channel_connection(&self, id: Id) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
@@ -763,6 +765,27 @@ impl PostgresStore {
         Ok(seen > 0)
     }
 
+    /// Claims one external message for delivery; false means it was claimed.
+    pub(crate) async fn begin_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        created_at: i64,
+    ) -> Result<bool, StoreError> {
+        let result = space_query(
+            self.space_id,
+            "INSERT INTO channel_inbound_messages \
+             (connection_id, message_id, action, created_at) VALUES (?, ?, 'inflight', ?) \
+             ON CONFLICT(space_id, connection_id, message_id) DO NOTHING",
+        )
+        .bind(connection.to_string())
+        .bind(message_id)
+        .bind(created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Records that one external message was routed.
     pub(crate) async fn mark_channel_inbound(
         &self,
@@ -775,7 +798,8 @@ impl PostgresStore {
             self.space_id,
             "INSERT INTO channel_inbound_messages \
              (connection_id, message_id, action, created_at) VALUES (?, ?, ?, ?) \
-             ON CONFLICT(space_id, connection_id, message_id) DO UPDATE SET action = excluded.action",
+             ON CONFLICT(space_id, connection_id, message_id) \
+             DO UPDATE SET action = excluded.action",
         )
         .bind(connection.to_string())
         .bind(message_id)
@@ -821,17 +845,42 @@ impl PostgresStore {
         &self,
         id: Id,
         generation: i64,
+        pod_id: String,
         cursor: String,
     ) -> Result<bool, StoreError> {
         let result = space_query(
             self.space_id,
             "UPDATE channel_connections SET sync_cursor = ?, \
              updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
-             WHERE id = ? AND token_generation = ?",
+             WHERE id = ? AND token_generation = ? AND poller_pod_id = ?",
         )
         .bind(cursor)
         .bind(id.to_string())
         .bind(generation)
+        .bind(pod_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Resumes one connection only when its pause has expired.
+    pub(crate) async fn resume_channel_inbound(
+        &self,
+        id: Id,
+        generation: i64,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        let result = space_query(
+            self.space_id,
+            "UPDATE channel_connections SET status = 'active', last_error = NULL, \
+             paused_until = NULL, \
+             updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+             WHERE id = ? AND token_generation = ? AND status = 'paused' \
+               AND (paused_until IS NULL OR paused_until <= ?)",
+        )
+        .bind(id.to_string())
+        .bind(generation)
+        .bind(now)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() > 0)
@@ -7052,6 +7101,14 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(self.channel_inbound_seen(connection, message_id))
     }
+    fn begin_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.begin_channel_inbound(connection, message_id, created_at))
+    }
     fn mark_channel_inbound(
         &self,
         connection: Id,
@@ -7060,6 +7117,28 @@ impl RecordBackend for PostgresStore {
         created_at: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.mark_channel_inbound(connection, message_id, action, created_at))
+    }
+    fn save_channel_connection_with_secret(
+        &self,
+        row: StoredChannelConnection,
+        secret_name: String,
+        sealed: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.save_channel_connection_with_secret(row, secret_name, sealed))
+    }
+    fn delete_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.delete_channel_connection_with_secret(id, secret_name))
+    }
+    fn disable_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.disable_channel_connection_with_secret(id, secret_name))
     }
     fn unmark_channel_inbound(
         &self,
@@ -7075,9 +7154,18 @@ impl RecordBackend for PostgresStore {
         &self,
         id: Id,
         generation: i64,
+        pod_id: String,
         cursor: String,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(self.update_channel_cursor(id, generation, cursor))
+        Box::pin(self.update_channel_cursor(id, generation, pod_id, cursor))
+    }
+    fn resume_channel_inbound(
+        &self,
+        id: Id,
+        generation: i64,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.resume_channel_inbound(id, generation, now))
     }
     fn update_channel_status(
         &self,
@@ -11560,5 +11648,135 @@ mod runtime_read_tests {
         drop(projected);
         drop(store);
         pool.close().await;
+    }
+}
+
+impl PostgresStore {
+    /// Stores one connection and its sealed token in one transaction.
+    pub(crate) async fn save_channel_connection_with_secret(
+        &self,
+        row: StoredChannelConnection,
+        secret_name: String,
+        sealed: Vec<u8>,
+    ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        space_query(
+            self.space_id,
+            "INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, ?) \
+             ON CONFLICT(space_id, name) DO UPDATE SET ciphertext = excluded.ciphertext, \
+             updated_at = excluded.updated_at",
+        )
+        .bind(secret_name)
+        .bind(sealed)
+        .bind(neha::time::Timestamp::now().as_microseconds())
+        .execute(&mut *transaction)
+        .await?;
+        space_query(
+            self.space_id,
+            "INSERT INTO channel_connections (id, user_id, channel_kind, target_bot_id, \
+             external_bot_id, external_user_id, base_url, sync_cursor, last_context_token, \
+             last_inbound_at, sync_mode, status, token_generation, paused_until, last_error, \
+             poller_pod_id, poller_lease_until, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(space_id, id) DO UPDATE SET user_id = excluded.user_id, \
+             channel_kind = excluded.channel_kind, target_bot_id = excluded.target_bot_id, \
+             external_bot_id = excluded.external_bot_id, \
+             external_user_id = excluded.external_user_id, base_url = excluded.base_url, \
+             sync_cursor = excluded.sync_cursor, \
+             last_context_token = excluded.last_context_token, \
+             last_inbound_at = excluded.last_inbound_at, sync_mode = excluded.sync_mode, \
+             status = excluded.status, token_generation = excluded.token_generation, \
+             paused_until = excluded.paused_until, last_error = excluded.last_error, \
+             poller_pod_id = excluded.poller_pod_id, \
+             poller_lease_until = excluded.poller_lease_until, \
+             created_at = excluded.created_at, updated_at = excluded.updated_at",
+        )
+        .bind(row.id.to_string())
+        .bind(row.user_id.to_string())
+        .bind(row.channel_kind)
+        .bind(row.target_bot_id.map(|id| id.to_string()))
+        .bind(row.external_bot_id)
+        .bind(row.external_user_id)
+        .bind(row.base_url)
+        .bind(row.sync_cursor)
+        .bind(row.last_context_token)
+        .bind(row.last_inbound_at)
+        .bind(row.sync_mode)
+        .bind(row.status)
+        .bind(row.token_generation)
+        .bind(row.paused_until)
+        .bind(row.last_error)
+        .bind(row.poller_pod_id)
+        .bind(row.poller_lease_until)
+        .bind(row.created_at)
+        .bind(row.updated_at)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Removes one connection, its origins, markers, and sealed token together.
+    pub(crate) async fn delete_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        for statement in [
+            "DELETE FROM channel_run_origins WHERE connection_id = ?",
+            "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
+            "DELETE FROM channel_connections WHERE id = ?",
+        ] {
+            space_query(self.space_id, statement)
+                .bind(id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
+        space_query(self.space_id, "DELETE FROM space_secrets WHERE name = ?")
+            .bind(secret_name)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Disables one connection and removes its token and associated rows together.
+    pub(crate) async fn disable_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> Result<bool, StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        space_query(self.space_id, "DELETE FROM space_secrets WHERE name = ?")
+            .bind(secret_name)
+            .execute(&mut *transaction)
+            .await?;
+        let result = space_query(
+            self.space_id,
+            "UPDATE channel_connections SET status = 'disabled', last_error = NULL, \
+             paused_until = NULL, \
+             updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+        for statement in [
+            "DELETE FROM channel_run_origins WHERE connection_id = ?",
+            "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
+        ] {
+            space_query(self.space_id, statement)
+                .bind(id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(result.rows_affected() > 0)
     }
 }

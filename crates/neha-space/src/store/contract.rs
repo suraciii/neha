@@ -1569,13 +1569,21 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
         .await
         .unwrap();
 
-    // The cursor is owned by the poller and only advances for the live token.
+    // The cursor is owned by the poller and only advances for its lease.
+    assert!(
+        fixture
+            .store
+            .claim_channel_connection(connection.id, "pod-a", 60_000_000)
+            .await
+            .unwrap()
+    );
     assert!(
         fixture
             .store
             .update_channel_cursor(
                 connection.id,
                 connection.token_generation,
+                "pod-a".to_owned(),
                 "cursor-1".to_owned()
             )
             .await
@@ -1586,7 +1594,20 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
             .store
             .update_channel_cursor(
                 connection.id,
+                connection.token_generation,
+                "pod-b".to_owned(),
+                "stale".to_owned()
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .update_channel_cursor(
+                connection.id,
                 connection.token_generation + 1,
+                "pod-a".to_owned(),
                 "stale".to_owned()
             )
             .await
@@ -1635,18 +1656,31 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
             .await
             .unwrap()
     );
-    for _ in 0..2 {
+    assert!(
         fixture
             .store
-            .mark_channel_inbound(
-                connection.id,
-                "message-1".to_owned(),
-                "routed".to_owned(),
-                1,
-            )
+            .begin_channel_inbound(connection.id, "message-1".to_owned(), 1)
             .await
-            .unwrap();
-    }
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-1".to_owned(), 1)
+            .await
+            .unwrap(),
+        "a second claim is refused"
+    );
+    fixture
+        .store
+        .mark_channel_inbound(
+            connection.id,
+            "message-1".to_owned(),
+            "routed".to_owned(),
+            1,
+        )
+        .await
+        .unwrap();
     assert!(
         fixture
             .store

@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 use neha::id::Id;
 
+use super::secret_name;
+
 use crate::home::Home;
 use crate::secrets::{self, SecretsError};
 use crate::store::{Store, StoredChannelConnection};
@@ -132,10 +134,16 @@ impl OfflineSpace {
     }
 
     /// Writes one connection's cursor only while its token generation is current.
-    pub async fn set_cursor(&self, id: Id, generation: i64, cursor: &str) -> Result<bool, String> {
+    pub async fn set_cursor(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: &str,
+        cursor: &str,
+    ) -> Result<bool, String> {
         match &self.inner {
             Inner::Sqlite(store) => store
-                .update_channel_cursor(id, generation, cursor.to_owned())
+                .update_channel_cursor(id, generation, pod_id.to_owned(), cursor.to_owned())
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
@@ -144,11 +152,40 @@ impl OfflineSpace {
                     *space,
                     "UPDATE channel_connections SET sync_cursor = ?, \
                      updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
-                     WHERE id = ? AND token_generation = ?",
+                     WHERE id = ? AND token_generation = ? AND poller_pod_id = ?",
                 )
                 .bind(cursor)
                 .bind(id.to_string())
                 .bind(generation)
+                .bind(pod_id)
+                .execute(pool)
+                .await
+                .map_err(|error| error.to_string())?;
+                Ok(result.rows_affected() > 0)
+            }
+        }
+    }
+
+    /// Resumes one connection only when its pause has expired.
+    pub async fn resume_inbound(&self, id: Id, generation: i64, now: i64) -> Result<bool, String> {
+        match &self.inner {
+            Inner::Sqlite(store) => store
+                .resume_channel_inbound(id, generation, now)
+                .await
+                .map_err(|error| error.to_string()),
+            #[cfg(feature = "postgres")]
+            Inner::Postgres { pool, space } => {
+                let result = crate::postgres::space_query(
+                    *space,
+                    "UPDATE channel_connections SET status = 'active', last_error = NULL, \
+                     paused_until = NULL, \
+                     updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+                     WHERE id = ? AND token_generation = ? AND status = 'paused' \
+                       AND (paused_until IS NULL OR paused_until <= ?)",
+                )
+                .bind(id.to_string())
+                .bind(generation)
+                .bind(now)
                 .execute(pool)
                 .await
                 .map_err(|error| error.to_string())?;
@@ -253,7 +290,38 @@ impl OfflineSpace {
         }
     }
 
-    /// Records that one external message was routed.
+    /// Claims one external message for delivery; false means it was claimed.
+    pub async fn begin_inbound(&self, connection: Id, message_id: &str) -> Result<bool, String> {
+        match &self.inner {
+            Inner::Sqlite(store) => store
+                .begin_channel_inbound(
+                    connection,
+                    message_id.to_owned(),
+                    neha::time::Timestamp::now().as_microseconds(),
+                )
+                .await
+                .map_err(|error| error.to_string()),
+            #[cfg(feature = "postgres")]
+            Inner::Postgres { pool, space } => {
+                let result = crate::postgres::space_query(
+                    *space,
+                    "INSERT INTO channel_inbound_messages \
+                     (connection_id, message_id, action, created_at) \
+                     VALUES (?, ?, 'inflight', ?) \
+                     ON CONFLICT(space_id, connection_id, message_id) DO NOTHING",
+                )
+                .bind(connection.to_string())
+                .bind(message_id)
+                .bind(neha::time::Timestamp::now().as_microseconds())
+                .execute(pool)
+                .await
+                .map_err(|error| error.to_string())?;
+                Ok(result.rows_affected() > 0)
+            }
+        }
+    }
+
+    /// Marks one claimed external message as delivered.
     pub async fn mark_inbound(
         &self,
         connection: Id,
@@ -276,7 +344,8 @@ impl OfflineSpace {
                     *space,
                     "INSERT INTO channel_inbound_messages \
                      (connection_id, message_id, action, created_at) VALUES (?, ?, ?, ?) \
-                     ON CONFLICT(space_id, connection_id, message_id) DO NOTHING",
+                     ON CONFLICT(space_id, connection_id, message_id) \
+                     DO UPDATE SET action = excluded.action",
                 )
                 .bind(connection.to_string())
                 .bind(message_id)
@@ -336,7 +405,7 @@ impl OfflineSpace {
         }
     }
 
-    /// Removes every Run origin of one connection.    /// Removes every Run origin of one connection.
+    /// Removes every Run origin of one connection.
     pub async fn delete_origins(&self, connection: Id) -> Result<u64, String> {
         match &self.inner {
             Inner::Sqlite(store) => store
@@ -354,6 +423,89 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string())?;
                 Ok(result.rows_affected())
+            }
+        }
+    }
+
+    /// Disables one connection, removes its token and associated rows together.
+    pub async fn disable_connection_with_secret(&self, id: Id) -> Result<bool, String> {
+        match &self.inner {
+            Inner::Sqlite(store) => store
+                .disable_channel_connection_with_secret(id, secret_name(id))
+                .await
+                .map_err(|error| error.to_string()),
+            #[cfg(feature = "postgres")]
+            Inner::Postgres { pool, space } => {
+                let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
+                for (statement, bind) in [
+                    ("DELETE FROM space_secrets WHERE name = ?", secret_name(id)),
+                    (
+                        "UPDATE channel_connections SET status = 'disabled', \
+                         last_error = NULL, paused_until = NULL, \
+                         updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+                         WHERE id = ?",
+                        id.to_string(),
+                    ),
+                    (
+                        "DELETE FROM channel_run_origins WHERE connection_id = ?",
+                        id.to_string(),
+                    ),
+                    (
+                        "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
+                        id.to_string(),
+                    ),
+                ] {
+                    crate::postgres::space_query(*space, statement)
+                        .bind(bind)
+                        .execute(&mut *transaction)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                transaction
+                    .commit()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Removes one connection, its origins, markers, and sealed token together.
+    pub async fn delete_connection_with_secret(&self, id: Id) -> Result<(), String> {
+        match &self.inner {
+            Inner::Sqlite(store) => store
+                .delete_channel_connection_with_secret(id, secret_name(id))
+                .await
+                .map_err(|error| error.to_string()),
+            #[cfg(feature = "postgres")]
+            Inner::Postgres { pool, space } => {
+                let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
+                for (statement, bind) in [
+                    (
+                        "DELETE FROM channel_run_origins WHERE connection_id = ?",
+                        id.to_string(),
+                    ),
+                    (
+                        "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
+                        id.to_string(),
+                    ),
+                    (
+                        "DELETE FROM channel_connections WHERE id = ?",
+                        id.to_string(),
+                    ),
+                    ("DELETE FROM space_secrets WHERE name = ?", secret_name(id)),
+                ] {
+                    crate::postgres::space_query(*space, statement)
+                        .bind(bind)
+                        .execute(&mut *transaction)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                transaction
+                    .commit()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(())
             }
         }
     }

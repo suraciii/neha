@@ -1212,20 +1212,9 @@ async fn revoke_channel_target(
         if row.target_bot_id != Some(bot) {
             continue;
         }
-        store.delete_channel_connection(row.id).await?;
-        if let Err(error) = context
-            .secrets
-            .delete_named_secret(&crate::channel::secret_name(row.id))
-            .await
-        {
-            tracing::warn!(
-                target: "neha::channel",
-                event = "channel.target_revoke_secret_failed",
-                connection = %row.id,
-                error = %error,
-                "a revoked channel token could not be removed"
-            );
-        }
+        store
+            .delete_channel_connection_with_secret(row.id, crate::channel::secret_name(row.id))
+            .await?;
         if let Some(channels) = context.channels {
             channels.forget_connection(row.id);
         }

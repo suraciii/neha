@@ -844,11 +844,15 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         id: Id,
     ) -> BoxFuture<'_, Result<Option<StoredChannelConnection>, StoreError>>;
     /// Inserts or replaces one external channel connection.
+    // Used by the Store contract tests; runtime paths use the atomic forms.
+    #[allow(dead_code)]
     fn save_channel_connection(
         &self,
         connection: StoredChannelConnection,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
     /// Removes one external channel connection.
+    // Used by the Store contract tests; runtime paths use the atomic forms.
+    #[allow(dead_code)]
     fn delete_channel_connection(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
     /// Claims the poller lease for one connection.
     ///
@@ -865,7 +869,15 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         id: Id,
         generation: i64,
+        pod_id: String,
         cursor: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    /// Resumes one connection only when its pause has expired.
+    fn resume_channel_inbound(
+        &self,
+        id: Id,
+        generation: i64,
+        now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
     /// Writes one connection's status only while its token generation is current.
     fn update_channel_status(
@@ -902,6 +914,33 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         connection: Id,
         message_id: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    /// Stores one connection and its sealed token in one transaction.
+    fn save_channel_connection_with_secret(
+        &self,
+        row: StoredChannelConnection,
+        secret_name: String,
+        sealed: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes one connection, its origins, markers, and sealed token together.
+    fn delete_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Disables one connection and removes its token and associated rows together.
+    fn disable_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
+    /// Claims one external message for delivery; false means it was claimed.
+    fn begin_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        created_at: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
     /// Records that one external message was routed.
     fn mark_channel_inbound(
@@ -1931,6 +1970,8 @@ impl Store {
     }
 
     /// Inserts or replaces one external channel connection.
+    // Used by the Store contract tests; runtime paths use the atomic forms.
+    #[allow(dead_code)]
     pub(crate) async fn save_channel_connection(
         &self,
         connection: StoredChannelConnection,
@@ -1939,6 +1980,8 @@ impl Store {
     }
 
     /// Removes one external channel connection.
+    // Used by the Store contract tests; runtime paths use the atomic forms.
+    #[allow(dead_code)]
     pub(crate) async fn delete_channel_connection(&self, id: Id) -> Result<(), StoreError> {
         self.backend.delete_channel_connection(id).await
     }
@@ -1960,10 +2003,23 @@ impl Store {
         &self,
         id: Id,
         generation: i64,
+        pod_id: String,
         cursor: String,
     ) -> Result<bool, StoreError> {
         self.backend
-            .update_channel_cursor(id, generation, cursor)
+            .update_channel_cursor(id, generation, pod_id, cursor)
+            .await
+    }
+
+    /// Resumes one connection only when its pause has expired.
+    pub(crate) async fn resume_channel_inbound(
+        &self,
+        id: Id,
+        generation: i64,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .resume_channel_inbound(id, generation, now)
             .await
     }
 
@@ -2020,6 +2076,52 @@ impl Store {
     ) -> Result<bool, StoreError> {
         self.backend
             .channel_inbound_seen(connection, message_id)
+            .await
+    }
+
+    /// Stores one connection and its sealed token in one transaction.
+    pub(crate) async fn save_channel_connection_with_secret(
+        &self,
+        row: StoredChannelConnection,
+        secret_name: String,
+        sealed: Vec<u8>,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .save_channel_connection_with_secret(row, secret_name, sealed)
+            .await
+    }
+
+    /// Removes one connection, its origins, markers, and sealed token together.
+    pub(crate) async fn delete_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .delete_channel_connection_with_secret(id, secret_name)
+            .await
+    }
+
+    /// Disables one connection and removes its token and associated rows together.
+    pub(crate) async fn disable_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .disable_channel_connection_with_secret(id, secret_name)
+            .await
+    }
+
+    /// Claims one external message for delivery; false means it was claimed.
+    pub(crate) async fn begin_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        created_at: i64,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .begin_channel_inbound(connection, message_id, created_at)
             .await
     }
 

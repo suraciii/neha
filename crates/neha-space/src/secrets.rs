@@ -391,16 +391,6 @@ impl Secrets {
     }
 
     /// Stores one named auxiliary secret, replacing its previous value.
-    pub(crate) async fn put_named_secret(
-        &self,
-        name: &str,
-        value: &[u8],
-    ) -> Result<(), SecretsError> {
-        let sealed = self.seal_named_secret(name, value)?;
-        self.store.put_secret(name.to_owned(), sealed).await?;
-        Ok(())
-    }
-
     /// Returns one named auxiliary secret, when it is stored.
     pub(crate) async fn get_named_secret(
         &self,
@@ -417,12 +407,6 @@ impl Secrets {
     }
 
     /// Removes one named auxiliary secret. An absent row is already clean.
-    pub(crate) async fn delete_named_secret(&self, name: &str) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
-        self.store.delete_secret(name.to_owned()).await?;
-        Ok(())
-    }
-
     /// Returns the VAPID signing key, creating it on first use.
     ///
     /// The insert-only first use makes concurrent calls converge on one key.

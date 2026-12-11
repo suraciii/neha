@@ -27,9 +27,8 @@ use super::control::Owner;
 use super::{DeploymentRuntime, HostingError, Role};
 use neha_space::channel::offline::{OfflineBackend, OfflineSpace};
 use neha_space::channel::{
-    ChannelInbound, InboundFile, POLLER_LEASE_US, RECONCILE_INTERVAL, STATUS_ACTIVE,
-    STATUS_DISABLED, STATUS_PAUSED, STATUS_REAUTH_REQUIRED, enabled_from_env, now_micros,
-    secret_name,
+    ChannelInbound, InboundFile, POLLER_LEASE_US, RECONCILE_INTERVAL, STATUS_ACTIVE, STATUS_PAUSED,
+    STATUS_REAUTH_REQUIRED, enabled_from_env, now_micros, secret_name,
 };
 use neha_space::home::Home;
 
@@ -173,7 +172,7 @@ impl Manager {
                     // Resume in the store before claiming: the claim only
                     // accepts an active row.
                     match offline
-                        .set_status(row.id, row.token_generation, STATUS_ACTIVE, None, None)
+                        .resume_inbound(row.id, row.token_generation, now)
                         .await
                     {
                         Ok(true) => row.status = STATUS_ACTIVE.to_owned(),
@@ -508,21 +507,36 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     // Record the receipt before delivery: a poller that dies
                     // after the owner commits must skip the replay instead of
                     // re-reading a changed waiting state.
-                    if let Err(error) = spec
+                    match spec
                         .offline
-                        .mark_inbound(spec.connection, &inbound.message_id, "inflight")
+                        .begin_inbound(spec.connection, &inbound.message_id)
                         .await
                     {
-                        delivered = false;
-                        tracing::warn!(
-                            target: "neha::channel",
-                            event = "channel.manager.inbound_mark_failed",
-                            space = %spec.space,
-                            connection = %spec.connection,
-                            error = %error,
-                            "an inbound channel receipt could not be recorded; the page is retried"
-                        );
-                        break;
+                        Ok(true) => {}
+                        Ok(false) => {
+                            // Another delivery (or an earlier poll) claimed the
+                            // message; never route it twice.
+                            tracing::debug!(
+                                target: "neha::channel",
+                                event = "channel.manager.inbound_replayed",
+                                space = %spec.space,
+                                connection = %spec.connection,
+                                "an already-received channel message was skipped"
+                            );
+                            continue;
+                        }
+                        Err(error) => {
+                            delivered = false;
+                            tracing::warn!(
+                                target: "neha::channel",
+                                event = "channel.manager.inbound_mark_failed",
+                                space = %spec.space,
+                                connection = %spec.connection,
+                                error = %error,
+                                "an inbound channel receipt could not be recorded; the page is retried"
+                            );
+                            break;
+                        }
                     }
                     let Some(hosting) = spec.hosting.upgrade() else {
                         return;
@@ -565,20 +579,33 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                             }
                         }
                         Err(error) => {
-                            // The owner did not commit; let the next poll retry.
-                            let _ = spec
-                                .offline
-                                .unmark_inbound(spec.connection, &inbound.message_id)
-                                .await;
-                            delivered = false;
-                            tracing::warn!(
-                                target: "neha::channel",
-                                event = "channel.manager.route_failed",
-                                space = %spec.space,
-                                connection = %spec.connection,
-                                error = %error,
-                                "an inbound channel message could not be delivered; the page is retried"
-                            );
+                            // A refused or failed request definitely did not
+                            // commit, so retry it. A timeout is ambiguous: the
+                            // owner may have committed before the reply was
+                            // lost, so keep the receipt and never re-judge it.
+                            if route_outcome_unknown(&error) {
+                                tracing::warn!(
+                                    target: "neha::channel",
+                                    event = "channel.manager.route_unknown",
+                                    space = %spec.space,
+                                    connection = %spec.connection,
+                                    "a channel delivery timed out; its receipt is kept to avoid a second action"
+                                );
+                            } else {
+                                let _ = spec
+                                    .offline
+                                    .unmark_inbound(spec.connection, &inbound.message_id)
+                                    .await;
+                                delivered = false;
+                                tracing::warn!(
+                                    target: "neha::channel",
+                                    event = "channel.manager.route_failed",
+                                    space = %spec.space,
+                                    connection = %spec.connection,
+                                    error = %error,
+                                    "an inbound channel message could not be delivered; the page is retried"
+                                );
+                            }
                             break;
                         }
                     }
@@ -594,7 +621,7 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                 if !next_cursor.is_empty() && next_cursor != spec.cursor {
                     match spec
                         .offline
-                        .set_cursor(spec.connection, spec.generation, &next_cursor)
+                        .set_cursor(spec.connection, spec.generation, &spec.pod_id, &next_cursor)
                         .await
                     {
                         Ok(true) => spec.cursor = next_cursor,
@@ -872,6 +899,11 @@ async fn pause_connection(spec: &PollSpec, reason: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Returns whether a route error leaves the Owner's commit unknown.
+fn route_outcome_unknown(error: &HostingError) -> bool {
+    error.to_string().contains("timed out")
+}
+
 /// Returns the Pod addresses that currently own Cluster Spaces.
 #[cfg(feature = "postgres")]
 async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> Vec<String> {
@@ -1029,29 +1061,9 @@ impl DeploymentRuntime {
         }
         let offline = self.offline_space(space).await?;
         let rows = offline.connections().await.map_err(HostingError::Message)?;
-        // Delete the credentials first; a failure leaves the rows active and
-        // the lifecycle retry finds them again.
-        for row in &rows {
-            offline
-                .delete_secret(&secret_name(row.id))
-                .await
-                .map_err(|error| {
-                    HostingError::Message(format!(
-                        "a Space channel token could not be removed: {error}"
-                    ))
-                })?;
-        }
         for row in rows {
             offline
-                .delete_origins(row.id)
-                .await
-                .map_err(HostingError::Message)?;
-            offline
-                .delete_inbound(row.id)
-                .await
-                .map_err(HostingError::Message)?;
-            offline
-                .set_status(row.id, row.token_generation, STATUS_DISABLED, None, None)
+                .disable_connection_with_secret(row.id)
                 .await
                 .map_err(HostingError::Message)?;
         }
@@ -1081,25 +1093,7 @@ impl DeploymentRuntime {
         let rows = offline.connections().await.map_err(HostingError::Message)?;
         for row in rows.iter().filter(|row| row.user_id == user) {
             offline
-                .delete_secret(&secret_name(row.id))
-                .await
-                .map_err(|error| {
-                    HostingError::Message(format!(
-                        "a disabled channel token could not be removed: {error}"
-                    ))
-                })?;
-        }
-        let ids = offline
-            .disable_user(user)
-            .await
-            .map_err(HostingError::Message)?;
-        for id in ids {
-            offline
-                .delete_origins(id)
-                .await
-                .map_err(HostingError::Message)?;
-            offline
-                .delete_inbound(id)
+                .disable_connection_with_secret(row.id)
                 .await
                 .map_err(HostingError::Message)?;
         }

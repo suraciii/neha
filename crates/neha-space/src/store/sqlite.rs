@@ -103,12 +103,36 @@ enum WriteRequest {
         refuse_before_commit: bool,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
+    #[allow(dead_code)]
     SaveChannelConnection {
         // The row is the largest request payload; the enum stays small enough
         // for the writer's channel by boxing it.
         row: Box<StoredChannelConnection>,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
+    SaveChannelConnectionWithSecret {
+        row: Box<StoredChannelConnection>,
+        secret_name: String,
+        sealed: Vec<u8>,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    DeleteChannelConnectionWithSecret {
+        id: Id,
+        secret_name: String,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    DisableChannelConnectionWithSecret {
+        id: Id,
+        secret_name: String,
+        reply: oneshot::Sender<Result<bool, StoreError>>,
+    },
+    BeginChannelInbound {
+        connection: Id,
+        message_id: String,
+        created_at: i64,
+        reply: oneshot::Sender<Result<bool, StoreError>>,
+    },
+    #[allow(dead_code)]
     DeleteChannelConnection {
         id: Id,
         reply: oneshot::Sender<Result<(), StoreError>>,
@@ -122,7 +146,14 @@ enum WriteRequest {
     UpdateChannelCursor {
         id: Id,
         generation: i64,
+        pod_id: String,
         cursor: String,
+        reply: oneshot::Sender<Result<bool, StoreError>>,
+    },
+    ResumeChannelInbound {
+        id: Id,
+        generation: i64,
+        now: i64,
         reply: oneshot::Sender<Result<bool, StoreError>>,
     },
     UpdateChannelStatus {
@@ -787,6 +818,7 @@ impl SqliteStore {
     }
 
     /// Inserts or replaces one external channel connection.
+    #[allow(dead_code)]
     pub(crate) async fn save_channel_connection(
         &self,
         row: StoredChannelConnection,
@@ -803,6 +835,7 @@ impl SqliteStore {
     }
 
     /// Removes one connection and every Run origin that points at it.
+    #[allow(dead_code)]
     pub(crate) async fn delete_channel_connection(&self, id: Id) -> Result<(), StoreError> {
         let (reply, answer) = oneshot::channel();
         self.writer
@@ -908,6 +941,7 @@ impl SqliteStore {
         &self,
         id: Id,
         generation: i64,
+        pod_id: String,
         cursor: String,
     ) -> Result<bool, StoreError> {
         let (reply, answer) = oneshot::channel();
@@ -915,7 +949,28 @@ impl SqliteStore {
             .send(WriteRequest::UpdateChannelCursor {
                 id,
                 generation,
+                pod_id,
                 cursor,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Resumes one connection only when its pause has expired.
+    pub(crate) async fn resume_channel_inbound(
+        &self,
+        id: Id,
+        generation: i64,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::ResumeChannelInbound {
+                id,
+                generation,
+                now,
                 reply,
             })
             .await
@@ -2115,21 +2170,44 @@ async fn delete_channel_inbound(
     Ok(())
 }
 
+async fn resume_channel_inbound(
+    connection: &mut SqliteConnection,
+    id: Id,
+    generation: i64,
+    now: i64,
+) -> Result<bool, StoreError> {
+    let result = sqlx::query(
+        "UPDATE channel_connections SET status = 'active', last_error = NULL, \
+         paused_until = NULL, updated_at = ? \
+         WHERE id = ? AND token_generation = ? AND status = 'paused' \
+           AND (paused_until IS NULL OR paused_until <= ?)",
+    )
+    .bind(now)
+    .bind(id.to_string())
+    .bind(generation)
+    .bind(now)
+    .execute(connection)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 async fn update_channel_cursor(
     connection: &mut SqliteConnection,
     id: Id,
     generation: i64,
+    pod_id: String,
     cursor: String,
 ) -> Result<bool, StoreError> {
     let updated_at = neha::time::Timestamp::now().as_microseconds();
     let result = sqlx::query(
         "UPDATE channel_connections SET sync_cursor = ?, updated_at = ? \
-         WHERE id = ? AND token_generation = ?",
+         WHERE id = ? AND token_generation = ? AND poller_pod_id = ?",
     )
     .bind(cursor)
     .bind(updated_at)
     .bind(id.to_string())
     .bind(generation)
+    .bind(pod_id)
     .execute(connection)
     .await?;
     Ok(result.rows_affected() > 0)
@@ -2609,6 +2687,52 @@ fn spawn_writer(
                 WriteRequest::SaveChannelConnection { row, reply } => {
                     let _ = reply.send(save_channel_connection(&mut connection, *row).await);
                 }
+                WriteRequest::SaveChannelConnectionWithSecret {
+                    row,
+                    secret_name,
+                    sealed,
+                    reply,
+                } => {
+                    let _ = reply.send(
+                        save_channel_connection_with_secret(
+                            &mut connection,
+                            *row,
+                            secret_name,
+                            sealed,
+                        )
+                        .await,
+                    );
+                }
+                WriteRequest::DeleteChannelConnectionWithSecret {
+                    id,
+                    secret_name,
+                    reply,
+                } => {
+                    let _ = reply.send(
+                        delete_channel_connection_with_secret(&mut connection, id, secret_name)
+                            .await,
+                    );
+                }
+                WriteRequest::DisableChannelConnectionWithSecret {
+                    id,
+                    secret_name,
+                    reply,
+                } => {
+                    let _ = reply.send(
+                        disable_channel_connection_with_secret(&mut connection, id, secret_name)
+                            .await,
+                    );
+                }
+                WriteRequest::BeginChannelInbound {
+                    connection: id,
+                    message_id,
+                    created_at,
+                    reply,
+                } => {
+                    let _ = reply.send(
+                        begin_channel_inbound(&mut connection, id, message_id, created_at).await,
+                    );
+                }
                 WriteRequest::DeleteChannelConnection { id, reply } => {
                     let _ = reply.send(delete_channel_connection(&mut connection, id).await);
                 }
@@ -2658,11 +2782,23 @@ fn spawn_writer(
                 WriteRequest::UpdateChannelCursor {
                     id,
                     generation,
+                    pod_id,
                     cursor,
                     reply,
                 } => {
+                    let _ = reply.send(
+                        update_channel_cursor(&mut connection, id, generation, pod_id, cursor)
+                            .await,
+                    );
+                }
+                WriteRequest::ResumeChannelInbound {
+                    id,
+                    generation,
+                    now,
+                    reply,
+                } => {
                     let _ = reply
-                        .send(update_channel_cursor(&mut connection, id, generation, cursor).await);
+                        .send(resume_channel_inbound(&mut connection, id, generation, now).await);
                 }
                 WriteRequest::UpdateChannelStatus {
                     id,
@@ -7213,6 +7349,36 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.save_channel_connection(connection))
     }
+    fn save_channel_connection_with_secret(
+        &self,
+        row: StoredChannelConnection,
+        secret_name: String,
+        sealed: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.save_channel_connection_with_secret(row, secret_name, sealed))
+    }
+    fn delete_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.delete_channel_connection_with_secret(id, secret_name))
+    }
+    fn disable_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.disable_channel_connection_with_secret(id, secret_name))
+    }
+    fn begin_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.begin_channel_inbound(connection, message_id, created_at))
+    }
     fn delete_channel_connection(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_channel_connection(id))
     }
@@ -7246,9 +7412,18 @@ impl RecordBackend for SqliteStore {
         &self,
         id: Id,
         generation: i64,
+        pod_id: String,
         cursor: String,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(self.update_channel_cursor(id, generation, cursor))
+        Box::pin(self.update_channel_cursor(id, generation, pod_id, cursor))
+    }
+    fn resume_channel_inbound(
+        &self,
+        id: Id,
+        generation: i64,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.resume_channel_inbound(id, generation, now))
     }
     fn update_channel_status(
         &self,
@@ -10506,4 +10681,224 @@ mod runtime_read_tests {
         );
         pool.close().await;
     }
+}
+
+impl SqliteStore {
+    /// Stores one connection and its sealed token in one transaction.
+    pub(crate) async fn save_channel_connection_with_secret(
+        &self,
+        row: StoredChannelConnection,
+        secret_name: String,
+        sealed: Vec<u8>,
+    ) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::SaveChannelConnectionWithSecret {
+                row: Box::new(row),
+                secret_name,
+                sealed,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Removes one connection, its origins, markers, and sealed token together.
+    pub(crate) async fn delete_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::DeleteChannelConnectionWithSecret {
+                id,
+                secret_name,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Disables one connection, removes its token and associated rows together.
+    pub(crate) async fn disable_channel_connection_with_secret(
+        &self,
+        id: Id,
+        secret_name: String,
+    ) -> Result<bool, StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::DisableChannelConnectionWithSecret {
+                id,
+                secret_name,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Claims one external message for delivery; false means it was claimed.
+    pub(crate) async fn begin_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        created_at: i64,
+    ) -> Result<bool, StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::BeginChannelInbound {
+                connection,
+                message_id,
+                created_at,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+}
+
+async fn begin_channel_inbound(
+    connection: &mut SqliteConnection,
+    id: Id,
+    message_id: String,
+    created_at: i64,
+) -> Result<bool, StoreError> {
+    let result = sqlx::query(
+        "INSERT INTO channel_inbound_messages \
+         (connection_id, message_id, action, created_at) VALUES (?, ?, 'inflight', ?) \
+         ON CONFLICT(connection_id, message_id) DO NOTHING",
+    )
+    .bind(id.to_string())
+    .bind(message_id)
+    .bind(created_at)
+    .execute(connection)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+async fn save_channel_connection_with_secret(
+    connection: &mut SqliteConnection,
+    row: StoredChannelConnection,
+    secret_name: String,
+    sealed: Vec<u8>,
+) -> Result<(), StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    sqlx::query(
+        "INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, ?) \
+         ON CONFLICT(name) DO UPDATE SET ciphertext = excluded.ciphertext, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(secret_name)
+    .bind(sealed)
+    .bind(neha::time::Timestamp::now().as_microseconds())
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query(
+        "INSERT INTO channel_connections (id, user_id, channel_kind, target_bot_id, \
+         external_bot_id, external_user_id, base_url, sync_cursor, last_context_token, \
+         last_inbound_at, sync_mode, status, token_generation, paused_until, last_error, \
+         poller_pod_id, poller_lease_until, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id, \
+         channel_kind = excluded.channel_kind, target_bot_id = excluded.target_bot_id, \
+         external_bot_id = excluded.external_bot_id, \
+         external_user_id = excluded.external_user_id, base_url = excluded.base_url, \
+         sync_cursor = excluded.sync_cursor, \
+         last_context_token = excluded.last_context_token, \
+         last_inbound_at = excluded.last_inbound_at, sync_mode = excluded.sync_mode, \
+         status = excluded.status, token_generation = excluded.token_generation, \
+         paused_until = excluded.paused_until, last_error = excluded.last_error, \
+         poller_pod_id = excluded.poller_pod_id, \
+         poller_lease_until = excluded.poller_lease_until, \
+         created_at = excluded.created_at, updated_at = excluded.updated_at",
+    )
+    .bind(row.id.to_string())
+    .bind(row.user_id.to_string())
+    .bind(row.channel_kind)
+    .bind(row.target_bot_id.map(|id| id.to_string()))
+    .bind(row.external_bot_id)
+    .bind(row.external_user_id)
+    .bind(row.base_url)
+    .bind(row.sync_cursor)
+    .bind(row.last_context_token)
+    .bind(row.last_inbound_at)
+    .bind(row.sync_mode)
+    .bind(row.status)
+    .bind(row.token_generation)
+    .bind(row.paused_until)
+    .bind(row.last_error)
+    .bind(row.poller_pod_id)
+    .bind(row.poller_lease_until)
+    .bind(row.created_at)
+    .bind(row.updated_at)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn delete_channel_connection_with_secret(
+    connection: &mut SqliteConnection,
+    id: Id,
+    secret_name: String,
+) -> Result<(), StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    sqlx::query("DELETE FROM channel_run_origins WHERE connection_id = ?")
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("DELETE FROM channel_inbound_messages WHERE connection_id = ?")
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("DELETE FROM channel_connections WHERE id = ?")
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("DELETE FROM space_secrets WHERE name = ?")
+        .bind(secret_name)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn disable_channel_connection_with_secret(
+    connection: &mut SqliteConnection,
+    id: Id,
+    secret_name: String,
+) -> Result<bool, StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    sqlx::query("DELETE FROM space_secrets WHERE name = ?")
+        .bind(secret_name)
+        .execute(&mut *transaction)
+        .await?;
+    let result = sqlx::query(
+        "UPDATE channel_connections SET status = 'disabled', last_error = NULL, \
+         paused_until = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(neha::time::Timestamp::now().as_microseconds())
+    .bind(id.to_string())
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query("DELETE FROM channel_run_origins WHERE connection_id = ?")
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("DELETE FROM channel_inbound_messages WHERE connection_id = ?")
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(result.rows_affected() > 0)
 }
