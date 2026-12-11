@@ -4609,8 +4609,12 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         let request = crate::store::read::HistoryRequest::for_run(run_view, &state);
         let mut snapshot = crate::store::read::HistorySnapshot::from_state(request, &state);
         snapshot.messages.push(recorded.clone());
-        let history =
-            crate::bot::run::history_messages_from_snapshot(&snapshot, &state, Some(user_message));
+        let history = crate::bot::run::history_messages_from_snapshot(
+            &snapshot,
+            &state,
+            Some(user_message),
+            &std::collections::HashMap::new(),
+        );
         let request_text = history
             .iter()
             .filter_map(|message| message.content.as_deref())

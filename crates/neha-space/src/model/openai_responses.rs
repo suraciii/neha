@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::{
     ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, ProviderProtocol,
     Reasoning, ReasoningCapture, Usage, image_data_url, protocol_wire, provider_error,
-    says_input_too_long, send, send_response,
+    rejects_named_field, rejects_parameter, says_input_too_long, send_response,
 };
 
 pub(super) async fn openai_responses(
@@ -21,29 +21,38 @@ pub(super) async fn openai_responses(
     reasoning: &Reasoning,
 ) -> Result<ChatReply, ModelError> {
     let url = format!("{}/responses", request.base_url.trim_end_matches('/'));
-    let body = responses_body(request, reasoning, true);
-    let response = match send_response(
-        client.post(&url)?.bearer_auth(request.api_key).json(&body),
-        request,
-    )
-    .await
-    {
-        Ok(response) => response,
-        Err((Some(status), error))
-            if status == reqwest::StatusCode::BAD_REQUEST
-                && reasoning.effort().is_some()
-                && rejects_reasoning_summary(&error) =>
+    let mut include_summary = true;
+    let mut include_cache_key = request.cache_key.is_some();
+    let mut retried = false;
+    let response = loop {
+        let body = responses_body(request, reasoning, include_summary, include_cache_key);
+        match send_response(
+            client.post(&url)?.bearer_auth(request.api_key).json(&body),
+            request,
+        )
+        .await
         {
-            // The successful stream has not been touched. Retry this same
-            // request once without the optional summary control.
-            let body = responses_body(request, reasoning, false);
-            send(
-                client.post(&url)?.bearer_auth(request.api_key).json(&body),
-                request,
-            )
-            .await?
+            Ok(response) => break response,
+            Err((Some(status), error))
+                if status == reqwest::StatusCode::BAD_REQUEST && !retried =>
+            {
+                // A reference-compatible endpoint may refuse either optional
+                // control. Drop only the fields it names and retry this same
+                // request once; the successful stream has not been touched.
+                let rejected_summary = include_summary
+                    && reasoning.effort().is_some()
+                    && rejects_reasoning_summary(&error);
+                let rejected_cache_key =
+                    include_cache_key && rejects_named_field(&error, "prompt_cache_key");
+                if !rejected_summary && !rejected_cache_key {
+                    return Err(error);
+                }
+                include_summary &= !rejected_summary;
+                include_cache_key &= !rejected_cache_key;
+                retried = true;
+            }
+            Err((_, error)) => return Err(error),
         }
-        Err((_, error)) => return Err(error),
     };
 
     read_responses_stream(response, request).await
@@ -137,25 +146,6 @@ fn names_summary_word(text: &str) -> bool {
     false
 }
 
-fn rejects_parameter(text: &str) -> bool {
-    [
-        "unsupported",
-        "unknown field",
-        "unknown parameter",
-        "unknown_parameter",
-        "unknown_field",
-        "unsupported_parameter",
-        "unrecognized",
-        "not supported",
-        "does not support",
-        "invalid parameter",
-        "extra inputs",
-        "extra_forbidden",
-    ]
-    .iter()
-    .any(|marker| text.contains(marker))
-}
-
 /// Whether a Responses error inside the stream is worth retrying.
 fn responses_error_retryable(value: &Value) -> bool {
     let code = value
@@ -180,6 +170,10 @@ struct ResponsesBody<'a> {
     input: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<ResponsesTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<&'a str>,
     stream: bool,
     max_output_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -257,6 +251,7 @@ fn responses_body<'a>(
     request: &'a ChatRequest<'_>,
     reasoning: &Reasoning,
     include_summary: bool,
+    include_cache_key: bool,
 ) -> ResponsesBody<'a> {
     let mut system_texts = Vec::new();
     let mut normalized: Vec<Vec<Value>> = Vec::with_capacity(request.messages.len());
@@ -352,6 +347,12 @@ fn responses_body<'a>(
         },
         input: normalized.into_iter().flatten().collect(),
         tools,
+        tool_choice: (request.disable_tools && !request.tools.is_empty()).then_some("none"),
+        prompt_cache_key: if include_cache_key {
+            request.cache_key.as_deref()
+        } else {
+            None
+        },
         stream: true,
         max_output_tokens: request.max_output,
         reasoning: reasoning.effort().map(|effort| ResponsesReasoning {

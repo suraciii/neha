@@ -394,6 +394,8 @@ pub(crate) async fn review_call(
         thinking_map: None,
         continuation: None,
         allow_empty: false,
+        cache_key: None,
+        disable_tools: false,
     };
     let timeout = deps.plane.config.approvals.review_timeout;
     let review_meter = meter.map(|meter| {

@@ -89,8 +89,8 @@ where
         .into_iter()
         .map(|delivery| delivery.run)
         .collect();
-    // The instruction is rebuilt for every request: a record operation between
-    // two steps changes what the next one reads.
+    // The instruction was frozen when the Run started; only a compaction,
+    // which cut the history it described, replaces it.
     if let Some(system) = recorder.instruction().await? {
         messages[0] = Message::system(system);
     }
@@ -102,11 +102,18 @@ where
     if !*compacted
         && context_threshold(context_window, max_output)
             .is_some_and(|threshold| projection.estimate >= threshold)
-        && let Some(compaction) = recorder.compact(step, messages).await?
+        && let Some(compaction) = recorder.compact(step, messages, tools).await?
     {
         *compacted = true;
         *messages = with_system(messages, compaction);
         projection = project(messages, tools, None, context_window, max_output);
+    }
+    // A one-shot sentence a resumed Run owes this request rides the projection
+    // only: it is not a Message of the history, and the next request does not
+    // read it again.
+    let note = recorder.one_shot_note().await?;
+    if let Some(note) = note.as_deref() {
+        projection.messages.push(Message::user(note));
     }
     // The step's setup waited on the record: a stop that landed while it did
     // must not reach the Provider.
@@ -131,6 +138,7 @@ where
                 thinking,
                 continuation: continuation.clone(),
                 allow_empty: allow_empty || runtime.may_finish_silently(),
+                disable_tools: false,
             })
             .await
         {
@@ -150,11 +158,14 @@ where
                 if failure.context_too_large
                     && !*compacted
                     && may_compact(context_window, max_output)
-                    && let Some(compaction) = recorder.compact(step, messages).await?
+                    && let Some(compaction) = recorder.compact(step, messages, tools).await?
                 {
                     *compacted = true;
                     *messages = with_system(messages, compaction);
-                    let candidate = project(messages, tools, None, context_window, max_output);
+                    let mut candidate = project(messages, tools, None, context_window, max_output);
+                    if let Some(note) = note.as_deref() {
+                        candidate.messages.push(Message::user(note));
+                    }
                     if chars_of(&candidate.messages) < chars_of(&projection.messages) {
                         projection = candidate;
                         continue;

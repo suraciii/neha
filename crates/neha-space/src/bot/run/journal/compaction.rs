@@ -6,7 +6,7 @@ use neha::id::Id;
 use neha::seq::Seq;
 use neha::surface::{ProviderProtocol, Thinking};
 use neha::time::Timestamp;
-use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
+use neha_loop::model::{Message as LoopMessage, Role as LoopRole, ToolSpec};
 use serde_json::Value;
 
 use crate::bot::run::PendingRun;
@@ -77,6 +77,9 @@ pub(crate) struct Compactor<'a> {
     pub(crate) budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
     /// Usage meter that gates and bills every compaction call.
     pub(crate) meter: Option<Arc<dyn crate::billing::UsageMeter>>,
+    /// The Run's own cache-affinity key, so a flush reads the same warm
+    /// prefix the Run's steps do.
+    pub(crate) cache_key: Option<String>,
 }
 
 impl<'a> Compactor<'a> {
@@ -97,6 +100,7 @@ impl<'a> Compactor<'a> {
             model_max_output: pending.model.max_output,
             budget: None,
             meter: None,
+            cache_key: None,
         }
     }
 
@@ -117,6 +121,13 @@ impl<'a> Compactor<'a> {
         self
     }
 
+    /// Reuses the Run's cache-affinity key for every compaction call.
+    #[must_use]
+    pub(crate) fn with_cache_key(mut self, cache_key: Option<String>) -> Self {
+        self.cache_key = cache_key;
+        self
+    }
+
     fn space_model(&self) -> SpaceModel<'_> {
         let mut model = SpaceModel::new(
             self.client,
@@ -127,7 +138,8 @@ impl<'a> Compactor<'a> {
             self.protocol,
             self.thinking.clone(),
         )
-        .with_reads_images(self.reads_images);
+        .with_reads_images(self.reads_images)
+        .with_cache_key(self.cache_key.clone());
         if let Some(guard) = self.budget {
             model = model.with_budget_guard(guard);
         }
@@ -140,19 +152,20 @@ impl<'a> Compactor<'a> {
     async fn complete(
         &self,
         messages: Vec<LoopMessage>,
+        tools: Vec<ToolSpec>,
         max_output: u32,
-    ) -> Option<neha_loop::ModelReply> {
+        disable_tools: bool,
+    ) -> Result<neha_loop::ModelReply, neha_loop::ModelFailure> {
         let request = neha_loop::ModelRequest {
             messages,
-            tools: Vec::new(),
+            tools,
             max_output,
             thinking: None,
             continuation: None,
             allow_empty: false,
+            disable_tools,
         };
-        neha_loop::Model::complete(&self.space_model(), request)
-            .await
-            .ok()
+        neha_loop::Model::complete(&self.space_model(), request).await
     }
 
     /// The largest reply the Model was declared able to give.
@@ -161,11 +174,36 @@ impl<'a> Compactor<'a> {
     }
 
     /// Runs the silent turn and returns the notes it names.
-    pub(super) async fn flush(&self, conversation: &[LoopMessage]) -> Vec<FlushedNote> {
+    ///
+    /// The turn reuses the Run's tools, cache key, and disabled tool choice:
+    /// its request shares the Run's cached prefix up to the flush sentence.
+    /// An endpoint that refuses `tool_choice` falls back to no tools at all
+    /// rather than letting the optimization break the compaction.
+    pub(super) async fn flush(
+        &self,
+        conversation: &[LoopMessage],
+        tools: &[ToolSpec],
+    ) -> Vec<FlushedNote> {
         let mut messages = conversation.to_vec();
         messages.push(LoopMessage::user(FLUSH_PROMPT));
         let cap = FLUSH_MAX_OUTPUT.min(self.output_cap());
-        let Some(reply) = self.complete(messages, cap).await else {
+        let reply = if tools.is_empty() {
+            self.complete(messages, Vec::new(), cap, false).await
+        } else {
+            match self
+                .complete(messages.clone(), tools.to_vec(), cap, true)
+                .await
+            {
+                Ok(reply) => Ok(reply),
+                Err(failure) if failure.detail.contains("(HTTP 400)") => {
+                    // A compatible endpoint may reject `tool_choice`; the
+                    // flush has to run either way.
+                    self.complete(messages, Vec::new(), cap, false).await
+                }
+                Err(failure) => Err(failure),
+            }
+        };
+        let Ok(reply) = reply else {
             return Vec::new();
         };
 
@@ -184,9 +222,12 @@ impl<'a> Compactor<'a> {
         let reply = self
             .complete(
                 vec![LoopMessage::system(SUMMARY_PROMPT), LoopMessage::user(text)],
+                Vec::new(),
                 cap,
+                false,
             )
-            .await?;
+            .await
+            .ok()?;
         let summary = reply.content?;
         if summary.trim().is_empty() {
             return None;
@@ -537,5 +578,169 @@ mod tests {
             }]
         );
         assert!(parse_notes("no array here").is_empty());
+    }
+    /// A private-call test server that records every request body.
+    async fn recording_server(
+        reply: impl Fn(usize) -> axum::response::Response + Send + Sync + 'static,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::{Arc, Mutex};
+
+        use axum::Router;
+        use axum::body::Bytes;
+        use axum::routing::post;
+
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&recorded);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts = Arc::clone(&calls);
+        let reply = Arc::new(reply);
+        let app = Router::new().route(
+            "/v1/responses",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                let attempts = Arc::clone(&attempts);
+                let reply = Arc::clone(&reply);
+                async move {
+                    seen.lock()
+                        .unwrap()
+                        .push(serde_json::from_slice(&body).unwrap());
+                    let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (*reply)(attempt)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        (format!("http://{address}/v1"), recorded, task)
+    }
+
+    /// One Responses stream whose text is the given content.
+    fn responses_stream(text: &str) -> axum::response::Response {
+        use axum::body::Body;
+        use axum::http::header::CONTENT_TYPE;
+        use axum::response::Response;
+
+        let body = format!(
+            "data: {}\n\ndata: {}\n\n",
+            serde_json::json!({"type": "response.output_text.delta", "delta": text}),
+            serde_json::json!({
+                "type": "response.completed",
+                "response": {
+                    "status": "completed",
+                    "output": [],
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                },
+            })
+        );
+        Response::builder()
+            .header(CONTENT_TYPE, "text/event-stream")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    fn flush_tools() -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "read_file".to_owned(),
+            description: "Read a file.".to_owned(),
+            parameters: serde_json::json!({"type": "object"}),
+        }]
+    }
+
+    fn flush_compactor<'a>(client: &'a ModelClient, base_url: String) -> Compactor<'a> {
+        Compactor {
+            client,
+            base_url,
+            api_key: "sk-test".to_owned(),
+            model: "test-model".to_owned(),
+            provider: "test-provider".to_owned(),
+            protocol: ProviderProtocol::OpenAiResponses,
+            thinking: None,
+            reads_images: true,
+            model_max_output: 4_096,
+            budget: None,
+            meter: None,
+            cache_key: Some("neha:cache".to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flush_reuses_the_runs_tools_cache_key_and_disabled_tool_choice() {
+        let (base, recorded, task) = recording_server(|_| responses_stream("[]")).await;
+        let client = ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+        let compactor = flush_compactor(&client, base);
+
+        let notes = compactor
+            .flush(&[LoopMessage::user("hello")], &flush_tools())
+            .await;
+        assert!(notes.is_empty());
+
+        let bodies = recorded.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        let body = &bodies[0];
+        assert_eq!(body["prompt_cache_key"], "neha:cache");
+        assert_eq!(body["tool_choice"], "none");
+        assert_eq!(
+            body["tools"][0]["name"], "read_file",
+            "the tool table stays in the request for the cached prefix"
+        );
+        let input = body["input"].as_array().unwrap();
+        let last = input.last().unwrap();
+        assert_eq!(last["role"], "user");
+        assert!(
+            last["content"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("Write down the important facts")),
+            "the flush sentence is the projection's last turn: {last}"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_flush_falls_back_to_no_tools_when_the_endpoint_refuses_tool_choice() {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        let (base, recorded, task) = recording_server(|attempt| {
+            if attempt == 0 {
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({"error": {
+                        "message": "Unsupported parameter: tool_choice",
+                        "param": "tool_choice",
+                        "code": "unknown_parameter",
+                    }})),
+                )
+                    .into_response()
+            } else {
+                responses_stream("[]")
+            }
+        })
+        .await;
+        let client = ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+        let compactor = flush_compactor(&client, base);
+
+        let notes = compactor
+            .flush(&[LoopMessage::user("hello")], &flush_tools())
+            .await;
+        assert!(notes.is_empty(), "the compaction still reads an answer");
+
+        let bodies = recorded.lock().unwrap();
+        assert_eq!(bodies.len(), 2, "one fallback request");
+        assert_eq!(bodies[0]["tool_choice"], "none");
+        assert_eq!(bodies[1]["prompt_cache_key"], "neha:cache");
+        assert!(
+            bodies[1].get("tool_choice").is_none() && bodies[1].get("tools").is_none(),
+            "the fallback sends no tools it cannot forbid: {}",
+            bodies[1]
+        );
+        task.abort();
     }
 }

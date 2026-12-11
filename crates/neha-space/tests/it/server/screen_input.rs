@@ -828,7 +828,7 @@ async fn a_click_from_a_picture_the_user_changed_never_reaches_the_computer() {
         assert!(
             requests
                 .iter()
-                .any(|request| system_text(request).contains("take a fresh screenshot")),
+                .any(|request| request_text(request).contains("take a fresh screenshot")),
             "a request after the resume asks the Bot to observe the screen"
         );
     }

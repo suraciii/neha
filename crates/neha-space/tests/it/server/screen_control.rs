@@ -651,7 +651,7 @@ async fn a_run_stands_aside_while_a_user_holds_the_screen_and_resumes_after_rele
         assert!(
             requests
                 .iter()
-                .any(|request| system_text(request).contains("take a fresh screenshot")),
+                .any(|request| request_text(request).contains("take a fresh screenshot")),
             "a request after the resume asks the Bot to observe the screen: {requests:?}"
         );
     }
@@ -877,7 +877,7 @@ async fn a_takeover_request_waits_and_not_now_continues_the_run() {
     }
     let prompt = {
         let requests = recorded.lock().unwrap();
-        system_text(
+        request_text(
             requests
                 .last()
                 .expect("the resumed run asked the Model again"),
@@ -1008,7 +1008,7 @@ async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
         assert!(
             requests
                 .iter()
-                .any(|request| system_text(request).contains("take a fresh screenshot")),
+                .any(|request| request_text(request).contains("take a fresh screenshot")),
             "a request after the resume asks the Bot to observe the screen: {requests:?}"
         );
     }
@@ -1204,7 +1204,7 @@ async fn a_takeover_accepted_without_a_claim_is_withdrawn() {
     assert_eq!(resumed[0].data["reason"], "takeover_declined");
     let prompt = {
         let requests = recorded.lock().unwrap();
-        system_text(
+        request_text(
             requests
                 .last()
                 .expect("the resumed run asked the Model again"),
@@ -1260,7 +1260,7 @@ async fn a_release_withdraws_an_accepted_takeover_the_user_never_claimed() {
     assert_eq!(resumed[0].data["reason"], "takeover_declined");
     let prompt = {
         let requests = recorded.lock().unwrap();
-        system_text(
+        request_text(
             requests
                 .last()
                 .expect("the resumed run asked the Model again"),
@@ -1342,7 +1342,7 @@ async fn a_control_release_from_a_command_resumes_the_run_that_waited() {
         assert!(
             requests
                 .iter()
-                .any(|request| system_text(request).contains("take a fresh screenshot")),
+                .any(|request| request_text(request).contains("take a fresh screenshot")),
             "a request after the resume asks the Bot to observe the screen: {requests:?}"
         );
     }
@@ -1428,7 +1428,7 @@ async fn a_control_release_inside_the_grace_gives_the_screen_back() {
         assert!(
             requests
                 .iter()
-                .any(|request| system_text(request).contains("take a fresh screenshot")),
+                .any(|request| request_text(request).contains("take a fresh screenshot")),
             "a request after the resume asks the Bot to observe the screen: {requests:?}"
         );
     }
@@ -1822,7 +1822,7 @@ async fn a_run_waiting_for_control_resumes_after_a_restart() {
         let requests = recorded.lock().unwrap();
         requests
             .iter()
-            .any(|request| system_text(request).contains("take a fresh screenshot"))
+            .any(|request| request_text(request).contains("take a fresh screenshot"))
     };
     assert!(
         asked_observation,
