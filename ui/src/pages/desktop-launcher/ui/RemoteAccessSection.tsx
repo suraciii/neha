@@ -151,8 +151,9 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
   }
 
   // A pushed view is the shell's saved state. Stale save status belongs to the
-  // state it replaced, so it goes; unsaved edits stay, except that the switch
-  // follows the shell so a menu "Turn off" is never shown as On.
+  // state it replaced, so it goes; unsaved edits stay, and the switch follows
+  // the shell only when the shell's own enabled state changed (for example a
+  // menu "Turn off"), never on an unrelated preference push.
   function applyPushed(next: RemoteAccessView): void {
     setSaveError(null);
     setSaveWarning(null);
@@ -160,8 +161,10 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     setPendingRetry(null);
     setPortError(null);
     if (dirty()) {
+      const current = view();
+      const savedEnabledChanged = current !== null && current.enabled !== next.enabled;
       setView(next);
-      setEnabled(next.enabled);
+      if (savedEnabledChanged) setEnabled(next.enabled);
       // The chooser's summary is the shell's saved state, not the draft, so it
       // must follow a push even while this form holds unsaved edits.
       props.onStatusChange?.(next);

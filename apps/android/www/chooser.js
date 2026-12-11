@@ -542,6 +542,7 @@
     }
     setScanLock(true);
     scan.textContent = scanCopy.scanning;
+    let connected = false;
     try {
       const result = await bridge.scanQr();
       if (result && typeof result.value === "string" && result.value) {
@@ -551,6 +552,7 @@
         setFormBusy(true);
         try {
           await bridge.connect({ address: result.value });
+          connected = true;
         } catch (reason) {
           setFormBusy(false);
           showError(message(reason, scanCopy.failed), true);
@@ -571,7 +573,11 @@
       }
     } finally {
       scan.textContent = scanCopy.scan;
-      setScanLock(false);
+      if (connected) {
+        scanning = false;
+      } else {
+        setScanLock(false);
+      }
     }
   }
 
