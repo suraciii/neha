@@ -2851,6 +2851,59 @@ async fn change_email_to_an_address_owned_by_another_account_is_refused() {
 }
 
 #[tokio::test]
+async fn change_email_drops_live_proofs_for_both_addresses() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("a host store");
+    let account = store
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .expect("an Account");
+    store
+        .mark_email_verified(account.id)
+        .await
+        .expect("verified");
+    let caller = store
+        .create_session(account.id, "browser", "", &[9_u8; 32])
+        .await
+        .expect("the calling Session");
+    let old_code = store
+        .create_email_code("reset", "member@example.com", Duration::from_secs(300))
+        .await
+        .expect("a reset code for the old address");
+    let new_code = store
+        .create_email_code(
+            &email_change_code_purpose(account.id),
+            "new@example.com",
+            Duration::from_secs(300),
+        )
+        .await
+        .expect("a change code");
+
+    let (changed, _) = store
+        .change_email_with_code(account.id, caller.id, "new@example.com", &new_code)
+        .await
+        .expect("the change")
+        .expect("a committed change");
+    assert_eq!(changed.account.email.as_deref(), Some("new@example.com"));
+
+    // A proof issued for either side of the move no longer verifies.
+    assert!(
+        !store
+            .check_email_code("reset", "member@example.com", &old_code)
+            .await
+            .expect("a code check")
+    );
+    assert!(
+        !store
+            .check_email_code("reset", "new@example.com", &old_code)
+            .await
+            .expect("a code check")
+    );
+}
+
+#[tokio::test]
 async fn change_email_with_code_spends_the_code_and_verifies_the_new_address() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let store = SqliteHostStore::open(directory.path())

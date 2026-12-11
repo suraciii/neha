@@ -567,6 +567,12 @@ impl ControlPlane {
         let Some(waiting) = self.authenticators.peek(challenge).await else {
             return Ok(None);
         };
+        // A Hosted challenge is bound to the address it was issued for; a
+        // challenge without one predates that rule and must not settle.
+        if self.policy.security.require_email && waiting.identifier.is_none() {
+            self.authenticators.remove(challenge).await;
+            return Ok(None);
+        }
         let account = waiting.account;
         let current =
             self.store.account(account.id).await?.ok_or_else(|| {

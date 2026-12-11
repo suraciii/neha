@@ -2162,6 +2162,11 @@ impl SqliteHostStore {
                 }
                 Err(error) => return Err(error.into()),
             }
+            sqlx::query("DELETE FROM email_codes WHERE email = ? OR email = ?")
+                .bind(previous_email.as_deref().unwrap_or_default())
+                .bind(&email)
+                .execute(&mut *transaction)
+                .await?;
             let row = sqlx::query(accounts_query("WHERE id = ?"))
                 .bind(account.to_string())
                 .fetch_one(&mut *transaction)

@@ -2041,6 +2041,13 @@ impl PostgresHostStore {
         let email = normalize_email(email)?;
         let now = Timestamp::now().as_microseconds();
         let mut transaction = self.pool.begin().await?;
+        // Two holders competing for one address take this lock in the same
+        // order, so the loser reaches the unique index and reports a conflict
+        // instead of failing a concurrent write. SQLite serializes writers.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(&email)
+            .execute(&mut *transaction)
+            .await?;
         let result = async {
             let (idle, aged) = liveness_cutoffs(now);
             let caller_live: Option<i64> = pg_query_scalar(
@@ -2096,6 +2103,11 @@ impl PostgresHostStore {
                 }
                 Err(error) => return Err(error.into()),
             }
+            pg_query("DELETE FROM email_codes WHERE email = ? OR email = ?")
+                .bind(previous_email.as_deref().unwrap_or_default())
+                .bind(&email)
+                .execute(&mut *transaction)
+                .await?;
             let row = pg_query(&accounts_query("WHERE id = ?"))
                 .bind(account.to_string())
                 .fetch_one(&mut *transaction)

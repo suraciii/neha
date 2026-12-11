@@ -208,6 +208,8 @@ One-time Email code sign-in and open sign-up share the `email_otp` purpose in `e
 
 Delivery posts `{"from","to","subject","text","html"}` to the configured gateway with a `User-Agent` naming this build, a ten-second timeout, and no redirect following. A transport failure or a 5xx answer is retried once; a 3xx or 4xx answer is terminal.
 
+A password-reset code names the Account that requested it, and so does a sign-in code issued for an existing Account; a code issued for an address with no Account stays address-only. Replacing an Account's address drops every live Email code for both addresses inside the same transaction, so a proof issued before the move cannot authorize the address's next owner.
+
 A failure records one `hosting.email.failed` event with the purpose, the HTTP status (`0` when none arrived), the gateway's own JSON error fields (`name`, `code`, `type`, `message`, and `error.code`/`error.type`/`error.message`), and the recipient domain.
 
 The request's recipient address, gateway token, and code are removed from that event, and no other part of the gateway's answer is kept. The invitation and Account-verification endpoints still answer only that the email could not be sent; the OTP and reset request endpoints answer `{ "sent": true }` uniformly and record a failure only in that event.

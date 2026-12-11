@@ -300,6 +300,43 @@ impl MailServer {
             .to_owned()
     }
 
+    /// Returns the newest six-digit code mailed to one address with a subject
+    /// that names its purpose, or `None` when none arrived yet.
+    fn code_matching(&self, to: &str, subject: &str) -> Option<String> {
+        let messages = self.state.messages.lock().unwrap();
+        messages
+            .iter()
+            .rev()
+            .filter(|message| message["to"] == json!(to))
+            .filter(|message| {
+                message["subject"]
+                    .as_str()
+                    .is_some_and(|value| value.contains(subject))
+            })
+            .filter_map(|message| message["text"].as_str())
+            .find_map(|text| {
+                text.split_whitespace()
+                    .find(|word| word.len() == 6 && word.bytes().all(|byte| byte.is_ascii_digit()))
+                    .map(str::to_owned)
+            })
+    }
+
+    /// Waits for the delivery of the code for one address and purpose, because
+    /// the sign-in and reset requests deliver asynchronously.
+    async fn wait_for_code_matching(&self, to: &str, subject: &str) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            if let Some(code) = self.code_matching(to, subject) {
+                return code;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no code to {to} with subject {subject:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     /// Returns the newest six-digit code mailed to one address.
     fn last_code_to(&self, to: &str) -> String {
         let messages = self.state.messages.lock().unwrap();
@@ -3428,7 +3465,7 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
         .root_post(
             "/api/host/email/verify",
             Some(&owner_cookie),
-            json!({"code": mail.last_code_to("owner@example.com")}),
+            json!({"code": mail.wait_for_code_matching("owner@example.com", "email verification").await}),
         )
         .await;
     assert_eq!(verified.status(), HttpStatus::OK);
@@ -3446,7 +3483,9 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
         )
         .await;
     assert_eq!(otp_requested.status(), HttpStatus::OK);
-    let old_otp = mail.last_code_to("owner@example.com");
+    let old_otp = mail
+        .wait_for_code_matching("owner@example.com", "sign-in code")
+        .await;
     let reset_requested = node
         .root_post(
             "/api/host/password/request",
@@ -3455,7 +3494,9 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
         )
         .await;
     assert_eq!(reset_requested.status(), HttpStatus::OK);
-    let old_reset = mail.last_code_to("owner@example.com");
+    let old_reset = mail
+        .wait_for_code_matching("owner@example.com", "password reset")
+        .await;
 
     // A second Session, with a Space credential, must die with the change.
     let second_login = node
@@ -3522,7 +3563,7 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
                 "email": "member@example.com",
                 "display_name": "Member",
                 "password": password,
-                "code": mail.last_code_to("member@example.com"),
+                "code": mail.wait_for_code_matching("member@example.com", "invitation code").await,
             }),
         )
         .await;
@@ -3543,7 +3584,9 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
         requested.json::<Value>().await.unwrap(),
         json!({"sent": true, "account": null})
     );
-    let code = mail.last_code_to("owner-new@example.com");
+    let code = mail
+        .wait_for_code_matching("owner-new@example.com", "email change")
+        .await;
     let wrong = format!("{:06}", (code.parse::<u32>().unwrap() + 1) % 1_000_000);
     let refused = node
         .root_post(
@@ -3637,6 +3680,68 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
         "a stale reset proof never changes the password"
     );
 
+    // The previous address no longer signs in with its password either.
+    assert_eq!(
+        node.root_post(
+            "/api/host/login",
+            None,
+            json!({"email": "owner@example.com", "password": password}),
+        )
+        .await
+        .status(),
+        HttpStatus::UNAUTHORIZED,
+        "the released address holds no Account"
+    );
+
+    // Reassignment: a fresh proof names the Account that asked for it, so it
+    // cannot authorize the address's next owner.
+    let member_id: String = sqlx::query_scalar("SELECT id FROM host_accounts WHERE email = $1")
+        .bind("member@example.com")
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+    for path in ["/api/host/login/code/request", "/api/host/password/request"] {
+        let asked = node
+            .root_post(path, None, json!({"email": "member@example.com"}))
+            .await;
+        assert_eq!(asked.status(), HttpStatus::OK, "{path}");
+    }
+    mail.wait_for_code_matching("member@example.com", "sign-in code")
+        .await;
+    mail.wait_for_code_matching("member@example.com", "password reset")
+        .await;
+    let purposes: Vec<String> =
+        sqlx::query_scalar("SELECT purpose FROM email_codes WHERE email = $1 ORDER BY purpose")
+            .bind("member@example.com")
+            .fetch_all(&*pool)
+            .await
+            .unwrap();
+    assert!(
+        purposes.contains(&format!("email_otp:{member_id}")),
+        "the sign-in proof is bound to the Account: {purposes:?}"
+    );
+    assert!(
+        purposes.contains(&format!("reset:{member_id}")),
+        "the reset proof is bound to the Account: {purposes:?}"
+    );
+    assert!(
+        !purposes
+            .iter()
+            .any(|purpose| purpose == "reset" || purpose == "email_otp"),
+        "no proof is keyed by the address alone: {purposes:?}"
+    );
+
+    let live: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM email_codes WHERE email = $1 AND used_at IS NULL")
+            .bind("owner@example.com")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        live, 0,
+        "the change drops every live proof for the released address"
+    );
+
     // A verified row cannot move without proof: a Deployment without delivery
     // reports the unconfigured address change instead of changing it.
     let plain = Node::start(
@@ -3669,7 +3774,9 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
         )
         .await;
     assert_eq!(owner_request.status(), HttpStatus::OK);
-    let owner_code = mail.last_code_to("shared@example.com");
+    let owner_code = mail
+        .wait_for_code_matching("shared@example.com", "email change")
+        .await;
     let member_request = node
         .root_post(
             "/api/host/email/change/request",
@@ -3678,32 +3785,86 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
         )
         .await;
     assert_eq!(member_request.status(), HttpStatus::OK);
-    let member_code = mail.last_code_to("shared@example.com");
+    let member_code = mail
+        .wait_for_code_matching("shared@example.com", "email change")
+        .await;
 
-    let owner_changed = node
-        .root_post(
+    let (owner_changed, member_changed) = tokio::join!(
+        node.root_post(
             "/api/host/email/change/confirm",
             Some(&owner_cookie),
             json!({"email": "shared@example.com", "code": owner_code}),
-        )
-        .await;
-    assert_eq!(owner_changed.status(), HttpStatus::OK);
-    let member_refused = node
-        .root_post(
+        ),
+        node.root_post(
             "/api/host/email/change/confirm",
             Some(&member_cookie),
             json!({"email": "shared@example.com", "code": member_code}),
-        )
-        .await;
-    assert_eq!(member_refused.status(), HttpStatus::CONFLICT);
-    let member_refused: Value = member_refused.json().await.unwrap();
-    assert_eq!(member_refused["code"], json!("email_taken"));
-    let member_now: Value = node
-        .root_get_authed("/api/host/me", &member_cookie)
+        ),
+    );
+    let (owner_status, owner_text, member_status, member_text) = (
+        owner_changed.status(),
+        owner_changed.text().await.unwrap(),
+        member_changed.status(),
+        member_changed.text().await.unwrap(),
+    );
+    let statuses = [owner_status, member_status];
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == HttpStatus::OK)
+            .count(),
+        1,
+        "exactly one holder wins the race: owner {owner_status} {owner_text} / member {member_status} {member_text}"
+    );
+    // The loser either finds the address claimed or finds its own proof
+    // dropped by the winner's change; both are truthful refusals, and exactly
+    // one is neither.
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == HttpStatus::BAD_REQUEST || **status == HttpStatus::CONFLICT)
+            .count(),
+        1,
+        "the other holder is refused: owner {owner_status} {owner_text} / member {member_status} {member_text}"
+    );
+    let owner_won = owner_status == HttpStatus::OK;
+    let winner_cookie = if owner_won {
+        &owner_cookie
+    } else {
+        &member_cookie
+    };
+    let loser_cookie = if owner_won {
+        &member_cookie
+    } else {
+        &owner_cookie
+    };
+    let refused: Value =
+        serde_json::from_str(if owner_won { &member_text } else { &owner_text }).unwrap();
+    let refused_code = refused["code"].as_str().unwrap_or_default();
+    assert!(
+        matches!(refused_code, "email_taken" | "invalid_email_code"),
+        "the loser reports a truthful refusal: {refused:?}"
+    );
+    assert_eq!(
+        node.root_get_authed("/api/host/me", winner_cookie)
+            .await
+            .json::<Value>()
+            .await
+            .unwrap()["email"],
+        json!("shared@example.com"),
+        "the winner holds the address"
+    );
+    let loser_email = if owner_won {
+        "member@example.com"
+    } else {
+        "owner-new@example.com"
+    };
+    let loser: Value = node
+        .root_get_authed("/api/host/me", loser_cookie)
         .await
         .json()
         .await
         .unwrap();
-    assert_eq!(member_now["email"], json!("member@example.com"));
-    assert_eq!(member_now["email_verified"], json!(true));
+    assert_eq!(loser["email"], json!(loser_email));
+    assert_eq!(loser["email_verified"], json!(true));
 }

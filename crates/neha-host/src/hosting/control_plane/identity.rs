@@ -291,7 +291,7 @@ impl ControlPlane {
         let email = store::normalize_email(email)?;
         self.reserve_code_request(source, &email).await?;
         let existing = self.store.account_by_email(&email).await?;
-        let should_send = match existing {
+        let should_send = match &existing {
             Some((account, _)) => account.status == "active",
             None => {
                 self.admission_settings().await?.registration_mode == crate::RegistrationMode::Open
@@ -300,9 +300,15 @@ impl ControlPlane {
         if !should_send {
             return Ok(());
         }
+        // A sign-in proof for an existing Account names that Account, so a
+        // later address change cannot hand it to the next owner.
+        let purpose = existing
+            .as_ref()
+            .map(|(account, _)| store::email_otp_code_purpose(account.id))
+            .unwrap_or_else(|| EMAIL_OTP_PURPOSE.to_owned());
         let code = self
             .store
-            .create_email_code(EMAIL_OTP_PURPOSE, &email, EMAIL_CODE_TTL)
+            .create_email_code(&purpose, &email, EMAIL_CODE_TTL)
             .await?;
         let hosting = Arc::clone(self);
         tokio::spawn(async move {
@@ -343,7 +349,7 @@ impl ControlPlane {
             }
             if !self
                 .store
-                .consume_email_code(EMAIL_OTP_PURPOSE, &email, code)
+                .consume_email_code(&store::email_otp_code_purpose(account.id), &email, code)
                 .await?
             {
                 return Err(Self::invalid_email_code());
@@ -904,7 +910,11 @@ impl ControlPlane {
         }
         let code = self
             .store
-            .create_email_code("reset", &email, EMAIL_CODE_TTL)
+            .create_email_code(
+                &store::reset_code_purpose(account.id),
+                &email,
+                EMAIL_CODE_TTL,
+            )
             .await?;
         let hosting = Arc::clone(self);
         tokio::spawn(async move {
@@ -939,7 +949,12 @@ impl ControlPlane {
             .await?
             .map(|(account, _)| account)
             .ok_or_else(Self::invalid_email_code)?;
-        if !account.email_verified || !self.store.check_email_code("reset", &email, code).await? {
+        if !account.email_verified
+            || !self
+                .store
+                .check_email_code(&store::reset_code_purpose(account.id), &email, code)
+                .await?
+        {
             return Err(Self::invalid_email_code());
         }
         let permit = Arc::clone(&self.password_work)
@@ -1080,11 +1095,16 @@ impl ControlPlane {
                 return Ok(None);
             }
         };
+        let expected_email = self
+            .policy
+            .security
+            .require_email
+            .then(|| identifier.clone());
         let token = match self
             .issue_host_session_checked(
                 account.id,
                 &password_hash,
-                None,
+                expected_email.as_deref(),
                 &client.kind,
                 &client.name,
             )
@@ -1539,6 +1559,16 @@ impl ControlPlane {
 fn email_change_store_error(error: HostError) -> HostingError {
     match error {
         HostError::EmailTaken => HostingError::EmailTaken,
+        // Two holders claiming one address can deadlock or fail a
+        // serializable write before the unique index reports the conflict.
+        // The caller sees the same conflict either way, and the transaction
+        // rolled back its spend.
+        HostError::Database(sqlx::Error::Database(database))
+            if database.code().as_deref() == Some("40P01")
+                || database.code().as_deref() == Some("40001") =>
+        {
+            HostingError::EmailTaken
+        }
         other => other.into(),
     }
 }

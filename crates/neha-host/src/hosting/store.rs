@@ -77,6 +77,16 @@ pub(crate) fn email_change_code_purpose(account: Id) -> String {
     format!("email-change:{account}")
 }
 
+/// Binds one password-reset code to the Account that requested it.
+pub(crate) fn reset_code_purpose(account: Id) -> String {
+    format!("reset:{account}")
+}
+
+/// Binds one existing-Account sign-in code to the Account it was issued for.
+pub(crate) fn email_otp_code_purpose(account: Id) -> String {
+    format!("email_otp:{account}")
+}
+
 /// The file the deployment database lives in.
 pub const DATABASE_FILE: &str = "host.db";
 

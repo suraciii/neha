@@ -45,6 +45,8 @@ Redeeming an Account invitation MUST verify the chosen email with an Email code 
 
 An Account MUST verify its email before it uses password reset. A signed-in Account MAY verify from its Account security page, and an email verified during an Account invitation or Space invitation is already verified.
 
+A password-reset code and a sign-in code for an existing Account belong to that Account. Changing the Account's email address invalidates every outstanding Email code for the address it leaves and the address it takes.
+
 An Account MAY request a password-reset Email code for its verified email. A correct Email code and a new password change the password and end every Host Session. A reset request has the same answer whether or not the email belongs to an Account.
 
 A Deployment without email delivery requires no Email code for Account invitations or Space invitations and refuses password reset. Local Accounts use no email and receive no password-reset Email code.
