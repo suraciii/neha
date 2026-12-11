@@ -65,9 +65,17 @@ pub(super) async fn chat_completions(
     }
     push_tool_pictures(&mut messages, &mut pictures);
     let mut include_cache_key = sends_prompt_cache_key(request);
-    let mut retried = false;
+    let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
+    // Each optional control degrades at most once, in the order the endpoint
+    // names them; two refused fields still produce a request without both.
     let response = loop {
-        let body = request_body(request, reasoning, messages.clone(), include_cache_key);
+        let body = request_body(
+            request,
+            reasoning,
+            messages.clone(),
+            include_cache_key,
+            include_disabled_tools,
+        );
         match send(
             client.post(&url)?.bearer_auth(request.api_key).json(&body),
             request,
@@ -75,17 +83,19 @@ pub(super) async fn chat_completions(
         .await
         {
             Ok(response) => break response,
-            Err(error)
-                if include_cache_key
-                    && !retried
-                    && error.http_status() == Some(400)
-                    && rejects_named_field(&error, "prompt_cache_key") =>
-            {
-                // The public endpoint accepts the field; an OpenAI-compatible
-                // deployment behind the same name may not. Retry exactly once
-                // without it before the call fails.
-                include_cache_key = false;
-                retried = true;
+            Err(error) if error.http_status() == Some(400) => {
+                // The public endpoint accepts the cache key; an
+                // OpenAI-compatible deployment behind the same name may not.
+                // It may also refuse `tool_choice`; drop only what it names.
+                let rejected_cache_key =
+                    include_cache_key && rejects_named_field(&error, "prompt_cache_key");
+                let rejected_tools =
+                    include_disabled_tools && rejects_named_field(&error, "tool_choice");
+                if !rejected_cache_key && !rejected_tools {
+                    return Err(error);
+                }
+                include_cache_key &= !rejected_cache_key;
+                include_disabled_tools &= !rejected_tools;
             }
             Err(error) => return Err(error),
         }
@@ -272,23 +282,31 @@ fn request_body<'a>(
     reasoning: &Reasoning,
     messages: Vec<WireMessage<'a>>,
     include_cache_key: bool,
+    include_disabled_tools: bool,
 ) -> RequestBody<'a> {
+    // A private call that an endpoint refused gets no tools at all: sending
+    // them back without `tool_choice: none` would let the Model call one.
+    let tools_off = request.disable_tools && !request.tools.is_empty();
     RequestBody {
         model: request.model,
         messages,
-        tools: request
-            .tools
-            .iter()
-            .map(|tool| WireTool {
-                kind: "function",
-                function: WireToolDefinition {
-                    name: &tool.name,
-                    description: &tool.description,
-                    parameters: &tool.parameters,
-                },
-            })
-            .collect(),
-        tool_choice: (request.disable_tools && !request.tools.is_empty()).then_some("none"),
+        tools: if tools_off && !include_disabled_tools {
+            Vec::new()
+        } else {
+            request
+                .tools
+                .iter()
+                .map(|tool| WireTool {
+                    kind: "function",
+                    function: WireToolDefinition {
+                        name: &tool.name,
+                        description: &tool.description,
+                        parameters: &tool.parameters,
+                    },
+                })
+                .collect()
+        },
+        tool_choice: (tools_off && include_disabled_tools).then_some("none"),
         prompt_cache_key: if include_cache_key {
             request.cache_key.as_deref()
         } else {
