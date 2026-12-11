@@ -1271,13 +1271,27 @@ async fn a_recorded_directory_that_ends_in_a_space_keeps_its_identity() {
     );
     assert_eq!(working_dir.as_deref(), Some(spaced));
     assert_eq!(access.write_roots, vec![spaced.to_owned()]);
-    {
-        let state = running.test_fields().state.read().unwrap();
-        assert!(
-            state.runs[&folder].approval.is_none(),
-            "a write in the run's directory asks no card"
-        );
+    // The hot projection applies deltas after the action was already sent,
+    // so a loaded machine can answer the action before the Run is visible
+    // here. Wait for the projection instead of indexing it immediately.
+    let mut seen = false;
+    for _ in 0..300 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            if let Some(run) = state.runs.get(&folder) {
+                assert!(
+                    run.approval.is_none(),
+                    "a write in the run's directory asks no card"
+                );
+                seen = true;
+            }
+        }
+        if seen {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+    assert!(seen, "run {folder} never reached the hot projection");
     assert_eq!(
         wait_run(&mut local.socket, folder).await["status"],
         "succeeded"
