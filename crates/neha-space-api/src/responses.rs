@@ -803,6 +803,10 @@ pub struct RunShowAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub server: Option<Id>,
+    /// The Computer the action ran on, when the record names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer: Option<Id>,
     /// The skill a `run_skill_script` action ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -3830,6 +3834,7 @@ mod tests {
             tool: "shell".to_owned(),
             arguments: Some(json!({"command": "true"})),
             server: None,
+            computer: None,
             skill: None,
             script: None,
             script_sha256: None,
