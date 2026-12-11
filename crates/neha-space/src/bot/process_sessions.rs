@@ -127,6 +127,21 @@ impl ProcessSessions {
             .insert(computer);
     }
 
+    /// Records that one Run is about to start a session on one Computer.
+    ///
+    /// The Run is registered before its `ProcessStart` leaves, so a start
+    /// whose answer never arrives still leaves the Computer named at the Run's
+    /// end. The notice then ends every session the Computer holds for that
+    /// `(bot, run)`, even one the Space never learned a session id for.
+    pub(crate) fn opening(&self, computer: Id, run: Id) {
+        self.runs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(run)
+            .or_default()
+            .insert(computer);
+    }
+
     /// Records that one session's process ended, keeping its read window.
     pub(crate) fn ended(&self, computer: Id, session: &str) {
         if let Some(entry) = self

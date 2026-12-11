@@ -2205,3 +2205,61 @@ async fn a_grant_revoked_while_a_process_start_binds_its_computer_stops_the_fram
     provider_task.abort();
     socket.close(None).await.unwrap();
 }
+
+/// A start whose answer fails, times out, or is cancelled leaves a session
+/// the Space has no id for. The Run is registered on the target before the
+/// frame leaves, so the Run's end still tells that Computer to end every
+/// session of the `(bot, run)` pair.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_start_still_ends_its_run_sessions_on_the_computer() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "process_start",
+                json!({"command": "npm run dev", "wait_ms": 0}),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "start it", None).await);
+    let approval = approval_for_run(&mut local.socket, run).await;
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    let id = match next_host_frame(&mut local.device).await {
+        HostFrame::ProcessStart { id, .. } => id,
+        other => panic!("expected a process start, got {other:?}"),
+    };
+    // The Computer fails the start after it may already have made a session.
+    send_device(
+        &mut local.device,
+        DeviceFrame::Failed {
+            id,
+            message: "the command could not start".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+    let stopped = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        next_host_frame(&mut local.device),
+    )
+    .await
+    .expect("the Run's end reached the Computer");
+    match stopped {
+        HostFrame::ProcessStopRun { run: named, .. } => {
+            assert_eq!(named, run.to_string());
+        }
+        other => panic!("expected the Run's end to stop its sessions, got {other:?}"),
+    }
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
