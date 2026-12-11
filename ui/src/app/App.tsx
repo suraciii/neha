@@ -44,6 +44,7 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { SetupPage } from "@/pages/setup";
+import { VaultPage } from "@/pages/vault";
 import {
   type Account,
   ApiError,
@@ -390,17 +391,20 @@ export default function App() {
     libraryOpenings,
     taskEvents,
     boardOpenings,
+    vaultOpenings,
     threadRequest,
     openGroupThread,
     peopleEvents,
     providerEvents,
     computerEvents,
     selectView,
+    leaveView,
     openPluginsTab,
     selectPluginsTab,
     isAdmin,
     restoreScreen,
     remember,
+    screen,
     screenOf,
     openSettings,
     closeSettings,
@@ -436,6 +440,15 @@ export default function App() {
   const libraryView = () => view() === "plugins";
   const boardSection = (): BoardSection | null =>
     view() === "boards" ? "boards" : view() === "all-tasks" ? "all-tasks" : null;
+  const vaultView = () => view() === "vault";
+  // The Settings Vault summary leaves the dialog for the workspace in one
+  // step: a phone's pending Back is consumed by the same history entry the
+  // Vault then names, so Back from the Vault returns to the screen before
+  // Settings rather than reopening it.
+  const openVaultWorkspace = () => {
+    leaveSettingsTo({ ...screen(), view: "vault", settings: false, section: null, bot: null });
+    selectView("vault");
+  };
   const { needsSetup, showChat, showManage, chatView, chatSurface, shellClass } = createChatShell({
     chat: chatState,
     workspace: () => shellState.workspace,
@@ -533,6 +546,7 @@ export default function App() {
     openBotPanel,
     pageBotId,
     pageEvents,
+    vaultEvents,
     fileEvents,
     panes,
     botsGeneration,
@@ -1416,6 +1430,7 @@ export default function App() {
                           unread={chatState.unread}
                           attention={attentionEntries()}
                           libraryOpen={libraryView()}
+                          vaultOpen={vaultView()}
                           boardsOpen={view() === "boards"}
                           allTasksOpen={view() === "all-tasks"}
                           automationsOpen={view() === "automations"}
@@ -1466,6 +1481,7 @@ export default function App() {
                           searchOpen={searchOpen()}
                           newBotRequest={newBotRequest()}
                           onPlugins={() => selectView("plugins")}
+                          onVault={() => selectView("vault")}
                           onBoards={() => selectView("boards")}
                           onAllTasks={() => selectView("all-tasks")}
                           onAutomations={() => selectView("automations")}
@@ -1515,11 +1531,24 @@ export default function App() {
                               openings={libraryOpenings}
                               onNavigate={(next) => selectView(next)}
                             />
+                            <VaultPage
+                              open={vaultView}
+                              openings={vaultOpenings}
+                              mcpEvents={libraryEvents}
+                              commands={commands}
+                              bots={() => chatState.bots}
+                              entries={() => settingsState.vault}
+                              status={() => settingsState.vaultStatus}
+                              onRefresh={refreshVault}
+                              onBack={() => leaveView("vault", "chats")}
+                              onOpenPlugins={() => openPluginsTab("added")}
+                            />
                             <Show when={showManage()}>
                               <BotPanel
                                 account={account()}
                                 commands={commands}
                                 pageEvents={pageEvents()}
+                                vaultEvents={vaultEvents()}
                                 fileEvents={fileEvents()}
                                 bot={chatState.pageBot}
                                 computer={chatState.pageComputer}
@@ -1765,6 +1794,7 @@ export default function App() {
                             mobile={isMobile}
                             onSection={(next) => chooseSettingsSection(next)}
                             onClose={closeSettings}
+                            onOpenVault={openVaultWorkspace}
                             onOpenDesktop={(bot) => void openDesktop(bot)}
                             onSessionExpired={leaveSession}
                             onLeaveSpace={completeSpaceLeave}

@@ -4310,7 +4310,7 @@ fn the_cli_edits_a_vault_entry() {
     );
     assert!(!refused.status.success(), "an unknown entry is not found");
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("no such Vault entry"), "{stderr}");
+    assert!(stderr.contains("not found in your Vault"), "{stderr}");
 
     let created = run(&home, &credential, &["invitation", "create"]);
     let link = created
@@ -4329,7 +4329,7 @@ fn the_cli_edits_a_vault_entry() {
         "another User's entry is not found"
     );
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("no such Vault entry"), "{stderr}");
+    assert!(stderr.contains("not found in your Vault"), "{stderr}");
     // A refused edit changed nothing.
     let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
     assert!(row.contains("Deploy key v2"), "{row}");

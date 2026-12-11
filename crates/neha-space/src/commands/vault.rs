@@ -415,6 +415,7 @@ pub(super) async fn vault_update(
         hint,
         bots,
         values,
+        expected_bots,
     } = arguments;
     let view = {
         let state = context
@@ -427,6 +428,14 @@ pub(super) async fn vault_update(
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Vault entry"))?
     };
+    // The lock above covers the read, the merge, and the append, so comparing
+    // the caller's snapshot here refuses a write based on a list that has
+    // already changed instead of overwriting it.
+    if expected_bots.is_some_and(|expected| expected != view.bots) {
+        return Err(ApiError::conflict(
+            "the entry's Bots changed; read it again",
+        ));
+    }
     if label.is_none() && hint.is_none() && bots.is_none() && values.is_none() {
         return Err(ApiError::invalid_argument(
             "update a label, a hint, the values, or the Bots",

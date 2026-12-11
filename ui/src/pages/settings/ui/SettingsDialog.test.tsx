@@ -255,9 +255,7 @@ function defaults(): Props {
       onEnterDeviceCode: () => {},
       onSignOutEverywhere: async () => true,
       onChangePassword: async () => true,
-      onVaultRemove: async () => true,
-      onVaultUpdate: async () => true,
-      onVaultReplace: async () => true,
+      onOpenVault: () => {},
     },
     section: null,
     onSection: () => {},
@@ -688,32 +686,53 @@ describe("SettingsDialog section boundaries", () => {
     "does not call Vault's initial %s state empty",
     (status) => {
       const view = renderDialog("vault", { state: { vault: [], vaultStatus: status } });
-      expect(view.container.querySelector(".side-empty")).toBeNull();
-      expect(view.container.textContent).not.toContain("No Vault entries");
+      expect(view.container.textContent).not.toContain("No credentials yet");
+      if (status === "error") {
+        expect(view.container.textContent).toContain("This could not be read.");
+      }
     },
   );
 
-  it("shows Vault's ready empty state and retries a failed read", async () => {
+  it("summarizes the Vault and retries a failed read", async () => {
     const onRefreshVault = vi.fn(async () => {});
+    const ready = renderDialog("vault");
+    expect(ready.container.textContent).toContain("Credentials");
+    expect(ready.container.textContent).toContain("Need attention");
+    expect(button(ready.container, "Open Vault")).toBeTruthy();
+    ready.unmount();
+
     const empty = renderDialog("vault", { state: { vault: [], vaultStatus: "ready" } });
-    expect(empty.container.querySelector(".side-empty")?.textContent).toContain("No Vault entries");
-    empty.unmount();
+    expect(empty.container.textContent).toContain("No credentials yet");
+    expect(empty.container.textContent).toContain("Open Vault");
 
     const failed = renderDialog("vault", {
       state: { vault: [], vaultStatus: "error" },
       actions: { onRefreshVault },
     });
-    expect(failed.container.querySelector(".side-empty")).toBeNull();
+    expect(failed.container.textContent).toContain("This could not be read.");
     fireEvent.click(button(failed.container, "Try again"));
     expect(onRefreshVault).toHaveBeenCalledOnce();
   });
 
-  it("keeps Vault's old rows and reports a failed refresh without an empty state", () => {
+  it("counts a needs-attention entry and opens the workspace", () => {
+    const onOpenVault = vi.fn();
+    const view = renderDialog("vault", {
+      state: {
+        vault: [{ ...vault[0]!, readable: false }],
+      },
+      actions: { onOpenVault },
+    });
+    expect(view.container.textContent).toContain("Need attention");
+    expect(button(view.container, "Open Vault")).toBeTruthy();
+    fireEvent.click(button(view.container, "Open Vault"));
+    expect(onOpenVault).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the last summary while a failed refresh offers Retry", () => {
     const view = renderDialog("vault", { state: { vaultStatus: "error" } });
-    expect(view.container.querySelectorAll(".rows .row--vault")).toHaveLength(1);
-    expect(view.container.querySelector(".row__name")?.textContent).toBe("API token");
+    expect(view.container.textContent).toContain("Credentials");
     expect(view.container.textContent).toContain("This could not be read.");
-    expect(view.container.querySelector(".side-empty")).toBeNull();
+    expect(view.container.textContent).toContain("Open Vault");
   });
 
   it("names Personal and Space Computers in the list and a phone's title", () => {
@@ -868,33 +887,6 @@ describe("SettingsDialog section boundaries", () => {
     expect(current.closest(".field-row")).toBeNull();
     expect(next.closest(".field-row")).toBe(again.closest(".field-row"));
     expect(next.closest(".field-row")?.children).toHaveLength(2);
-  });
-
-  it("keeps section state across navigation but remounts rows as before", () => {
-    const view = renderDialog("account");
-    type(field(view.container, "current_password"), "draft");
-
-    view.open("vault");
-    const row = view.container.querySelector<HTMLElement>(".row--vault");
-    if (!row) throw new Error("no Vault row");
-    fireEvent.click(button(row, "Replace value"));
-    flush();
-    type(field(view.container, "vault_value"), "write-only");
-
-    view.open("account");
-    expect(field(view.container, "current_password").value).toBe("draft");
-    expect(view.container.querySelector('[name="vault_value"]')).toBeNull();
-
-    view.open("vault");
-    // The section keeps which editor is open, while the row that held a
-    // write-only value unmounts exactly as it did before the extraction.
-    expect(field(view.container, "vault_value").value).toBe("");
-    expect(
-      button(
-        view.container.querySelector(".row--vault") as HTMLElement,
-        "Replace value",
-      ).getAttribute("aria-expanded"),
-    ).toBe("true");
   });
 
   it("keeps the shared note through local validation and clears it before a write", async () => {

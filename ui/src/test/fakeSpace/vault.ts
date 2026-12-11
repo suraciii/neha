@@ -149,10 +149,47 @@ export const VAULT_LOGIN_SCHEMA: VaultSchema = {
     { key: "url", title: "Site", type: "string", format: "uri" },
     { key: "username", title: "Username", type: "string", format: null },
     { key: "password", title: "Password", type: "string", "x-secret": true },
-    { key: "remember", title: "Remember this login", type: "boolean", default: false },
   ],
   required: ["url", "username", "password"],
 };
+
+export const VAULT_DATABASE_SCHEMA: VaultSchema = {
+  type: "object",
+  fields: [
+    {
+      key: "engine",
+      title: "Engine",
+      type: "string",
+      format: null,
+      enum: ["postgres", "mysql", "redis", "mongodb", "sqlite"],
+    },
+    { key: "host", title: "Host", type: "string", format: null },
+    { key: "port", title: "Port", type: "integer", format: null },
+    { key: "database", title: "Database", type: "string", format: null },
+    { key: "username", title: "Username", type: "string", format: null },
+    { key: "password", title: "Password", type: "string", "x-secret": true },
+  ],
+  required: ["host", "password"],
+};
+
+// The schema a built-in template resolves to, as the real Space's listing
+// answers it. A custom entry carries its own schema instead.
+export function vaultTemplateSchema(
+  template: VaultTemplate | null | undefined,
+): VaultSchema | null {
+  switch (template) {
+    case "secret":
+      return VAULT_SECRET_SCHEMA;
+    case "ssh":
+      return VAULT_SSH_SCHEMA;
+    case "login":
+      return VAULT_LOGIN_SCHEMA;
+    case "database":
+      return VAULT_DATABASE_SCHEMA;
+    default:
+      return null;
+  }
+}
 
 // One structured credential request, with the fields a test usually wants.
 // Overrides replace any field, including its schema and defaults.
@@ -195,6 +232,14 @@ export function vaultVariablesFor(
         ? { field, variable: `${variable}_FILE`, file: true }
         : { field, variable, file: false };
     });
+}
+
+// Whether two Bots choices name the same Bots, in any order.
+function sameBots(left: VaultBots, right: VaultBots): boolean {
+  if (left === "all" || right === "all") return left === right;
+  if (left.chosen.length !== right.chosen.length) return false;
+  const known = new Set(right.chosen);
+  return left.chosen.every((id) => known.has(id));
 }
 
 function chosenBots(bots: VaultBots | null | undefined, bot: string): VaultBots {
@@ -243,6 +288,10 @@ export function createVaultDomain({
     ephemeralRun?: string | null;
   }): VaultEntry {
     space.vaultSeq += 1;
+    // A built-in template resolves to its schema on the listing, which is how
+    // the real Space answers a reader that renders a form. A custom entry
+    // carries the schema the caller declared.
+    const schema = input.schema ?? vaultTemplateSchema(input.template);
     const entry: VaultEntry = {
       entry: `e${space.vaultSeq}`,
       kind: input.kind,
@@ -254,9 +303,9 @@ export function createVaultDomain({
       last_used: null,
       owner: space.account.id,
       template: input.template ?? null,
-      schema: input.schema ?? null,
+      schema,
       values: input.values ?? {},
-      variables: vaultVariablesFor(input.name, input.schema),
+      variables: vaultVariablesFor(input.name, schema),
       ephemeral_run: input.ephemeralRun ?? null,
     };
     if (entry.ephemeral_run) space.vaultEphemeral.push(entry);
@@ -306,7 +355,9 @@ export function createVaultDomain({
       hint: entry.hint,
       bots: entry.bots,
       template: entry.template ?? null,
-      schema: entry.schema ?? null,
+      // The record keeps a custom schema and names none for a built-in: the
+      // listing is what resolves a built-in template's fields.
+      schema: asked.schema ?? null,
       values: entry.values ?? null,
     });
     return { entry: entry.entry, user: space.account.id };
@@ -384,7 +435,7 @@ export function createVaultDomain({
       request: waiting.request,
       replaced: waiting.replace ?? null,
       template: saved.template ?? null,
-      schema: saved.schema ?? null,
+      schema: waiting.schema ?? null,
       values: saved.values ?? null,
       ephemeral_run: saved.ephemeral_run ?? null,
     });
@@ -487,6 +538,15 @@ export function createVaultDomain({
           }
           const entry = space.vaultEntries.find((known) => known.entry === asked.entry);
           if (!entry) throw refuseCommand("not_found", "no such Vault entry");
+          // A write that names the Bots it last read is refused when another
+          // client moved them, so the form can refresh and show the change.
+          if (
+            asked.expected_bots !== undefined &&
+            asked.expected_bots !== null &&
+            !sameBots(asked.expected_bots, entry.bots)
+          ) {
+            throw refuseCommand("conflict", "the Vault entry's Bots changed");
+          }
           // Only the named fields change; an absent one keeps the recorded value.
           if (asked.label !== undefined && asked.label !== null) entry.label = asked.label;
           if (asked.hint !== undefined && asked.hint !== null) entry.hint = asked.hint;

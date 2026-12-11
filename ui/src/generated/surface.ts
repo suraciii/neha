@@ -3074,7 +3074,12 @@ bots?: VaultBots | null,
  * The non-secret values to change, keyed by schema field; absent keeps
  * them, and a null value clears an optional one.
  */
-values?: Record<string, unknown> | null, };
+values?: Record<string, unknown> | null, 
+/**
+ * The Bots the caller last read; a write based on another list is
+ * refused.
+ */
+expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
 export const PROTOCOL_VERSION = 29;

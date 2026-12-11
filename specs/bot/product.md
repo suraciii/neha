@@ -88,7 +88,7 @@ The owner MAY choose another color and roll a new result on the details panel. O
 
 ## The Bot's details panel
 
-A Bot has a details panel that the Chat header opens. The panel has six tabs: Activity, Computer, Info, Rules & memory, Library, and Automations. It shows the Bot's name, picture, Computer, Grant (shown as Access), Model, Skills, MCP servers, Approval rules, memory, current work, Automations, and Library; [Client](../client/product.md#bots) owns how it shows them.
+A Bot has a details panel that the Chat header opens. The panel has seven tabs: Activity, Computer, Vault, Info, Rules & memory, Library, and Automations. It shows the Bot's name, picture, Computer, Grant (shown as Access), Model, Skills, MCP servers, Approval rules, memory, current work, Automations, Library, and Vault entries; [Client](../client/product.md#bots) owns how it shows them.
 
 The owner edits the Bot's name, picture, Computer, Grant, and Model, and other Users read them. The owner views and changes the Memory entries there; another User adds, edits, and removes the entries that User MAY clear. [Client](../client/product.md#memory) owns the panel.
 
@@ -506,7 +506,7 @@ An expired Credential request saves no value. The Bot receives `expired` as the 
 
 The secret values go to the Vault and never appear in the Chat, the record, or what the Bot reads. The non-secret values are metadata, and the Bot MAY read them while it MAY use the entry.
 
-[Vault](../vault/product.md) states the entry it becomes, who can use it, and how the owner changes it; [Settings](../client/product.md#vault) and [the CLI](../cli/product.md#vault) show the entry's metadata.
+[Vault](../vault/product.md) states the entry it becomes, who can use it, and how the owner changes it; [the Vault workspace](../client/product.md#vault) and [the CLI](../cli/product.md#vault) show the entry's metadata.
 
 ## Deleting a Bot
 

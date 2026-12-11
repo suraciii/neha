@@ -44,6 +44,8 @@ export interface SettingsPageProps {
   mobile: Accessor<boolean>;
   onSection: (section: SettingsSection | null) => void;
   onClose: () => void;
+  // Closes the dialog and selects the Vault workspace.
+  onOpenVault: () => void;
   // A shell request that the Account pane open the Connect phone dialog when it
   // shows, from the desktop menu's "Connect phone…" entry.
   autoOpenPhoneConnect?: Accessor<boolean>;
@@ -119,7 +121,12 @@ export default function SettingsPage(props: SettingsPageProps) {
       await settings.refreshGeneral();
     },
     onRefreshInvitations: settings.refreshInvitations,
-    onRefreshVault: settings.refreshVaultRead,
+    onRefreshVault: async () => {
+      await settings.refreshVaultRead();
+    },
+    get onOpenVault() {
+      return props.onOpenVault;
+    },
     onRename: settings.renameComputer,
     onSetDesktopQuotas: settings.setDesktopQuotas,
     onStopAdminComputer: settings.stopAdminComputer,
@@ -187,9 +194,6 @@ export default function SettingsPage(props: SettingsPageProps) {
       return props.signOutEverywhere;
     },
     onChangePassword: settings.changePassword,
-    onVaultRemove: settings.removeVaultEntry,
-    onVaultUpdate: settings.updateVaultEntry,
-    onVaultReplace: settings.replaceVaultValue,
   };
 
   return (

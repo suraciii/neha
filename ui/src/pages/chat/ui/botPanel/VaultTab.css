@@ -1,0 +1,113 @@
+@layer pages {
+  /* The Vault tab of a Bot's page: one quiet picker for granting an entry to
+   the Bot, then the hairline rows of the entries it may use. Nothing here is a
+   card: the tab sits inside the details surface already. */
+
+  .bot-vault {
+    gap: var(--sp-4);
+  }
+
+  /* The grant picks one existing entry and adds it: the field keeps the row's
+     geometry and the button sits on the field's baseline. */
+
+  .bot-vault__grant {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .bot-vault__choose {
+    flex: 1 1 240px;
+    min-width: 0;
+  }
+
+  .bot-vault__group {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  /* What one entry holds, and where its secrets reach an action: quiet inline
+     pieces under the row's name, never a second row of controls. */
+
+  .bot-vault__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .bot-vault__value,
+  .bot-vault__variable {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 1px 7px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  /* Who may use one entry. A long chosen list wraps inside the pill instead
+     of stretching the row past the phone's edge. */
+
+  .bot-vault__access {
+    height: auto;
+    min-height: var(--h-badge);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-vault__variable svg {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  /* An entry whose sealed value does not open says so where its Bots are
+     named: it stays listed, but no Bot receives it until the value is
+     replaced. */
+
+  .bot-vault__attention {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 4px;
+    color: var(--attention);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .bot-vault__attention svg {
+    flex: none;
+    margin-top: 2px;
+  }
+
+  /* What a finished write says, and what a read that could not follow one
+     says. It sits under the note that explains the tab, above the rows. */
+
+  .bot-vault__note {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* A background read that failed: the list stands, but a write from it may
+     meet a Space that changed since. Retry sits beside the sentence. */
+
+  .bot-vault__stale {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    color: var(--attention);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .bot-vault__stale svg {
+    flex: none;
+  }
+}
