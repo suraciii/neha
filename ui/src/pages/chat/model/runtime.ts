@@ -517,6 +517,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   let vaultRequest = 0;
   let vaultRequestsRevision = 0;
   const vaultRequestRevisions = new Map<string, number>();
+  // A takeover identity that changed while an attention read was in flight:
+  // its newer answer wins over the older snapshot, whether it was confirmed or
+  // withdrawn.
+  let takeoverRevision = 0;
+  const takeoverRevisions = new Map<string, number>();
   function beginInitialOpen(callback: () => void) {
     initialOpenReady = callback;
   }
@@ -1645,6 +1650,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         requests: new Set(Object.keys(chatState.attention.requests)),
         takeovers: new Set(Object.keys(chatState.attention.takeovers)),
       };
+      // Every takeover identity or wait the page held before the read, so a
+      // change made in flight has a baseline to compare against even when the
+      // two maps disagree.
+      const knownTakeoverRevisions = new Map(
+        [...new Set([...knownTakeovers, ...knownAttention.takeovers])].map((run) => [
+          run,
+          takeoverRevisions.get(run) ?? 0,
+        ]),
+      );
+      // Whether a takeover identity changed after this read began. The older
+      // attention answer must not overwrite or retire that newer answer.
+      const takeoverChanged = (run: string) =>
+        (takeoverRevisions.get(run) ?? 0) !== (knownTakeoverRevisions.get(run) ?? 0);
       // A Vault refresh may land while the attention answer is on its way; the
       // revision snapshot must predate the await so that refresh's new request
       // is not pruned by a read that never saw it.
@@ -1660,7 +1678,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // One read names every request that waits for this User in every Chat
         // and Group, so calibration hydrates one authoritative list instead of
         // joining per-Conversation reads that miss the ones never opened.
-        attention = await commands.command("attention_list");
+        attention = await commands.command("attention_list", undefined, undefined, undefined, {
+          certainOnFrameError: true,
+        });
       } catch (reason) {
         if (session !== sessionGeneration) return;
         if (isUnsupportedAttention(reason)) {
@@ -1755,9 +1775,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // refresh or a screen-wait read) survives; a later answer names it.
         for (const kind of ["questions", "approvals", "requests", "takeovers"] as const) {
           for (const id of knownAttention[kind]) {
+            if (kind === "takeovers" && takeoverChanged(id)) continue;
             if (!(id in listedAttention[kind])) delete draft.attention[kind][id];
           }
           for (const [id, conversation] of Object.entries(listedAttention[kind])) {
+            if (kind === "takeovers" && takeoverChanged(id)) continue;
             draft.attention[kind][id] = conversation;
           }
         }
@@ -1805,6 +1827,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // counting.
         for (const [run, wait] of Object.entries(draft.waits)) {
           if (wait.reason !== "takeover" || wait.answer === "not_now") continue;
+          if (takeoverChanged(run)) continue;
           if (knownTakeovers.has(run) && !listedTakeoverRuns.has(run)) delete draft.waits[run];
         }
       });
@@ -3282,12 +3305,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     for (const request of waiting) noteVaultRequest(request);
     adoptVaultEntries(list.entries);
     setChatState((draft) => {
-      for (const request of waiting) {
-        draft.requests[request.request] = { ...request };
-        // This read is authoritative for the acting User's own requests; a
-        // calibration already in flight must not prune what it added.
-        draft.attention.requests[request.request] = request.chat;
-      }
+      for (const request of waiting) draft.requests[request.request] = { ...request };
     });
     applyRequestEvents();
   }
@@ -3436,6 +3454,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     if (waiting === null) {
       // The request is over and the Run works again.
+      forgetAnswerable("takeovers", run);
       resumeScreenWait(run);
       return;
     }
@@ -3662,12 +3681,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // whole table, a record event adds the one request the Space just sent, and
   // an answer or expiry takes it away. Ordinary projection reads never touch it.
   function rememberAnswerable(kind: keyof AttentionIdentities, id: string, conversation: string) {
+    if (kind === "takeovers") takeoverRevisions.set(id, ++takeoverRevision);
     setChatState((draft) => {
       draft.attention[kind][id] = conversation;
     });
   }
   function forgetAnswerable(kind: keyof AttentionIdentities, id: string | null) {
     if (!id) return;
+    if (kind === "takeovers") takeoverRevisions.set(id, ++takeoverRevision);
     setChatState((draft) => {
       delete draft.attention[kind][id];
     });
@@ -5175,6 +5196,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vaultRequest += 1;
     vaultRequestRevisions.clear();
     vaultRequestsRevision = 0;
+    takeoverRevisions.clear();
+    takeoverRevision = 0;
     followed = null;
     expectedRun = null;
     followVersion = 0;
