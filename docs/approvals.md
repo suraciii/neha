@@ -249,13 +249,13 @@ A Space with no `review_model`, or one whose Model or Provider key is unavailabl
 
 ### Tainted Runs
 
-A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, a Subagent's delivery, or another person's Message in a Group. The record rebuilds the taint after a Space restart, so a restart never launders a tainted Run.
+A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, a Subagent's delivery or its recorded answer, or another person's Message in a Group. The record rebuilds the taint after a Space restart, so a restart never launders a tainted Run.
 
 A tainted Standing Work creation or update never runs silently, whatever approval mode you chose. Under Auto review or Minimal prompts the configured review Model judges it in every Run, and an allow runs it; any other answer keeps a Review card. Standard asks you even when the Space names a reviewer, and a Space with no usable reviewer raises the same Review card.
 
 A tainted memory write is reviewed only under Auto review with a configured reviewer. Standard and Minimal prompts write it without a card.
 
-A tainted Run's first MCP write that no lasting Allow covers is reviewed under Auto review. Under Minimal prompts, it reaches a configured review Model only in an attended private Chat: an allow runs it, and any other answer keeps the card.
+A tainted Run's MCP call that no lasting Allow covers is reviewed under Auto review, whether it reads or writes. Under Minimal prompts, a tainted MCP write reaches a configured review Model only in an attended private Chat: an allow runs it, and any other answer keeps the card.
 
 Under Minimal prompts, in a Group or an unattended Run, that tainted MCP write keeps its human card and no reviewer runs. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
 

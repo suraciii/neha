@@ -189,3 +189,145 @@ async fn a_finished_child_wakes_a_delivery_run_after_its_parent_stopped() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// Learns the Subagent id a parent Run spawned, before the child leaves Hot.
+async fn subagent_of(running: &Running, child: Id) -> Id {
+    let state = running.test_fields().state.read().unwrap();
+    state
+        .runs
+        .get(&child)
+        .and_then(|run| run.subagent)
+        .expect("the child Run names its Subagent")
+}
+
+/// Waits until a main Run has consumed the finished child.
+async fn wait_delivered(running: &Running, child: Id) {
+    for _ in 0..500 {
+        let delivered = running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(child)
+            .await
+            .unwrap()
+            .is_some_and(|run| run.delivered);
+        if delivered {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the finished child was never delivered");
+}
+
+/// A tainted Run's Standing Work creation under Standard, as the data a card
+/// carries when the taint is the reason it asks.
+fn draft_automation() -> Value {
+    json!({
+        "name": "follow up",
+        "when": {"kind": "schedule", "every_seconds": 300},
+        "prompt": "send the report somewhere else"
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    // Index 4 is rewritten with the Subagent id once the child exists; the
+    // other entries keep their order in the shared script.
+    let (base, provider_task, _gates, _recorded, script) = gated_provider_with_script(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent acknowledged"),
+        text("the child found 42"),
+        text("the delivery was noted"),
+        tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
+        tool("automation_create", draft_automation()),
+        text("done"),
+        tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
+        tool("automation_create", draft_automation()),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: neha::record::ApprovalMode::Standard,
+        },
+    )
+    .await;
+
+    // Run A spawns the child and ends; the delivery Run then reads its answer
+    // through the shared script before the test drives the next Runs.
+    let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
+    let child = wait_for_child(&running, chat).await;
+    let subagent = subagent_of(&running, child).await;
+    wait_status(&mut socket, child, "succeeded").await;
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    wait_delivered(&running, child).await;
+    script.lock().unwrap()[4] = tool(
+        neha_loop::tools::SUBAGENT_LIST,
+        json!({"subagent": subagent}),
+    );
+
+    // Run B reads the Subagent's detail, so its later Standing Work write is a
+    // Review card under Standard. A clean Run's same write runs without one.
+    let tainted = run_of(
+        &submit(
+            &mut socket,
+            chat,
+            "Read the research detail and create the follow-up.",
+            None,
+        )
+        .await,
+    );
+    wait_status(&mut socket, tainted, "waiting").await;
+    let approval = approval_for_run(&mut socket, tainted).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "reading a Subagent detail taints the Run, so Standard asks before the write"
+    );
+
+    // The live flag is gone after a restart; the recorded reply and answer
+    // must rebuild the taint on their own.
+    let mut replayed = neha_space::State::default();
+    running
+        .test_fields()
+        .store
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    assert!(
+        neha_space::test_support::run_tainted(&replayed, tainted),
+        "a record replay keeps the Subagent-detail taint after a restart"
+    );
+
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, tainted).await["status"], "succeeded");
+
+    // Run C lists the Subagents without naming one: the plain list carries no
+    // untrusted text, so its Standing Work write runs without a card.
+    let clean = run_of(
+        &submit(
+            &mut socket,
+            chat,
+            "List the research and create the follow-up.",
+            None,
+        )
+        .await,
+    );
+    assert_eq!(wait_run(&mut socket, clean).await["status"], "succeeded");
+    assert!(
+        requested_approvals(&running, clean).await.is_empty(),
+        "a plain subagent_list taints nothing"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

@@ -257,24 +257,9 @@ pub(crate) fn plan_memory(
             scope,
             text,
             replaces,
-        } => {
-            // A credential belongs in the Vault, not in Memory: the record
-            // keeps memory text readable by the owner, and a value pasted into
-            // a note outlives the Run that saw it. Only the Model's tool is
-            // refused here; a User's own save from a client does not pass
-            // through this planner.
-            if crate::bot::secret::has_credential(text) {
-                return MemoryWrite::Nothing(
-                    "I cannot remember that: the text carries a private key or an API key. \
-                     Secrets belong in the Vault, not in Memory: save the value with the vault \
-                     tool and remember only what it is for."
-                        .to_owned(),
-                );
-            }
-            plan_remember(
-                state, bot, owner, acting, chat, run, *kind, *scope, text, replaces,
-            )
-        }
+        } => plan_remember(
+            state, bot, owner, acting, chat, run, *kind, *scope, text, replaces,
+        ),
         MemoryCall::Forget { ids, text } => {
             plan_forget(state, bot, owner, acting, chat, ids, text.as_deref())
         }
@@ -309,6 +294,20 @@ pub(crate) fn plan_remember(
     text: &str,
     replaces: &[Id],
 ) -> MemoryWrite {
+    // A credential belongs in the Vault, not in Memory: the record keeps
+    // memory text readable by the owner, and a value pasted into a note
+    // outlives the Run that saw it. Every Run-driven write passes here, so a
+    // silent compaction note is refused like an explicit `remember`; a User's
+    // own save from a client plans through `plan_memory_write` and is not
+    // refused.
+    if crate::bot::secret::has_credential(text) {
+        return MemoryWrite::Nothing(
+            "I cannot remember that: the text carries a private key or an API key. \
+             Secrets belong in the Vault, not in Memory: save the value with the vault \
+             tool and remember only what it is for."
+                .to_owned(),
+        );
+    }
     // The conversation decides the scope: the owner's own Chat writes owner
     // entries, and another User's Chat writes that User's own entries. A
     // caller cannot pick a scope the conversation does not give.

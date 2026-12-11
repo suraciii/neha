@@ -2304,20 +2304,49 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
     }])
     .await;
 
-    let state = space.plane.state.read().unwrap();
-    let active = state.active_memories_of(bot);
-    assert_eq!(active.len(), 1);
-    let entry = active[0];
-    assert_eq!(entry.scope, MemoryScope::Group);
-    assert_eq!(entry.scope_id, Some(group));
-    assert_eq!(entry.text, "merged group fact");
-    assert_eq!(entry.source, run);
-    assert_eq!(entry.source_kind, MemorySourceKind::Run);
-    assert!(
-        state
-            .memories
-            .iter()
-            .any(|entry| entry.memory == replaced && entry.superseded)
+    {
+        let state = space.plane.state.read().unwrap();
+        let active = state.active_memories_of(bot);
+        assert_eq!(active.len(), 1);
+        let entry = active[0];
+        assert_eq!(entry.scope, MemoryScope::Group);
+        assert_eq!(entry.scope_id, Some(group));
+        assert_eq!(entry.text, "merged group fact");
+        assert_eq!(entry.source, run);
+        assert_eq!(entry.source_kind, MemorySourceKind::Run);
+        assert!(
+            state
+                .memories
+                .iter()
+                .any(|entry| entry.memory == replaced && entry.superseded)
+        );
+    }
+
+    // The silent flush path plans through `plan_remember`, so a note carrying
+    // a credential is refused there exactly like an explicit `remember`.
+    log.write_flushed_notes(vec![
+        crate::bot::run::FlushedNote {
+            text: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n\
+                     -----END RSA PRIVATE KEY-----"
+                .to_owned(),
+            replaces: Vec::new(),
+        },
+        crate::bot::run::FlushedNote {
+            text: "deploy key sk-proj-Abc123defGHI456jkl".to_owned(),
+            replaces: Vec::new(),
+        },
+    ])
+    .await;
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .active_memories_of(bot)
+            .len(),
+        1,
+        "a silent note that carries a credential writes nothing"
     );
 }
 

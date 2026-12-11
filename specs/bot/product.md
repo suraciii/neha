@@ -365,7 +365,7 @@ Auto review considers an MCP write no lasting Allow covers and a Space managemen
 
 Auto review with no configured review Model MUST behave as Standard.
 
-A Run is tainted once it reads text it did not write. That covers a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, a Canvas read, a Subagent delivery, and another person's Message in a Group. The record rebuilds the taint, so a restart never launders a tainted Run.
+A Run is tainted once it reads text it did not write. That covers a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, a Canvas read, a Subagent delivery or answer, and another person's Message in a Group. The record rebuilds it, so a restart never launders a tainted Run.
 
 A tainted Run MUST have a Standing Work creation or update approved before it runs, in every approval mode. Under Auto review or Minimal prompts a configured review Model judges it in every Run, and an allow runs it; any other answer keeps a card.
 
@@ -379,7 +379,7 @@ Under Minimal prompts, in a Group or an unattended Run, that tainted MCP write M
 
 The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message.
 
-Credential-like free text MUST be masked before the review reads it: an authorization header's value, a URL's embedded user and password, a private-key block, and a high-confidence API-key prefix. The request MUST wrap the User's Message in a boundary the Message cannot forge.
+Credential-like free text in the arguments MUST be masked before the review reads it: an authorization header's value, a URL's embedded user and password, a private-key block, and a high-confidence API-key prefix. The request MUST wrap the User's Message in a boundary the Message cannot forge.
 
 An Automation review reads the Standing Work's User-authored prompt as the original request. A deleted Standing Work whose creator cannot be verified MUST fail closed.
 
