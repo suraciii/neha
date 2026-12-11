@@ -5,6 +5,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { RegistrationMode } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
 import type { AdminAccount, AdminSpace, AdminTab } from "../model/hostTypes";
@@ -147,18 +148,19 @@ export default function AdminView(props: AdminViewProps) {
             <h2 id="host-admin-admission-title">{t("host.admin.admission.title")}</h2>
             <p class="host__muted">{t("host.admin.admission.hint")}</p>
             <form class="host__admission-form" onSubmit={submitAdmission}>
-              <label class="field host__admission-field">
+              <div class="field host__admission-field">
                 <span class="field__label">{t("host.admin.admission.mode")}</span>
-                <select
-                  class="input"
+                <SegmentedControl<RegistrationMode>
+                  label={t("host.admin.admission.mode")}
                   value={draftMode()}
                   disabled={props.busy}
-                  onChange={(event) => setDraftMode(event.currentTarget.value as RegistrationMode)}
-                >
-                  <option value="invite_only">{t("host.admin.admission.inviteOnly")}</option>
-                  <option value="open">{t("host.admin.admission.open")}</option>
-                </select>
-              </label>
+                  items={[
+                    { value: "invite_only", label: t("host.admin.admission.inviteOnly") },
+                    { value: "open", label: t("host.admin.admission.open") },
+                  ]}
+                  onChange={setDraftMode}
+                />
+              </div>
               <Show when={draftMode() === "open"}>
                 <label class="field host__admission-quota">
                   <span class="field__label">{t("host.admin.admission.quota")}</span>

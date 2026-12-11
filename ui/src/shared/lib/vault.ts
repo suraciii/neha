@@ -3,8 +3,23 @@
 // in the reader's language. The Space owns validation; these only decide what
 // the form shows before a write.
 
-import type { VaultEntry, VaultFieldSpec, VaultRequest, VaultSchema } from "@/shared/api";
+import type {
+  VaultBots,
+  VaultEntry,
+  VaultFieldSpec,
+  VaultRequest,
+  VaultSchema,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
+
+// Whether two Bots choices allow the same Bots. The Space keeps a chosen list
+// in the order it was given, so the two are compared as sets.
+export function sameVaultBots(left: VaultBots, right: VaultBots): boolean {
+  if (left === "all" || right === "all") return left === right;
+  if (left.chosen.length !== right.chosen.length) return false;
+  const known = new Set(right.chosen);
+  return left.chosen.every((id) => known.has(id));
+}
 
 /** What the card sends when the User fills or grants an entry. */
 export interface CredentialSubmission {

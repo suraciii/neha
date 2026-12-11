@@ -138,6 +138,7 @@ export default function AccountSection(props: {
     (!needsCurrentPassword() || emailPassword() !== "") &&
     (!hostIdentity()?.has_authenticator || emailTotp().length === 6);
   const emailConfirmReady = () => !emailBusy() && emailCode().length === 6;
+  const emailResendReady = () => emailRequestReady() && !emailCooldown.active();
 
   async function refreshHostIdentity(): Promise<void> {
     try {
@@ -170,7 +171,7 @@ export default function AccountSection(props: {
   }
 
   async function requestEmailVerification(): Promise<void> {
-    if (verifyBusy()) return;
+    if (verifyBusy() || verifyCooldown.active()) return;
     setVerifyBusy(true);
     setVerifyError(null);
     try {
@@ -178,7 +179,7 @@ export default function AccountSection(props: {
       setVerifyRequested(true);
       verifyCooldown.start();
     } catch {
-      setVerifyError(t("host.verify.failed"));
+      setVerifyError(t("host.verify.request_failed"));
     } finally {
       setVerifyBusy(false);
     }
@@ -209,6 +210,9 @@ export default function AccountSection(props: {
     const failure = reason as { status?: number; code?: string } | null;
     if (failure?.code === "invalid_email") return t("settings.account.email.invalid");
     if (failure?.code === "invalid_current_password") return t("error.currentPassword");
+    if (failure?.code === "invalid_authenticator_code") {
+      return t("settings.account.email.authenticator_invalid");
+    }
     if (failure?.code === "email_taken") return t("settings.account.email.taken");
     if (failure?.code === "invalid_email_code") return t("host.verify.failed");
     if (failure?.code === "email_unchanged") return t("settings.account.email.same");
@@ -282,6 +286,9 @@ export default function AccountSection(props: {
       if (answer.sent) {
         setEmailCodeSent(true);
         setEmailCode("");
+        // The Authenticator step that authorized this send is now spent; clear
+        // it so a resend asks for a fresh code instead of re-sending a used one.
+        setEmailTotp("");
         emailCooldown.start();
       } else if (answer.account) {
         await settleEmailChange(answer.account);
@@ -293,16 +300,21 @@ export default function AccountSection(props: {
     }
   }
 
-  // Asking again keeps the address and the credentials the first request
-  // proved; only the six-digit code is replaced.
+  // Asking again keeps the address and password; an Account with an
+  // Authenticator supplies a fresh six-digit code because the first one was
+  // spent on the initial send.
   async function resendEmailCode(): Promise<void> {
-    if (emailBusy() || emailCooldown.active()) return;
+    if (!emailResendReady()) return;
     setEmailError(null);
     setEmailBusy(true);
     try {
       const answer = await api.requestEmailChange(emailChangeBody());
-      if (answer.sent) emailCooldown.start();
-      else if (answer.account) await settleEmailChange(answer.account);
+      if (answer.sent) {
+        setEmailTotp("");
+        emailCooldown.start();
+      } else if (answer.account) {
+        await settleEmailChange(answer.account);
+      }
     } catch (reason) {
       setEmailError(emailChangeError(reason));
     } finally {
@@ -542,11 +554,15 @@ export default function AccountSection(props: {
               when={verifyRequested()}
               fallback={
                 <>
-                  <p class="panel__note">{t("host.verify.hint")}</p>
+                  <p class="panel__note">
+                    {props.deployment?.initial_credit_enabled
+                      ? t("host.verify.hint_credit")
+                      : t("host.verify.hint")}
+                  </p>
                   <button
                     class="btn btn--quiet"
                     type="button"
-                    disabled={verifyBusy()}
+                    disabled={verifyBusy() || verifyCooldown.active()}
                     onClick={() => void requestEmailVerification()}
                   >
                     {t("host.verify.send")}
@@ -679,6 +695,11 @@ export default function AccountSection(props: {
                       setEmailTotp(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
                     }
                   />
+                  <Show when={emailCodeSent() && emailTotp().length !== 6}>
+                    <span class="field__hint">
+                      {t("settings.account.email.authenticator_resend_hint")}
+                    </span>
+                  </Show>
                 </label>
               </Show>
               <Show when={emailError()}>
@@ -712,7 +733,7 @@ export default function AccountSection(props: {
                   <button
                     class="btn btn--quiet"
                     type="button"
-                    disabled={emailBusy() || emailCooldown.active()}
+                    disabled={!emailResendReady()}
                     onClick={() => void resendEmailCode()}
                   >
                     {emailCooldown.active()

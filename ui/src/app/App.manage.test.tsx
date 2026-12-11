@@ -1321,7 +1321,16 @@ describe("App management", () => {
     type(view, "base_url", "https://proxy.example/v1");
     type(view, "api_key", "sk-preview");
     press(view, "Advanced");
-    choose(view, "metadata_vendor", "openai");
+    flush();
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Metadata vendor (optional)"]')));
+    const vendorOption = await waitFor(() => {
+      const option = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+      ).find((item) => item.textContent?.trim() === "OpenAI");
+      if (!option) throw new Error("missing OpenAI vendor option");
+      return option;
+    });
+    flush(() => fireEvent.click(vendorOption));
     expect(view.container.textContent).toContain(
       "Only this field inherits catalog metadata. The client never sniffs the URL.",
     );

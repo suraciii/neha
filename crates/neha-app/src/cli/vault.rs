@@ -643,15 +643,19 @@ fn vault_edit(
         hint,
         bots,
         values,
+        expected_bots: None,
     })
 }
 
-/// Reads the entry and public fields an edit changes.
+/// Reads the entry an edit changes and builds the `vault_update` it sends.
+///
+/// The command carries the Bots the edit read, so an edit raced by another
+/// writer is refused instead of overwriting the newer list.
 async fn vault_update(credential: &Credential, args: VaultEditArgs) -> Result<VaultUpdate> {
+    let entry = vault_entry_view(credential, args.entry).await?;
     let values = if args.field.is_empty() {
         None
     } else {
-        let entry = vault_entry_view(credential, args.entry).await?;
         let schema = entry_schema(&entry).with_context(|| {
             format!(
                 "Vault entry {} holds a single value; it has no public field to change",
@@ -665,14 +669,16 @@ async fn vault_update(credential: &Credential, args: VaultEditArgs) -> Result<Va
         Some(values)
     };
 
-    vault_edit(
+    let mut update = vault_edit(
         args.entry,
         args.label,
         args.hint,
         values,
         args.all_bots,
         args.bot,
-    )
+    )?;
+    update.expected_bots = Some(entry.bots.clone());
+    Ok(update)
 }
 
 /// Reads one of the caller's Vault entries.
@@ -1659,6 +1665,7 @@ mod tests {
                 hint: None,
                 bots: None,
                 values: None,
+                expected_bots: None,
             }
         );
 

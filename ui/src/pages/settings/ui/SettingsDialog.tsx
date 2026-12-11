@@ -31,7 +31,6 @@ import type {
   UsageSummaryResult,
   User,
   VaultEntry,
-  VaultUpdate,
 } from "@/shared/api";
 import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
@@ -44,7 +43,6 @@ import type {
   ProviderConnectInput,
   ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
-import type { VaultReplaceChange } from "../model/sections/vault";
 import type { SettingsSection } from "../model/settings";
 import type {
   AdminComputer,
@@ -352,12 +350,8 @@ export interface SettingsDialogActions {
   onSignOutEverywhere: () => Promise<boolean>;
   /** From createSettings().changePassword. */
   onChangePassword: (current: string, next: string) => Promise<boolean>;
-  /** From createSettings().removeVaultEntry. */
-  onVaultRemove: (entry: string) => Promise<boolean>;
-  /** From createSettings().updateVaultEntry. */
-  onVaultUpdate: (input: VaultUpdate) => Promise<boolean>;
-  /** From createSettings().replaceVaultValue. */
-  onVaultReplace: (entry: string, change: VaultReplaceChange) => Promise<boolean>;
+  /** From the shell: closes the dialog and selects the Vault workspace. */
+  onOpenVault: () => void;
 }
 
 export interface SettingsDialogProps {
@@ -866,17 +860,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 />
 
                 <VaultSection
-                  state={sections.vault}
                   shown={shown() === "vault"}
                   vault={props.state.vault}
-                  bots={props.state.bots}
                   status={props.state.vaultStatus}
                   busy={props.state.busy}
-                  error={props.state.error}
                   onRefresh={props.actions.onRefreshVault}
-                  onVaultRemove={props.actions.onVaultRemove}
-                  onVaultUpdate={props.actions.onVaultUpdate}
-                  onVaultReplace={props.actions.onVaultReplace}
+                  onOpenVault={props.actions.onOpenVault}
                   onNote={showNote}
                 />
 

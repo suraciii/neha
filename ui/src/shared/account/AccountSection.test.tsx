@@ -166,6 +166,24 @@ describe("AccountSection email verification", () => {
       vi.useRealTimers();
     }
   });
+
+  it("reports a send failure and mentions initial credit when enabled on account verification", async () => {
+    vi.spyOn(api, "requestEmailVerification").mockRejectedValueOnce(
+      new ApiError(400, "invalid_argument", "the email could not be sent"),
+    );
+    const view = renderSection({ initial_credit_enabled: true });
+
+    expect(
+      await view.findByText(
+        "Verify your email to reset your password and claim your initial Deployment credit. Until then, both stay unavailable.",
+      ),
+    ).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Send code" })));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe("The code could not be sent. Try again."),
+    );
+  });
 });
 
 describe("AccountSection email change", () => {
@@ -399,5 +417,63 @@ describe("AccountSection email change", () => {
         "The email could not be changed. Try again.",
       ),
     );
+  });
+
+  it("maps invalid_authenticator_code distinctly and requires a fresh Authenticator code to resend", async () => {
+    hostMe.mockResolvedValue({ ...identity, email_verified: true, has_authenticator: true });
+    const request = vi.spyOn(api, "requestEmailChange");
+    request
+      .mockRejectedValueOnce(
+        new ApiError(400, "invalid_authenticator_code", "the authenticator code is not correct"),
+      )
+      .mockResolvedValueOnce({ sent: true, account: null })
+      .mockResolvedValueOnce({ sent: true, account: null });
+
+    const view = renderSection();
+    const panel = await openEmailChange(view);
+    const totpInput = (await within(panel).findByLabelText(
+      "Authenticator code",
+    )) as HTMLInputElement;
+
+    flush(() => fireEvent.input(totpInput, { target: { value: "111111" } }));
+    flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Send code" })));
+    await waitFor(() =>
+      expect(within(panel).getByRole("alert").textContent).toBe(
+        "The Authenticator code is not correct. Enter the current 6-digit code.",
+      ),
+    );
+
+    vi.useFakeTimers();
+    try {
+      flush(() => fireEvent.input(totpInput, { target: { value: "222222" } }));
+      flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Send code" })));
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request).toHaveBeenLastCalledWith({ email: "new@example.test", totp: "222222" });
+
+      // The consumed Authenticator step is cleared so resend cannot reuse it.
+      expect(totpInput.value).toBe("");
+      expect(
+        within(panel).getByText("Enter a new Authenticator code before resending."),
+      ).toBeTruthy();
+
+      vi.advanceTimersByTime(60_000);
+      flush();
+      const resend = within(panel).getByRole<HTMLButtonElement>("button", { name: "Send code" });
+      expect(resend.disabled).toBe(true);
+
+      flush(() => fireEvent.input(totpInput, { target: { value: "333333" } }));
+      expect(resend.disabled).toBe(false);
+
+      flush(() => fireEvent.click(resend));
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(request).toHaveBeenLastCalledWith({ email: "new@example.test", totp: "333333" });
+      expect(totpInput.value).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

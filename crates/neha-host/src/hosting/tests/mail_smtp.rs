@@ -152,8 +152,8 @@ async fn a_relay_refusal_answers_only_the_generated_diagnostic() {
     }
     assert_eq!(
         relay.attempts(),
-        2,
-        "a permanent SMTP reply is retried once"
+        1,
+        "a permanent SMTP 5xx rejection is not retried"
     );
     assert!(
         relay.deliveries().is_empty(),
@@ -162,7 +162,7 @@ async fn a_relay_refusal_answers_only_the_generated_diagnostic() {
 }
 
 #[tokio::test]
-async fn a_deferred_reply_names_its_code_and_is_not_retried() {
+async fn a_deferred_reply_names_its_code_and_is_retried_once() {
     let relay = SmtpServer::start_with(SmtpReply::DeferRecipient).await;
     let fixture = Fixture::start_with_mailer(smtp_mailer(&relay, "no-reply@neha.test")).await;
     let root_cookie = fixture.set_up().await;
@@ -179,8 +179,8 @@ async fn a_deferred_reply_names_its_code_and_is_not_retried() {
     );
     assert_eq!(
         relay.attempts(),
-        1,
-        "a 4xx reply is terminal under the deployment's retry rule"
+        2,
+        "a transient SMTP 4xx deferral is retried once"
     );
     assert!(
         relay.deliveries().is_empty(),
@@ -203,7 +203,7 @@ async fn an_unreachable_relay_is_a_connection_failure_without_the_address() {
     );
 
     let failure = deliver_directly(&mailer, RECIPIENT).await;
-    let MailFailure::Transport(detail) = failure else {
+    let MailFailure::Transport { detail, .. } = failure else {
         panic!("a refused connection is a transport failure");
     };
     assert_eq!(detail, "the mail relay could not be reached (connection)");
@@ -226,7 +226,7 @@ async fn a_reset_connection_is_a_connection_failure_retried_once() {
     let mailer = smtp_mailer(&relay, "no-reply@neha.test");
 
     let failure = deliver_directly(&mailer, RECIPIENT).await;
-    let MailFailure::Transport(detail) = failure else {
+    let MailFailure::Transport { detail, .. } = failure else {
         panic!("a reset connection is a transport failure");
     };
     assert_eq!(detail, "the mail relay could not be reached (connection)");

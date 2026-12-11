@@ -283,13 +283,23 @@ export default function DesktopUpdateFooter() {
           <Show when={current().supported}>
             <div class="desktop-update__channel">
               <label class="desktop-update__toggle">
-                <input
-                  type="checkbox"
-                  checked={current().receiveBeta}
-                  disabled={current().status === "downloading" || current().status === "installing"}
-                  onChange={(event) => void preferBeta(event.currentTarget.checked)}
-                />
-                <span>{t("desktop.update.beta")}</span>
+                <span class="desktop-update__toggle-label">{t("desktop.update.beta")}</span>
+                <span class="switch">
+                  <input
+                    class="switch__input"
+                    type="checkbox"
+                    role="switch"
+                    aria-checked={current().receiveBeta ? "true" : "false"}
+                    checked={current().receiveBeta}
+                    disabled={
+                      current().status === "downloading" || current().status === "installing"
+                    }
+                    onChange={(event) => void preferBeta(event.currentTarget.checked)}
+                  />
+                  <span class="switch__track" aria-hidden="true">
+                    <span class="switch__thumb" />
+                  </span>
+                </span>
               </label>
               <p class="desktop-update__hint">
                 {t("desktop.update.betaHint")} <code>neha deployment backup</code>

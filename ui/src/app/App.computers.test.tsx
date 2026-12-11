@@ -116,7 +116,12 @@ describe("App computer management", () => {
     await waitFor(() => expect(button(view, "Create Hosted Computer").disabled).toBe(true));
 
     type(view, "computer_name", "Build Box");
-    choose(view, "computer_sharing", "shared");
+    const sharing = element(view, 'fieldset[aria-label="Sharing"]');
+    const sharedBtn = Array.from(sharing.querySelectorAll<HTMLButtonElement>("button")).find(
+      (item) => item.textContent?.trim() === "Shared",
+    );
+    if (!sharedBtn) throw new Error("missing Shared button");
+    flush(() => fireEvent.click(sharedBtn));
     await waitFor(() => expect(button(view, "Create Hosted Computer").disabled).toBe(false));
 
     press(view, "Create Hosted Computer");

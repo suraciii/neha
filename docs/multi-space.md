@@ -290,9 +290,12 @@ rejected reply and a deferred reply name their code, and a failure without a
 reply names one class, `dns`, `connection`, `tls`, `timeout`, or `other`. The
 relay's own reply text is never kept, because it may echo the recipient, the
 code, or a credential. The templates, the `hosting.email.failed` diagnostics,
-the retry rule, and `neha operator mail test` are identical for both
-transports; a failure detail names an SMTP reply code such as `550` where the
-HTTP gateway names a status such as `403`.
+and `neha operator mail test` are identical for both transports; a failure
+detail names an SMTP reply code such as `550` where the HTTP gateway names a
+status such as `403`. On retry, each transport follows its own protocol: HTTP
+retries once on a transport error or 5xx (4xx is terminal), while SMTP retries
+once on a transport error or transient 4xx deferral (permanent 5xx rejection is
+terminal).
 
 With a mailer configured, redeeming an Account invitation asks for a six-digit
 code that the page sends to the chosen email. Password reset and passwordless
@@ -324,8 +327,9 @@ gateway's own JSON error fields (`name`, `code`, `type`, `message`, and
 `error.code`/`error.type`/`error.message`) or the transport error, and
 `recipient_domain` is the part after the `@`, never the full address. An answer
 that is not JSON contributes no text, and the request's recipient, token, and
-code are removed from the detail. The deployment retries once after 300 ms on a transport
-error or a 5xx answer; a 4xx answer is terminal.
+code are removed from the detail. The deployment retries once after 300 ms on a
+transport error or a transient reply (HTTP 5xx or SMTP 4xx); terminal replies
+(HTTP 4xx or SMTP 5xx) are not retried.
 
 In a Cluster deployment, these variables live on the `neha-host` Deployment,
 which owns registration and email delivery. The overlay leaves the mail values

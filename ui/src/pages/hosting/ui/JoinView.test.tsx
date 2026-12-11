@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
@@ -30,7 +30,7 @@ function joinProps(): JoinViewProps {
     setInviteCode: () => {},
     setCodeInput: () => {},
     updateInviteEmail: setEmail,
-    sendInviteCode: () => {},
+    sendInviteCode: async () => true,
     acceptInvitation: () => {},
     redeemInvitation: () => {},
     switchInviteMode: () => {},
@@ -77,5 +77,25 @@ describe("JoinView verification code", () => {
     // what it is given still shows six digits.
     expect(written.value).toBe("123456");
     expect(input.value).toBe("123456");
+  });
+
+  it("starts the resend cooldown only when sending succeeds", async () => {
+    const sendInviteCode = vi.fn<() => Promise<boolean>>();
+    sendInviteCode.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const props = joinProps();
+    const view = render(() => <JoinView {...props} sendInviteCode={sendInviteCode} />);
+
+    const button = view.getByRole<HTMLButtonElement>("button", { name: "Resend code" });
+    flush(() => fireEvent.click(button));
+    await waitFor(() => expect(sendInviteCode).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    flush();
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toBe("Resend code");
+
+    flush(() => fireEvent.click(button));
+    await waitFor(() => expect(sendInviteCode).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(button.disabled).toBe(true));
+    expect(button.textContent).toMatch(/^Resend code \(\d+s\)$/);
   });
 });

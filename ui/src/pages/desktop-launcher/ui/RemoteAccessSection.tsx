@@ -151,8 +151,9 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
   }
 
   // A pushed view is the shell's saved state. Stale save status belongs to the
-  // state it replaced, so it goes; unsaved edits stay, except that the switch
-  // follows the shell so a menu "Turn off" is never shown as On.
+  // state it replaced, so it goes; unsaved edits stay, and the switch follows
+  // the shell only when the shell's own enabled state changed (for example a
+  // menu "Turn off"), never on an unrelated preference push.
   function applyPushed(next: RemoteAccessView): void {
     setSaveError(null);
     setSaveWarning(null);
@@ -160,8 +161,10 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     setPendingRetry(null);
     setPortError(null);
     if (dirty()) {
+      const current = view();
+      const savedEnabledChanged = current !== null && current.enabled !== next.enabled;
       setView(next);
-      setEnabled(next.enabled);
+      if (savedEnabledChanged) setEnabled(next.enabled);
       // The chooser's summary is the shell's saved state, not the draft, so it
       // must follow a push even while this form holds unsaved edits.
       props.onStatusChange?.(next);
@@ -418,14 +421,20 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
               </Show>
             </div>
 
-            <CheckRow
-              label={t("desktop.remoteAccess.preventSleep")}
-              note={view()?.quitOnClose === true ? t("desktop.remoteAccess.quitNote") : undefined}
-              name="remote_access_prevent_sleep"
-              checked={preventSleep()}
-              status=""
-              onChange={setPreventSleep}
-            />
+            <div class="field">
+              <label class="check">
+                <input
+                  type="checkbox"
+                  name="remote_access_prevent_sleep"
+                  checked={preventSleep()}
+                  onChange={(event) => setPreventSleep(event.currentTarget.checked)}
+                />
+                <span>{t("desktop.remoteAccess.preventSleep")}</span>
+              </label>
+              <Show when={view()?.quitOnClose === true}>
+                <span class="field__hint">{t("desktop.remoteAccess.quitNote")}</span>
+              </Show>
+            </div>
           </Show>
 
           <Show when={saveError()}>

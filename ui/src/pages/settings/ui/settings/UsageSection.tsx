@@ -12,6 +12,7 @@ import {
   type UsageKind,
 } from "@/shared/lib/usage";
 import FilterChip from "@/shared/ui/FilterChip";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { SettingsReadStatus } from "../../model/store";
 
 const PERIODS: UsagePeriod[] = ["today", "days7", "month", "days30", "all"];
@@ -148,19 +149,16 @@ export default function UsageSection(props: {
         </fieldset>
 
         <Show when={showKindFilter()}>
-          <fieldset class="usage-periods" aria-label={t("settings.usage.kindFilter")}>
-            <For each={USAGE_KINDS}>
-              {(kind) => (
-                <FilterChip
-                  active={props.kind === kind}
-                  disabled={props.status === "loading"}
-                  onClick={() => void props.onKind(kind)}
-                >
-                  {t(kindLabel(kind))}
-                </FilterChip>
-              )}
-            </For>
-          </fieldset>
+          <SegmentedControl<UsageKind>
+            label={t("settings.usage.kindFilter")}
+            value={props.kind}
+            disabled={props.status === "loading"}
+            items={USAGE_KINDS.map((kind) => ({
+              value: kind,
+              label: t(kindLabel(kind)),
+            }))}
+            onChange={(kind) => void props.onKind(kind)}
+          />
         </Show>
 
         <Show when={props.status === "error"}>
