@@ -63,9 +63,10 @@ use crate::state::{
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
 
+#[doc(hidden)]
+pub use crate::commit::append;
 pub(crate) use crate::commit::{
-    append, append_confirming, append_request, append_with_secrets, append_with_vault, apply,
-    store_error,
+    append_confirming, append_request, append_with_secrets, append_with_vault, apply, store_error,
 };
 pub(crate) use board::{
     BoardRun, BoardWrite, create_from_bot, list_from_bot, schedule_group, settle_from_bot,
@@ -83,7 +84,8 @@ pub(crate) mod computers;
 mod mcp;
 mod mcp_app;
 mod mcp_tools;
-pub(crate) mod member_leave;
+#[doc(hidden)]
+pub mod member_leave;
 mod notifications;
 mod oauth_client;
 mod oauth_sign_in;
@@ -94,7 +96,8 @@ use crate::bot::commands::runs::offered_tools;
 pub use crate::locks::OwnedLockGuard;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub(crate) use crate::locks::in_lock_order_root;
-pub(crate) use crate::locks::{GroupLocks, LockKey, Locks, Rank, command_root, pump_root};
+#[doc(hidden)]
+pub use crate::locks::{GroupLocks, LockKey, Locks, Rank, command_root, pump_root};
 pub(crate) use admission::{admit_write_gate, spec};
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
@@ -132,7 +135,8 @@ use crate::bot::automation::commands::{
 use crate::bot::commands::approvals::{
     RuleInput, approval_cards_in, approval_decide, rule_add, rule_remove,
 };
-pub(crate) use crate::bot::commands::bots::ensure_primary_bot;
+#[doc(hidden)]
+pub use crate::bot::commands::bots::ensure_primary_bot;
 use crate::bot::commands::bots::{
     bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
     user_primary_bot_set,
@@ -153,6 +157,8 @@ pub(crate) use crate::bot::commands::runs::prepare_recovery;
 use crate::bot::commands::runs::prepare_resume;
 #[cfg(test)]
 pub(crate) use crate::bot::commands::runs::reasoning_row;
+#[doc(hidden)]
+pub use crate::bot::commands::runs::resume_run;
 pub(crate) use crate::bot::commands::runs::stop_end_events;
 #[cfg(test)]
 use crate::bot::commands::runs::{
@@ -185,7 +191,7 @@ use crate::bot::commands::runs::{distinct_forms, percent_encoded, redaction_span
 use crate::bot::commands::runs::{
     fill_run_summaries, run_item_detail, run_list, run_show, run_stop, run_trace,
 };
-pub(crate) use crate::bot::commands::runs::{finish_quiet_run, finish_run, resume_run};
+pub(crate) use crate::bot::commands::runs::{finish_quiet_run, finish_run};
 #[cfg(test)]
 use crate::bot::commands::runs::{history_messages, memory_prompt, system_prompt};
 #[cfg(test)]
@@ -382,7 +388,8 @@ pub struct CommandContext<'a> {
     /// The Space's pairing attempts.
     pub pairings: &'a tokio::sync::Mutex<PairingAttempts>,
     /// The command-plane locks, in the one global order.
-    pub(crate) locks: &'a Locks,
+    #[doc(hidden)]
+    pub locks: &'a Locks,
     /// Whether the caller already holds the management lock.
     pub(crate) management_held: bool,
     /// Where this Space runs Hosted Computers. It changes how a Hosted

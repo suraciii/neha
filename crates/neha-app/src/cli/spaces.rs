@@ -5,7 +5,7 @@ use std::io::{BufRead, IsTerminal as _, Write};
 use crate::host::{self, HostCredential};
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
-use neha_space::hosting::SpaceView;
+use neha_host::hosting::SpaceView;
 
 #[derive(Subcommand)]
 pub(super) enum SpaceCommand {

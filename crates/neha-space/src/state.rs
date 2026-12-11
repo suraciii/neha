@@ -64,8 +64,10 @@ mod plugins;
 mod providers;
 mod questions;
 mod runs;
-pub(crate) mod runtime;
-pub(crate) mod schedule;
+#[doc(hidden)]
+pub mod runtime;
+#[doc(hidden)]
+pub mod schedule;
 mod skills;
 mod standing;
 pub(crate) use standing::update_standing_work;
@@ -73,12 +75,14 @@ mod users;
 mod vault;
 pub(crate) mod waits;
 pub(crate) mod wakeup;
-pub(crate) use providers::legacy_thinking_levels;
+#[doc(hidden)]
+pub use providers::legacy_thinking_levels;
 pub(crate) use questions::QuestionRefusal;
 pub(crate) use runtime::SharedRuntime;
 pub(crate) use vault::CredentialRefusal;
 pub(crate) use waits::TakeoverRefusal;
-pub(crate) use wakeup::WakeupState;
+#[doc(hidden)]
+pub use wakeup::WakeupState;
 
 /// An MCP server a Space or a User connected.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -753,7 +757,8 @@ pub struct State {
     /// The highest record sequence that added, updated, removed, or transferred
     /// a Space User.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) roster_seq: Option<Seq>,
+    #[doc(hidden)]
+    pub roster_seq: Option<Seq>,
     /// The Providers, by identifier.
     pub providers: HashMap<Id, ProviderView>,
     /// The Models, by identifier.
@@ -1184,7 +1189,8 @@ impl State {
     }
 
     /// Whether one Page's access lets the account read it.
-    pub(crate) fn page_readable(&self, page: Id, account: Id) -> bool {
+    #[doc(hidden)]
+    pub fn page_readable(&self, page: Id, account: Id) -> bool {
         self.page_acls.get(&page).is_some_and(|acl| {
             self.page_audience_readable(&acl.access, acl.owner, acl.source_chat, account)
         })

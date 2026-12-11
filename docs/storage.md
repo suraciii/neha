@@ -387,7 +387,7 @@ A record without its objects loses the bytes of every File. Objects without the 
 
 ## Run the S3 tests locally
 
-The `neha-space` tests include S3 tests that run against a local SeaweedFS container. Set `NEHA_TEST_S3=1` to switch them on; with the variable unset, they skip.
+The `neha-space` and `neha-host` tests include S3 tests that run against a local SeaweedFS container. Set `NEHA_TEST_S3=1` to switch them on; with the variable unset, they skip.
 
 These variables point the tests at the container:
 
@@ -417,4 +417,4 @@ export AWS_SECRET_ACCESS_KEY=neha-secret
 just test-s3
 ```
 
-`just test-s3` runs the `neha-space` tests with these variables set, so the S3 tests run too. `eng/s3.sh down` removes the store, and `eng/s3.sh logs` prints its output.
+`just test-s3` runs the `neha-space` and `neha-host` tests with these variables set, so the S3 tests run too. `eng/s3.sh down` removes the store, and `eng/s3.sh logs` prints its output.

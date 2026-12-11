@@ -9,8 +9,7 @@ use reqwest::header::{ORIGIN, SET_COOKIE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use neha_space::commands::plane::DepartureImpact;
-pub use neha_space::hosting::{
+pub use neha_host::hosting::{
     AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse,
     AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminModelUpdatedResponse,
     AdminModelsResponse, AdminProviderCreatedResponse, AdminProvidersResponse,
@@ -20,6 +19,7 @@ pub use neha_space::hosting::{
     DeviceApprovalResponse, HostAccount, HostInvitation, HostSpace, InvitationsResponse,
     MailTestResponse, SessionView, SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
 };
+pub use neha_space::commands::plane::DepartureImpact;
 use neha_space::server::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
 };

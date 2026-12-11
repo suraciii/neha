@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
-use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
+use crate::schema::HOST_SCHEMA_VERSION;
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
     V40_TABLES,
@@ -272,7 +272,8 @@ const V38_RUN_BASELINE_COLUMN_SCHEMA: [(&str, &str); 4] = [
 
 const V37_ENTITY_INDEX: &str = "CREATE INDEX IF NOT EXISTS space_entities_entity_c ON space_entities(space_id, kind, entity_id COLLATE \"C\")";
 
-const HOST_SCHEMA: &[&str] = &[
+#[doc(hidden)]
+pub const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_schema (version BIGINT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS host_accounts (id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_operator BIGINT NOT NULL, space_quota BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'active', email_verified BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, CONSTRAINT host_accounts_identifier CHECK (email IS NOT NULL OR username IS NOT NULL))",
     "CREATE UNIQUE INDEX IF NOT EXISTS host_accounts_username ON host_accounts(lower(username COLLATE \"C\")) WHERE username IS NOT NULL",
@@ -334,7 +335,8 @@ const HOST_V11_SCHEMA: [&str; 6] = [
 ];
 
 /// Partial indexes backing O(1) pairwise subject lookups on `space_members`.
-const HOST_V12_DIRECTORY_INDEXES: [&str; 2] = [
+#[doc(hidden)]
+pub const HOST_V12_DIRECTORY_INDEXES: [&str; 2] = [
     "CREATE INDEX IF NOT EXISTS space_members_space_subject ON space_members(space_id, subject) WHERE subject IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS space_members_subject ON space_members(subject) WHERE subject IS NOT NULL",
 ];
@@ -598,7 +600,8 @@ async fn existing_column_count(
 }
 
 /// Adds the Host schema 11 columns, constraint, and partial index in place.
-pub(super) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+#[doc(hidden)]
+pub async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let rate_marker_present = column_exists(
         connection,
         "host_deployment_config",
@@ -628,9 +631,8 @@ pub(super) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<
 }
 
 /// Returns whether a Host baseline already has every schema 12 object.
-pub(crate) async fn host_v12_schema_present(
-    connection: &mut PgConnection,
-) -> Result<bool, SchemaError> {
+#[doc(hidden)]
+pub async fn host_v12_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     Ok(sqlx::query_scalar(
         "SELECT (SELECT COUNT(*) \
                  FROM pg_catalog.pg_class c \
@@ -675,9 +677,8 @@ pub(crate) async fn host_v12_schema_present(
 }
 
 /// Returns whether a Host baseline already has every schema 11 object.
-pub(crate) async fn host_v11_schema_present(
-    connection: &mut PgConnection,
-) -> Result<bool, SchemaError> {
+#[doc(hidden)]
+pub async fn host_v11_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 \
                        FROM pg_catalog.pg_attribute a \
@@ -1633,7 +1634,8 @@ async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, Sch
     Ok(existing_table_count(connection, &required).await? == required.len())
 }
 
-pub(crate) async fn v37_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+#[doc(hidden)]
+pub async fn v37_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     if existing_table_count(connection, &V37_TABLES).await? != V37_TABLES.len() {
         return Ok(false);
     }
@@ -1642,7 +1644,8 @@ pub(crate) async fn v37_tables_present(connection: &mut PgConnection) -> Result<
     Ok(existing_column_count(connection, "proj_runs", &columns).await? == columns.len())
 }
 
-pub(crate) async fn v38_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+#[doc(hidden)]
+pub async fn v38_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     // The File-scope projection is a runtime read model: a Pod that starts
     // without the owner URL cannot create it, so admission must refuse an old
     // database and point the operator at `migrate-schema --expand`.
@@ -1661,7 +1664,8 @@ pub(crate) async fn v38_tables_present(connection: &mut PgConnection) -> Result<
     column_exists(connection, "proj_standing_firings", "seq").await
 }
 
-pub(crate) async fn v40_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+#[doc(hidden)]
+pub async fn v40_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     if existing_table_count(connection, &V40_TABLES).await? != V40_TABLES.len() {
         return Ok(false);
     }
@@ -1740,120 +1744,31 @@ pub(super) async fn enable_space_security(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support {
     use std::collections::BTreeMap;
 
-    use super::{
-        BASELINE_V36_TABLE_NAMES, HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, RETIRED_SPACE_TABLES,
-        SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_EVENT_INDEX, V37_SCHEMA,
-        V37_SEARCH_INDEX, V38_ACTIVE_BOT_INDEX, V38_ACTIVE_SUBAGENT_INDEX,
-        V38_PENDING_DELIVERY_INDEX, V38_RUN_HISTORY_INDEX, V38_RUN_SEQ_INDEX, V38_SCHEMA,
-        V38_STANDING_ACTIVE_INDEX, V38_STANDING_BASELINE_INDEX, V38_STANDING_QUIET_INDEX,
-        V38_SUBAGENT_HISTORY_INDEX, V38_SUBAGENT_THREAD_INDEX, V38_TASK_READY_INDEX, V40_SCHEMA,
-    };
-    use crate::schema::{
-        SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
-    };
-
-    async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
-        let event_indexes: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'events_kind_seq'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(event_indexes, 1);
-        let carrier: String = sqlx::query_scalar(
-            "SELECT indexdef FROM pg_indexes \
-             WHERE schemaname = current_schema() \
-               AND indexname = 'proj_messages_chat_file_seq'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert!(
-            carrier.to_ascii_uppercase().contains("FILE_ID IS NOT NULL"),
-            "{carrier}"
-        );
-    }
-
-    #[test]
-    fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
-        assert!(SPACE_TABLES.contains(&"space_leases"));
-        assert!(SPACE_TABLES.contains(&"space_worker_cleanups"));
-        assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
-        assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
-        for retired in RETIRED_SPACE_TABLES {
-            assert!(
-                !SPACE_TABLES.contains(&retired),
-                "retired table {retired} must not be in SPACE_TABLES"
-            );
-            let create = format!("CREATE TABLE IF NOT EXISTS {retired} (");
-            assert!(
-                SPACE_SCHEMA
-                    .iter()
-                    .all(|statement| !statement.starts_with(&create)),
-                "fresh SPACE_SCHEMA must not create retired table {retired}"
-            );
-        }
-        let v37_start = BASELINE_V36_TABLE_NAMES.len();
-        let v38_start = v37_start + V37_TABLES.len();
-        let v38_proj_start = v38_start + V38_TABLES.len();
-        assert_eq!(&SPACE_TABLES[v37_start..v38_start], V37_TABLES);
-        assert_eq!(&SPACE_TABLES[v38_start..v38_proj_start], V38_TABLES);
-        let v40_start = v38_proj_start + V38_PROJECTION_TABLES.len();
-        assert_eq!(
-            &SPACE_TABLES[v38_proj_start..v40_start],
-            V38_PROJECTION_TABLES
-        );
-        assert_eq!(&SPACE_TABLES[v40_start..SPACE_TABLES.len() - 1], V40_TABLES);
-        assert!(
-            SPACE_SCHEMA
-                .iter()
-                .all(|statement| !statement.contains("neha_assign_space_id"))
-        );
-        for table in SPACE_TABLES {
-            let statement = SPACE_SCHEMA
-                .iter()
-                .chain(V37_SCHEMA)
-                .chain(V38_SCHEMA)
-                .chain(V40_SCHEMA)
-                .find(|statement| {
-                    let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
-                    statement.starts_with(&prefix)
-                })
-                .unwrap_or_else(|| panic!("missing baseline table {table}"));
-            assert!(statement.contains(&format!("{table} (space_id UUID")));
-        }
-        for statement in HOST_SCHEMA {
-            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS accounts"));
-            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS sessions"));
-            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS spaces"));
-        }
-    }
-
     #[derive(Clone, Debug, Eq, PartialEq)]
-    struct Column {
-        data_type: String,
-        not_null: bool,
+    pub struct Column {
+        pub data_type: String,
+        pub not_null: bool,
     }
 
     #[derive(Clone, Debug, Default, Eq, PartialEq)]
-    struct TableShape {
-        columns: BTreeMap<String, Column>,
-        key: Vec<String>,
-        unique: Vec<Vec<String>>,
+    pub struct TableShape {
+        pub columns: BTreeMap<String, Column>,
+        pub key: Vec<String>,
+        pub unique: Vec<Vec<String>>,
     }
 
     #[derive(Clone, Debug, Eq, PartialEq)]
-    struct IndexShape {
-        table: String,
-        columns: Vec<String>,
-        predicate: Option<String>,
-        unique: bool,
-        expression: bool,
+    pub struct IndexShape {
+        pub table: String,
+        pub columns: Vec<String>,
+        pub predicate: Option<String>,
+        pub unique: bool,
+        pub expression: bool,
     }
 
     /// SQLite and PostgreSQL spell the same portable column differently.
@@ -1865,7 +1780,7 @@ mod tests {
         }
     }
 
-    fn normalize_expression(expression: &str) -> String {
+    pub fn normalize_expression(expression: &str) -> String {
         expression
             .replace(" COLLATE \"C\"", "")
             .replace(" COLLATE \"c\"", "")
@@ -2032,7 +1947,7 @@ mod tests {
     /// SQLite reports a `NULL` column name for every expression key element, so
     /// the DDL is the only source for the complete key. `split_top_level` keeps
     /// calls such as `COALESCE(started_seq, seq)` in one key element.
-    fn index_expressions(statement: &str) -> Vec<String> {
+    pub fn index_expressions(statement: &str) -> Vec<String> {
         let (_, rest) = statement
             .split_once(" ON ")
             .unwrap_or_else(|| panic!("not an index statement: {statement}"));
@@ -2059,7 +1974,7 @@ mod tests {
             .collect()
     }
 
-    fn postgres_tables(statements: &[&str]) -> BTreeMap<String, TableShape> {
+    pub fn postgres_tables(statements: &[&str]) -> BTreeMap<String, TableShape> {
         statements
             .iter()
             .filter_map(|statement| {
@@ -2070,14 +1985,14 @@ mod tests {
             .collect()
     }
 
-    fn postgres_indexes(statements: &[&str]) -> BTreeMap<String, IndexShape> {
+    pub fn postgres_indexes(statements: &[&str]) -> BTreeMap<String, IndexShape> {
         statements
             .iter()
             .filter_map(|statement| index_shape(statement))
             .collect()
     }
 
-    fn sqlite_table_shape(
+    pub fn sqlite_table_shape(
         rows: &[(String, String, bool, i64)],
         unique: Vec<Vec<String>>,
     ) -> TableShape {
@@ -2104,7 +2019,7 @@ mod tests {
         shape
     }
 
-    fn compare_tables(
+    pub fn compare_tables(
         label: &str,
         sqlite: &TableShape,
         postgres: &TableShape,
@@ -2154,6 +2069,102 @@ mod tests {
         sqlite_unique.sort();
         pg_unique.sort();
         assert_eq!(sqlite_unique, pg_unique, "{label} UNIQUE constraints");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use std::collections::BTreeMap;
+
+    use super::{
+        BASELINE_V36_TABLE_NAMES, HOST_SCHEMA, RETIRED_SPACE_TABLES, SPACE_SCHEMA, SPACE_TABLES,
+        V37_ENTITY_INDEX, V37_EVENT_INDEX, V37_SCHEMA, V37_SEARCH_INDEX, V38_ACTIVE_BOT_INDEX,
+        V38_ACTIVE_SUBAGENT_INDEX, V38_PENDING_DELIVERY_INDEX, V38_RUN_HISTORY_INDEX,
+        V38_RUN_SEQ_INDEX, V38_SCHEMA, V38_STANDING_ACTIVE_INDEX, V38_STANDING_BASELINE_INDEX,
+        V38_STANDING_QUIET_INDEX, V38_SUBAGENT_HISTORY_INDEX, V38_SUBAGENT_THREAD_INDEX,
+        V38_TASK_READY_INDEX, V40_SCHEMA,
+    };
+    use crate::schema::{
+        SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
+    };
+
+    async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
+        let event_indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'events_kind_seq'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(event_indexes, 1);
+        let carrier: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_messages_chat_file_seq'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert!(
+            carrier.to_ascii_uppercase().contains("FILE_ID IS NOT NULL"),
+            "{carrier}"
+        );
+    }
+
+    #[test]
+    fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
+        assert!(SPACE_TABLES.contains(&"space_leases"));
+        assert!(SPACE_TABLES.contains(&"space_worker_cleanups"));
+        assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
+        assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
+        for retired in RETIRED_SPACE_TABLES {
+            assert!(
+                !SPACE_TABLES.contains(&retired),
+                "retired table {retired} must not be in SPACE_TABLES"
+            );
+            let create = format!("CREATE TABLE IF NOT EXISTS {retired} (");
+            assert!(
+                SPACE_SCHEMA
+                    .iter()
+                    .all(|statement| !statement.starts_with(&create)),
+                "fresh SPACE_SCHEMA must not create retired table {retired}"
+            );
+        }
+        let v37_start = BASELINE_V36_TABLE_NAMES.len();
+        let v38_start = v37_start + V37_TABLES.len();
+        let v38_proj_start = v38_start + V38_TABLES.len();
+        assert_eq!(&SPACE_TABLES[v37_start..v38_start], V37_TABLES);
+        assert_eq!(&SPACE_TABLES[v38_start..v38_proj_start], V38_TABLES);
+        let v40_start = v38_proj_start + V38_PROJECTION_TABLES.len();
+        assert_eq!(
+            &SPACE_TABLES[v38_proj_start..v40_start],
+            V38_PROJECTION_TABLES
+        );
+        assert_eq!(&SPACE_TABLES[v40_start..SPACE_TABLES.len() - 1], V40_TABLES);
+        assert!(
+            SPACE_SCHEMA
+                .iter()
+                .all(|statement| !statement.contains("neha_assign_space_id"))
+        );
+        for table in SPACE_TABLES {
+            let statement = SPACE_SCHEMA
+                .iter()
+                .chain(V37_SCHEMA)
+                .chain(V38_SCHEMA)
+                .chain(V40_SCHEMA)
+                .find(|statement| {
+                    let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
+                    statement.starts_with(&prefix)
+                })
+                .unwrap_or_else(|| panic!("missing baseline table {table}"));
+            assert!(statement.contains(&format!("{table} (space_id UUID")));
+        }
+        for statement in HOST_SCHEMA {
+            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS accounts"));
+            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS sessions"));
+            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS spaces"));
+        }
     }
 
     /// The Space and Host catalogs must stay shape-compatible across both SQL
@@ -2490,144 +2501,6 @@ mod tests {
                 Some("provider_scope = 'deployment' AND deployment_synced = 0")
             );
         }
-
-        // Host tables use different names where a Space table took the plain
-        // name first. The six mappings below are the complete exception list.
-        let directory = tempfile::tempdir().unwrap();
-        let host = crate::hosting::store::sqlite::schema_snapshot(directory.path()).await;
-        let postgres_host_tables = postgres_tables(HOST_SCHEMA);
-        let mut host_index_statements: Vec<&str> = HOST_SCHEMA.to_vec();
-        host_index_statements.extend(HOST_V12_DIRECTORY_INDEXES);
-        let postgres_host_indexes = postgres_indexes(&host_index_statements);
-        const HOST_TABLE_RENAMES: [(&str, &str); 6] = [
-            ("host_accounts", "accounts"),
-            ("host_sessions", "sessions"),
-            ("host_spaces", "spaces"),
-            ("host_passkeys", "passkeys"),
-            ("host_authenticators", "authenticators"),
-            ("host_device_logins", "device_logins"),
-        ];
-        const PG_ONLY_HOST_TABLES: [&str; 3] = ["host_schema", "auth_state", "rate_limit_attempts"];
-        for table in PG_ONLY_HOST_TABLES {
-            assert!(
-                postgres_host_tables.contains_key(table),
-                "PostgreSQL must keep its server-local {table} table"
-            );
-        }
-        for (pg_name, pg) in &postgres_host_tables {
-            if PG_ONLY_HOST_TABLES.contains(&pg_name.as_str()) {
-                continue;
-            }
-            let sqlite_name = HOST_TABLE_RENAMES
-                .iter()
-                .find(|(name, _)| name == pg_name)
-                .map(|(_, sqlite_name)| *sqlite_name)
-                .unwrap_or(pg_name.as_str());
-            let rows = host
-                .tables
-                .get(sqlite_name)
-                .unwrap_or_else(|| panic!("SQLite is missing the Host table {sqlite_name}"));
-            let unique = host.unique.get(sqlite_name).cloned().unwrap_or_default();
-            let sqlite = sqlite_table_shape(rows, unique);
-            compare_tables(&format!("Host {sqlite_name}"), &sqlite, pg, false, &[]);
-        }
-        assert_eq!(
-            host.tables.len(),
-            postgres_host_tables.len() - PG_ONLY_HOST_TABLES.len(),
-            "every SQLite Host table is mapped from a PostgreSQL one"
-        );
-
-        const HOST_INDEX_RENAMES: [(&str, &str); 3] = [
-            ("host_accounts_username", "accounts_username"),
-            ("host_spaces_owner", "spaces_owner"),
-            ("host_device_logins_code_hash", "device_logins_code_hash"),
-        ];
-        const HOST_PG_ONLY_INDEXES: [(&str, &str); 1] = [(
-            "host_passkeys_account",
-            "the SQLite Host table scans its small passkey set instead",
-        )];
-        const HOST_EXPRESSION_INDEXES: [(&str, &str, &str); 1] = [(
-            "host_accounts_username",
-            "accounts_username",
-            "lower(username)",
-        )];
-        let mut host_sqlite_indexes = BTreeMap::new();
-        for (name, table, columns, predicate, sql, unique) in &host.indexes {
-            host_sqlite_indexes.insert(
-                name.clone(),
-                (
-                    table.clone(),
-                    columns.clone(),
-                    predicate.clone(),
-                    sql.clone(),
-                    *unique,
-                ),
-            );
-        }
-        let mut matched_host_sqlite = std::collections::BTreeSet::new();
-        for (pg_name, pg) in &postgres_host_indexes {
-            if PG_ONLY_HOST_TABLES.contains(&pg.table.as_str()) {
-                continue;
-            }
-            let renamed = HOST_INDEX_RENAMES
-                .iter()
-                .find(|(name, _)| name == pg_name)
-                .map(|(_, sqlite_name)| *sqlite_name);
-            let sqlite_name = renamed.unwrap_or(pg_name.as_str());
-            let Some((table, columns, predicate, sql, unique)) =
-                host_sqlite_indexes.get(sqlite_name)
-            else {
-                assert!(
-                    HOST_PG_ONLY_INDEXES
-                        .iter()
-                        .any(|(name, _)| *name == pg_name.as_str()),
-                    "PostgreSQL Host index {pg_name} has no SQLite counterpart"
-                );
-                continue;
-            };
-            matched_host_sqlite.insert(sqlite_name.to_owned());
-            let sqlite_table = HOST_TABLE_RENAMES
-                .iter()
-                .find(|(name, _)| *name == pg.table)
-                .map(|(_, sqlite_name)| *sqlite_name)
-                .unwrap_or(pg.table.as_str());
-            assert_eq!(sqlite_table, table, "{pg_name} table");
-            assert_eq!(&pg.predicate, predicate, "{pg_name} predicate");
-            assert_eq!(&pg.unique, unique, "{pg_name} uniqueness");
-            if let Some((_, _, expression)) = HOST_EXPRESSION_INDEXES
-                .iter()
-                .find(|(name, _, _)| *name == pg_name.as_str())
-            {
-                assert_eq!(
-                    pg.columns,
-                    vec![normalize_expression(expression)],
-                    "{pg_name} expression key"
-                );
-                assert_eq!(
-                    index_expressions(sql),
-                    vec![normalize_expression(expression)],
-                    "{sqlite_name} must index the complete expression {expression}: {sql}"
-                );
-            } else {
-                let sqlite_columns: Vec<String> = columns
-                    .iter()
-                    .map(|column| {
-                        column
-                            .clone()
-                            .unwrap_or_else(|| panic!("unexpected expression in {sql}"))
-                    })
-                    .collect();
-                assert_eq!(pg.columns, sqlite_columns, "{pg_name} columns");
-            }
-        }
-        let unmatched_host_sqlite: Vec<&String> = host_sqlite_indexes
-            .keys()
-            .filter(|name| !matched_host_sqlite.contains(name.as_str()))
-            .collect();
-        assert!(
-            unmatched_host_sqlite.is_empty(),
-            "SQLite-only Host indexes are not on a whitelist: {unmatched_host_sqlite:?}"
-        );
     }
 
     #[tokio::test]
@@ -3301,190 +3174,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_host_v11_baseline_requires_expand_and_preserves_rows() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        let account_id = neha::id::Id::new().to_string();
-        let session_id = neha::id::Id::new().to_string();
-        let invitation_id = neha::id::Id::new().to_string();
-        let space_id = neha::id::Id::new().to_string();
-        let token_hash = [7_u8; 32];
-        let invitation_token = "a".repeat(43);
-        let invitation_hash = crate::hosting::store::hash_token(&invitation_token);
-        let now = neha::time::Timestamp::now().as_microseconds();
-        sqlx::query(
-            "INSERT INTO host_accounts \
-             (id, email, display_name, password_hash, is_operator, space_quota, status, \
-              email_verified, created_at) \
-             VALUES ($1, 'owner@example.com', 'Owner', 'hash', 1, 3, 'active', 1, $2)",
-        )
-        .bind(&account_id)
-        .bind(now)
-        .execute(&admin)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO host_sessions \
-             (id, token_hash, account_id, kind, name, created_at, last_seen) \
-             VALUES ($1, $2, $3, 'cli', 'Workstation', $4, $4)",
-        )
-        .bind(&session_id)
-        .bind(token_hash.as_slice())
-        .bind(&account_id)
-        .bind(now)
-        .execute(&admin)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO space_invitations \
-             (id, token_hash, space_id, created_by, created_at, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(&invitation_id)
-        .bind(invitation_hash.as_slice())
-        .bind(&space_id)
-        .bind(&account_id)
-        .bind(now - 1)
-        .bind(now + 60_000_000)
-        .execute(&admin)
-        .await
-        .unwrap();
-        for statement in [
-            "DROP TABLE IF EXISTS host_deployment_usage",
-            "DROP TABLE IF EXISTS host_space_credit_grants",
-            "DROP TABLE IF EXISTS host_account_initial_credits",
-            "DROP TABLE IF EXISTS host_space_credits",
-            "DROP TABLE IF EXISTS host_models",
-            "DROP TABLE IF EXISTS host_providers",
-            "DROP TABLE IF EXISTS host_deployment_config",
-            "DROP TABLE IF EXISTS host_device_logins",
-            "DROP TABLE IF EXISTS host_authenticators",
-            "DROP TABLE IF EXISTS host_passkeys",
-            "UPDATE host_schema SET version = 11, min_reader_version = 11",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(statement))
-                .execute(&admin)
-                .await
-                .unwrap();
-        }
-
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(
-            super::host_v11_schema_present(&mut connection)
-                .await
-                .unwrap()
-        );
-        assert!(
-            !super::host_v12_schema_present(&mut connection)
-                .await
-                .unwrap()
-        );
-        drop(connection);
-        let error = super::initialize(&admin).await.unwrap_err();
-        assert!(
-            error.to_string().contains("run migrate-schema --expand"),
-            "{error}"
-        );
-        let error = crate::postgres::verify_schema_versions(&pool)
-            .await
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("run migrate-schema --expand"),
-            "{error}"
-        );
-
-        let mut connection = admin.acquire().await.unwrap();
-        crate::postgres::migrate_schema::expand(&mut connection)
-            .await
-            .unwrap();
-        let expanded: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-                .fetch_one(&mut *connection)
-                .await
-                .unwrap();
-        assert_eq!(expanded, (11, 11));
-        // The production expand command grants newly added tables through
-        // NEHA_PG_RUNTIME_ROLE. This fixture connects directly as the owner
-        // without that environment setting, so grant its fixed runtime role
-        // the same privileges before opening the restricted pool.
-        sqlx::query(
-            "GRANT SELECT, INSERT, UPDATE, DELETE \
-             ON host_passkeys, host_authenticators, host_device_logins, \
-                host_deployment_config, host_providers, host_models, \
-                host_space_credits, host_account_initial_credits, \
-                host_space_credit_grants, host_deployment_usage TO neha_runtime",
-        )
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-        drop(connection);
-        crate::postgres::verify_schema_versions(&pool)
-            .await
-            .unwrap();
-        super::initialize(&admin).await.unwrap();
-        let host_after_start: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-                .fetch_one(&admin)
-                .await
-                .unwrap();
-        let space_after_start: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
-                .fetch_one(&admin)
-                .await
-                .unwrap();
-        assert_eq!(host_after_start, (11, 11));
-        assert_eq!(
-            space_after_start,
-            (crate::schema::SCHEMA_VERSION, crate::schema::SCHEMA_VERSION)
-        );
-        super::initialize(&admin).await.unwrap();
-        let host_after_restart: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-                .fetch_one(&admin)
-                .await
-                .unwrap();
-        let space_after_restart: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
-                .fetch_one(&admin)
-                .await
-                .unwrap();
-        assert_eq!(host_after_restart, host_after_start);
-        assert_eq!(space_after_restart, space_after_start);
-
-        let host = crate::hosting::HostStore::open_postgres((*pool).clone())
-            .await
-            .unwrap();
-        assert_eq!(host.schema_version(), 11);
-        let account = host
-            .account(account_id.parse().unwrap())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(account.email.as_deref(), Some("owner@example.com"));
-        assert_eq!(account.username, None);
-        let (_, session) = host.authenticate(&token_hash).await.unwrap().unwrap();
-        assert_eq!(session.id.to_string(), session_id);
-        assert_eq!(session.kind, "cli");
-        assert_eq!(session.name, "Workstation");
-        assert_eq!(session.passkey_id, None);
-        let invitation = host
-            .space_invitation(&invitation_token)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(invitation.id.to_string(), invitation_id);
-        assert_eq!(invitation.label, None);
-        host.create_local_account("local", "Local", "hash", false, 1)
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
     async fn postgres_host_v10_without_v11_objects_is_refused() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
@@ -3529,84 +3218,6 @@ mod tests {
             error.to_string().contains("run migrate-schema --expand"),
             "{error}"
         );
-        pool.close().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_host_v10_with_v11_objects_expands_to_v12_without_advancing() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        for statement in [
-            "DROP TABLE IF EXISTS host_deployment_usage",
-            "DROP TABLE IF EXISTS host_space_credit_grants",
-            "DROP TABLE IF EXISTS host_account_initial_credits",
-            "DROP TABLE IF EXISTS host_space_credits",
-            "DROP TABLE IF EXISTS host_models",
-            "DROP TABLE IF EXISTS host_providers",
-            "DROP TABLE IF EXISTS host_deployment_config",
-            "DROP TABLE IF EXISTS host_device_logins",
-            "DROP TABLE IF EXISTS host_authenticators",
-            "DROP TABLE IF EXISTS host_passkeys",
-            "UPDATE host_schema SET version = 10, min_reader_version = 10",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(statement))
-                .execute(&admin)
-                .await
-                .unwrap();
-        }
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(
-            super::host_v11_schema_present(&mut connection)
-                .await
-                .unwrap()
-        );
-        assert!(
-            !super::host_v12_schema_present(&mut connection)
-                .await
-                .unwrap()
-        );
-        drop(connection);
-        assert!(super::initialize(&admin).await.is_err());
-        assert!(
-            crate::postgres::verify_schema_versions(&pool)
-                .await
-                .is_err()
-        );
-
-        let mut connection = admin.acquire().await.unwrap();
-        crate::postgres::migrate_schema::expand(&mut connection)
-            .await
-            .unwrap();
-        sqlx::query(
-            "GRANT SELECT, INSERT, UPDATE, DELETE \
-             ON host_passkeys, host_authenticators, host_device_logins, \
-                host_deployment_config, host_providers, host_models, \
-                host_space_credits, host_account_initial_credits, \
-                host_space_credit_grants, host_deployment_usage TO neha_runtime",
-        )
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-        drop(connection);
-        crate::postgres::verify_schema_versions(&pool)
-            .await
-            .unwrap();
-        super::initialize(&admin).await.unwrap();
-        let versions: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-                .fetch_one(&admin)
-                .await
-                .unwrap();
-        assert_eq!(versions, (10, 10));
-        let host = crate::hosting::HostStore::open_postgres((*pool).clone())
-            .await
-            .unwrap();
-        assert_eq!(host.schema_version(), 10);
         pool.close().await;
     }
 
@@ -4172,59 +3783,6 @@ mod tests {
         .await
         .unwrap();
         cleanup.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn postgres_v12_host_schema_converges_directory_watermark_and_subject_indexes_idempotently()
-     {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-
-        // Simulate an existing v12 deployment before N5-3 PR 2 columns/indexes existed.
-        for stmt in [
-            "DROP INDEX IF EXISTS space_members_space_subject",
-            "DROP INDEX IF EXISTS space_members_subject",
-            "ALTER TABLE host_spaces DROP COLUMN IF EXISTS directory_synced_seq",
-            "ALTER TABLE space_members DROP COLUMN IF EXISTS subject",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(stmt))
-                .execute(&admin)
-                .await
-                .unwrap();
-        }
-        let mut conn = admin.acquire().await.unwrap();
-        assert!(
-            !super::host_v12_schema_present(&mut conn).await.unwrap(),
-            "missing additive directory columns/indexes must fail the fast-path probe"
-        );
-        drop(conn);
-
-        super::initialize(&admin).await.unwrap();
-        let host_version: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-                .fetch_one(&admin)
-                .await
-                .unwrap();
-        assert_eq!(
-            host_version,
-            (super::HOST_SCHEMA_VERSION, super::HOST_SCHEMA_VERSION)
-        );
-        let mut conn = admin.acquire().await.unwrap();
-        assert!(super::host_v12_schema_present(&mut conn).await.unwrap());
-        drop(conn);
-
-        // Runtime role must open and query the upgraded v12 Host schema cleanly.
-        let store = crate::hosting::store::HostStore::open_postgres((*runtime).clone())
-            .await
-            .unwrap();
-        assert!(store.all_spaces().await.unwrap().is_empty());
-
-        admin.close().await;
     }
 
     #[tokio::test]

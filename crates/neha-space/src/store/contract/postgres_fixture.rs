@@ -4,11 +4,9 @@ use neha::id::Id;
 use tempfile::tempdir;
 
 use crate::home::Home;
-use crate::hosting::HostStore;
-use crate::hosting::store::HostBackendInternal;
 use crate::identity::postgres::PostgresIdentity;
 use crate::identity::{Identity, IdentityBackendInternal};
-use crate::postgres::{pg_query, test_pool, test_pool_shared};
+use crate::postgres::{test_pool, test_pool_shared};
 use crate::store::postgres::PostgresStore;
 use crate::store::{RecordBackend, Store};
 
@@ -37,18 +35,11 @@ impl PostgresFixture {
             .unwrap(),
         );
         let identity = Arc::new(Identity::from_backend(identity_backend));
-        let host_backend: Arc<dyn HostBackendInternal> = Arc::new(
-            crate::hosting::store::postgres::PostgresHostStore::open_postgres((**pool).clone())
-                .await
-                .unwrap(),
-        );
-        let host = Arc::new(HostStore::from_backend(host_backend));
         ContractStores {
             _directory: directory,
             home,
             store,
             identity,
-            host,
         }
     }
 }
@@ -68,26 +59,7 @@ impl ContractFixture for PostgresFixture {
             std::env::var("NEHA_TEST_DATABASE_SHARED_SCHEMA").is_ok_and(|value| value == "1");
         let (pool, _schema) = if shared {
             let _open_lock = super::PG_CONTRACT_LOCK.lock().await;
-            let (pool, _schema) = test_pool_shared(&url).await.unwrap();
-            for table in [
-                "host_accounts",
-                "host_sessions",
-                "host_spaces",
-                "sealed_addresses",
-                "space_sessions",
-                "handoffs",
-                "operator_tokens",
-                "account_invitations",
-                "email_codes",
-                "space_members",
-                "space_invitations",
-            ] {
-                pg_query(&format!("DELETE FROM {table}"))
-                    .execute(&*pool)
-                    .await
-                    .unwrap();
-            }
-            (pool, _schema)
+            test_pool_shared(&url).await.unwrap()
         } else {
             let (pool, schema) = test_pool(&url).await.unwrap();
             (pool, schema)

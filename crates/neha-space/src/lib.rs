@@ -9,38 +9,59 @@
 // Tier 1 (shared): storage, projections, seams, locks, observability, and Space infrastructure.
 mod audience;
 pub mod auth_state;
-mod authority;
+#[doc(hidden)]
+pub mod authority;
 pub mod blobs;
-pub(crate) mod clock;
-mod commit;
+#[doc(hidden)]
+pub mod clock;
+#[doc(hidden)]
+pub mod commit;
 pub mod config;
-mod credentials;
-mod crypto;
+#[doc(hidden)]
+pub mod credentials;
+#[doc(hidden)]
+pub mod crypto;
+#[doc(hidden)]
+pub mod deployment;
 pub mod diagnostics;
-mod entities;
-mod error;
+#[doc(hidden)]
+pub mod entities;
+#[doc(hidden)]
+pub mod error;
 pub mod home;
+pub mod identity;
 pub mod kek;
-mod legacy;
+#[doc(hidden)]
+pub mod legacy;
 mod local;
-pub(crate) mod locks;
+#[doc(hidden)]
+pub mod locks;
 pub mod metrics;
 mod ownership;
 #[cfg(feature = "postgres")]
-mod postgres;
-mod presence;
-mod projection;
-mod proxy;
-mod push;
+#[doc(hidden)]
+pub mod postgres;
+#[doc(hidden)]
+pub mod presence;
+#[doc(hidden)]
+pub mod projection;
+#[doc(hidden)]
+pub mod proxy;
+#[doc(hidden)]
+pub mod push;
 pub mod schema;
 pub mod seam;
 mod search;
 pub mod secrets;
-mod space_backend;
-mod space_tasks;
+#[doc(hidden)]
+pub mod space_backend;
+#[doc(hidden)]
+pub mod space_tasks;
 pub mod state;
 pub mod store;
 pub mod ticket;
+#[doc(hidden)]
+pub mod transport;
 
 // Tier 2 (upstream contexts): Messaging, Computer, Model access, Billing, Vault, and MCP/Plugins.
 pub mod billing;
@@ -59,7 +80,8 @@ pub mod mcp {
 }
 pub mod model;
 pub use model::catalog;
-pub(crate) use neha_mcp::net;
+#[doc(hidden)]
+pub use neha_mcp::net;
 pub use neha_mcp::oauth;
 pub use neha_mcp::package_index;
 pub use neha_mcp::plugins;
@@ -71,7 +93,8 @@ mod vault;
 pub mod workers;
 
 // Tier 3 (Bot context): Bot loop adapter, Runs, Memory, Automations, and Approvals.
-pub(crate) mod bot;
+#[doc(hidden)]
+pub mod bot;
 
 // Tier 4 (Board context): Board access rules and commit-time Task lifecycle reactor.
 mod board;
@@ -81,13 +104,6 @@ pub mod commands;
 mod dispatch;
 pub mod server;
 mod space;
-
-// Control Plane modules (extracted to `neha-host` in the next step).
-pub mod authenticator;
-mod deployment;
-pub mod hosting;
-pub mod identity;
-pub mod passkey;
 
 pub use neha_space_api::with_command_results;
 
@@ -113,14 +129,12 @@ mod plugin_index_alias_tests {
 
 pub use blobs::{Blobs, BlobsError};
 pub use config::{
-    AddressMode, Config, ConfigError, DeploymentMode, DeploymentPolicy, PrivateRoots,
-    RegistrationMode, S3Storage, SecurityPolicy, SpaceConfig, Storage, UxMode,
-    default_space_quota_from_env, private_endpoints_override_from_env, validate_startup_config,
+    AddressMode, Config, ConfigError, DeploymentMode, DeploymentPolicy, PrivateRoots, S3Storage,
+    SecurityPolicy, SpaceConfig, Storage, UxMode, default_space_quota_from_env,
+    private_endpoints_override_from_env, validate_startup_config,
     validate_startup_config_with_resources,
 };
 pub use deployment::invalidate_restored_credentials;
-#[cfg(feature = "postgres")]
-pub use deployment::migrate::{MigrationError, MigrationReport, migrate_database};
 pub use home::{
     DATABASE_FILE as SPACE_DATABASE_FILE, Home, HomeError, HomeLock, HomeLockError, SCHEMA_VERSION,
 };
@@ -148,10 +162,8 @@ pub use store::{AppendRequest, AppendResult, EventPage, Projection, Store, Store
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
-    pub use super::authenticator::test_support as authenticator;
     pub use super::bot::automation::pause_check_handoff_for_test;
     pub use super::commands::test_support as commands;
-    pub use super::hosting::test_support as hosting;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
 
@@ -210,7 +222,6 @@ pub mod test_support {
     /// PostgreSQL fixtures and failure-injection clocks.
     #[cfg(feature = "postgres")]
     pub mod postgres {
-        pub use super::super::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
         pub use super::super::postgres::cluster::ClusterNode;
         pub use super::super::postgres::cluster::{
             bump_fencing_token, due_wakeups_in, expire_pod_for_test, fencing_token_for_test,
@@ -220,7 +231,7 @@ pub mod test_support {
             control_pool_from, test_admin_pool, test_database_url, test_pool,
         };
         pub use super::super::schema::{
-            RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+            HOST_SCHEMA_VERSION, RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
         };
     }
 

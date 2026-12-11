@@ -1,7 +1,5 @@
 //! Space-local Account projections, roles, and shared credential helpers.
 
-use argon2::Argon2;
-use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use neha::id::Id;
 use neha::role::Role;
 use sqlx::Row;
@@ -137,20 +135,4 @@ pub fn normalize_passkey_name(name: Option<&str>) -> Result<Option<String>, Iden
         return Err(IdentityError::InvalidPasskeyName);
     }
     Ok(Some(trimmed.to_owned()))
-}
-
-pub(crate) fn hash_password(password: &str) -> Result<String, IdentityError> {
-    Ok(Argon2::default()
-        .hash_password(password.as_bytes())?
-        .to_string())
-}
-
-/// Checks a password against a stored hash without revealing a bad hash.
-pub(crate) fn password_matches(stored: &str, password: &str) -> bool {
-    let Ok(parsed) = PasswordHash::new(stored) else {
-        return false;
-    };
-    Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_ok()
 }

@@ -15,14 +15,17 @@ use crate::store::{
 };
 
 mod plan;
+pub(crate) use plan::CommitRoutingMeta;
 #[cfg(test)]
 pub(crate) use plan::{
     ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta, VaultRequestRoutingMeta,
 };
 #[allow(unused_imports)]
-pub(crate) use plan::{CommitPlan, CommitPlanError, CommitRoutingMeta};
+#[doc(hidden)]
+pub use plan::{CommitPlan, CommitPlanError};
 
-pub(crate) async fn append(
+#[doc(hidden)]
+pub async fn append(
     store: &ProjectedStore,
     command: Id,
     fingerprint: String,

@@ -44,9 +44,10 @@ check-chaos-baseline:
 wire-types:
     @tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; TS_RS_EXPORT_DIR="$tmp" cargo run --locked -q -p neha-wire --bin neha-wire; diff -ru ui/src/generated "$tmp"
 
-# Run the Space tests with the S3 tests switched on; the environment comes from docs/storage.md.
+# Run the Space and Control Plane tests with the S3 tests switched on; the environment comes from docs/storage.md.
 test-s3:
     cargo test --locked -p neha-space --all-features
+    cargo test --locked -p neha-host --all-features
 
 # Run the tests that need a real PostgreSQL, against a throwaway container.
 #
@@ -75,6 +76,8 @@ test-pg:
     # "postgres" in its test name, and a name filter silently misses it.
     cargo test --locked -p neha-space --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-space --all-features --test it -- --test-threads=8 postgres
+    cargo test --locked -p neha-host --all-features --lib -- --test-threads=8
+    cargo test --locked -p neha-host --all-features --test it -- --test-threads=8 postgres
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 migrate_db
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 gateway
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 \
