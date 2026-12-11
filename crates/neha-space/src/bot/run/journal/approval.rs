@@ -511,8 +511,19 @@ fn transfer_precheck(
         .as_ref()
         .map(|access| access.scoped(home, destination))
         .unwrap_or_default();
+    let destination_style = log.links().path_style(destination);
+    if let Some(isolation) = log.links().read_isolation(destination)
+        && isolation
+            .denied
+            .iter()
+            .any(|root| crate::bot::approval::under_root_for(to_path, root, destination_style))
+    {
+        return Some(format!(
+            "{to_path} is a protected path on that Computer, so it cannot receive a file"
+        ));
+    }
     if !destination_access.full_access {
-        let style = log.links().path_style(destination);
+        let style = destination_style;
         let mut roots = destination_access.grants.clone();
         if destination_access.cwd_writable
             && destination == home

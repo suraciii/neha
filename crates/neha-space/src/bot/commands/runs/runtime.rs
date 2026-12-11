@@ -1115,7 +1115,8 @@ impl RedactingRuntime<'_> {
         let absolute =
             path.starts_with('/') || path.starts_with('\\') || path.get(1..2) == Some(":");
         let roots = if absolute {
-            vec![parent_root(path, style)]
+            let lexical = neha::folder::lexical_for(path, style);
+            vec![neha::folder::parent_for(&lexical, style)]
         } else {
             Vec::new()
         };
@@ -1340,6 +1341,25 @@ impl RedactingRuntime<'_> {
             )));
         }
         let size = bytes.len();
+        // The read may have waited on a Worker or a channel. Re-check the Run,
+        // the Grant, and the Space before the destination changes.
+        if self.is_closed() {
+            return Ok(neha_computer::ActionResult::failed("the Space is closed"));
+        }
+        if let Some(reason) = self.grant_denial(to) {
+            return Ok(neha_computer::ActionResult::failed(reason));
+        }
+        let run_active = self.state.read().is_ok_and(|state| {
+            state
+                .runs
+                .get(&self.run)
+                .is_some_and(|run| run.status.is_active())
+        });
+        if !run_active {
+            return Ok(neha_computer::ActionResult::failed(
+                "the run is no longer active",
+            ));
+        }
         match self.write_transfer(to, &call.to_path, bytes).await {
             Ok(()) => Ok(neha_computer::ActionResult::succeeded(ToolOutput::full(
                 json!({
@@ -1839,19 +1859,5 @@ fn screen_command_kind(command: &ScreenCommand) -> &'static str {
         ScreenCommand::Wait { .. } => "wait",
         ScreenCommand::Screenshot => "screenshot",
         _ => "screen",
-    }
-}
-
-/// Returns the directory part of one absolute path in the Computer's style.
-fn parent_root(path: &str, style: neha::folder::PathStyle) -> String {
-    let separator = if style == neha::folder::PathStyle::Windows {
-        '\\'
-    } else {
-        '/'
-    };
-    match path.rfind(separator) {
-        Some(0) => separator.to_string(),
-        Some(index) if index + 1 < path.len() => path[..index].to_owned(),
-        _ => path.to_owned(),
     }
 }
