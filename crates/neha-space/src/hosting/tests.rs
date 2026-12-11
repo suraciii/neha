@@ -29,6 +29,7 @@ mod billing;
 mod dual_origin;
 mod identity;
 mod invitations;
+mod mail_test;
 mod membership;
 mod security;
 mod settings;
@@ -1121,6 +1122,7 @@ fn running_run(bot: Id, run_id: Id) -> crate::state::RunView {
 struct RecordedMail {
     body: Value,
     authorization: Option<String>,
+    user_agent: Option<String>,
 }
 
 struct MailServer {
@@ -1131,6 +1133,17 @@ struct MailServer {
 
 impl MailServer {
     async fn start() -> Self {
+        Self::start_with(vec![StatusCode::NO_CONTENT]).await
+    }
+
+    /// Starts a gateway that answers the queued statuses in order, repeating
+    /// the last one, and records every request it receives.
+    async fn start_with(statuses: Vec<StatusCode>) -> Self {
+        let mut statuses = std::collections::VecDeque::from(statuses);
+        if statuses.is_empty() {
+            statuses.push_back(StatusCode::NO_CONTENT);
+        }
+        let statuses = Arc::new(Mutex::new(statuses));
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&calls);
         let router = Router::new().route(
@@ -1138,6 +1151,7 @@ impl MailServer {
             post(
                 move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
                     let recorded = Arc::clone(&recorded);
+                    let statuses = Arc::clone(&statuses);
                     async move {
                         recorded.lock().unwrap().push(RecordedMail {
                             body,
@@ -1145,8 +1159,20 @@ impl MailServer {
                                 .get(reqwest::header::AUTHORIZATION)
                                 .and_then(|value| value.to_str().ok())
                                 .map(str::to_owned),
+                            user_agent: headers
+                                .get(reqwest::header::USER_AGENT)
+                                .and_then(|value| value.to_str().ok())
+                                .map(str::to_owned),
                         });
-                        StatusCode::NO_CONTENT
+                        let mut statuses = statuses.lock().unwrap();
+                        if statuses.len() > 1 {
+                            statuses.pop_front().expect("a scripted gateway answer")
+                        } else {
+                            statuses
+                                .front()
+                                .copied()
+                                .expect("a scripted gateway answer")
+                        }
                     }
                 },
             ),

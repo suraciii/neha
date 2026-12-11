@@ -287,6 +287,8 @@ const core = {
   "host.verify.failed": "The code is not valid or has expired. Request a new code and try again.",
   "host.verify.hint":
     "Verify your email to reset your password. Until then, password reset is unavailable.",
+  "host.verify.hint_credit":
+    "Verify your email to reset your password and claim your initial Deployment credit. Until then, both stay unavailable.",
   "host.verify.send": "Send code",
   "host.verify.title": "Verify your email",
   "level.high": "High",

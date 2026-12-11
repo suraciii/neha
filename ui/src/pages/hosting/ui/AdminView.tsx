@@ -45,6 +45,8 @@ export interface AdminViewProps {
   registrationMode: RegistrationMode;
   defaultSpaceQuota: number;
   onSaveAdmission: (mode: RegistrationMode, defaultSpaceQuota: number) => Promise<void>;
+  emailVerification: boolean;
+  accountEmailVerified: boolean;
 }
 
 export default function AdminView(props: AdminViewProps) {
@@ -93,6 +95,18 @@ export default function AdminView(props: AdminViewProps) {
           {t("host.admin.back")}
         </a>
       </div>
+
+      <Show when={props.emailVerification && !props.accountEmailVerified}>
+        <div class="banner" role="status">
+          <div class="banner__text">
+            <strong>{t("host.admin.verify.title")}</strong>
+            <p class="host__muted">{t("host.admin.verify.hint")}</p>
+          </div>
+          <a class="btn btn--quiet" href="/account">
+            {t("host.admin.verify.action")}
+          </a>
+        </div>
+      </Show>
 
       <div
         ref={(element) => {

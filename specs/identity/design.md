@@ -95,6 +95,10 @@ A Local Account has one unique username. Registration and sign-in fold the case 
 
 A Hosted Account has one unique email address. Registration and sign-in normalize its case, and the Control Plane requires it regardless of whether a mailer is configured.
 
+Settling the address is stricter than folding case. One address MUST stay within 254 bytes with no whitespace or control characters, and it MUST split at exactly one `@`. The local part MUST be 1 to 64 bytes of RFC 5322 `atext`, with no leading, trailing, or doubled dot and with any `+` tag preserved.
+
+The domain MUST contain a dot, with every label 1 to 63 bytes of ASCII letters, digits, or interior hyphens, ending in a TLD of at least two ASCII letters. Every refusal is `invalid_email`. Sign-in resolves the stored address through the same rules, so an Account whose address no longer parses cannot sign in until the address is corrected.
+
 The resolved deployment policy selects the identifier class. A Space does not infer it from its hostname, topology, or Space count.
 
 ## Authenticator
@@ -177,6 +181,16 @@ One-time Email code sign-in and open sign-up share the `email_otp` purpose in `e
 - `POST /api/host/login/code/verify` consumes the code atomically; for an existing active Account it marks `email_verified`, requires an Authenticator challenge when confirmed, and otherwise issues a Host Session.
 - For an unknown email in `open` mode, `POST /api/host/login/code/verify` creates a passwordless verified Account and Host Session, then runs automatic Space onboarding (joining the default Space in `SingleOrigin`, or creating a personal Space when `default_space_quota >= 1` in `Subdomain`).
 - `POST /api/host/register` requires `registration_mode = open` and creates an Account with a password (requiring an `email_otp` code when email delivery is configured), then completes the same automatic Space onboarding.
+
+Delivery posts `{"from","to","subject","text","html"}` to the configured gateway with a `User-Agent` naming this build, a ten-second timeout, and no redirect following. A transport failure or a 5xx answer is retried once; a 3xx or 4xx answer is terminal.
+
+A failure records one `hosting.email.failed` event with the purpose, the HTTP status (`0` when none arrived), the gateway's own JSON error fields (`name`, `code`, `type`, `message`, and `error.code`/`error.type`/`error.message`), and the recipient domain.
+
+The request's recipient address, gateway token, and code are removed from that event, and no other part of the gateway's answer is kept. The invitation and Account-verification endpoints still answer only that the email could not be sent; the OTP and reset request endpoints answer `{ "sent": true }` uniformly and record a failure only in that event.
+
+Only an Operator MAY prove delivery through `POST /api/host/admin/mail/test` with `{"to": "<address>"}`. The request MUST carry the Deployment Origin and a fresh Operator Session, and it shares the per-address and per-source code rate limits.
+
+An unconfigured gateway answers `503`; an unreachable or refusing gateway answers `502 email_failed` with its status and scrubbed fragment, which only the authenticated Operator sees. A rejected address answers `400 invalid_email`, and an exceeded limit answers `429`.
 
 Every create and revoke also appends `neha.invitation.changed` to the Space Record, so an Admin's open clients read pending Space invitations again. The Event names no Space invitation and carries no secret.
 

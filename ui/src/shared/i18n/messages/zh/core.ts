@@ -275,6 +275,7 @@ const core: Record<CoreKey, string> = {
   "host.verify.code_hint": "输入发送到邮箱的 6 位验证码。",
   "host.verify.failed": "验证码无效或已过期。请重新发送验证码后再试。",
   "host.verify.hint": "验证邮箱后才能重置密码。验证前无法重置密码。",
+  "host.verify.hint_credit": "验证邮箱后才能重置密码并领取启动额度。验证前两者都不可用。",
   "host.verify.send": "发送验证码",
   "host.verify.title": "验证邮箱",
   "level.high": "高",

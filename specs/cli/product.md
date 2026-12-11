@@ -885,6 +885,10 @@ A single-Space Hosted Deployment sets the same rate and pause with `neha operato
 
 `neha operator usage [--space <space>] [--period today|7d|month|30d|all] [--kind all|model|compute] [--json]` prints Deployment hosted spend split into Models and Computers. It also reports total committed remaining exposure, and only an Operator MAY run these commands.
 
+`neha operator mail test <email> [--json]` sends one test message through the Deployment's configured mail gateway and reports whether it was accepted. A failed delivery reports the gateway's sanitized answer. An unconfigured mail gateway reports that email delivery is not configured.
+
+`--json` prints the answer as JSON. Only an Operator MAY run it.
+
 ## Gaps
 
 - `neha run show --raw` reads internal Actions. It does not yet print Record operations, Steers, Compactions, or the raw Event sequence.

@@ -598,6 +598,9 @@ export default function HostApp() {
     get emailVerification() {
       return config()?.email_verification === true;
     },
+    get initialCreditEnabled() {
+      return config()?.initial_credit_enabled === true;
+    },
     get emailCode() {
       return emailCode();
     },
@@ -891,6 +894,8 @@ export default function HostApp() {
                     registrationMode={known().registration_mode ?? "invite_only"}
                     defaultSpaceQuota={known().default_space_quota ?? 1}
                     onSaveAdmission={saveAdmission}
+                    emailVerification={known()?.email_verification === true}
+                    accountEmailVerified={account()?.email_verified === true}
                   />
                 </Show>
               </Show>

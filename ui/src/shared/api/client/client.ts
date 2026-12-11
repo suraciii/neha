@@ -78,11 +78,17 @@ export type EmailOtpResult = (HostAccount & { created?: boolean; url?: string })
 export type OpenRegisterResult = HostAccount & { url?: string };
 
 /**
- * The generated Deployment configuration plus the Space identifier a Space page
- * adds from its own settings without asking the root.
+ * The generated Deployment configuration plus the fields a Space page adds
+ * from its own settings without asking the root, and the initial-credit flag
+ * an older Control Plane may not answer yet.
  */
 export type DeploymentConfig = WireDeploymentConfig & {
   space_id?: string | null;
+  /**
+   * The Control Plane added this field after the generated wire type
+   * shipped; optional so an N-1 Control Plane's answer still decodes.
+   */
+  initial_credit_enabled?: boolean;
 };
 
 /** Builds the Space-page half of the deployment context without a root request. */
@@ -112,6 +118,7 @@ export function deploymentFromSpaceSettings(
     email_otp_enabled: false,
     registration_mode: "invite_only",
     default_space_quota: 0,
+    initial_credit_enabled: false,
     passkey_enabled: false,
     default_space_id: sameOrigin ? (settings.space_id ?? null) : null,
     root_origin: rootOrigin,

@@ -245,10 +245,27 @@ home.
 ## Email
 
 Set `NEHA_MAIL_URL` to an HTTPS endpoint that accepts
-`{"from","to","subject","text"}` and delivers the message. Set
+`{"from","to","subject","text","html"}` and delivers the message. Set
 `NEHA_MAIL_TOKEN` when the endpoint wants a Bearer token, and
 `NEHA_MAIL_FROM` for the sender; it defaults to `no-reply@<domain>`. The
 deployment follows no redirect and times out after ten seconds.
+
+For Resend, configure:
+
+```bash
+NEHA_MAIL_URL=https://api.resend.com/emails
+NEHA_MAIL_TOKEN=re_...
+NEHA_MAIL_FROM="Neha <no-reply@mail.example.com>"
+```
+
+Resend delivers a message only after the sending domain passes its SPF, DKIM,
+and DMARC checks. Publish those DNS records for the domain in
+`NEHA_MAIL_FROM` before you expect delivery. The deployment reaches the
+provider over HTTPS.
+
+The JSON request carries `text` and `html` bodies; a gateway that reads only
+`text` ignores `html`. Every request sends `User-Agent: neha/<version>`,
+because a provider behind a CDN refuses a request without a User-Agent.
 
 With a mailer configured, redeeming an Account invitation asks for a six-digit
 code that the page sends to the chosen email. Password reset and passwordless
@@ -264,6 +281,29 @@ verify from their signed-in root session (or `neha email verify`) before using
 password reset. An invitation redemption or Email OTP sign-up that required a code
 marks the new Account verified. When `NEHA_MAIL_URL` is configured, automatic
 initial Deployment credits are granted only after email verification.
+
+An Operator proves delivery with `neha operator mail test <address>`. The
+command sends one test message and reports `{"sent": true}` with `--json`, or
+prints `Sent a test email to <address>.` without it. When delivery fails, the
+command reports the HTTP status and a short response fragment, or the transport
+error when no answer arrived; a rejected key or an unverified sending domain
+therefore reads differently from a network problem. The failure output adds neither the
+recipient address nor a token.
+
+When a code or invitation email fails, the deployment logs one structured
+`hosting.email.failed` event. `purpose` names the kind of message, `status` is
+the gateway's HTTP status (`0` when no answer arrived), `detail` is the
+gateway's own JSON error fields (`name`, `code`, `type`, `message`, and
+`error.code`/`error.type`/`error.message`) or the transport error, and
+`recipient_domain` is the part after the `@`, never the full address. An answer
+that is not JSON contributes no text, and the request's recipient, token, and
+code are removed from the detail. The deployment retries once after 300 ms on a transport
+error or a 5xx answer; a 4xx answer is terminal.
+
+In a Cluster deployment, these variables live on the `neha-host` Deployment,
+which owns registration and email delivery. The overlay leaves the mail values
+empty; [Cluster operations](cluster.md#prerequisites) covers the HTTPS egress
+rule.
 
 ## Admission policy (invite-only vs. open registration)
 

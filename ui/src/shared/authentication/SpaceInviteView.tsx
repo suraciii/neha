@@ -8,6 +8,7 @@ import {
 import { t } from "@/shared/i18n";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
+import { createResendCooldown } from "./cooldown";
 import {
   accountLabel,
   clearFragment,
@@ -41,10 +42,16 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   const [provisionPending, setProvisionPending] = createSignal(false);
   const [provisionAccount, setProvisionAccount] = createSignal<HostAccount | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  const cooldown = createResendCooldown(60);
   let generation = 0;
   onCleanup(() => {
     generation += 1;
   });
+
+  createEffect(
+    () => identifier(),
+    () => cooldown.reset(),
+  );
 
   createEffect(
     () => [props.token, attempt()] as const,
@@ -78,6 +85,12 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   const registerHref = () =>
     `/register?invitation=${encodeURIComponent(lookup()?.space_address ?? "")}${tokenParam()}`;
   const loginHref = () => `/login?join=1${tokenParam()}`;
+  // Append the wait to the button's own words rather than adding a pluralized
+  // key, so each language keeps the wording it already uses.
+  const sendCodeLabel = () => {
+    const label = codeSent() ? t("auth.verification.resend") : t("auth.verification.send");
+    return cooldown.active() ? `${label} (${cooldown.remaining()}s)` : label;
+  };
 
   /// A Hosted registration can create the Account and Session before the
   /// Space owner finishes provisioning. The retry accepts with the same
@@ -134,6 +147,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
       setVerificationRequired(answer.verification_required);
       setCodeSent(answer.verification_required);
       if (!answer.verification_required) setCode("");
+      cooldown.start();
     } catch (reason) {
       if (recoverName(reason)) return;
       setError(entryError(reason, "register", props.config?.require_email));
@@ -391,10 +405,10 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                       <button
                         class="btn btn--quiet"
                         type="button"
-                        disabled={pending() || identifier().trim() === ""}
+                        disabled={pending() || cooldown.active() || identifier().trim() === ""}
                         onClick={() => void sendCode()}
                       >
-                        {codeSent() ? t("auth.verification.resend") : t("auth.verification.send")}
+                        {sendCodeLabel()}
                       </button>
                     </Show>
                     <Show when={codeSent()}>

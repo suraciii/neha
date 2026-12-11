@@ -21,8 +21,8 @@ use super::{
     DATABASE_FILE, DELETED_SPACE_RETENTION, Handoff, HostAccount, HostBackend, HostBackendInternal,
     HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
     HostSpaceInvitationSummary, HostSpaceMember, HostStore, OfflineRecovery, SCHEMA_VERSION,
-    SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
-    normalize_username, pairwise_subject, space_invitation_token,
+    SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_email,
+    normalize_invitation_label, normalize_username, pairwise_subject, space_invitation_token,
 };
 
 /// The SQLite Hosting backend.
@@ -5095,20 +5095,6 @@ async fn sealed_address_in(
             .fetch_optional(&mut *connection)
             .await?;
     Ok(sealed.is_some())
-}
-
-/// Normalizes and checks an email address.
-pub(crate) fn normalize_email(email: &str) -> Result<String, HostError> {
-    let email = email.trim().to_ascii_lowercase();
-    if email.len() > 254
-        || !email.contains('@')
-        || email.starts_with('@')
-        || email.ends_with('@')
-        || email.chars().any(char::is_whitespace)
-    {
-        return Err(HostError::InvalidEmail);
-    }
-    Ok(email)
 }
 
 /// Makes a random URL-safe secret.

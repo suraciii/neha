@@ -24,6 +24,7 @@ mod credits;
 mod delegated_models;
 mod directory;
 mod key;
+pub(crate) mod mail;
 mod membership;
 mod providers;
 mod recovery;
@@ -90,8 +91,9 @@ pub use routes::{
     AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
     CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe,
-    HostSpaceMemberView, HostSpaceMembersResponse, InvitationsResponse, SessionView,
-    SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+    HostSpaceMemberView, HostSpaceMembersResponse, InvitationsResponse, MailTestResponse,
+    SessionView, SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse,
+    UrlResponse,
 };
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
