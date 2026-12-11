@@ -1735,27 +1735,6 @@ async fn a_subagent_delivery_taints_the_run_that_reads_it() {
         consumed,
         "the reply records the delivery it consumed, so a restart rebuilds its taint"
     );
-    // A restart rebuilds State from the record, not from the live flag: the
-    // reply's consumed deliveries alone must keep the Run tainted. The child
-    // has left Hot, so the durable `proj_runs.tainted` row answers.
-    let mut replayed = neha_space::State::default();
-    running
-        .test_fields()
-        .store
-        .replay(&mut replayed)
-        .await
-        .unwrap();
-    neha_space::test_support::evict_cold_history(&mut replayed);
-    assert!(
-        !replayed.runs.contains_key(&child),
-        "the replayed child must be cold for this assertion"
-    );
-    assert!(
-        neha_space::test_support::run_tainted(running.test_fields().store, &replayed, delivery,)
-            .await,
-        "a cold record replay keeps the delivery taint after a restart"
-    );
-
     decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
     assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
 
@@ -1991,43 +1970,6 @@ async fn a_clean_subagent_delivery_leaves_the_reading_run_clean() {
         Some(false),
         "the clean end persists its flag for a later replay"
     );
-    // The child already left Hot when the delivery Run read it, so the clean
-    // flag came from `proj_runs.tainted`, not from the live RunView.
-    assert!(
-        !running
-            .test_fields()
-            .state
-            .read()
-            .unwrap()
-            .runs
-            .contains_key(&child),
-        "the delivered child is cold"
-    );
-    let child_row = running
-        .test_fields()
-        .store
-        .reader()
-        .run_by_id(child)
-        .await
-        .unwrap()
-        .expect("the child keeps its projected row");
-    assert_eq!(child_row.tainted, Some(false));
-    let mut replayed = neha_space::State::default();
-    running
-        .test_fields()
-        .store
-        .replay(&mut replayed)
-        .await
-        .unwrap();
-    // Keep the reading Run resident and drop only the delivered child, so the
-    // scan must ask `proj_runs.tainted` for the clean flag.
-    assert!(replayed.runs.remove(&child).is_some());
-    assert!(
-        !neha_space::test_support::run_tainted(running.test_fields().store, &replayed, delivery,)
-            .await,
-        "a cold clean delivery leaves the reading Run clean"
-    );
-
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
@@ -2186,4 +2128,156 @@ async fn a_tainted_minimal_run_keeps_the_reviewed_management_card() {
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
+}
+
+/// A delivery Run that read a finished child and now waits on a Space
+/// management card. The child left Hot when it ended; the delivery Run has not
+/// ended, so its own durable flag is still `None`.
+struct WaitingDelivery {
+    _directory: tempfile::TempDir,
+    running: Running,
+    socket: Socket,
+    provider_task: tokio::task::JoinHandle<()>,
+    child: Id,
+    delivery: Id,
+}
+
+async fn delivery_waiting_on_management(tainted_child: bool) -> WaitingDelivery {
+    let (directory, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let mut script = vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold("the parent acknowledged"),
+    ];
+    if tainted_child {
+        script.push(tool("shell", json!({"command": "printf untrusted"})));
+    }
+    script.push(text("the child found 42"));
+    script.push(tool(
+        neha_loop::tools::SPACE_CREATE_BOT,
+        json!({"name": "Direct"}),
+    ));
+    script.push(text("done"));
+    let (base, provider_task, gates, _recorded) = gated_provider(script).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    enable_management(&mut socket, bot).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Standard,
+        },
+    )
+    .await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
+    let child = wait_for_subagent(&running, chat).await;
+    command(&mut socket, Id::new(), CommandCall::RunStop { run: parent }).await;
+    gates[0].open();
+    wait_status(&mut socket, child, "succeeded").await;
+
+    let delivery = wait_for_delivery(&running, chat).await;
+    for _ in 0..500 {
+        let waiting = running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .approvals
+            .iter()
+            .any(|approval| approval.run == delivery);
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .approvals
+            .iter()
+            .any(|approval| approval.run == delivery),
+        "the delivery Run asks before its management write"
+    );
+
+    WaitingDelivery {
+        _directory: directory,
+        running,
+        socket,
+        provider_task,
+        child,
+        delivery,
+    }
+}
+
+/// One cold child, two controls: the flag persisted on the child's Run row
+/// decides whether the delivery Run that consumed it is tainted. The scanned
+/// Run is still waiting and its own flag is `None`, so the answer can only come
+/// from the record's cold lookup.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_delivery_reads_a_cold_child_from_the_record() {
+    for tainted_child in [false, true] {
+        let WaitingDelivery {
+            _directory: directory,
+            running,
+            mut socket,
+            provider_task,
+            child,
+            delivery,
+        } = delivery_waiting_on_management(tainted_child).await;
+        let store = running.test_fields().store;
+        let mut replayed = neha_space::State::default();
+        store.replay(&mut replayed).await.unwrap();
+        let run = replayed
+            .runs
+            .get(&delivery)
+            .expect("the waiting delivery Run is in the replay");
+        assert!(
+            matches!(
+                run.status,
+                neha::record::RunStatus::Running | neha::record::RunStatus::Waiting
+            ),
+            "the scanned Run is still live: {:?}",
+            run.status
+        );
+        assert_eq!(run.tainted, None, "a live Run has no end flag");
+        assert!(
+            replayed
+                .run_replies(delivery)
+                .iter()
+                .any(|reply| reply.consumed_deliveries.contains(&child)),
+            "the consumed delivery stays in the record"
+        );
+        let child_row = store
+            .reader()
+            .run_by_id(child)
+            .await
+            .unwrap()
+            .expect("the child keeps its projected row");
+        assert_eq!(
+            child_row.tainted,
+            Some(tainted_child),
+            "the evidence flag the cold lookup must read"
+        );
+        // Only the evidence row leaves Hot; the scanned Run keeps its own row.
+        assert!(replayed.runs.remove(&child).is_some());
+        assert_eq!(replayed.runs[&delivery].tainted, None);
+        assert_eq!(
+            neha_space::test_support::run_tainted(store, &replayed, delivery).await,
+            tainted_child,
+            "the cold child flag decides (tainted child: {tainted_child})"
+        );
+
+        socket.close(None).await.unwrap();
+        provider_task.abort();
+        running.shutdown().await;
+        drop(directory);
+    }
 }

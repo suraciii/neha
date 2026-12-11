@@ -673,25 +673,6 @@ async fn a_subagent_continuation_inherits_an_earlier_turns_taint() {
     decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
     assert_eq!(wait_run(&mut socket, second).await["status"], "succeeded");
 
-    // A cold replay rebuilds both taints from the record alone.
-    let mut replayed = neha_space::State::default();
-    running
-        .test_fields()
-        .store
-        .replay(&mut replayed)
-        .await
-        .unwrap();
-    neha_space::test_support::evict_cold_history(&mut replayed);
-    let store = running.test_fields().store;
-    assert!(
-        neha_space::test_support::run_tainted(store, &replayed, continuation).await,
-        "a cold replay keeps the continuation taint"
-    );
-    assert!(
-        neha_space::test_support::run_tainted(store, &replayed, second).await,
-        "a cold replay keeps the delivery taint"
-    );
-
     // The same answers survive a real restart of the Space.
     let root = running.server_home();
     socket.close(None).await.unwrap();
@@ -710,11 +691,189 @@ async fn a_subagent_continuation_inherits_an_earlier_turns_taint() {
         Some(true),
         "the restarted record keeps the continuation taint"
     );
-    neha_space::test_support::evict_cold_history(&mut after);
-    assert!(
-        neha_space::test_support::run_tainted(restarted.test_fields().store, &after, continuation)
-            .await,
-        "a restart keeps the continuation taint"
+    assert_eq!(
+        after.runs[&second].tainted,
+        Some(true),
+        "the restarted record keeps the delivery taint"
     );
     restarted.shutdown().await;
+}
+
+/// One continuation turn waiting on its first MCP write, with an earlier turn
+/// that did (or did not) read external text. The continuation has not ended, so
+/// its own durable flag is still `None`.
+struct WaitingContinuation {
+    _directory: tempfile::TempDir,
+    running: Running,
+    socket: Socket,
+    provider_task: tokio::task::JoinHandle<()>,
+    server_task: tokio::task::JoinHandle<()>,
+    first: Id,
+    continuation: Id,
+}
+
+async fn continuation_waiting_on_mcp(tainted_prior: bool) -> WaitingContinuation {
+    let (directory, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
+        "create_issue",
+        json!({"readOnlyHint": false}),
+        |_| json!({"content": [{"type": "text", "text": "created"}]}),
+    )
+    .await;
+    let mcp_tool = "mcp__docs__create_issue";
+    let mut script = vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent acknowledged"),
+    ];
+    if tainted_prior {
+        script.push(tool("shell", json!({"command": "printf untrusted"})));
+    }
+    script.push(text("the child read the value"));
+    script.push(text("the first delivery was noted"));
+    let send_index = script.len();
+    script.push(text("send placeholder"));
+    // Either the sending Run or the continuation turn receives these two
+    // replies; both are the same first MCP write, so the order cannot change
+    // what the test observes.
+    script.push(hold_tool(mcp_tool, json!({"title": "follow up"})));
+    script.push(hold_tool(mcp_tool, json!({"title": "follow up"})));
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(script).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: neha::record::ApprovalMode::Standard,
+        },
+    )
+    .await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
+    let first = wait_for_child(&running, chat).await;
+    let subagent = subagent_of(&running, first).await;
+    wait_status(&mut socket, first, "succeeded").await;
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    let delivery = wait_for_delivery_run(&running, chat, 1).await;
+    assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
+
+    script.lock().unwrap()[send_index] = tool(
+        neha_loop::tools::SUBAGENT_SEND,
+        json!({"subagent": subagent, "message": "Now explain it."}),
+    );
+    let _sender = run_of(&submit(&mut socket, chat, "Ask the child to explain.", None).await);
+    let expected = script.lock().unwrap().len(); // requests through the two holds
+    for _ in 0..500 {
+        if recorded.lock().unwrap().len() >= expected {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    for gate in &gates {
+        gate.open();
+    }
+    // The continuation turn is waiting on its first MCP write card.
+    let mut continuation = None;
+    for _ in 0..500 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            continuation = state
+                .runs
+                .values()
+                .find(|run| {
+                    run.chat == chat
+                        && run.subagent == Some(subagent)
+                        && run.id != first
+                        && run.status == neha::record::RunStatus::Waiting
+                })
+                .map(|run| run.id);
+        }
+        if continuation.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let continuation = continuation.expect("the continuation asks before its first MCP write");
+
+    WaitingContinuation {
+        _directory: directory,
+        running,
+        socket,
+        provider_task,
+        server_task,
+        first,
+        continuation,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_continuation_reads_a_cold_prior_turn_from_the_record() {
+    for tainted_prior in [false, true] {
+        let WaitingContinuation {
+            _directory: directory,
+            running,
+            mut socket,
+            provider_task,
+            server_task,
+            first,
+            continuation,
+        } = continuation_waiting_on_mcp(tainted_prior).await;
+        let store = running.test_fields().store;
+        let mut replayed = neha_space::State::default();
+        store.replay(&mut replayed).await.unwrap();
+        let run = replayed
+            .runs
+            .get(&continuation)
+            .expect("the waiting continuation is in the replay");
+        assert_eq!(
+            run.status,
+            neha::record::RunStatus::Waiting,
+            "the scanned Run is still waiting"
+        );
+        assert_eq!(run.tainted, None, "a live Run has no end flag");
+        assert!(
+            run.subagent.is_some(),
+            "the continuation keeps its Subagent identity"
+        );
+        assert!(
+            run.input.is_some(),
+            "the continuation's own turn stays in the record"
+        );
+        let first_row = store
+            .reader()
+            .run_by_id(first)
+            .await
+            .unwrap()
+            .expect("the earlier turn keeps its projected row");
+        assert_eq!(
+            first_row.tainted,
+            Some(tainted_prior),
+            "the evidence flag the cold lookup must read"
+        );
+        // Only the evidence turn leaves Hot; the scanned Run keeps its row.
+        assert!(replayed.runs.remove(&first).is_some());
+        assert_eq!(replayed.runs[&continuation].tainted, None);
+        assert_eq!(
+            neha_space::test_support::run_tainted(store, &replayed, continuation).await,
+            tainted_prior,
+            "the cold earlier turn decides (tainted turn: {tainted_prior})"
+        );
+
+        socket.close(None).await.unwrap();
+        provider_task.abort();
+        server_task.abort();
+        running.shutdown().await;
+        drop(directory);
+    }
 }

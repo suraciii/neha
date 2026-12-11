@@ -3311,24 +3311,6 @@ async fn an_unattended_management_write_asks() {
         Some(true),
         "a Watcher-triggered Run persists its taint"
     );
-    let mut replayed_cold = neha_space::State::default();
-    fixture
-        .running
-        .test_fields()
-        .store
-        .replay(&mut replayed_cold)
-        .await
-        .unwrap();
-    neha_space::test_support::evict_cold_history(&mut replayed_cold);
-    assert!(
-        neha_space::test_support::run_tainted(
-            fixture.running.test_fields().store,
-            &replayed_cold,
-            run,
-        )
-        .await,
-        "a cold replay keeps the Watcher taint"
-    );
     fixture.shutdown().await;
 }
 
@@ -3831,20 +3813,6 @@ async fn a_watcher_trigger_run_is_tainted_from_its_first_step() {
         Some(true),
         "the Watcher trigger Run persists Some(true)"
     );
-    let mut cold = neha_space::State::default();
-    fixture
-        .running
-        .test_fields()
-        .store
-        .replay(&mut cold)
-        .await
-        .unwrap();
-    neha_space::test_support::evict_cold_history(&mut cold);
-    assert!(
-        neha_space::test_support::run_tainted(fixture.running.test_fields().store, &cold, run,)
-            .await,
-        "a restart rebuilds the Watcher taint from the record"
-    );
     fixture.shutdown().await;
 }
 
@@ -3919,5 +3887,160 @@ async fn a_schedule_trigger_run_stays_clean() {
     };
     assert_eq!(tainted, Some(false), "a Schedule Run stays clean");
     assert_eq!(cards, 0, "a clean Automation write runs without a card");
+    fixture.shutdown().await;
+}
+
+/// Deletes one Run's projected row, standing in for a projection that lost the
+/// row a scan must not depend on.
+async fn delete_projected_run(fixture: &Fixture, run: Id) {
+    let mut connection = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(fixture.running.test_fields().home.db_path())
+            .create_if_missing(false),
+    )
+    .await
+    .unwrap();
+    let deleted = sqlx::query("DELETE FROM proj_runs WHERE run_id = ?")
+        .bind(run.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap()
+        .rows_affected();
+    assert_eq!(deleted, 1, "the check row existed");
+}
+
+/// A Watcher trigger Run reads command output from its own persisted trigger
+/// text, and its own command identifies it. It stays tainted while waiting on
+/// the management card even when the quiet check's projected row is gone: a
+/// projection gap must not make it look like a Schedule Run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "watch value",
+                "when": {"kind": "watch", "command": "cat value.txt", "every_seconds": 300},
+                "prompt": "Explain the changed value."
+            }),
+        ),
+        text("created"),
+        tool(
+            neha_loop::tools::SPACE_CREATE_BOT,
+            json!({"name": "Behind the back"}),
+        ),
+        text("check done"),
+    ])
+    .await;
+    enable_management(&mut fixture.local).await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    watch_twice(&mut fixture, work).await;
+    let card = wait_management_card(&fixture, |_| true).await;
+    let run = card.run;
+
+    let mut replayed = fixture.full_state().await;
+    let trigger = replayed
+        .runs
+        .get(&run)
+        .expect("the waiting trigger Run is in the replay")
+        .clone();
+    assert_eq!(trigger.status, RunStatus::Waiting);
+    assert_eq!(trigger.tainted, None, "a live Run has no end flag");
+    assert!(
+        trigger
+            .standing_instruction
+            .as_deref()
+            .is_some_and(|text| text.contains("Current output")),
+        "the record still carries the output the trigger read"
+    );
+    let at = trigger
+        .standing_scheduled_at
+        .expect("the trigger names its occurrence");
+    let check = replayed
+        .runs
+        .values()
+        .find(|candidate| {
+            candidate.quiet
+                && candidate.standing_work == Some(work)
+                && candidate.standing_scheduled_at == Some(at)
+        })
+        .map(|candidate| candidate.id)
+        .expect("the quiet check Run is in the replay");
+    assert!(
+        fixture
+            .running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(check)
+            .await
+            .unwrap()
+            .is_some(),
+        "the check row exists before the projection gap"
+    );
+    delete_projected_run(&fixture, check).await;
+    // Only the evidence row leaves Hot; the scanned Run keeps its own row.
+    assert!(replayed.runs.remove(&check).is_some());
+    assert_eq!(replayed.runs[&run].tainted, None);
+    assert!(
+        neha_space::test_support::run_tainted(fixture.running.test_fields().store, &replayed, run,)
+            .await,
+        "the Run's own command proves the Watcher taint without the check row"
+    );
+    fixture.shutdown().await;
+}
+
+/// A Schedule trigger Run reaches the same waiting management card, but its
+/// own recorded command is not a Watcher command, so the same cold replay
+/// stays clean.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_schedule_run_stays_clean() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "daily check",
+                "when": schedule_every(300),
+                "prompt": "Report the standing work result."
+            }),
+        ),
+        text("created"),
+        tool(
+            neha_loop::tools::SPACE_CREATE_BOT,
+            json!({"name": "Behind the back"}),
+        ),
+        text("check done"),
+    ])
+    .await;
+    enable_management(&mut fixture.local).await;
+    let (_created, _work, _) = create_work(&mut fixture).await;
+    fixture.clock.advance(Duration::from_secs(300));
+    let card = wait_management_card(&fixture, |_| true).await;
+    let run = card.run;
+
+    let replayed = fixture.full_state().await;
+    let trigger = replayed
+        .runs
+        .get(&run)
+        .expect("the waiting Schedule Run is in the replay")
+        .clone();
+    assert_eq!(trigger.status, RunStatus::Waiting);
+    assert_eq!(trigger.tainted, None, "a live Run has no end flag");
+    assert!(
+        !trigger
+            .standing_instruction
+            .as_deref()
+            .is_some_and(|text| text.contains("Current output")),
+        "a Schedule Run carries no command output"
+    );
+    assert!(
+        !neha_space::test_support::run_tainted(
+            fixture.running.test_fields().store,
+            &replayed,
+            run,
+        )
+        .await,
+        "a Schedule Run stays clean on a cold replay"
+    );
     fixture.shutdown().await;
 }

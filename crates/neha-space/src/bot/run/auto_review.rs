@@ -224,18 +224,17 @@ struct SubagentTurns {
     subagent: Id,
     /// The current Run's queue cursor; an earlier turn has a smaller one.
     before: neha::seq::Seq,
-    /// Earlier turns still resident in Hot, with their durable flag.
+    /// Every earlier turn Hot still holds, with its durable flag. The record
+    /// must return each of these ids too: a query that misses one cannot be
+    /// trusted to enumerate the turns that left Hot.
     hot: std::collections::HashMap<Id, Option<bool>>,
 }
 
 /// The evidence a Hot scan could not decide and the record must answer.
 struct ColdTaint {
-    /// Consumed deliveries and prior Subagent turns: a Run that is missing or
-    /// is not `Some(false)` taints.
+    /// Consumed deliveries: a Run that is missing or is not `Some(false)`
+    /// taints.
     flags: Vec<Id>,
-    /// Quiet Watcher checks: an existing row proves the Run read command
-    /// output.
-    watchers: Vec<Id>,
     /// Prior turns of one Subagent, enumerated from the record.
     turns: Option<SubagentTurns>,
 }
@@ -307,18 +306,14 @@ fn scan_hot_taint(state: &crate::state::State, run: &RunView) -> TaintScan {
     let mut tainted = false;
     let mut cold = ColdTaint {
         flags: Vec::new(),
-        watchers: Vec::new(),
         turns: None,
     };
-    // A Watcher fire records its quiet check first. That Run's identifier is
-    // derived from the trigger Run's own work and occurrence, so the check's
-    // existence is the durable proof that command output reached this Run.
-    if let Some(check) = watcher_check(run) {
-        if state.runs.contains_key(&check) {
-            tainted = true;
-        } else {
-            cold.watchers.push(check);
-        }
+    // A Watcher trigger Run's own persisted command marks it: the fire derives
+    // that command from the quiet check it ran. No other row and no prompt
+    // text is read, so a projection gap cannot make a Watcher Run look like a
+    // Schedule Run.
+    if watcher_trigger(run) {
+        tainted = true;
     }
     // A Subagent continuation turn reads the private history the earlier turns
     // left: its input, their answers, and their placeholders. A tainted earlier
@@ -405,22 +400,23 @@ fn scan_hot_taint(state: &crate::state::State, run: &RunView) -> TaintScan {
     if run.status.is_terminal() {
         return TaintScan::Known(true);
     }
-    if cold.flags.is_empty() && cold.watchers.is_empty() && cold.turns.is_none() {
+    if cold.flags.is_empty() && cold.turns.is_none() {
         TaintScan::Known(false)
     } else {
         TaintScan::Cold(cold)
     }
 }
 
-/// Returns the quiet check Run a Watcher fire records before its trigger Run.
-fn watcher_check(run: &RunView) -> Option<Id> {
+/// Returns whether one Run's own record proves a Watcher trigger.
+fn watcher_trigger(run: &RunView) -> bool {
     if run.quiet || run.origin != neha::record::RunOrigin::StandingWork {
-        return None;
+        return false;
     }
-    let work = run.standing_work?;
-    let at = run.standing_scheduled_at?;
+    let (Some(work), Some(at)) = (run.standing_work, run.standing_scheduled_at) else {
+        return false;
+    };
 
-    Some(crate::bot::automation::watcher_check_run(work, at))
+    run.command == crate::bot::automation::watcher_trigger_command(work, at)
 }
 
 /// Resolves the evidence a Hot scan could not decide.
@@ -452,16 +448,6 @@ async fn resolve_scan(reader: &crate::store::StoreReader, scan: Option<TaintScan
             return true;
         }
     }
-    if !cold.watchers.is_empty() {
-        let Ok(batch) = reader.runs_by_ids(&cold.watchers).await else {
-            return true;
-        };
-        let present: std::collections::HashSet<Id> =
-            batch.runs.iter().map(|snapshot| snapshot.run.id).collect();
-        if cold.watchers.iter().any(|check| present.contains(check)) {
-            return true;
-        }
-    }
     if let Some(turns) = cold.turns {
         let query = crate::store::read::SubagentQuery {
             chat: Some(turns.chat),
@@ -475,6 +461,19 @@ async fn resolve_scan(reader: &crate::store::StoreReader, scan: Option<TaintScan
         let Ok(batch) = reader.subagent_runs(query).await else {
             return true;
         };
+        let returned: std::collections::HashSet<Id> = batch
+            .runs
+            .iter()
+            .filter(|prior| prior.seq < turns.before)
+            .map(|prior| prior.id)
+            .collect();
+        // Every earlier turn Hot knows must come back. A query that silently
+        // misses a row cannot be trusted to know the turns that left Hot, so
+        // an incomplete answer fails closed rather than reading the missing
+        // evidence as clean.
+        if turns.hot.keys().any(|known| !returned.contains(known)) {
+            return true;
+        }
         for prior in batch.runs.iter().filter(|prior| prior.seq < turns.before) {
             let flag = turns
                 .hot
@@ -922,8 +921,42 @@ mod tests {
 
     use super::{
         MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, action_taints, clip_action,
-        mask_sensitive, parse_verdict, request_text, subagent_detail_taint,
+        mask_sensitive, parse_verdict, request_text, run_tainted, subagent_detail_taint,
     };
+
+    /// The prior turn is known from Hot but has no projected row. Without the
+    /// completeness check the empty query would read as clean; the scan must
+    /// fail closed because the record cannot prove which turns left Hot.
+    #[tokio::test]
+    async fn a_missing_prior_turn_row_fails_closed() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let subagent = neha::id::Id::new();
+        let mut prior = crate::commands::fixtures::run_view(None);
+        prior.chat = neha::id::Id::new();
+        prior.bot = neha::id::Id::new();
+        prior.acting = neha::id::Id::new();
+        prior.subagent = Some(subagent);
+        prior.status = neha::record::RunStatus::Succeeded;
+        prior.result = Some("the earlier turn answered".to_owned());
+        prior.tainted = Some(false);
+        let mut current = prior.clone();
+        current.id = neha::id::Id::new();
+        current.seq = neha::seq::Seq::from_i64(2).unwrap();
+        current.status = neha::record::RunStatus::Running;
+        current.result = None;
+        current.input = Some("explain".to_owned());
+        current.tainted = None;
+        let prior_id = prior.id;
+        {
+            let mut state = space.state.write().unwrap();
+            state.runs.insert(prior_id, prior);
+            state.runs.insert(current.id, current.clone());
+        }
+        assert!(
+            run_tainted(&space.plane.store, &space.state, current.id).await,
+            "a known prior turn missing from the record fails closed"
+        );
+    }
 
     #[test]
     fn a_credential_argument_is_masked_before_a_review_reads_it() {

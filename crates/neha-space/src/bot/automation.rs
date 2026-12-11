@@ -1667,12 +1667,14 @@ fn standing_check_run_id(work: Id, at: Timestamp) -> Id {
     standing_command_id(b"standing-check-run", work, at)
 }
 
-/// Returns the quiet check Run a Watcher fire records before its trigger Run.
+/// Returns the command identifier a Watcher trigger Run records for one fire.
 ///
-/// The identifier is derived from the Standing Work and the occurrence, so a
-/// reader can find the recorded trigger identity without reading prompt text.
-pub(crate) fn watcher_check_run(work: Id, at: Timestamp) -> Id {
-    standing_check_run_id(work, at)
+/// The trigger Run is queued with the command derived from its quiet check
+/// Run, so the Run's own `command` is the durable proof that its trigger text
+/// carries command output. Nothing is read from another row or from the
+/// prompt.
+pub(crate) fn watcher_trigger_command(work: Id, at: Timestamp) -> Id {
+    command_for_check(standing_check_run_id(work, at))
 }
 
 fn standing_command_id(domain: &[u8], work: Id, at: Timestamp) -> Id {
