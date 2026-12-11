@@ -95,10 +95,16 @@ fn ids(items: &[Value]) -> Vec<Id> {
 
 /// Fails when two adjacent items break the `(created_at, id)` order.
 fn assert_ordered(items: &[Value]) {
-    let mut previous: Option<(String, String)> = None;
+    use std::str::FromStr as _;
+
+    use neha::time::Timestamp;
+
+    let mut previous: Option<(Timestamp, String)> = None;
     for item in items {
+        // Compare instants, not their serialized text: the same millisecond may
+        // print as `.8Z` or `.883Z`, which sorts the wrong way as a string.
         let key = (
-            item["created_at"].as_str().unwrap().to_owned(),
+            Timestamp::from_str(item["created_at"].as_str().unwrap()).unwrap(),
             item["id"].as_str().unwrap().to_owned(),
         );
         if let Some(previous) = previous {
