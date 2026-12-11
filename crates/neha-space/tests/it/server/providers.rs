@@ -1126,6 +1126,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -1275,6 +1276,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -3037,6 +3039,7 @@ async fn a_bot_change_answers_with_its_models_name() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -3065,6 +3068,7 @@ async fn a_bot_change_answers_with_its_models_name() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -3248,6 +3252,7 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -3856,6 +3861,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -3884,6 +3890,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -4128,6 +4135,7 @@ async fn a_bot_owner_resets_its_model_and_thinking() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
 
@@ -4294,6 +4302,7 @@ async fn a_model_reset_checks_the_inherited_model_can_call_tools() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let before = running.test_fields().store.last_seq().await.unwrap();
     let refused = try_command(&mut socket, Id::new(), reset.clone()).await;
@@ -4387,6 +4396,7 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
 
@@ -4481,6 +4491,7 @@ async fn a_model_reset_checks_the_default_models_thinking_levels() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
 
     // The default Model thinks, but not at the level the Bot keeps.

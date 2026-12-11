@@ -21,17 +21,19 @@ use crate::usage::Usage;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 28;
+pub const PROTOCOL_VERSION: u16 = 29;
 
 /// The oldest protocol version this build still accepts.
 ///
 /// It names the oldest reader whose decoder accepts everything this build
 /// sends. A release advances it when it removes a field, changes one's
 /// meaning, or adds a closed-enum value an earlier reader cannot decode;
-/// version 28 added such values, so this build serves `28..=28`. The window
-/// widens in a later release once the previous reader is proven to read the
-/// current payloads. An additive server-to-client field does not move it.
-pub const MIN_PROTOCOL_VERSION: u16 = 28;
+/// version 29 added the closed `ComputerGrantAdded`/`Removed` event kinds and
+/// the `CrossComputerPivot` approval reason, so this build serves `29..=29`.
+/// The window widens in a later release once the previous reader is proven to
+/// read the current payloads. An additive server-to-client field does not move
+/// it.
+pub const MIN_PROTOCOL_VERSION: u16 = 29;
 
 /// Whether `version` falls inside the inclusive protocol window `min..=max`.
 ///
@@ -222,6 +224,11 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
 }
 
 /// A frame a client sends.
+///
+/// The command payload is the largest variant by design: a frame is decoded
+/// once per Message, so boxing it would add an indirection to every client
+/// and server frame for no runtime benefit.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -437,6 +444,21 @@ pub enum CommandCall {
     ComputerRevoke {
         /// The Local Computer to revoke.
         computer: Id,
+    },
+    /// Lets one of the caller's Bots use one of their Computers beside its
+    /// Home Computer.
+    ComputerGrantAdd {
+        /// The Computer the Bot may use.
+        computer: Id,
+        /// The Bot that may use it.
+        bot: Id,
+    },
+    /// Revokes a Bot's use of one of the caller's Computers.
+    ComputerGrantRemove {
+        /// The Computer the Bot may no longer use.
+        computer: Id,
+        /// The Bot that may no longer use it.
+        bot: Id,
     },
     /// Reads whether this Space runs managed Desktops and how many it allows.
     ComputerCapabilities,
@@ -848,6 +870,12 @@ pub enum CommandCall {
     RuleAdd {
         /// The Bot it constrains.
         bot: Id,
+        /// The Computer whose actions the rule covers.
+        ///
+        /// Absent covers the Bot's Home Computer only. A Computer tool rule
+        /// never crosses to another Computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer: Option<Id>,
         /// Whether matching actions ask or run without asking.
         effect: RuleEffect,
         /// The tool name.
@@ -2194,6 +2222,12 @@ pub struct ComputerUpdate {
 pub struct BotUpdate {
     /// The Bot to change.
     pub bot: Id,
+    /// The Computer whose file access this update changes.
+    ///
+    /// Absent names the Bot's Home Computer. The Bot's owner may name a
+    /// Computer the Bot has a Computer Grant for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
     /// Its new name.
     ///
     /// The Space trims it and refuses an empty name; absent leaves the name
@@ -2813,6 +2847,10 @@ pub struct TraceReasoning {
 pub struct TraceAction {
     /// The action.
     pub action: Id,
+    /// The Computer the action ran on, when it is a Computer action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer: Option<Id>,
     /// The tool's name.
     pub tool: String,
     /// The MCP server that owns the tool, when one does. A client names an

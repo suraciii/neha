@@ -331,6 +331,7 @@ fn bot_update_carries_a_model_and_thinking() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let text = serde_json::to_string(&update).unwrap();
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
@@ -361,6 +362,7 @@ fn bot_update_carries_a_model_and_thinking() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     );
 }
@@ -389,6 +391,7 @@ fn a_bot_update_can_reset_a_choice() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let text = serde_json::to_string(&reset).unwrap();
     assert!(text.contains("\"reset_model\":true"), "{text}");
@@ -433,6 +436,7 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let text = serde_json::to_string(&named).unwrap();
     assert!(text.contains("\"name\":\"Scout\""), "{text}");
@@ -467,6 +471,7 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     );
 }
@@ -1028,6 +1033,7 @@ fn rule_commands_round_trip() {
         server: None,
         skill: None,
         script: None,
+        computer: None,
     };
     let text = serde_json::to_string(&add).unwrap();
     assert!(text.contains("\"name\":\"rule_add\""), "{text}");
@@ -1045,6 +1051,7 @@ fn rule_commands_round_trip() {
         skill: Some("weekly-report".to_owned()),
         script: Some("collect.sh".to_owned()),
         server: None,
+        computer: None,
     };
     let text = serde_json::to_string(&script).unwrap();
     assert!(text.contains("\"skill\":\"weekly-report\""), "{text}");

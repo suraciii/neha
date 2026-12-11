@@ -679,6 +679,7 @@ mod tests {
             omitted_bytes: 0,
             error: None,
             image: None,
+            computer: None,
         });
         run.steps.push(StepView {
             index: 1,
@@ -891,6 +892,7 @@ mod tests {
             omitted_bytes: 0,
             error: None,
             image: None,
+            computer: None,
         });
         run.steps = (0..20_000)
             .map(|index| StepView {

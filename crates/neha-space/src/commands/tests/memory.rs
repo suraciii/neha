@@ -2271,6 +2271,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         },
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),

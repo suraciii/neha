@@ -913,6 +913,7 @@ async fn approve_mcp(
     let dispatched = neha_loop::Dispatched {
         script: None,
         mcp: Some(identity),
+        computer: None,
     };
     let (bot, chat, server_name, matching, cross_allow, read_only, approval_mode, may_skip) = {
         let state = recorder
@@ -1184,6 +1185,7 @@ async fn approve_mcp(
             server: tool.server,
             tool: tool.tool.clone(),
         }),
+        computer: None,
     }))
 }
 
@@ -1581,6 +1583,13 @@ impl Recorder for RunRecorder<'_> {
         if let Some(reason) = self.log.draining_refusal() {
             return Err(LoopError::Refused(reason));
         }
+        // Listing the Computers a Run may use reads the projection and wakes
+        // nothing, so it asks nobody.
+        if call.tool == neha_loop::tools::LIST_COMPUTERS {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
         if neha_loop::tools::is_space_management(&call.tool) {
             return self
                 .approve_space_management(step, call, action, skipped, handoff)
@@ -1653,7 +1662,15 @@ impl Recorder for RunRecorder<'_> {
             let run = state.runs.get(&self.log.run);
             run.and_then(|run| {
                 let bot = state.bots.get(&run.bot)?;
-                let computer = run.computer.unwrap_or(bot.computer);
+                // The card that consumes this claim must be the one for the
+                // Computer the call names, not merely the Run's home.
+                let computer = crate::bot::computer_access::resolve_tool_target(
+                    &state,
+                    run,
+                    bot,
+                    &call.arguments,
+                )
+                .ok()?;
                 let view = state.computers.get(&computer)?;
                 (view.kind == "local"
                     && !state.first_use_allowed(bot.id, self.log.acting, computer)
@@ -1781,6 +1798,34 @@ impl Recorder for RunRecorder<'_> {
                 neha_loop::Dispatched::default(),
             ));
         };
+        let run = state
+            .runs
+            .get(&self.log.run)
+            .cloned()
+            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+        let bot = state
+            .bots
+            .get(&run.bot)
+            .cloned()
+            .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+        let home = crate::bot::computer_access::home_computer(&run, &bot);
+        // The answer was given for one Computer. A grant the owner revoked
+        // while the card waited must not execute, so the target is checked
+        // again under the decision that resumes the action.
+        if approval.server.is_none()
+            && approval.computer != home
+            && crate::bot::computer_access::resolve_run_computer_use(
+                &state,
+                &run,
+                &bot,
+                approval.computer,
+            ) != Ok(crate::bot::computer_access::ComputerUseKind::Granted)
+        {
+            return Ok(neha_loop::Authorization::Refuse(
+                "the User's Computer Grant was revoked before the action ran".to_owned(),
+            ));
+        }
+        let dispatched_computer = (approval.computer != home).then_some(approval.computer);
         if let Some(server) = approval.server {
             // The answer names one server's tool. The offer must still name
             // that identity: a replay whose call now resolves to another
@@ -1815,14 +1860,17 @@ impl Recorder for RunRecorder<'_> {
                     server,
                     tool: approval.tool.clone(),
                 }),
+                computer: None,
             }));
         }
         let Some(skill) = approval.skill else {
             // A card for a Computer action carries no identity: the recorded
             // action runs the call the record already names.
-            return Ok(neha_loop::Authorization::Allow(
-                neha_loop::Dispatched::default(),
-            ));
+            return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
+                script: None,
+                mcp: None,
+                computer: dispatched_computer,
+            }));
         };
         let trusted = |value: Option<&String>, what: &'static str| {
             value
@@ -1837,6 +1885,7 @@ impl Recorder for RunRecorder<'_> {
                 sha256: trusted(approval.script_sha256.as_ref(), "digest")?,
             }),
             mcp: None,
+            computer: dispatched_computer,
         }))
     }
 
@@ -1901,6 +1950,7 @@ impl Recorder for RunRecorder<'_> {
                     "action": action,
                     "tool": tool,
                     "server": server,
+                    "computer": dispatched.computer,
                     "arguments": arguments,
                     "skill": script.map(|script| script.skill),
                     "script": script.map(|script| script.name.as_str()),
@@ -4457,6 +4507,7 @@ mod tests {
                 grants: Vec::new(),
                 read_grants: Vec::new(),
                 cwd_writable: false,
+                computers: Vec::new(),
             },
             cards: Arc::new(Mutex::new(std::collections::HashMap::new())),
             attempted: Arc::new(AtomicBool::new(false)),

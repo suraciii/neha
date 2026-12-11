@@ -96,6 +96,7 @@ async fn a_repeated_picture_has_no_committed_frame_on_first_call_or_replay() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let command_id = Id::new();
 
@@ -190,6 +191,7 @@ async fn a_bot_update_replays_after_its_bot_is_deleted_only_for_its_owner() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let command_id = Id::new();
     let updated = command(&mut socket, command_id, call.clone()).await;

@@ -784,6 +784,11 @@ pub struct Dispatched {
     pub script: Option<ScriptIdentity>,
     /// The server and tool the action calls, when it calls one.
     pub mcp: Option<McpIdentity>,
+    /// The Computer the action runs on, when the Space resolved one.
+    ///
+    /// A Run with one Computer leaves it absent and the runtime uses its Home
+    /// Computer.
+    pub computer: Option<neha::id::Id>,
 }
 
 /// What the Space decided about one action before it starts.
@@ -808,6 +813,35 @@ pub trait Runtime: ComputerRuntime {
         action: Id,
         call: SpaceCall,
     ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send;
+
+    /// Serves one Space call on the Computer the Space resolved.
+    ///
+    /// A skill's script runs as a Computer action, so the target the answer
+    /// selected must reach it. The default serves on the Run's Home Computer,
+    /// which is right for every runtime that serves one Computer.
+    fn serve_on(
+        &self,
+        computer: Option<neha::id::Id>,
+        action: Id,
+        call: SpaceCall,
+    ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send {
+        let _ = computer;
+        self.serve(action, call)
+    }
+
+    /// Runs one Computer action on the Computer the Space resolved.
+    ///
+    /// The default answers on the Run's Home Computer, which is what every
+    /// runtime that serves one Computer does. A runtime that can reach more
+    /// than one computer binds the target here.
+    fn execute_on(
+        &self,
+        computer: Option<neha::id::Id>,
+        action: neha_computer::Action,
+    ) -> impl Future<Output = ActionResult> + Send {
+        let _ = computer;
+        ComputerRuntime::execute(self, action)
+    }
 
     /// Binds the reply one Model request now begins to the observation the run
     /// holds, for the dispatch of that reply's calls.
@@ -1308,7 +1342,9 @@ where
                         "the recorded action is not the one the answer names, so it did not run",
                     ),
                     (None, false, Ok(tools::Call::Computer(computer_action))) => {
-                        let result = runtime.execute(computer_action).await;
+                        let result = runtime
+                            .execute_on(dispatched.computer, computer_action)
+                            .await;
                         picture = runtime.take_picture();
                         result
                     }
@@ -1317,7 +1353,9 @@ where
                         // the same runtime slot a plain screenshot uses; the
                         // Model reads it beside the batch's result.
                         let is_screen_act = matches!(&space_call, tools::SpaceCall::ScreenAct(_));
-                        let result = runtime.serve(action, space_call).await?;
+                        let result = runtime
+                            .serve_on(dispatched.computer, action, space_call)
+                            .await?;
                         aside = runtime.standing_aside();
                         if is_screen_act {
                             picture = runtime.take_picture();

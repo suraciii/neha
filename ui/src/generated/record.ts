@@ -100,6 +100,14 @@ arguments: unknown,
  */
 server?: string | null, 
 /**
+ * The Computer the action runs on, when it is a Computer action.
+ *
+ * A record written before a Run could reach more than one Computer has
+ * none, and replay puts the action on the Run's Computer. An MCP call and
+ * a record operation run on no Computer and stay absent.
+ */
+computer?: string | null, 
+/**
  * The skill the action runs, when it is a `run_skill_script` action.
  *
  * This is the identity the Space dispatched, resolved before the action
@@ -217,7 +225,7 @@ export type ApprovalMode = "standard" | "never_ask" | "auto";
 /**
  * Why a run asks its acting User for an approval.
  */
-export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "read_grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review";
+export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "read_grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review" | "cross_computer_pivot";
 
 /**
  * The data of `neha.approval.requested`.
@@ -691,6 +699,14 @@ export type BotUpdated = {
  */
 bot: string, 
 /**
+ * The Computer whose access this update changes.
+ *
+ * Absent names the Bot's Home Computer, which is how every record written
+ * before a Bot could use a second Computer replays. A granted Computer's
+ * access lives in its own entry and never leaks into the Home Computer's.
+ */
+computer?: string | null, 
+/**
  * Whether it may write outside its Workspace fence.
  */
 full_access?: boolean | null, 
@@ -910,6 +926,37 @@ export type ComputerDeleted = {
 computer: string, };
 
 /**
+ * The data of `neha.computer.grant.added`.
+ *
+ * A Computer's owner lets one of their Bots run actions on that Computer in
+ * addition to the Bot's Home Computer. Only the owner of both may record
+ * one, and the grant applies only while the Bot acts for that owner in their
+ * own private Chat.
+ */
+export type ComputerGrantAdded = { 
+/**
+ * The Computer the Bot may use.
+ */
+computer: string, 
+/**
+ * The Bot that may use it.
+ */
+bot: string, };
+
+/**
+ * The data of `neha.computer.grant.removed`.
+ */
+export type ComputerGrantRemoved = { 
+/**
+ * The Computer the Bot may no longer use.
+ */
+computer: string, 
+/**
+ * The Bot that may no longer use it.
+ */
+bot: string, };
+
+/**
  * The data of `neha.computer.renamed`.
  */
 export type ComputerRenamed = { 
@@ -993,12 +1040,12 @@ data: Record<string, unknown>, };
 /**
  * The data each event kind carries.
  */
-export type EventData = { "kind": "neha.user.joined", "data": UserJoined } | { "kind": "neha.user.removed", "data": UserRemoved } | { "kind": "neha.user.updated", "data": UserUpdated } | { "kind": "neha.user.transferred", "data": UserTransferred } | { "kind": "neha.invitation.changed", "data": InvitationChanged } | { "kind": "neha.space.updated", "data": SpaceUpdated } | { "kind": "neha.space.quotas_updated", "data": SpaceQuotasUpdated } | { "kind": "neha.provider.added", "data": ProviderAdded } | { "kind": "neha.provider.models_updated", "data": ProviderModelsUpdated } | { "kind": "neha.provider.updated", "data": ProviderUpdated } | { "kind": "neha.provider.key_replaced", "data": ProviderKeyReplaced } | { "kind": "neha.provider.removed", "data": ProviderRemoved } | { "kind": "neha.bot.created", "data": BotCreated } | { "kind": "neha.bot.moved", "data": BotMoved } | { "kind": "neha.bot.updated", "data": BotUpdated } | { "kind": "neha.bot.renamed", "data": BotRenamed } | { "kind": "neha.bot.access.changed", "data": BotAccessChanged } | { "kind": "neha.bot.deleted", "data": BotDeleted } | { "kind": "neha.computer.created", "data": ComputerCreated } | { "kind": "neha.computer.updated", "data": ComputerUpdated } | { "kind": "neha.computer.renamed", "data": ComputerRenamed } | { "kind": "neha.computer.deleted", "data": ComputerDeleted } | { "kind": "neha.chat.created", "data": ChatCreated } | { "kind": "neha.group.created", "data": GroupCreated } | { "kind": "neha.group.member_added", "data": GroupMemberAdded } | { "kind": "neha.group.member_removed", "data": GroupMemberRemoved } | { "kind": "neha.group.deleted", "data": GroupDeleted } | { "kind": "neha.group.grant_set", "data": GroupGrantSet } | { "kind": "neha.group.grant_revoked", "data": GroupGrantRevoked } | { "kind": "neha.group.bot_subscription_set", "data": GroupBotSubscriptionSet } | { "kind": "neha.group.state_changed", "data": GroupStateChanged } | { "kind": "neha.group.board_set", "data": GroupBoardSet } | { "kind": "neha.group.canvas_saved", "data": GroupCanvasSaved } | { "kind": "neha.task.created", "data": TaskCreated } | { "kind": "neha.task.updated", "data": TaskUpdated } | { "kind": "neha.task.state_changed", "data": TaskStateChanged } | { "kind": "neha.board.created", "data": BoardCreated } | { "kind": "neha.board.updated", "data": BoardUpdated } | { "kind": "neha.board.deleted", "data": BoardDeleted } | { "kind": "neha.message.added", "data": MessageAdded } | { "kind": "neha.file.added", "data": FileAdded } | { "kind": "neha.page.created", "data": PageCreated } | { "kind": "neha.page.saved", "data": PageSaved } | { "kind": "neha.page.renamed", "data": PageRenamed } | { "kind": "neha.page.access.changed", "data": PageAccessChanged } | { "kind": "neha.page.deleted", "data": PageDeleted } | { "kind": "neha.page.transferred", "data": PageTransferred } | { "kind": "neha.page.archived", "data": PageArchived } | { "kind": "neha.run.queued", "data": RunQueued } | { "kind": "neha.run.started", "data": RunStarted } | { "kind": "neha.run.context", "data": RunContext } | { "kind": "neha.run.access", "data": RunAccess } | { "kind": "neha.run.finished", "data": RunFinished } | { "kind": "neha.run.step", "data": RunStep } | { "kind": "neha.action.started", "data": ActionStarted } | { "kind": "neha.action.finished", "data": ActionFinished } | { "kind": "neha.run.reply", "data": RunReply } | { "kind": "neha.run.steered", "data": RunSteered } | { "kind": "neha.subagent.answered", "data": SubagentAnswered } | { "kind": "neha.approval.requested", "data": ApprovalRequested } | { "kind": "neha.approval.decided", "data": ApprovalDecided } | { "kind": "neha.approval.expired", "data": ApprovalExpired } | { "kind": "neha.rule.added", "data": RuleAdded } | { "kind": "neha.rule.removed", "data": RuleRemoved } | { "kind": "neha.skill.added", "data": SkillAdded } | { "kind": "neha.skill.updated", "data": SkillUpdated } | { "kind": "neha.skill.removed", "data": SkillRemoved } | { "kind": "neha.bot.skill.enabled", "data": BotSkillEnabled } | { "kind": "neha.bot.skill.disabled", "data": BotSkillDisabled } | { "kind": "neha.mcp.server.added", "data": McpServerAdded } | { "kind": "neha.mcp.server.updated", "data": McpServerUpdated } | { "kind": "neha.mcp.server.removed", "data": McpServerRemoved } | { "kind": "neha.bot.mcp.enabled", "data": BotMcpEnabled } | { "kind": "neha.bot.mcp.disabled", "data": BotMcpDisabled } | { "kind": "neha.plugin.installed", "data": PluginInstalled } | { "kind": "neha.plugin.updated", "data": PluginUpdated } | { "kind": "neha.plugin.removed", "data": PluginRemoved } | { "kind": "neha.plugin.enabled", "data": PluginEnabled } | { "kind": "neha.plugin.disabled", "data": PluginDisabled } | { "kind": "neha.plugin.reported", "data": PluginReported } | { "kind": "neha.memory.added", "data": MemoryAdded } | { "kind": "neha.memory.removed", "data": MemoryRemoved } | { "kind": "neha.memory.answered", "data": MemoryAnswered } | { "kind": "neha.chat.compacted", "data": Compacted } | { "kind": "neha.run.planned", "data": RunPlanned } | { "kind": "neha.vault.requested", "data": VaultRequested } | { "kind": "neha.vault.saved", "data": VaultSaved } | { "kind": "neha.vault.answered", "data": VaultAnswered } | { "kind": "neha.vault.declined", "data": VaultDeclined } | { "kind": "neha.credential.expired", "data": CredentialExpired } | { "kind": "neha.vault.removed", "data": VaultRemoved } | { "kind": "neha.vault.used", "data": VaultUsed } | { "kind": "neha.vault.updated", "data": VaultUpdated } | { "kind": "neha.computer.control", "data": ScreenControl } | { "kind": "neha.run.waiting", "data": RunWaiting } | { "kind": "neha.run.resumed", "data": RunResumed } | { "kind": "neha.question.requested", "data": QuestionRequested } | { "kind": "neha.question.decided", "data": QuestionDecided } | { "kind": "neha.question.expired", "data": QuestionExpired } | { "kind": "neha.standing_work.added", "data": StandingWorkAdded } | { "kind": "neha.standing_work.updated", "data": StandingWorkUpdate } | { "kind": "neha.standing_work.removed", "data": StandingWorkRemoved } | { "kind": "neha.standing_work.fired", "data": StandingWorkFired } | { "kind": "neha.standing_work.fingerprint", "data": StandingWorkFingerprint } | { "kind": "neha.standing_work.auto_paused", "data": StandingWorkAutoPaused } | { "kind": "neha.standing_work.stopped", "data": StandingWorkStopped } | { "kind": "neha.notification.muted", "data": NotificationMuted } | { "kind": "neha.user.in_flight_mode", "data": UserInFlightMode } | { "kind": "neha.user.approval_mode", "data": UserApprovalMode } | { "kind": "neha.user.primary_bot_set", "data": UserPrimaryBotSet };
+export type EventData = { "kind": "neha.user.joined", "data": UserJoined } | { "kind": "neha.user.removed", "data": UserRemoved } | { "kind": "neha.user.updated", "data": UserUpdated } | { "kind": "neha.user.transferred", "data": UserTransferred } | { "kind": "neha.invitation.changed", "data": InvitationChanged } | { "kind": "neha.space.updated", "data": SpaceUpdated } | { "kind": "neha.space.quotas_updated", "data": SpaceQuotasUpdated } | { "kind": "neha.provider.added", "data": ProviderAdded } | { "kind": "neha.provider.models_updated", "data": ProviderModelsUpdated } | { "kind": "neha.provider.updated", "data": ProviderUpdated } | { "kind": "neha.provider.key_replaced", "data": ProviderKeyReplaced } | { "kind": "neha.provider.removed", "data": ProviderRemoved } | { "kind": "neha.bot.created", "data": BotCreated } | { "kind": "neha.bot.moved", "data": BotMoved } | { "kind": "neha.bot.updated", "data": BotUpdated } | { "kind": "neha.bot.renamed", "data": BotRenamed } | { "kind": "neha.bot.access.changed", "data": BotAccessChanged } | { "kind": "neha.bot.deleted", "data": BotDeleted } | { "kind": "neha.computer.created", "data": ComputerCreated } | { "kind": "neha.computer.updated", "data": ComputerUpdated } | { "kind": "neha.computer.renamed", "data": ComputerRenamed } | { "kind": "neha.computer.deleted", "data": ComputerDeleted } | { "kind": "neha.computer.grant.added", "data": ComputerGrantAdded } | { "kind": "neha.computer.grant.removed", "data": ComputerGrantRemoved } | { "kind": "neha.chat.created", "data": ChatCreated } | { "kind": "neha.group.created", "data": GroupCreated } | { "kind": "neha.group.member_added", "data": GroupMemberAdded } | { "kind": "neha.group.member_removed", "data": GroupMemberRemoved } | { "kind": "neha.group.deleted", "data": GroupDeleted } | { "kind": "neha.group.grant_set", "data": GroupGrantSet } | { "kind": "neha.group.grant_revoked", "data": GroupGrantRevoked } | { "kind": "neha.group.bot_subscription_set", "data": GroupBotSubscriptionSet } | { "kind": "neha.group.state_changed", "data": GroupStateChanged } | { "kind": "neha.group.board_set", "data": GroupBoardSet } | { "kind": "neha.group.canvas_saved", "data": GroupCanvasSaved } | { "kind": "neha.task.created", "data": TaskCreated } | { "kind": "neha.task.updated", "data": TaskUpdated } | { "kind": "neha.task.state_changed", "data": TaskStateChanged } | { "kind": "neha.board.created", "data": BoardCreated } | { "kind": "neha.board.updated", "data": BoardUpdated } | { "kind": "neha.board.deleted", "data": BoardDeleted } | { "kind": "neha.message.added", "data": MessageAdded } | { "kind": "neha.file.added", "data": FileAdded } | { "kind": "neha.page.created", "data": PageCreated } | { "kind": "neha.page.saved", "data": PageSaved } | { "kind": "neha.page.renamed", "data": PageRenamed } | { "kind": "neha.page.access.changed", "data": PageAccessChanged } | { "kind": "neha.page.deleted", "data": PageDeleted } | { "kind": "neha.page.transferred", "data": PageTransferred } | { "kind": "neha.page.archived", "data": PageArchived } | { "kind": "neha.run.queued", "data": RunQueued } | { "kind": "neha.run.started", "data": RunStarted } | { "kind": "neha.run.context", "data": RunContext } | { "kind": "neha.run.access", "data": RunAccess } | { "kind": "neha.run.finished", "data": RunFinished } | { "kind": "neha.run.step", "data": RunStep } | { "kind": "neha.action.started", "data": ActionStarted } | { "kind": "neha.action.finished", "data": ActionFinished } | { "kind": "neha.run.reply", "data": RunReply } | { "kind": "neha.run.steered", "data": RunSteered } | { "kind": "neha.subagent.answered", "data": SubagentAnswered } | { "kind": "neha.approval.requested", "data": ApprovalRequested } | { "kind": "neha.approval.decided", "data": ApprovalDecided } | { "kind": "neha.approval.expired", "data": ApprovalExpired } | { "kind": "neha.rule.added", "data": RuleAdded } | { "kind": "neha.rule.removed", "data": RuleRemoved } | { "kind": "neha.skill.added", "data": SkillAdded } | { "kind": "neha.skill.updated", "data": SkillUpdated } | { "kind": "neha.skill.removed", "data": SkillRemoved } | { "kind": "neha.bot.skill.enabled", "data": BotSkillEnabled } | { "kind": "neha.bot.skill.disabled", "data": BotSkillDisabled } | { "kind": "neha.mcp.server.added", "data": McpServerAdded } | { "kind": "neha.mcp.server.updated", "data": McpServerUpdated } | { "kind": "neha.mcp.server.removed", "data": McpServerRemoved } | { "kind": "neha.bot.mcp.enabled", "data": BotMcpEnabled } | { "kind": "neha.bot.mcp.disabled", "data": BotMcpDisabled } | { "kind": "neha.plugin.installed", "data": PluginInstalled } | { "kind": "neha.plugin.updated", "data": PluginUpdated } | { "kind": "neha.plugin.removed", "data": PluginRemoved } | { "kind": "neha.plugin.enabled", "data": PluginEnabled } | { "kind": "neha.plugin.disabled", "data": PluginDisabled } | { "kind": "neha.plugin.reported", "data": PluginReported } | { "kind": "neha.memory.added", "data": MemoryAdded } | { "kind": "neha.memory.removed", "data": MemoryRemoved } | { "kind": "neha.memory.answered", "data": MemoryAnswered } | { "kind": "neha.chat.compacted", "data": Compacted } | { "kind": "neha.run.planned", "data": RunPlanned } | { "kind": "neha.vault.requested", "data": VaultRequested } | { "kind": "neha.vault.saved", "data": VaultSaved } | { "kind": "neha.vault.answered", "data": VaultAnswered } | { "kind": "neha.vault.declined", "data": VaultDeclined } | { "kind": "neha.credential.expired", "data": CredentialExpired } | { "kind": "neha.vault.removed", "data": VaultRemoved } | { "kind": "neha.vault.used", "data": VaultUsed } | { "kind": "neha.vault.updated", "data": VaultUpdated } | { "kind": "neha.computer.control", "data": ScreenControl } | { "kind": "neha.run.waiting", "data": RunWaiting } | { "kind": "neha.run.resumed", "data": RunResumed } | { "kind": "neha.question.requested", "data": QuestionRequested } | { "kind": "neha.question.decided", "data": QuestionDecided } | { "kind": "neha.question.expired", "data": QuestionExpired } | { "kind": "neha.standing_work.added", "data": StandingWorkAdded } | { "kind": "neha.standing_work.updated", "data": StandingWorkUpdate } | { "kind": "neha.standing_work.removed", "data": StandingWorkRemoved } | { "kind": "neha.standing_work.fired", "data": StandingWorkFired } | { "kind": "neha.standing_work.fingerprint", "data": StandingWorkFingerprint } | { "kind": "neha.standing_work.auto_paused", "data": StandingWorkAutoPaused } | { "kind": "neha.standing_work.stopped", "data": StandingWorkStopped } | { "kind": "neha.notification.muted", "data": NotificationMuted } | { "kind": "neha.user.in_flight_mode", "data": UserInFlightMode } | { "kind": "neha.user.approval_mode", "data": UserApprovalMode } | { "kind": "neha.user.primary_bot_set", "data": UserPrimaryBotSet };
 
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.standing_work.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.primary_bot_set";
+export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.computer.grant.added" | "neha.computer.grant.removed" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.standing_work.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.primary_bot_set";
 
 /**
  * The data of `neha.file.added`.
@@ -2270,6 +2317,14 @@ rule: string,
  */
 bot: string, 
 /**
+ * The Computer whose actions this rule covers.
+ *
+ * Absent covers the Bot's Home Computer only, which is how a rule written
+ * before a Bot could use a second Computer replays. It never covers a
+ * granted Computer.
+ */
+computer?: string | null, 
+/**
  * The User who made it.
  */
 user: string, 
@@ -2370,6 +2425,40 @@ read_grants: Array<string>,
  * Absent in a record written before the marker existed: a run with a
  * directory and no marker cannot be restored. A run with no directory
  * never needs it.
+ */
+cwd_writable: boolean, 
+/**
+ * The access each Computer of this Run carries.
+ *
+ * The Home Computer's entry mirrors the top-level fields. A record
+ * written before a Bot could use a second Computer has none, and its
+ * actions read the top-level fields for the Run's one Computer.
+ */
+computers?: Array<RunComputerAccess>, };
+
+/**
+ * One Computer's file access inside a Run.
+ */
+export type RunComputerAccess = { 
+/**
+ * The Computer this access applies to.
+ */
+computer: string, 
+/**
+ * Whether full access was on when the run started.
+ */
+full_access: boolean, 
+/**
+ * The folders the owner had granted for writing when the run started.
+ */
+grants?: Array<string>, 
+/**
+ * The folders the owner had granted for reading only when the run
+ * started.
+ */
+read_grants?: Array<string>, 
+/**
+ * Whether the run's directory was recorded as a write root for it.
  */
 cwd_writable: boolean, };
 
@@ -2717,6 +2806,13 @@ export type RunWaiting = {
  */
 run: string, 
 /**
+ * The Computer whose screen the Run stands aside for.
+ *
+ * A record written before a Bot could use more than one Computer has
+ * none; replay puts the wait on the Run's Computer.
+ */
+computer?: string | null, 
+/**
  * Why it stands aside.
  */
 reason: RunWaitReason, 
@@ -2769,6 +2865,13 @@ session: string,
  * The Bot whose screen it was.
  */
 bot: string, 
+/**
+ * The Computer whose screen it was.
+ *
+ * A record written before a Bot could use more than one Computer has
+ * none; replay puts the control on the Run's Computer.
+ */
+computer?: string | null, 
 /**
  * The User whose keyboard and mouse it was.
  */

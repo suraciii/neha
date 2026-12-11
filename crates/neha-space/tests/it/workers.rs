@@ -2363,6 +2363,8 @@ async fn admin_inventory_lists_every_managed_computer() {
         supports_cwd: true,
         path_style: Default::default(),
         sandboxed: None,
+        granted_bots: Vec::new(),
+        home_bots: Vec::new(),
     };
     running
         .test_fields()
@@ -2653,6 +2655,8 @@ async fn desktops_can_be_renamed() {
         supports_cwd: true,
         path_style: Default::default(),
         sandboxed: None,
+        granted_bots: Vec::new(),
+        home_bots: Vec::new(),
     };
     running
         .test_fields()
@@ -2922,6 +2926,8 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         supports_cwd: true,
         path_style: Default::default(),
         sandboxed: None,
+        granted_bots: Vec::new(),
+        home_bots: Vec::new(),
     }
 }
 

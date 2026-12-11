@@ -20,7 +20,7 @@ use crate::conversation::drafts::MessageDraft;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::server::FanoutRouter;
-use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView};
+use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
 use crate::store::{AppendRequest, ProjectedStore};
 
 /// A run the queue is about to work.
@@ -210,6 +210,7 @@ pub(crate) async fn start_run(
                 "grants": pending.access.grants,
                 "read_grants": pending.access.read_grants,
                 "cwd_writable": pending.access.cwd_writable,
+                "computers": pending.access.computers,
             }),
         )
         .acting(pending.acting),
@@ -350,7 +351,10 @@ pub(crate) async fn resume_pending_with_billing(
             )));
         }
     }
-    let access = resumed_access(run, &bot)?;
+    let access = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        resumed_access_with(&state, run, &bot)?
+    };
 
     Ok(PendingRun {
         run: run.id,
@@ -899,6 +903,7 @@ pub(crate) fn pinned_access(run: &RunView) -> crate::state::AccessView {
             grants: Vec::new(),
             read_grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         })
 }
 
@@ -921,6 +926,7 @@ pub(crate) fn resumed_access(
             grants: bot.grants.clone(),
             read_grants: bot.read_grants.clone(),
             cwd_writable: run.cwd_writable,
+            computers: Vec::new(),
         }
     } else {
         pinned_access(run)
@@ -931,6 +937,58 @@ pub(crate) fn resumed_access(
         ));
     }
 
+    Ok(access)
+}
+
+/// Returns the access a Run starts with, including every Computer it may use.
+///
+/// A run that has not started snapshots the Bot's current access on its Home
+/// Computer and on each Computer Grant that holds now. The start records that
+/// snapshot, so a later change applies to the next run.
+pub(crate) fn resumed_access_with(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+) -> Result<crate::state::AccessView, ApiError> {
+    let mut access = resumed_access(run, bot)?;
+    if run.started.is_some() {
+        // A started Run keeps what it pinned; a record written before the
+        // list existed reads the top-level fields for its one Computer.
+        return Ok(access);
+    }
+    let home = run.computer.unwrap_or(bot.computer);
+    let mut computers = Vec::new();
+    // Only an attended private Run gets the granted Computers. A Group, a
+    // Board Task, an Automation, or a Subagent never carries them, so its
+    // pinned access stays exactly the Home Computer's.
+    let granted = if run.acting == bot.owner
+        && run.origin == neha::record::RunOrigin::User
+        && !state.groups.contains_key(&run.chat)
+    {
+        state.granted_computers(bot.id)
+    } else {
+        Vec::new()
+    };
+    for computer in std::iter::once(home).chain(granted) {
+        let entry = bot
+            .computer_access
+            .get(&computer)
+            .cloned()
+            .unwrap_or_default();
+        if computer == home {
+            access.full_access = entry.full_access;
+            access.grants = entry.grants.clone();
+            access.read_grants = entry.read_grants.clone();
+        }
+        computers.push(neha::record::RunComputerAccess {
+            computer,
+            full_access: entry.full_access,
+            grants: entry.grants,
+            read_grants: entry.read_grants,
+            cwd_writable: computer == home && run.cwd_writable,
+        });
+    }
+    access.computers = computers;
     Ok(access)
 }
 
@@ -988,6 +1046,8 @@ mod tests {
                 usage: Default::default(),
 
                 instructions: None,
+                computer_access: Default::default(),
+                granted_computers: Vec::new(),
             },
             computer,
             acting: user,
@@ -1011,6 +1071,7 @@ mod tests {
                 grants: Vec::new(),
                 read_grants: Vec::new(),
                 cwd_writable: false,
+                computers: Vec::new(),
             },
             once_grant: None,
             once_read_grant: None,

@@ -95,6 +95,11 @@ pub(crate) async fn approval_decide(
             "an Auto review card only allows this one time",
         ));
     }
+    if lasting && view.reason == ApprovalReason::CrossComputerPivot {
+        return Err(ApiError::invalid_argument(
+            "a cross-computer card only allows this one time",
+        ));
+    }
     check_answer_shape(&view, account.id, computer_owner, allow, lasting)?;
 
     // The read of the Bot's grants and the events this answer writes must not
@@ -181,7 +186,10 @@ pub(crate) async fn approval_decide(
     let lasting_rule = if lasting
         && !matches!(
             view.reason,
-            ApprovalReason::Grant | ApprovalReason::ReadGrant | ApprovalReason::FirstUseLocal
+            ApprovalReason::Grant
+                | ApprovalReason::ReadGrant
+                | ApprovalReason::FirstUseLocal
+                | ApprovalReason::CrossComputerPivot
         )
         && screen_rules.is_none()
     {
@@ -515,10 +523,22 @@ fn check_lasting_grant(
             .bots
             .get(&view.bot)
             .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
-        if bot.computer != view.computer {
-            return Err(ApiError::invalid_argument(
-                "the Bot moved to another Computer; this approval can only allow this action once",
-            ));
+        // The card may name the Home Computer or any Computer the owner still
+        // grants this Bot; a revoked Grant fails the lasting answer.
+        let uses_target = bot.computer == view.computer
+            || (bot.owner == view.acting
+                && state.has_computer_grant(view.computer, bot.id)
+                && state
+                    .computers
+                    .get(&view.computer)
+                    .is_some_and(|computer| computer.owner == view.acting));
+        if !uses_target {
+            let moved = bot.computer != view.computer;
+            return Err(ApiError::invalid_argument(if moved {
+                "the Bot moved to another Computer; this approval can only allow this action once"
+            } else {
+                "the Bot no longer uses that Computer; this approval can only allow this action once"
+            }));
         }
     }
     if matches!(
@@ -574,13 +594,9 @@ fn check_lasting_grant(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let bot = state
-            .bots
-            .get(&view.bot)
-            .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
         let computer = state
             .computers
-            .get(&bot.computer)
+            .get(&view.computer)
             .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
         if computer.kind != "local" {
             return Err(ApiError::invalid_argument(
@@ -641,6 +657,7 @@ fn lasting_consequences(
                     json!({
                         "rule": rule,
                         "bot": view.bot,
+                        "computer": view.computer,
                         "user": view.acting,
                         "effect": RuleEffect::Allow,
                         "tool": tool,
@@ -701,6 +718,7 @@ fn lasting_consequences(
                 json!({
                     "rule": rule,
                     "bot": view.bot,
+                    "computer": view.computer,
                     "user": view.acting,
                     "effect": RuleEffect::Allow,
                     "tool": derived.tool,
@@ -735,13 +753,24 @@ fn lasting_consequences(
                 .bots
                 .get(&view.bot)
                 .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
-            grants_with_for(&bot.grants, folder, path_style)?
+            let current = if bot.computer == view.computer {
+                &bot.grants
+            } else {
+                bot.computer_access
+                    .get(&view.computer)
+                    .map_or(&[] as &[String], |access| access.grants.as_slice())
+            };
+            grants_with_for(current, folder, path_style)?
         };
         result["grant"] = json!(folder);
         drafts.push(EventDraft::new(
             EventKind::BotUpdated,
             Author::User(view.acting),
-            json!({"bot": view.bot, "grants": grants}),
+            json!({
+                "bot": view.bot,
+                "computer": view.computer,
+                "grants": grants,
+            }),
         ));
     }
     if let Some(folder) = folders.read {
@@ -756,13 +785,24 @@ fn lasting_consequences(
                 .bots
                 .get(&view.bot)
                 .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
-            grants_with_for(&bot.read_grants, folder, path_style)?
+            let current = if bot.computer == view.computer {
+                &bot.read_grants
+            } else {
+                bot.computer_access
+                    .get(&view.computer)
+                    .map_or(&[] as &[String], |access| access.read_grants.as_slice())
+            };
+            grants_with_for(current, folder, path_style)?
         };
         result["read_grant"] = json!(folder);
         drafts.push(EventDraft::new(
             EventKind::BotUpdated,
             Author::User(view.acting),
-            json!({"bot": view.bot, "read_grants": grants}),
+            json!({
+                "bot": view.bot,
+                "computer": view.computer,
+                "read_grants": grants,
+            }),
         ));
     }
     Ok(drafts)

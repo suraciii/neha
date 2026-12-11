@@ -319,6 +319,25 @@ A Plan belongs to one Run and does not outlive it. It is not a Task.
 
 A Bot does what it was asked without asking. It asks before an action that goes beyond the request, an action the User said to ask about, an action the Computer's owner requires asking for, and an action that its tool asks about by default.
 
+## Using more than one Computer
+
+A Bot whose owner granted it another Local Computer MAY act there without leaving its Home Computer. This version grants Local Computers only. Its tool list then gains an optional `computer` argument on the shell and file tools, and two tools of their own:
+
+| Tool | Kind | What it does |
+| --- | --- | --- |
+| `list_computers` | Read | The Home and granted Computers with kind, live status, and capabilities; asks nothing |
+| `transfer_file` | Write | Copies one file (at most 16 MiB) between two Computers after checking both ends; asks once |
+
+Omit `computer` to act on the Home Computer. A value names an exact id or a name that names exactly one Computer the Run MAY use; an unknown or ambiguous name fails the call before any approval.
+
+Screen and application tools stay with the Home Computer. A granted Local Computer offers shell, file, skill script, and `transfer_file` tools only; `screenshot`, `screen_act`, and `app_*` never take a `computer` argument.
+
+The system prompt names only the static topology (Home and granted Local Computers, their ids and kinds). Live online state comes from `list_computers`, so a laptop that closes and opens again does not move the prompt prefix.
+
+A Bot with no grant keeps exactly the tool schemas, prompt, and behavior it had: the multi-Computer section and parameters appear only while `eligible_granted_computers` is non-empty.
+
+A Run that read outside the target Local Computer asks a one-time `cross_computer_pivot` card before it executes or writes there; [Computer](../computer/product.md#using-a-bot-on-another-computer) owns the condition and the tools it covers.
+
 It also asks before the first action it runs on a Local Computer, once for each Bot, Acting User, and Local Computer, and before an action a lasting Ask rule names.
 
 A Hosted Computer is the Space's own sandbox. A Bot runs shell, file, screen, and enabled skill-script actions there without asking; only an Ask rule the User sets makes one wait.
@@ -340,6 +359,8 @@ On a Local Computer, a read that reaches outside what the Computer lets the Bot 
 A read of a user-sensitive path the Computer protects is refused without a card. A full-access Bot and a Computer that reads the whole machine ask nothing for a read.
 
 On a Computer, an Always allow covers the same tool and either a shell command that starts with the approved command's first word or a file path from the approved action's directory, including files below it.
+
+An Always allow covers the one Computer it was answered on. A rule written before Computer Grants existed covers the Bot's Home Computer only, and never a granted Computer.
 
 A read's Always allow covers reading that directory and its folders. For a tool with no command or path, other than `run_skill_script`, it covers every action of that tool.
 

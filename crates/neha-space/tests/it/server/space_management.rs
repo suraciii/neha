@@ -99,6 +99,7 @@ impl Fixture {
 
                 instructions: None,
                 clear_instructions: false,
+                computer: None,
             }),
         )
         .await;
@@ -139,6 +140,7 @@ impl Fixture {
 
                 instructions: None,
                 clear_instructions: false,
+                computer: None,
             }),
         )
         .await;
@@ -650,6 +652,7 @@ async fn delete_asks_once_and_the_server_refuses_a_lasting_answer() {
             skill: None,
             script: None,
             server: None,
+            computer: None,
         },
     )
     .await;
@@ -793,6 +796,7 @@ async fn a_local_run_also_waits_for_management_approval() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;

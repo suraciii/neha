@@ -1174,6 +1174,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 runtimes,
                 &bot,
                 access.full_access,
+                &access.write_roots,
                 worker,
             ) {
                 Ok(runtime) => match decode_bytes(&bytes) {

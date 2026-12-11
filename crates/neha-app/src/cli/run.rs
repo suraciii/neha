@@ -479,7 +479,13 @@ fn write_trace(out: &mut impl Write, trace: &Trace, raw: bool, reasoning: bool) 
             let tool = visible_text(&action.tool);
             let status = action.status.as_str();
             let summary = visible_text(&action.summary);
-            writeln!(out, "    {tool} ({status})  {summary}")?;
+            // A Computer action recorded with a target only does so when that
+            // target is not the Home Computer, so the label marks the extra
+            // machine without repeating the default on every line.
+            match action.computer {
+                Some(computer) => writeln!(out, "    {tool} on {computer} ({status})  {summary}")?,
+                None => writeln!(out, "    {tool} ({status})  {summary}")?,
+            }
             if raw {
                 write_raw_action(out, action)?;
             } else {
@@ -678,6 +684,7 @@ mod tests {
             truncated: false,
             omitted_bytes: 0,
             image: None,
+            computer: None,
         }
     }
 

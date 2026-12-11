@@ -708,6 +708,8 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 supports_cwd: true,
                 path_style: Default::default(),
                 sandboxed: None,
+                granted_bots: Vec::new(),
+                home_bots: Vec::new(),
             },
         );
 
@@ -2807,6 +2809,8 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
                     online: false,
                     workspace: format!("workspaces/{computer}"),
                     name: "Worker".to_owned(),
+                    home_bots: Vec::new(),
+                    granted_bots: Vec::new(),
                     sharing: neha::record::ComputerSharing::Exclusive,
                     space: true,
                     screen: false,

@@ -3150,6 +3150,15 @@ fn computer_active(
                 .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
                 == Some(computer)
     })
+        // A granted Computer keeps its Worker awake while one of the Run's
+        // actions names it, even though the Run's Home Computer is elsewhere.
+        || state.runs.values().any(|run| {
+            run.status.is_active()
+                && run
+                    .actions
+                    .iter()
+                    .any(|action| action.computer == Some(computer))
+        })
 }
 
 /// Whether this Computer has work or a User's screen right now.

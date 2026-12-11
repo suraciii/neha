@@ -86,6 +86,8 @@ macro_rules! with_command_results {
             "computer_rename" => $crate::state::ComputerView,
             "computer_reset" => $crate::commands::responses::ComputerResetResult,
             "computer_revoke" => $crate::state::ComputerView,
+            "computer_grant_add" => $crate::commands::responses::ComputerGrantResult,
+            "computer_grant_remove" => $crate::commands::responses::ComputerGrantResult,
             "computer_capabilities" => $crate::commands::responses::ComputerCapability,
             "computer_wake" => $crate::commands::responses::ComputerMachineResult,
             "computer_stop" => $crate::commands::responses::ComputerMachineResult,
@@ -2032,6 +2034,18 @@ pub struct ComputerDeleteResult {
     pub owner: Id,
 }
 
+/// One Computer Grant and the Computer it now covers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ComputerGrantResult {
+    /// The Computer as its owner reads it, with its Bot roster.
+    pub computer: ComputerView,
+    /// The Bot the grant names.
+    pub bot: Id,
+    /// The Computer's owner, which a replayed command reads.
+    pub owner: Id,
+}
+
 /// One skill a library holds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -3194,6 +3208,15 @@ mod tests {
                 CommandCall::ComputerRevoke { .. } => {
                     result_type("computer_revoke").expect("the map answers computer_revoke");
                     "computer_revoke"
+                }
+                CommandCall::ComputerGrantAdd { .. } => {
+                    result_type("computer_grant_add").expect("the map answers computer_grant_add");
+                    "computer_grant_add"
+                }
+                CommandCall::ComputerGrantRemove { .. } => {
+                    result_type("computer_grant_remove")
+                        .expect("the map answers computer_grant_remove");
+                    "computer_grant_remove"
                 }
                 CommandCall::ComputerCapabilities => {
                     result_type("computer_capabilities")

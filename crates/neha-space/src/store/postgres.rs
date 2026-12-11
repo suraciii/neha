@@ -8380,6 +8380,8 @@ mod tests {
                 usage: Default::default(),
 
                 instructions: None,
+                computer_access: Default::default(),
+                granted_computers: Vec::new(),
             },
         );
         state.chats.insert(

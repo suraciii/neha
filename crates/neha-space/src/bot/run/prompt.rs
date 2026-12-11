@@ -386,6 +386,42 @@ fn truncated(text: &str, max: usize) -> String {
     text[..end].to_owned()
 }
 
+/// The static list of Computers this Chat may act on.
+///
+/// It names topology only, never live online state: a laptop that closes and
+/// opens again must not move the prompt prefix the model cached.
+fn multi_computer_prompt(state: crate::state::StateRef<'_>, run: Id, bot: Id) -> Option<String> {
+    let state = state.read().ok()?;
+    let run = state.runs.get(&run)?;
+    let bot = state.bots.get(&bot)?;
+    let home = crate::bot::computer_access::home_computer(run, bot);
+    let granted = crate::bot::computer_access::eligible_granted_computers(&state, run, bot);
+    if granted.is_empty() {
+        return None;
+    }
+    let home_view = state.computers.get(&home)?;
+    let mut text = String::from("\n\nComputers available in this private Chat:");
+    text.push_str(&format!(
+        "\n- Home (default): {} [id: {}] ({})",
+        home_view.name, home_view.id, home_view.kind
+    ));
+    for computer in granted {
+        if let Some(view) = state.computers.get(&computer) {
+            text.push_str(&format!(
+                "\n- Granted: {} [id: {}] ({})",
+                view.name, view.id, view.kind
+            ));
+        }
+    }
+    text.push_str(
+        "\nOmit `computer` to act on your Home Computer. Pass `computer` (exact name or ID) \
+         to act on a Granted Computer. Call `list_computers` to check live online status and \
+         capabilities. Filesystems are separate; use `transfer_file` to copy files between \
+         Computers.",
+    );
+    Some(text)
+}
+
 /// Whether the Run works on a Hosted Computer more than one Bot may use.
 fn shares_hosted_computer(state: &State, run: Id) -> bool {
     let Some(computer) = state.runs.get(&run).and_then(|run| run.computer) else {
@@ -516,6 +552,9 @@ pub(crate) fn prompt_for_with_previews(
         prompt.push_str(instructions);
     }
     prompt.push_str(skills);
+    if let Some(computers) = multi_computer_prompt(state, run, bot) {
+        prompt.push_str(&computers);
+    }
     prompt.push_str(FILE_SKILL_PROMPT);
     prompt.push_str(PAGE_SKILL_PROMPT);
     if group {

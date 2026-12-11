@@ -855,6 +855,7 @@ async fn the_owner_sets_and_clears_the_bots_instructions() {
             manage_bots: None,
             instructions: instructions.map(str::to_owned),
             clear_instructions: clear,
+            computer: None,
         })
     };
 

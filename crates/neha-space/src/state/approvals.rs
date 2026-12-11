@@ -37,7 +37,17 @@ where
     if !waits::can_enter_request_status(run.status) {
         return Err("an approval must belong to a working run".to_owned());
     }
-    let target = data.server.is_some() || run.computer == Some(data.computer);
+    // A card names the Run's Home Computer, or one the Bot's owner granted it.
+    // A server-served call names the server in the Computer field.
+    let target = data.server.is_some()
+        || run.computer == Some(data.computer)
+        || (state
+            .bot(&run.bot)
+            .is_some_and(|bot| bot.owner == run.acting)
+            && state.contains_computer_grant(&(data.computer, run.bot))
+            && state
+                .computer(&data.computer)
+                .is_some_and(|computer| computer.owner == run.acting));
     if data.bot != run.bot || data.chat != run.chat || data.acting != run.acting || !target {
         return Err("an approval must name its run's Bot, Chat, Computer, and User".to_owned());
     }
@@ -269,7 +279,15 @@ where
             state.insert_owner_computer_allowed((acting, computer));
         }
         if reason == ApprovalReason::FirstAppControl {
-            state.insert_app_control_run(data.run);
+            // The card named the Computer it covered; the decision itself
+            // carries no Computer field, so the projected card answers.
+            let computer = state
+                .approvals()
+                .find(|view| view.approval == data.approval)
+                .map(|view| view.computer);
+            if let Some(computer) = computer {
+                state.insert_app_control_run((data.run, computer));
+            }
         }
         if reason == ApprovalReason::FirstScreenUse {
             // The answer covers every later screen action of the run it was
@@ -366,6 +384,7 @@ where
         script: data.script,
         screen: data.screen,
         app_computer: data.app_computer,
+        computer: data.computer,
         seq: event.seq,
     });
     Ok(())

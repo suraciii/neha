@@ -2372,9 +2372,9 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
     let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
     let runtime = super::super::RedactingRuntime {
-        inner: super::super::RunRuntime::Managed(
+        inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
-        ),
+        )),
         secret: None,
         system_env: Vec::new(),
         computer: Id::new(),
@@ -2393,6 +2393,8 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         mcp: super::super::McpCatalog::default(),
         screens: &space.plane.screens,
         standing_aside: Mutex::new(None),
+        granted: Mutex::new(std::collections::HashMap::new()),
+        last: Mutex::new(None),
         plane: None,
     };
     let answer = runtime
@@ -2572,9 +2574,9 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
     assert!(!offered.mcp.specs().is_empty());
     let groups = &super::super::GroupLocks::default();
     let runtime = super::super::RedactingRuntime {
-        inner: super::super::RunRuntime::Managed(
+        inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
-        ),
+        )),
         secret: None,
         system_env: Vec::new(),
         computer,
@@ -2593,6 +2595,8 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         mcp: offered.mcp,
         screens: &space.plane.screens,
         standing_aside: Mutex::new(None),
+        granted: Mutex::new(std::collections::HashMap::new()),
+        last: Mutex::new(None),
         plane: None,
     };
     let answer = runtime

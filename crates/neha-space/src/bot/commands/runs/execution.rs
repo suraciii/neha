@@ -215,7 +215,7 @@ pub(crate) async fn finish_quiet_run(
         pending.acting,
     );
     let runtime = RedactingRuntime {
-        inner,
+        inner: Arc::new(inner),
         secret,
         system_env,
         computer: pending.computer,
@@ -234,6 +234,8 @@ pub(crate) async fn finish_quiet_run(
         mcp: McpCatalog::default(),
         screens,
         standing_aside: Mutex::new(None),
+        granted: Mutex::new(HashMap::new()),
+        last: Mutex::new(None),
         plane: Some(Arc::clone(plane)),
     };
     // A quiet check reads no history: its own shell result taints it while it
@@ -582,6 +584,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
+    offer_multi_computer_tools(&mut offered, state, &pending);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let log = RunLog {
         plane: plane.as_ref(),
@@ -872,7 +875,7 @@ pub(crate) async fn finish_run_with(
         pending.acting,
     );
     let runtime = RedactingRuntime {
-        inner: runtime,
+        inner: Arc::new(runtime),
         secret,
         system_env,
         computer,
@@ -891,6 +894,8 @@ pub(crate) async fn finish_run_with(
         mcp: offered.mcp.clone(),
         screens,
         standing_aside: Mutex::new(None),
+        granted: Mutex::new(HashMap::new()),
+        last: Mutex::new(None),
         plane: Some(Arc::clone(plane)),
     };
     let meter = meter.unwrap_or_else(|| build_run_usage_meter(deps, &pending));
@@ -990,6 +995,37 @@ pub(crate) fn offer_subagent_tools(
     } else if origin != neha::record::RunOrigin::BoardTask {
         offered.tools.extend(neha_loop::tools::subagent_specs());
     }
+}
+
+/// Adds the multi-Computer offer when this Run may act on a granted Computer.
+///
+/// A Run with no grant keeps exactly the schemas it always had, so a single
+/// Computer Bot pays no token and its prompt prefix does not move.
+pub(crate) fn offer_multi_computer_tools(
+    offered: &mut OfferedTools,
+    state: crate::state::StateRef<'_>,
+    pending: &PendingRun,
+) {
+    let Ok(state) = state.read() else {
+        return;
+    };
+    let Some(run) = state.runs.get(&pending.run) else {
+        return;
+    };
+    let Some(bot) = state.bots.get(&pending.bot.id) else {
+        return;
+    };
+    if crate::bot::computer_access::eligible_granted_computers(&state, run, bot).is_empty() {
+        return;
+    }
+    for tool in &mut offered.tools {
+        if neha_loop::tools::offers_computer_parameter(&tool.name) {
+            neha_loop::tools::with_computer_parameter(tool);
+        }
+    }
+    offered
+        .tools
+        .extend(neha_loop::tools::multi_computer_specs());
 }
 
 pub(crate) struct CommandMcp<'a> {

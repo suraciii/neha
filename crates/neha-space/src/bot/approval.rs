@@ -1351,6 +1351,7 @@ mod tests {
             screen: false,
             app_computer: None,
             seq: Seq::from_i64(1).unwrap(),
+            computer: None,
         }
     }
 
@@ -1391,6 +1392,7 @@ mod tests {
             screen: false,
             app_computer: None,
             seq: Seq::from_i64(1).unwrap(),
+            computer: None,
         }
     }
 
@@ -1714,6 +1716,7 @@ mod read_tests {
             grants: Vec::new(),
             read_grants: Vec::new(),
             cwd_writable: true,
+            computers: Vec::new(),
         }
     }
 

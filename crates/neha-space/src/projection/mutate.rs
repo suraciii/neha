@@ -538,6 +538,7 @@ fn action_row(
         tool: action.tool.clone(),
         arguments_json: text(&action.arguments)?,
         server_id: id(action.server),
+        computer_id: id(action.computer),
         skill_id: id(action.skill),
         script: action.script.clone(),
         script_sha256: action.script_sha256.clone(),

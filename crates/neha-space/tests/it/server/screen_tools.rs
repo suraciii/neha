@@ -438,6 +438,7 @@ async fn a_text_only_model_never_reads_a_replayed_picture() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;

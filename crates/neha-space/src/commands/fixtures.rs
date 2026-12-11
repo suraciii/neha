@@ -634,6 +634,7 @@ pub(crate) fn ask(tool: &str, command_prefix: Option<&str>, path_prefix: Option<
         screen: false,
         app_computer: None,
         seq: Seq::from_i64(1).unwrap(),
+        computer: None,
     }
 }
 
@@ -661,6 +662,7 @@ pub(crate) fn access(full_access: bool, grants: &[&str]) -> crate::state::Access
         grants: grants.iter().map(|grant| (*grant).to_owned()).collect(),
         read_grants: Vec::new(),
         cwd_writable: true,
+        computers: Vec::new(),
     }
 }
 
@@ -686,6 +688,8 @@ pub(crate) fn bot_view() -> BotView {
         picture: None,
         response_mode: neha::surface::BotResponseMode::Mentions,
         usage: Default::default(),
+        computer_access: Default::default(),
+        granted_computers: Vec::new(),
     }
 }
 

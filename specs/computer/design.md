@@ -92,6 +92,28 @@ A Local Computer's token is reserved with its pairing claim and becomes final be
 
 The revoke closes the machine's channel and serializes with a channel registration, so a handshake racing it either completes before the revoke or cannot publish a link. The Computer record stays, its Bots wait, and a later pairing creates a new Computer.
 
+## Computer Grants
+
+A Computer Grant is an Authority Event pair: `neha.computer.grant.added` and `neha.computer.grant.removed`, each naming one `(Computer, Bot)` pair. The author MUST be the owner of both; the projection keeps the set and refuses a second user on an exclusive Computer.
+
+Deleting a Bot or a Computer removes its Grants. Moving a Bot onto a Computer removes the Grant that became redundant.
+
+A Grant changes no Bot's Home Computer and no channel. Every Computer action still crosses the same `HostFrame::Action`, `Read`, `Write`, and `ScreenOpen` frames on channel version 12, so a granted Computer needs no image rebuild or protocol upgrade.
+
+The record scopes access to a Computer. `BotUpdated` carries the Computer it changes and the projection keeps `BotView::computer_access` per Computer. `RunAccess` carries one entry per Computer the Run MAY use, and `ActionStarted` names the Computer it really ran on.
+
+A record written before these fields existed replays onto the Run's one Computer, so old Runs keep their meaning.
+
+An Approval rule names the Computer it covers. A rule without one covers the Home Computer only. The matcher compares `(user, Bot, Computer, effect, tool, prefix, script, server)`; an Allow written on the Home Computer can never run on a granted one.
+
+The run engine resolves one target per call and binds lazily. It binds the Home Computer at start and a granted Local Computer only while its channel is up. A Hosted Grant is refused in this version, so no Worker wakes for a granted target.
+
+A Run that never names a granted Computer pays no wake and no bind. An offline Local Computer is refused before a card is written.
+
+The same predicate gates the prompt, the tool offer, approval, and dispatch: the Acting User owns the Bot and the Computer and holds the Grant, and the Run is attended and private. Dispatch re-checks it after an approval answers, so a Grant revoked while a card waited cannot run.
+
+Every input from outside the target Computer (an MCP result, an action on another Computer) taints the Run for that target. A tainted Run asks a one-time `cross_computer_pivot` card before it executes or writes on a granted Local Computer; that card cannot last, cannot be skipped by Minimal prompts, and is never written by Auto review.
+
 ## Isolation
 
 A Computer is the unit of isolation.

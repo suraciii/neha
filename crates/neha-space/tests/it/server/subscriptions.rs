@@ -1211,6 +1211,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -1258,6 +1259,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
             manage_bots: None,
             instructions: Some("Keep answers very short.".to_owned()),
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -1292,6 +1294,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
             manage_bots: None,
             instructions: None,
             clear_instructions: true,
+            computer: None,
         }),
     )
     .await;
@@ -1505,6 +1508,7 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
     command(&mut owner, Id::new(), update(8, None)).await;
