@@ -177,8 +177,9 @@ impl<'a> Compactor<'a> {
     ///
     /// The turn reuses the Run's tools, cache key, and disabled tool choice:
     /// its request shares the Run's cached prefix up to the flush sentence.
-    /// An endpoint that refuses `tool_choice` falls back to no tools at all
-    /// rather than letting the optimization break the compaction.
+    /// An endpoint that refuses an optional control degrades inside its
+    /// protocol adapter, before a Deployment Model sanitizes the error, so the
+    /// compaction never sees the refusal.
     pub(super) async fn flush(
         &self,
         conversation: &[LoopMessage],
@@ -187,22 +188,12 @@ impl<'a> Compactor<'a> {
         let mut messages = conversation.to_vec();
         messages.push(LoopMessage::user(FLUSH_PROMPT));
         let cap = FLUSH_MAX_OUTPUT.min(self.output_cap());
-        let reply = if tools.is_empty() {
-            self.complete(messages, Vec::new(), cap, false).await
-        } else {
-            match self
-                .complete(messages.clone(), tools.to_vec(), cap, true)
-                .await
-            {
-                Ok(reply) => Ok(reply),
-                Err(failure) if failure.detail.contains("(HTTP 400)") => {
-                    // A compatible endpoint may reject `tool_choice`; the
-                    // flush has to run either way.
-                    self.complete(messages, Vec::new(), cap, false).await
-                }
-                Err(failure) => Err(failure),
-            }
-        };
+        // The protocol adapters own the optional-control fallback. This layer
+        // must not read the failure text: a Deployment Model replaces an
+        // upstream 400 with a fixed sanitized message.
+        let reply = self
+            .complete(messages, tools.to_vec(), cap, !tools.is_empty())
+            .await;
         let Ok(reply) = reply else {
             return Vec::new();
         };
@@ -671,6 +662,35 @@ mod tests {
         }
     }
 
+    /// A Deployment-scoped meter, so `SpaceModel` would sanitize an upstream
+    /// 400 instead of exposing its field names.
+    struct DeploymentMeter;
+
+    impl crate::billing::UsageMeter for DeploymentMeter {
+        fn scope(&self) -> neha::usage::ProviderScope {
+            neha::usage::ProviderScope::Deployment
+        }
+
+        fn begin_attempt(
+            &self,
+            _estimate: crate::billing::CallEstimate,
+        ) -> crate::billing::BoxMeterFuture<
+            '_,
+            Result<Option<crate::billing::ReservationGuard>, String>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn record_attempt(
+            &self,
+            _attempt: u32,
+            _usage: neha::usage::Usage,
+            _reported_cost_micro_usd: Option<u64>,
+        ) -> crate::billing::BoxMeterFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
     #[tokio::test]
     async fn a_flush_reuses_the_runs_tools_cache_key_and_disabled_tool_choice() {
         let (base, recorded, task) = recording_server(|_| responses_stream("[]")).await;
@@ -704,7 +724,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_flush_falls_back_to_no_tools_when_the_endpoint_refuses_tool_choice() {
+    async fn a_deployment_flush_degrades_tool_choice_inside_the_protocol() {
         use axum::http::StatusCode;
         use axum::response::IntoResponse;
 
@@ -720,20 +740,32 @@ mod tests {
                 )
                     .into_response()
             } else {
-                responses_stream("[]")
+                responses_stream(r#"[{"text": "the retry writes a lasting fact"}]"#)
             }
         })
         .await;
         let client = ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
-        let compactor = flush_compactor(&client, base);
+        let mut compactor = flush_compactor(&client, base);
+        compactor.meter = Some(std::sync::Arc::new(DeploymentMeter));
 
         let notes = compactor
             .flush(&[LoopMessage::user("hello")], &flush_tools())
             .await;
-        assert!(notes.is_empty(), "the compaction still reads an answer");
+        assert_eq!(
+            notes,
+            [FlushedNote {
+                text: "the retry writes a lasting fact".to_owned(),
+                replaces: Vec::new(),
+            }],
+            "the flush reads the notes from the retried request"
+        );
 
         let bodies = recorded.lock().unwrap();
-        assert_eq!(bodies.len(), 2, "one fallback request");
+        assert_eq!(
+            bodies.len(),
+            2,
+            "the protocol adapter retries once; compaction adds no attempt"
+        );
         assert_eq!(bodies[0]["tool_choice"], "none");
         assert_eq!(bodies[1]["prompt_cache_key"], "neha:cache");
         assert!(

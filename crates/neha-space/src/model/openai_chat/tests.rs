@@ -633,11 +633,23 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
         &crate::model::Reasoning::None,
         Vec::new(),
         true,
+        true,
     ))
     .unwrap();
     assert_eq!(body["prompt_cache_key"], "neha:cache");
     assert_eq!(body["tool_choice"], "none");
     assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+    // A refused private call sends no tools at all, so nothing can be called.
+    let body = serde_json::to_value(super::request_body(
+        &official,
+        &crate::model::Reasoning::None,
+        Vec::new(),
+        true,
+        false,
+    ))
+    .unwrap();
+    assert!(body.get("tools").is_none(), "{body}");
+    assert!(body.get("tool_choice").is_none(), "{body}");
 
     let mut proxy = request("https://proxy.example/v1", "sk-test");
     proxy.cache_key = Some("neha:cache".to_owned());
@@ -652,6 +664,7 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
         &crate::model::Reasoning::None,
         Vec::new(),
         false,
+        true,
     ))
     .unwrap();
     assert!(body.get("prompt_cache_key").is_none(), "{body}");
@@ -694,6 +707,67 @@ async fn a_third_party_gateway_sends_no_prompt_cache_key() {
         "a proxy of another host never reads the OpenAI-only field: {body}"
     );
     assert_eq!(body["tool_choice"], "none", "{body}");
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_tool_choice_rejection_retries_without_tools() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let stream = sse(&[
+        serde_json::json!({"choices": [{"delta": {"content": "done"}}]}),
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+    ]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let stream = stream.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(serde_json::json!({"error": {
+                            "message": "Unsupported parameter: tool_choice",
+                            "param": "tool_choice",
+                            "code": "unknown_parameter",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(format!("{stream}data: [DONE]\n\n"))
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = request(&base, "sk-test");
+    request.disable_tools = true;
+    request.tools = vec![tool("read_file")];
+
+    let reply = client.chat(request).await.unwrap();
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies[0]["tool_choice"], "none");
+    assert_eq!(bodies[0]["tools"][0]["function"]["name"], "read_file");
+    assert!(
+        bodies[1].get("tool_choice").is_none() && bodies[1].get("tools").is_none(),
+        "the retry sends no tools the Model could call: {}",
+        bodies[1]
+    );
     task.abort();
 }
 
