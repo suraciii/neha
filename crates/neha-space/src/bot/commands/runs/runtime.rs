@@ -281,6 +281,13 @@ impl RedactingRuntime<'_> {
             }
             _ => neha_computer::local::ProcessCursors::default(),
         };
+        // Register the Run on the target before its start frame leaves. A
+        // failure, a cancellation, or a timeout on that frame may leave a
+        // session the Space never learned a session id for; the Run's end can
+        // still end it by (bot, run) when the Computer was named this early.
+        if starting {
+            self.process_sessions().opening(target, self.run);
+        }
         let result = runtime
             .process(self.bot, self.run, call.clone(), cursors)
             .await;
