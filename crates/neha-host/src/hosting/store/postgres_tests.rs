@@ -339,7 +339,7 @@ async fn postgres_login_rechecks_the_password_under_the_account_lock() {
         .await
         .unwrap();
     let blocked = blocked_store
-        .create_session_checked(account.id, "old-hash", "browser", "", &[12; 32])
+        .create_session_checked(account.id, "old-hash", None, "browser", "", &[12; 32])
         .await
         .unwrap_err();
     match blocked {
@@ -355,7 +355,7 @@ async fn postgres_login_rechecks_the_password_under_the_account_lock() {
         .unwrap();
     transaction.commit().await.unwrap();
     let result = store
-        .create_session_checked(account.id, "old-hash", "browser", "", &[12; 32])
+        .create_session_checked(account.id, "old-hash", None, "browser", "", &[12; 32])
         .await;
     assert!(matches!(
         result,
@@ -451,7 +451,7 @@ async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
     let login = tokio::spawn(async move {
         let store = HostStore::open_postgres(login_pool).await?;
         let session = store
-            .create_session_checked(account.id, "hash", "browser", "", &[22; 32])
+            .create_session_checked(account.id, "hash", None, "browser", "", &[22; 32])
             .await?;
         let token = store
             .issue_space_session(space, account.id, session.id)

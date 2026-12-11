@@ -817,6 +817,9 @@ export default function HostApp() {
                   account={account() as HostAccount}
                   config={known()}
                   onSignedOut={signedOut}
+                  onEmailChanged={(value) =>
+                    setConfig((current) => (current ? { ...current, account: value } : current))
+                  }
                 />
               </Show>
 

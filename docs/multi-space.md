@@ -250,6 +250,9 @@ Set `NEHA_MAIL_URL` to an HTTPS endpoint that accepts
 `NEHA_MAIL_FROM` for the sender; it defaults to `no-reply@<domain>`. The
 deployment follows no redirect and times out after ten seconds.
 
+Set exactly one of `NEHA_MAIL_URL` or `NEHA_SMTP_URL`; a deployment that sets
+both refuses to start.
+
 For Resend, configure:
 
 ```bash
@@ -267,19 +270,43 @@ The JSON request carries `text` and `html` bodies; a gateway that reads only
 `text` ignores `html`. Every request sends `User-Agent: neha/<version>`,
 because a provider behind a CDN refuses a request without a User-Agent.
 
+`NEHA_SMTP_URL` delivers through a standard SMTP relay, such as a self-hosted
+relay, AWS SES SMTP, or Aliyun DirectMail:
+
+- `smtps://user:pass@smtp.example.com:465` uses implicit TLS; port 465 is the
+  default when the URL names none.
+- `smtp://user:pass@smtp.example.com:587` starts in plaintext and requires a
+  STARTTLS upgrade; port 587 is the default. A relay that does not upgrade is
+  refused before any credential or message is sent.
+- `smtp://127.0.0.1:1025` may stay plaintext only when the host is loopback
+  (`127.0.0.1`, `::1`, or `localhost`), for a local test relay; every other
+  host requires TLS.
+
+SMTP credentials live in the URL userinfo and are percent-decoded.
+`NEHA_MAIL_TOKEN` is used by the HTTP gateway only. A relay URL that carries a
+password never appears in an error message or a log line. An SMTP diagnostic
+keeps only the relay's numeric reply code and a locally generated sentence: a
+rejected reply and a deferred reply name their code, and a failure without a
+reply names one class, `dns`, `connection`, `tls`, `timeout`, or `other`. The
+relay's own reply text is never kept, because it may echo the recipient, the
+code, or a credential. The templates, the `hosting.email.failed` diagnostics,
+the retry rule, and `neha operator mail test` are identical for both
+transports; a failure detail names an SMTP reply code such as `550` where the
+HTTP gateway names a status such as `403`.
+
 With a mailer configured, redeeming an Account invitation asks for a six-digit
 code that the page sends to the chosen email. Password reset and passwordless
 Email OTP sign-in (`/api/host/login/code/request` and `/api/host/login/code/verify`)
 use the same six-digit code mechanism. Each code lives five minutes, may be tried
-five times, and is used once. Without `NEHA_MAIL_URL`, a deployment is in self-test
-mode: Account invitations need no email code, Email OTP is off, and password reset
-reports that email delivery is not configured.
+five times, and is used once. Without a configured mail transport, a deployment
+is in self-test mode: Account invitations need no email code, Email OTP is off,
+and password reset reports that email delivery is not configured.
 
 An email address proves ownership only after an Account verifies it. Accounts
 made in self-test mode, and the first Operator, start unverified; they can
 verify from their signed-in root session (or `neha email verify`) before using
 password reset. An invitation redemption or Email OTP sign-up that required a code
-marks the new Account verified. When `NEHA_MAIL_URL` is configured, automatic
+marks the new Account verified. When a mail transport is configured, automatic
 initial Deployment credits are granted only after email verification.
 
 An Operator proves delivery with `neha operator mail test <address>`. The
@@ -302,8 +329,8 @@ error or a 5xx answer; a 4xx answer is terminal.
 
 In a Cluster deployment, these variables live on the `neha-host` Deployment,
 which owns registration and email delivery. The overlay leaves the mail values
-empty; [Cluster operations](cluster.md#prerequisites) covers the HTTPS egress
-rule.
+empty; [Cluster operations](cluster.md#prerequisites) covers the mail egress
+rules: HTTPS 443 for the HTTP gateway, or TCP 465/587 for the SMTP relay.
 
 ## Admission policy (invite-only vs. open registration)
 
@@ -320,7 +347,7 @@ and `default_space_quota` (`1` by default in multi-Space mode).
   Space invitation; open registration returns `403 registration_closed` and
   Email OTP requests never reveal whether an email has an Account.
 - In `open` mode, new people can create an Account directly with a password or
-  with a one-time Email OTP code (when `NEHA_MAIL_URL` is configured). A
+  with a one-time Email OTP code (when a mail transport is configured). A
   single-Space Deployment adds the new Account to the default Space as a Member;
   a multi-Space Deployment with `default_space_quota >= 1` creates a starter
   Space immediately and hands the browser straight into it. Passwordless

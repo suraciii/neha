@@ -65,6 +65,10 @@ pub struct Challenge {
     /// The confirmed seed's sealed bytes at issue; a reset or a new
     /// enrollment voids the challenge.
     pub sealed: Vec<u8>,
+    /// The normalized sign-in identifier the password was checked against on a
+    /// Hosted Deployment; an address change voids the challenge.
+    #[serde(default)]
+    identifier: Option<String>,
     /// The codes tried so far.
     tries: u8,
     /// Whether a code matched and the sign-in is finishing, so a second
@@ -73,9 +77,21 @@ pub struct Challenge {
     expires_at: i64,
 }
 
-/// What a live challenge names: its account, the client the session will
-/// name, the password hash it was issued against, and the sealed seed.
-pub type Waiting = (Principal, SessionClient, String, Vec<u8>);
+/// What a live challenge names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    /// The account whose password checked out.
+    pub account: Principal,
+    /// The client the session will name.
+    pub client: SessionClient,
+    /// The password hash the password was checked against.
+    pub password_hash: String,
+    /// The confirmed seed's sealed bytes at issue.
+    pub sealed: Vec<u8>,
+    /// The sign-in identifier the password was checked against, when the
+    /// Deployment signs in by email.
+    pub identifier: Option<String>,
+}
 
 /// The challenges waiting for a code, and the confirmation attempts each
 /// account made.
@@ -94,12 +110,17 @@ impl Challenges {
     }
 
     /// Holds a second step for the account and returns its identifier.
+    ///
+    /// `identifier` is the normalized sign-in identifier the password was
+    /// checked against on a Hosted Deployment, so a later address change voids
+    /// the challenge. A username deployment passes `None`.
     pub async fn issue(
         &self,
         account: Principal,
         client: SessionClient,
         password_hash: String,
         sealed: Vec<u8>,
+        identifier: Option<String>,
     ) -> String {
         let mut id = [0_u8; CHALLENGE_BYTES];
         rand::rng().fill_bytes(&mut id);
@@ -111,6 +132,7 @@ impl Challenges {
             client,
             password_hash,
             sealed,
+            identifier,
             tries: 0,
             settling: false,
             expires_at: unix_micros_now()
@@ -283,12 +305,13 @@ impl Default for Challenges {
 }
 
 fn waiting(challenge: &Challenge) -> Waiting {
-    (
-        challenge.account.clone(),
-        challenge.client.clone(),
-        challenge.password_hash.clone(),
-        challenge.sealed.clone(),
-    )
+    Waiting {
+        account: challenge.account.clone(),
+        client: challenge.client.clone(),
+        password_hash: challenge.password_hash.clone(),
+        sealed: challenge.sealed.clone(),
+        identifier: challenge.identifier.clone(),
+    }
 }
 
 /// A new seed, and the code an Authenticator shows for it right now.
@@ -472,6 +495,7 @@ mod tests {
                     SessionClient::new("cli", "ada"),
                     "hash".to_owned(),
                     vec![1],
+                    None,
                 )
                 .await
         }
@@ -486,10 +510,7 @@ mod tests {
                 true
             })
             .await;
-        assert_eq!(
-            settled.map(|(settled, _, _, _)| settled.id),
-            Some(account.id)
-        );
+        assert_eq!(settled.map(|settled| settled.account.id), Some(account.id));
         assert_eq!(challenges.peek(&id).await, None);
         assert_eq!(challenges.complete(&id, || true).await, None);
         challenges.spend(&id).await;
@@ -538,6 +559,7 @@ mod tests {
                         SessionClient::new("cli", "ada"),
                         "hash".to_owned(),
                         vec![1],
+                        None,
                     )
                     .await,
             );

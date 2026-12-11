@@ -16,6 +16,8 @@ export default function HostAccountPage(props: {
   account: HostAccount;
   config: DeploymentConfig;
   onSignedOut: () => void;
+  /** Reports the Account after it moves to a new email address. */
+  onEmailChanged?: (account: HostAccount) => void;
 }) {
   const [sessions, setSessions] = createSignal<Session[]>([]);
   const [sessionsStatus, setSessionsStatus] = createSignal<SessionsStatus>("idle");
@@ -201,6 +203,10 @@ export default function HostAccountPage(props: {
           )
         }
         onNote={() => {}}
+        onEmailChanged={(account) => {
+          void refreshIdentity();
+          props.onEmailChanged?.(account);
+        }}
       />
       <Show when={error()}>
         {(reason) => (

@@ -403,6 +403,7 @@ fn main() {
         neha_host_api::CreatedSpaceInvitation,
         neha_host_api::CreatedSpaceResponse,
         neha_host_api::DeploymentConfig,
+        neha_host_api::EmailChangeResponse,
         neha_host_api::DeviceApprovalResponse,
         neha_host_api::HostAccount,
         neha_host_api::HostDeploymentConfig,

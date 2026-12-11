@@ -383,6 +383,32 @@ impl PostgresHostStore {
         Ok(removed.rows_affected() != 0)
     }
 
+    /// Advances the confirmed seed's accepted step when `step` is newer.
+    pub async fn consume_authenticator_step(
+        &self,
+        account: Id,
+        sealed_seed: &[u8],
+        step: u64,
+    ) -> Result<bool, HostError> {
+        let step = i64::try_from(step).unwrap_or(i64::MAX);
+        let mut transaction = self.pool.begin().await?;
+        lock_account(&mut transaction, account).await?;
+        let consumed = pg_query(
+            "UPDATE host_authenticators SET last_step = $1, updated_at = $2 \
+             WHERE account_id = $3 AND confirmed = 1 AND sealed_seed = $4 \
+               AND (last_step IS NULL OR last_step < $5)",
+        )
+        .bind(step)
+        .bind(Timestamp::now().as_microseconds())
+        .bind(account.to_string())
+        .bind(sealed_seed)
+        .bind(step)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(consumed.rows_affected() == 1)
+    }
+
     /// Returns whether an Account has a confirmed Authenticator.
     pub async fn has_authenticator(&self, account: Id) -> Result<bool, HostError> {
         let confirmed: Option<i64> = pg_query_scalar(
@@ -410,7 +436,7 @@ impl PostgresHostStore {
     }
 
     /// Completes a password-plus-code sign-in while checking the password,
-    /// sealed seed, and unconsumed step under one write lock.
+    /// sealed seed, unconsumed step, and expected address under one write lock.
     #[allow(clippy::too_many_arguments)]
     pub async fn finish_authenticator_sign_in(
         &self,
@@ -418,6 +444,7 @@ impl PostgresHostStore {
         password_hash: &str,
         sealed_seed: &[u8],
         step: u64,
+        expected_email: Option<&str>,
         kind: &str,
         name: &str,
         token_hash: &[u8; 32],
@@ -425,15 +452,19 @@ impl PostgresHostStore {
         let step = i64::try_from(step).unwrap_or(i64::MAX);
         let mut transaction = self.pool.begin().await?;
         lock_account(&mut transaction, account).await?;
-        let current: Option<(String, String)> =
-            pg_query_as("SELECT a.password_hash, a.status FROM host_accounts a WHERE a.id = $1")
-                .bind(account.to_string())
-                .fetch_optional(&mut *transaction)
-                .await?;
-        let Some((current, status)) = current else {
+        let current: Option<(String, String, Option<String>)> = pg_query_as(
+            "SELECT a.password_hash, a.status, a.email FROM host_accounts a WHERE a.id = $1",
+        )
+        .bind(account.to_string())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((current, status, email)) = current else {
             return Err(HostError::SignInChanged);
         };
-        if status != "active" || current != password_hash {
+        if status != "active"
+            || current != password_hash
+            || expected_email.is_some_and(|expected| email.as_deref() != Some(expected))
+        {
             return Err(HostError::SignInChanged);
         }
         let seed: Option<(Vec<u8>, i64)> = pg_query_as(

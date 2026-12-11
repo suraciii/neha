@@ -143,9 +143,15 @@ fn refused_serve(environment: &[(&str, &str)]) -> String {
 
 /// Runs the real CLI with one home and asserts it never prints a listener.
 fn refused_serve_at(home: &Path, environment: &[(&str, &str)]) -> String {
+    refused_serve_on_port_at(home, 0, environment)
+}
+
+/// Runs the real CLI on one port and asserts it never prints a listener.
+fn refused_serve_on_port_at(home: &Path, port: u16, environment: &[(&str, &str)]) -> String {
+    let port = port.to_string();
     let mut command = Command::new(BIN);
     command
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", port.as_str()])
         .env("NEHA_HOME", home)
         .env("XDG_CONFIG_HOME", home.join("xdg"))
         .env_remove("NEHA_PUBLIC_URL")
@@ -159,6 +165,10 @@ fn refused_serve_at(home: &Path, environment: &[(&str, &str)]) -> String {
         "NEHA_KEK",
         "NEHA_KEK_FILE",
         "NEHA_MASTER_KEY",
+        "NEHA_MAIL_URL",
+        "NEHA_MAIL_TOKEN",
+        "NEHA_MAIL_FROM",
+        "NEHA_SMTP_URL",
         "NEHA_TEST_ALLOW_SQLITE_CLUSTER",
     ] {
         command.env_remove(name);
@@ -219,6 +229,119 @@ fn an_unusable_proxy_list_refuses_before_the_home_opens() {
     assert!(
         stderr.contains("NEHA_TRUSTED_PROXIES"),
         "unexpected refusal: {stderr}"
+    );
+}
+
+#[test]
+fn two_mail_transports_refuse_to_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let stderr = refused_serve_at(
+        directory.path(),
+        &[
+            ("NEHA_MAIL_URL", "https://api.resend.com/emails"),
+            ("NEHA_SMTP_URL", "smtp://127.0.0.1:1025"),
+        ],
+    );
+    assert!(
+        stderr.contains("set NEHA_MAIL_URL or NEHA_SMTP_URL, not both"),
+        "unexpected refusal: {stderr}"
+    );
+}
+
+#[test]
+fn a_malformed_mail_transport_refuses_before_an_occupied_port_is_bound() {
+    let directory = tempfile::tempdir().unwrap();
+    // Occupy the port the CLI is asked to serve on: only a configuration
+    // check that runs before the bind can report the mail refusal.
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("an occupied port");
+    let port = occupied.local_addr().expect("the occupied port").port();
+    let stderr = refused_serve_on_port_at(
+        directory.path(),
+        port,
+        &[
+            ("NEHA_MAIL_URL", "https://api.resend.com/emails"),
+            ("NEHA_SMTP_URL", "smtp://127.0.0.1:1025"),
+        ],
+    );
+    assert!(
+        stderr.contains("set NEHA_MAIL_URL or NEHA_SMTP_URL, not both"),
+        "unexpected refusal: {stderr}"
+    );
+    assert!(
+        !stderr.contains("cannot bind"),
+        "the mail configuration is reported before the listener binds: {stderr}"
+    );
+
+    let stderr = refused_serve_on_port_at(
+        directory.path(),
+        port,
+        &[("NEHA_SMTP_URL", "https://relay.example.com:465")],
+    );
+    assert!(
+        stderr.contains("the SMTP URL must be an smtp or smtps URL"),
+        "unexpected refusal: {stderr}"
+    );
+    assert!(
+        !stderr.contains("cannot bind"),
+        "the mail configuration is reported before the listener binds: {stderr}"
+    );
+}
+
+#[test]
+fn a_misconfigured_smtp_transport_refuses_to_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let stderr = refused_serve_at(
+        directory.path(),
+        &[(
+            "NEHA_SMTP_URL",
+            "https://relay-user:relay-secret@example.com",
+        )],
+    );
+    assert!(
+        stderr.contains("the SMTP URL must be an smtp or smtps URL"),
+        "unexpected refusal: {stderr}"
+    );
+    assert!(
+        !stderr.contains("relay-secret"),
+        "the relay password stayed out of stderr: {stderr}"
+    );
+
+    let stderr = refused_serve_at(
+        directory.path(),
+        &[
+            (
+                "NEHA_SMTP_URL",
+                "smtp://relay-user:relay-secret@smtp.example.com:587",
+            ),
+            ("NEHA_MAIL_FROM", "not a mailbox"),
+        ],
+    );
+    assert!(
+        stderr.contains("the email From address is not valid"),
+        "unexpected refusal: {stderr}"
+    );
+    assert!(
+        !stderr.contains("relay-secret"),
+        "the relay password stayed out of stderr: {stderr}"
+    );
+}
+
+/// A deployment configured with an SMTP relay starts and serves its health
+/// endpoint, so the env wiring accepts the loopback relay and the From value.
+#[test]
+fn an_smtp_transport_starts_the_deployment() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let (_space, url, _invite) = serve_with_environment(
+        &home,
+        &[
+            ("NEHA_SMTP_URL", "smtp://127.0.0.1:1025"),
+            ("NEHA_MAIL_FROM", "Neha <no-reply@example.com>"),
+        ],
+    );
+    assert!(
+        url.starts_with("http://127.0.0.1:"),
+        "the SMTP-configured deployment serves its address: {url}"
     );
 }
 
@@ -527,6 +650,11 @@ fn serve_once(
         .env_remove("NEHA_WORKER_SUPERVISOR_TOKEN")
         .env_remove("NEHA_WORKER_ALWAYS_ON")
         .env_remove("NEHA_WORKER_IDLE_SECONDS")
+        // A fixture's mail transport is the test's choice, not the host's.
+        .env_remove("NEHA_MAIL_URL")
+        .env_remove("NEHA_MAIL_TOKEN")
+        .env_remove("NEHA_MAIL_FROM")
+        .env_remove("NEHA_SMTP_URL")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (name, value) in environment {

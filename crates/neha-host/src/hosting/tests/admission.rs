@@ -34,11 +34,7 @@ async fn start_mail_capture() -> (Mailer, Arc<Mutex<Vec<Value>>>, tokio::task::J
         let _ = axum::serve(listener, router).await;
     });
     (
-        Mailer {
-            url: format!("http://{address}/mail"),
-            token: None,
-            from: "no-reply@neha.test".to_owned(),
-        },
+        Mailer::http(format!("http://{address}/mail"), None, "no-reply@neha.test"),
         calls,
         task,
     )

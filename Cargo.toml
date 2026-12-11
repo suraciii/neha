@@ -39,6 +39,15 @@ hmac = "0.13"
 http-body-util = "0.1"
 jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
 json-subscriber = { version = "0.3.1", features = ["tracing-log"] }
+# Native SMTP delivery next to the HTTP JSON gateway. The defaults would pull
+# native-tls and the hostname crate; rustls matches the rest of the workspace.
+lettre = { version = "0.11.26", default-features = false, features = [
+  "builder",
+  "smtp-transport",
+  "pool",
+  "tokio1",
+  "tokio1-rustls-tls",
+] }
 libc = "0.2"
 rand = "0.10"
 rustls = { version = "0.23", default-features = false }

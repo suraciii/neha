@@ -6,11 +6,7 @@ const MAIL_TEST_PATH: &str = "/api/host/admin/mail/test";
 const RECIPIENT: &str = "ops@example.test";
 
 fn mailer(url: &str) -> Mailer {
-    Mailer {
-        url: url.to_owned(),
-        token: None,
-        from: "no-reply@neha.test".to_owned(),
-    }
+    Mailer::http(url, None, "no-reply@neha.test")
 }
 
 /// Signs the Operator in as the CLI does: one Host Session used as a Bearer token.
