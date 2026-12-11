@@ -85,7 +85,7 @@ interface PanelTarget {
 // carries a target; an MCP call or a record operation names none, so the newest
 // action with a target speaks for the Run.
 const COMPUTER_TOOL =
-  /^(shell|read_file|write_file|list_files|run_skill_script|screenshot|screen_act|app_)/;
+  /^(shell|read_file|write_file|list_files|run_skill_script|screenshot|screen_act|transfer_file|app_)/;
 
 function latestActionComputer(activity: RunActivity | null, home: string | null): string | null {
   if (activity === null) return null;

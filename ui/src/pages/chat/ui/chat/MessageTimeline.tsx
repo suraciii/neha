@@ -343,7 +343,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               !props.group && (props.bot === null || props.bot.owner === props.account.id)
             }
             group={!!props.group}
-            allowAllOffered={!props.group}
+            allowAllOffered={
+              !props.group &&
+              status
+                .waiting()
+                .every((card) => !("reason" in card) || card.reason !== "cross_computer_pivot")
+            }
             pending={props.deciding === approval().approval}
             readOnly={unavailable()}
             stack={status.waiting()}

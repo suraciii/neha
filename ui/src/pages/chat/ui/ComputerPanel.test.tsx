@@ -790,7 +790,7 @@ describe("ComputerPanel Computer targets", () => {
     activity.actions.push({
       action: "a2",
       step: 1,
-      tool: "shell",
+      tool: "transfer_file",
       server: null,
       status: "running",
       error: null,

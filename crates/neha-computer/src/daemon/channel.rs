@@ -1041,13 +1041,14 @@ impl ActionUse {
         }
     }
 
-    fn finish(mut self) {
+    fn finish(mut self, status: Option<String>) {
         self.finished = true;
         tracing::debug!(
             target: "neha::computer",
             event = "computer.action",
             phase = "finished",
             bot_id = %self.bot,
+            status = ?status,
             "a Computer action finished"
         );
     }
@@ -1133,7 +1134,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                     screen_generation,
                 )
                 .await;
-                activity.finish();
+                activity.finish(None);
                 return result;
             }
             let runtime = match bot_runtime(
@@ -1168,7 +1169,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                     .await
             };
             let picture = runtime.take_picture().map(|picture| wire_picture(&picture));
-            activity.finish();
+            span.in_scope(|| activity.finish(Some(format!("{:?}", result.status))));
             *current.lock().expect("current action lock") = None;
             DeviceFrame::Result {
                 id,
