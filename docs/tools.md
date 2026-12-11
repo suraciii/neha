@@ -15,6 +15,8 @@ A Bot has four tools for files and processes, all starting in its own directory:
 
 A Bot on a worker-backed Hosted Computer whose Model reads images also has screen tools; [Watch and control a Bot's Screen](screen.md) covers them.
 
+The Bot also has five tools for a command that outlives one answer: `process_start`, `process_read`, `process_write`, `process_stop`, and `process_list`.
+
 Files move through the Bot's shell with `neha file get` and `neha chat send --file`; [Send and receive Files](files.md) covers them. On a Local Computer, every tool action goes through the approval gate; [Approvals](approvals.md) covers when it asks.
 
 The loop offers these tools to the Model. When the Model asks for a tool, the Space records the action, runs it on the Bot's Computer, records the result, and gives the result back to the Model. The Bot can take several steps this way before it answers in the Chat.
@@ -26,6 +28,18 @@ $NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-id>
 ```
 
 On a Hosted Computer, the sandbox mounts the Computer's Workspace root at `/workspace` and starts the shell in the Bot's directory inside it; [Computers](computer.md#the-hosted-computer) covers the sandbox and the Workspace root it lives in.
+
+## Long-running processes
+
+Use the `process_*` tools for a dev server, a long build, a test suite, or an interactive CLI such as `pi` or Codex. Use `shell` when the command finishes inside its 30-second limit.
+
+`process_start` runs the command under the same Workspace and access rules as `shell`, and answers a session id with the first output. `process_read` answers only output after the cursors the last read returned, and waits up to 30 seconds for new output or the session's end. `process_write` sends text, or the `interrupt` and `eof` signals. `process_stop` ends a session and its process tree, and `process_list` names the Run's sessions.
+
+A terminal session comes from `pty: true` and combines stdout and stderr on one stream; a session without it keeps them separate. A terminal session gives the command a real terminal, and its `TERM` defaults to `xterm-256color`. Windows runs a managed session over pipes, so `pty` there falls back and the answer says so.
+
+The output at the end of a stream can arrive one read later, because a credential split across two reads must never appear half-plain. A later read returns the rest. The read that sees the process end answers `exited: true` with its exit code or signal.
+
+A session ends with its Run, with `process_stop`, or when its Computer's channel closes. A Subagent may drive a session for work that must outlive the Chat turn; [Background work with Subagents](#background-work-with-subagents) covers it. [Approvals](approvals.md) covers the start's card.
 
 ## Ask for work
 

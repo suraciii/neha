@@ -366,7 +366,7 @@ The Computer record stays. It is shown offline, its Bots stay assigned and keep 
 
 ## Gaps
 
-- Managed long-running process and PTY sessions with incremental output reads, mid-flight input, and exit wakeup are not yet implemented; Bots currently rely on short-timeout `shell` commands and polling.
+- A background process lifecycle that outlives its Run is not yet implemented; every managed process session ends with its Run.
 - Explicit Local Computer bridging for a User's existing CLI login state (such as `~/.codex` or `~/.pi`) under granted-folder isolation is not yet implemented; Bots currently use Vault API keys or full access.
 - A process-local Hosted Computer has no on-demand stop; it is always awake.
 - Removing the last Bot from a Hosted Computer does not remove its Worker or Workspace root.
