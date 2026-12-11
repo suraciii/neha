@@ -226,3 +226,54 @@ async fn a_grant_names_only_the_callers_computer_and_bot() {
         error.message()
     );
 }
+
+#[tokio::test]
+async fn a_legacy_hosted_grant_can_still_be_revoked() {
+    let (space, owner, _home, _laptop, bot) = setup().await;
+    let hosted = Id::new();
+    space
+        .record(
+            Id::new(),
+            "hosted-grant",
+            vec![EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner.id),
+                json!({
+                    "computer": hosted,
+                    "owner": owner.id,
+                    "kind": "hosted",
+                    "workspace": "/tmp/hosted",
+                    "name": "Worker",
+                }),
+            )],
+            json!({"owner": owner.id}),
+        )
+        .await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .computer_grants
+        .insert((hosted, bot));
+    execute(
+        &space.context(),
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ComputerGrantRemove {
+            computer: hosted,
+            bot,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .has_computer_grant(hosted, bot)
+    );
+}

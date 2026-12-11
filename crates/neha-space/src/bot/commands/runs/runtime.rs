@@ -1095,6 +1095,65 @@ impl RedactingRuntime<'_> {
         Ok(runtime)
     }
 
+    /// Writes one transferred file through a one-shot write root.
+    ///
+    /// A full-access destination must not be demoted by the daemon's narrower
+    /// delivery runtime, and an ordinary destination must not widen. The
+    /// temporary frame names the file's own directory, so both cases write
+    /// exactly the path the User approved.
+    async fn write_transfer(&self, computer: Id, path: &str, bytes: Vec<u8>) -> Result<(), String> {
+        let access = self
+            .log
+            .as_ref()
+            .map(|log| log.access.scoped(self.computer, computer))
+            .unwrap_or_default();
+        let style = self
+            .log
+            .as_ref()
+            .map(|log| log.links().path_style(computer))
+            .unwrap_or_default();
+        let absolute =
+            path.starts_with('/') || path.starts_with('\\') || path.get(1..2) == Some(":");
+        let roots = if absolute {
+            vec![parent_root(path, style)]
+        } else {
+            Vec::new()
+        };
+        let plane = self
+            .plane
+            .as_ref()
+            .map(Arc::clone)
+            .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)))
+            .ok_or_else(|| "the Space has no command plane".to_owned())?;
+        let Some(link) = plane.links.link(computer) else {
+            if computer == self.computer {
+                return self
+                    .inner
+                    .write_bytes(path, bytes)
+                    .await
+                    .map_err(|error| error.to_string());
+            }
+            return Err("the Computer is offline".to_owned());
+        };
+        let timeout = self
+            .deps
+            .map(|deps| deps.tool_timeout)
+            .unwrap_or_default()
+            .saturating_add(crate::remote::TIMEOUT_GRACE);
+        crate::remote::RemoteRuntime::new(link, self.bot, plane.links.ids(), timeout)
+            .with_access(neha_computer::channel::AccessFrame {
+                full_access: false,
+                write_roots: roots,
+                read_roots: access.read_grants,
+                current_grants: None,
+                current_read_grants: None,
+            })
+            .with_env(self.system_env.clone())
+            .write_bytes(path, bytes)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Answers `list_computers` from the projection and the live links.
     fn list_computers(&self) -> neha_computer::ActionResult {
         let Ok(state) = self.state.read() else {
@@ -1280,12 +1339,8 @@ impl RedactingRuntime<'_> {
                 neha_loop::tools::MAX_TRANSFER_FILE_BYTES
             )));
         }
-        let destination = match self.runtime_for(to).await {
-            Ok(runtime) => runtime,
-            Err(error) => return Ok(neha_computer::ActionResult::failed(error)),
-        };
         let size = bytes.len();
-        match destination.write_bytes(&call.to_path, bytes).await {
+        match self.write_transfer(to, &call.to_path, bytes).await {
             Ok(()) => Ok(neha_computer::ActionResult::succeeded(ToolOutput::full(
                 json!({
                     "from_computer": from,
@@ -1784,5 +1839,19 @@ fn screen_command_kind(command: &ScreenCommand) -> &'static str {
         ScreenCommand::Wait { .. } => "wait",
         ScreenCommand::Screenshot => "screenshot",
         _ => "screen",
+    }
+}
+
+/// Returns the directory part of one absolute path in the Computer's style.
+fn parent_root(path: &str, style: neha::folder::PathStyle) -> String {
+    let separator = if style == neha::folder::PathStyle::Windows {
+        '\\'
+    } else {
+        '/'
+    };
+    match path.rfind(separator) {
+        Some(0) => separator.to_string(),
+        Some(index) if index + 1 < path.len() => path[..index].to_owned(),
+        _ => path.to_owned(),
     }
 }

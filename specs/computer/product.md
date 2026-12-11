@@ -79,7 +79,7 @@ A Grant names a Local Computer only in this version; granting a Hosted Computer 
 
 Each Computer carries its own folders, full access, Approval rules, and screen generation. A lasting Allow on the Home Computer never covers a granted Computer, and a record written before Grants existed covers the Home Computer only.
 
-A Run that read from outside a granted Local Computer (an MCP result, an Action on another Computer) MUST ask once before it executes or writes there. The actions are `shell`, `write_file`, `run_skill_script`, an `app_*` write, or a file written by `transfer_file`.
+A Run that read from outside a granted Local Computer (an MCP result, an Action on another Computer) MUST ask once before it executes or writes there. The actions are `shell`, `write_file`, `run_skill_script`, or a file written by `transfer_file`.
 
 That card cannot be skipped by Minimal prompts or Auto review and never writes a lasting rule. Reads and commands on the target Computer itself do not taint the Run.
 

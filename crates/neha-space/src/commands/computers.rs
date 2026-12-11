@@ -1322,7 +1322,9 @@ async fn computer_grant(
         if view.owner != account.id {
             return Err(ApiError::not_found("no such Computer"));
         }
-        if view.kind != "local" {
+        // A Grant can only be added on a Local Computer; a legacy or corrupt
+        // Hosted Grant must still be removable.
+        if granted && view.kind != "local" {
             return Err(ApiError::invalid_argument(
                 "only a Local Computer can be granted to a Bot in this version",
             ));

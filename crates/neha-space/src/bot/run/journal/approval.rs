@@ -453,6 +453,20 @@ fn transfer_precheck(
     if source == destination {
         return Some("transfer_file needs two different Computers".to_owned());
     }
+    if from_path.split(['/', '\\']).any(|part| part == "..")
+        || to_path.split(['/', '\\']).any(|part| part == "..")
+    {
+        return Some("transfer_file does not copy through a parent directory".to_owned());
+    }
+    if source != home
+        && state
+            .computers
+            .get(&source)
+            .is_some_and(|view| view.kind == "local")
+        && !log.links().online(source)
+    {
+        return Some("the source Computer is offline, so nothing can be read there now".to_owned());
+    }
     if let Err(error) =
         crate::bot::computer_access::resolve_run_computer_use(state, run, bot, source)
     {
