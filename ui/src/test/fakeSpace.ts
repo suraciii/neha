@@ -267,6 +267,7 @@ const bot: Bot = {
   full_access: false,
   grants: [] as string[],
   read_grants: [],
+  computer_access: {},
   // The Space holds these as absent until a Bot names one, and a test may give
   // the Bot either.
   thinking: null as ThinkingLevel | null,
@@ -290,6 +291,7 @@ const otherBot: Bot = {
   full_access: false,
   grants: [] as string[],
   read_grants: [],
+  computer_access: {},
   thinking: null,
   model: null,
   response_mode: "mentions",
@@ -310,6 +312,7 @@ const thirdBot: Bot = {
   full_access: false,
   grants: [] as string[],
   read_grants: [],
+  computer_access: {},
   thinking: null,
   model: null,
   response_mode: "mentions",
@@ -333,6 +336,7 @@ const sharedBot: Bot = {
   full_access: false,
   grants: [],
   read_grants: [],
+  computer_access: {},
   thinking: null,
   model: null,
   response_mode: "mentions",
@@ -982,6 +986,7 @@ function ensureInitialBot() {
     full_access: false,
     grants: [],
     read_grants: [],
+    computer_access: {},
     picture: null,
     thinking: null,
     model: null,
@@ -3387,6 +3392,7 @@ export class FakeCommands {
           full_access: false,
           grants: [],
           read_grants: [],
+          computer_access: {},
           picture: asked.picture ?? null,
           thinking: null,
           model: null,
@@ -5122,6 +5128,8 @@ export class FakeCommands {
           | "group_threads_list"
           | "group_canvas_save"
           | "computer_add"
+          | "computer_grant_add"
+          | "computer_grant_remove"
           | "conversation_list"
           | "mcp_sign_in_finish"
           | "model_reset"

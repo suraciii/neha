@@ -33,6 +33,7 @@ const bot: Bot = {
   full_access: false,
   grants: [],
   read_grants: [],
+  computer_access: {},
   thinking: null,
   model: null,
   response_mode: "mentions",

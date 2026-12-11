@@ -4319,6 +4319,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const createdBot: Bot = {
       ...created.bot,
       read_grants: created.bot.read_grants ?? [],
+      // The create answer predates the map: its top-level access is the entry
+      // for the Bot's home Computer, the only one it may use until granted others.
+      computer_access: {
+        [created.bot.computer]: {
+          full_access: created.bot.full_access,
+          grants: created.bot.grants,
+          read_grants: created.bot.read_grants ?? [],
+        },
+      },
       created: new Date().toISOString(),
       skills: [],
       mcps: [],
