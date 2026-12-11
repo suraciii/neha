@@ -179,6 +179,10 @@
     gap: 6px;
   }
 
+  .plugin-filters--source {
+    margin-top: var(--sp-2);
+  }
+
   /* A row action is a text control with a 40px touch line. The line is the hit
    area, not a filled box: four Adds down a list must not read as four primary
    actions. */
@@ -341,6 +345,7 @@
 
   .plugin-manual__choices {
     margin: 0;
+    justify-self: start;
   }
 
   .plugin-manual__actions {
@@ -464,6 +469,17 @@
     min-height: 48px;
     padding: var(--sp-2) 0;
     border-bottom: 1px solid var(--line-soft);
+    cursor: pointer;
+  }
+
+  .plugin-bot:has(input:disabled) {
+    color: var(--ink-4);
+    cursor: not-allowed;
+  }
+
+  .plugin-bot__switch {
+    flex: none;
+    margin-left: auto;
   }
 
   .plugin-bot__text {

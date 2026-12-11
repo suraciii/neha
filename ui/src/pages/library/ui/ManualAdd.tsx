@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Bot } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 
 export interface ManualAddProps {
   accountId: string;
@@ -111,18 +112,18 @@ function CustomMcp(props: {
         </label>
       </div>
       <Show when={props.isAdmin && props.members > 1}>
-        <label class="field">
+        <div class="field">
           <span class="field__label">{t("plugins.connection.scope")}</span>
-          <select
-            class="input"
-            name="server_scope"
+          <SegmentedControl<"space" | "user">
+            label={t("plugins.connection.scope")}
             value={chosenScope()}
-            onChange={(event) => setScope(event.currentTarget.value as "space" | "user")}
-          >
-            <option value="space">{t("plugins.connection.scope.space")}</option>
-            <option value="user">{t("plugins.connection.scope.user")}</option>
-          </select>
-        </label>
+            items={[
+              { value: "space", label: t("plugins.connection.scope.space") },
+              { value: "user", label: t("plugins.connection.scope.user") },
+            ]}
+            onChange={setScope}
+          />
+        </div>
       </Show>
       <label class="field">
         <span class="field__label">{t("integrations.token")}</span>
@@ -365,35 +366,19 @@ export default function ManualAdd(props: ManualAddProps) {
   const kind = () => props.kind;
   return (
     <section class="plugin-manual" data-manual-add>
-      {/* biome-ignore lint/a11y/useSemanticElements: these are choice chips, not a form fieldset. */}
-      <div class="chips plugin-manual__choices" role="group" aria-label={t("plugins.manual.title")}>
-        <button
-          class={`chip chip--button${kind() === "mcp" ? " is-active" : ""}`}
-          type="button"
-          aria-pressed={kind() === "mcp" ? "true" : "false"}
-          onClick={() => props.onKind("mcp")}
-        >
-          {t("plugins.customMcp.title")}
-        </button>
-        <button
-          class={`chip chip--button${kind() === "skill" ? " is-active" : ""}`}
-          type="button"
-          aria-pressed={kind() === "skill" ? "true" : "false"}
-          onClick={() => props.onKind("skill")}
-        >
-          {t("plugins.customSkill.title")}
-        </button>
-        <Show when={props.isAdmin}>
-          <button
-            class={`chip chip--button${kind() === "source" ? " is-active" : ""}`}
-            type="button"
-            aria-pressed={kind() === "source" ? "true" : "false"}
-            onClick={() => props.onKind("source")}
-          >
-            {t("plugins.manual.source.title")}
-          </button>
-        </Show>
-      </div>
+      <SegmentedControl<ManualKind>
+        class="plugin-manual__choices"
+        label={t("plugins.manual.title")}
+        value={kind()}
+        items={[
+          { value: "mcp", label: t("plugins.customMcp.title") },
+          { value: "skill", label: t("plugins.customSkill.title") },
+          ...(props.isAdmin
+            ? [{ value: "source" as const, label: t("plugins.manual.source.title") }]
+            : []),
+        ]}
+        onChange={props.onKind}
+      />
       <Show when={kind() === "mcp"}>
         <CustomMcp
           isAdmin={props.isAdmin}

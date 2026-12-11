@@ -16,6 +16,7 @@ import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import {
   fileDownloadUrl,
   filterLibrary,
@@ -210,20 +211,16 @@ export default function BotLibrary(props: BotLibraryProps) {
 
   return (
     <div class="bot-library" ref={root}>
-      <fieldset class="bot-library__filters" aria-label={t("bot.library.filters")}>
-        <For each={LIBRARY_FILTERS}>
-          {(value) => (
-            <button
-              class={`chip chip--button${filter() === value ? " is-active" : ""}`}
-              type="button"
-              aria-pressed={filter() === value ? "true" : "false"}
-              onClick={() => setFilter(value)}
-            >
-              {t(`bot.library.filter.${value}`)}
-            </button>
-          )}
-        </For>
-      </fieldset>
+      <SegmentedControl<LibraryFilter>
+        class="bot-library__filters"
+        label={t("bot.library.filters")}
+        value={filter()}
+        items={LIBRARY_FILTERS.map((value) => ({
+          value,
+          label: t(`bot.library.filter.${value}`),
+        }))}
+        onChange={setFilter}
+      />
 
       <Show
         when={answer()}

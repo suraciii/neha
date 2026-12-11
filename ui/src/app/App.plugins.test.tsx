@@ -106,7 +106,7 @@ describe("Plugins Added and Manual add", () => {
     await openManual(view);
 
     expect(view.container.textContent).not.toContain("From a repository or URL");
-    expect(view.container.querySelector('select[name="server_scope"]')).toBeNull();
+    expect(view.container.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
     type(element<HTMLInputElement>(view, 'input[name="server_name"]'), "Docs");
     type(
       element<HTMLInputElement>(view, 'input[name="server_url"]'),
@@ -222,7 +222,7 @@ describe("Plugins Added and Manual add", () => {
       expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
     );
     click(button(view, "Edit scripts"));
-    expect(button(view, "Edit scripts").classList.contains("is-active")).toBe(true);
+    expect(button(view, "Edit scripts").getAttribute("aria-pressed")).toBe("true");
     type(element<HTMLInputElement>(view, 'input[name="skill_edit_script_name_0"]'), "daily.py");
     const content = element<HTMLTextAreaElement>(
       view,

@@ -12,6 +12,7 @@ import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import Icon from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { MemorySave } from "../../model/botPage";
 import type { Draft } from "../../model/botPanel";
 
@@ -321,20 +322,18 @@ export default function RulesTab(props: RulesTabProps) {
                   </div>
                 </Show>
                 <div class="field-row">
-                  <label class="field">
+                  <div class="field">
                     <span class="field__label">{t("bot.rules.effect")}</span>
-                    <select
-                      class="input"
-                      name="rule_effect"
+                    <SegmentedControl<Rule["effect"]>
+                      label={t("bot.rules.effect")}
                       value={props.effect()}
-                      onChange={(event) =>
-                        props.patch({ effect: event.currentTarget.value as Rule["effect"] })
-                      }
-                    >
-                      <option value="ask">{t("bot.rules.effect.ask")}</option>
-                      <option value="allow">{t("bot.rules.effect.allow")}</option>
-                    </select>
-                  </label>
+                      items={[
+                        { value: "ask", label: t("bot.rules.effect.ask") },
+                        { value: "allow", label: t("bot.rules.effect.allow") },
+                      ]}
+                      onChange={(effect) => props.patch({ effect })}
+                    />
+                  </div>
                   <label class="field">
                     <span class="field__label">{t("bot.rules.tool")}</span>
                     <select
@@ -539,19 +538,18 @@ export default function RulesTab(props: RulesTabProps) {
           }}
         >
           <div class="field-row">
-            <label class="field">
+            <div class="field">
               <span class="field__label">{t("bot.memory.kind")}</span>
-              <select
-                class="input"
-                name="memory_kind"
+              <SegmentedControl<MemoryKind>
+                label={t("bot.memory.kind")}
                 value={addKind()}
-                onChange={(event) => setAddKind(event.currentTarget.value as MemoryKind)}
-              >
-                <For each={KINDS}>
-                  {(kind) => <option value={kind}>{t(`bot.memory.${kind}s`)}</option>}
-                </For>
-              </select>
-            </label>
+                items={KINDS.map((kind) => ({
+                  value: kind,
+                  label: t(`bot.memory.${kind}s`),
+                }))}
+                onChange={setAddKind}
+              />
+            </div>
           </div>
           <label class="field">
             <span class="field__label">{t("bot.memory.text")}</span>

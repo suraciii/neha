@@ -208,24 +208,23 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
           onInput={(event) => setTags(event.currentTarget.value)}
         />
       </label>
-      <fieldset class="task-form__needs">
-        <legend class="field__label">{t("task.needs")}</legend>
-        <Show when={needsTasks().length === 0}>
-          <p class="field__hint">{t("task.create.needsEmpty")}</p>
-        </Show>
-        <For each={needsTasks()}>
-          {(task) => (
-            <label class="task-form__choice">
-              <input
-                type="checkbox"
-                checked={needs().includes(task.task)}
-                onChange={() => toggleNeed(task.task)}
-              />
-              <span>{taskTitle(task, props.titles)}</span>
-            </label>
-          )}
-        </For>
-      </fieldset>
+      <Show when={needsTasks().length > 0}>
+        <fieldset class="task-form__needs">
+          <legend class="field__label">{t("task.needs")}</legend>
+          <For each={needsTasks()}>
+            {(task) => (
+              <label class="check task-form__choice">
+                <input
+                  type="checkbox"
+                  checked={needs().includes(task.task)}
+                  onChange={() => toggleNeed(task.task)}
+                />
+                <span>{taskTitle(task, props.titles)}</span>
+              </label>
+            )}
+          </For>
+        </fieldset>
+      </Show>
       <Show when={error()}>
         {(said) => (
           <p class="field__error" role="alert">

@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Bot, TaskView, User } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { TASK_STATES, taskTitle } from "@/shared/lib/domain";
+import FilterChip from "@/shared/ui/FilterChip";
 import "./TaskList.css";
 
 interface TaskListProps {
@@ -63,24 +64,14 @@ export default function TaskList(props: TaskListProps) {
         <div class="task-list__filters">
           <Show when={tags().length > 0}>
             <fieldset class="task-list__tags" aria-label={t("task.filter.tags")}>
-              <button
-                class={`chip chip--button${selectedTags().length === 0 ? " is-active" : ""}`}
-                type="button"
-                aria-pressed={selectedTags().length === 0 ? "true" : "false"}
-                onClick={() => setSelectedTags([])}
-              >
+              <FilterChip active={selectedTags().length === 0} onClick={() => setSelectedTags([])}>
                 {t("task.filter.allTags")}
-              </button>
+              </FilterChip>
               <For each={tags()}>
                 {(tag) => (
-                  <button
-                    class={`chip chip--button${selectedTags().includes(tag) ? " is-active" : ""}`}
-                    type="button"
-                    aria-pressed={selectedTags().includes(tag) ? "true" : "false"}
-                    onClick={() => toggleTag(tag)}
-                  >
+                  <FilterChip active={selectedTags().includes(tag)} onClick={() => toggleTag(tag)}>
                     {tag}
-                  </button>
+                  </FilterChip>
                 )}
               </For>
             </fieldset>

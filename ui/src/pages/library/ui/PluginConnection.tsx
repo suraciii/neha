@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { McpServer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { ServerOAuthInfo } from "../model/library";
 import { serverConnection } from "../model/selectors";
 import ConnectionMark from "./ConnectionMark";
@@ -197,23 +198,23 @@ export default function PluginConnection(props: PluginConnectionProps) {
   return (
     <div class="plugin-connections">
       <Show when={canChooseScope()}>
-        <label class="field plugin-connections__scope">
+        <div class="field plugin-connections__scope">
           <span class="field__label">{t("plugins.connection.scope")}</span>
-          <select
-            class="input"
-            name="connection_scope"
+          <SegmentedControl<"space" | "user">
+            label={t("plugins.connection.scope")}
             value={props.scope}
             disabled={props.busy}
-            onChange={(event) => {
+            items={[
+              { value: "space", label: t("plugins.connection.scope.space") },
+              { value: "user", label: t("plugins.connection.scope.user") },
+            ]}
+            onChange={(next) => {
               setToken("");
               setConnecting(null);
-              props.onScopeChange(event.currentTarget.value as "space" | "user");
+              props.onScopeChange(next);
             }}
-          >
-            <option value="space">{t("plugins.connection.scope.space")}</option>
-            <option value="user">{t("plugins.connection.scope.user")}</option>
-          </select>
-        </label>
+          />
+        </div>
       </Show>
       <For each={props.servers}>
         {(server) => (

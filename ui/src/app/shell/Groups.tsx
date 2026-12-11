@@ -181,7 +181,7 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
           onInput={(event) => setName(event.currentTarget.value)}
         />
       </label>
-      <label class="group-sheet__choice">
+      <label class="check group-sheet__choice">
         <input
           type="checkbox"
           checked={isPublic()}
@@ -194,7 +194,7 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
           <legend class="group-sheet__legend">{t("group.new.users")}</legend>
           <For each={otherUsers()}>
             {(user) => (
-              <label class="group-sheet__choice">
+              <label class="check group-sheet__choice">
                 <input
                   type="checkbox"
                   checked={users().includes(user.id)}
@@ -211,7 +211,7 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
         <legend class="group-sheet__legend">{t("group.new.bots")}</legend>
         <For each={props.bots}>
           {(bot) => (
-            <label class="group-sheet__choice">
+            <label class="check group-sheet__choice">
               <input
                 type="checkbox"
                 checked={bots().includes(bot.id)}
