@@ -158,16 +158,24 @@ pub enum Finished {
 /// The deterministic cache-affinity key one Run's Conversation sends.
 ///
 /// The key hashes the Bot, the Chat, and the Thread (or the Chat itself as the
-/// root of a Conversation with no Thread). It carries no User text, and it
-/// stays the same for every step and every later Run in the same place, so a
-/// Provider routes them to one warm cache while another Bot or Thread keeps
-/// its own.
+/// root of a Conversation with no Thread), plus the Subagent identity when the
+/// Run is one. It carries no User text, and it stays the same for every step
+/// and every later Run in the same place, so a Provider routes them to one
+/// warm cache while another Bot, Thread, or Subagent keeps its own.
 pub(crate) fn cache_key_for_run(state: crate::state::StateRef<'_>, run: Id) -> Option<String> {
     let state = state.read().ok()?;
     let run = state.runs.get(&run)?;
     let thread_or_root = state.run_thread_id(run).unwrap_or(run.chat);
-    let digest =
-        crate::blobs::digest(format!("v1:{}:{}:{thread_or_root}", run.bot, run.chat).as_bytes());
+    let input = match run.subagent {
+        Some(subagent) => {
+            format!(
+                "v1:{}:{}:{thread_or_root}:sub:{subagent}",
+                run.bot, run.chat
+            )
+        }
+        None => format!("v1:{}:{}:{thread_or_root}", run.bot, run.chat),
+    };
+    let digest = crate::blobs::digest(input.as_bytes());
 
     Some(format!("neha:{}", &digest[..32]))
 }
@@ -2185,7 +2193,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_key_is_stable_per_conversation_and_isolated_by_bot_and_thread() {
+    fn a_cache_key_is_stable_per_conversation_and_isolated_by_bot_thread_and_subagent() {
         let bot = Id::new();
         let other_bot = Id::new();
         let chat = Id::new();
@@ -2195,6 +2203,11 @@ mod tests {
         let second = Id::new();
         let elsewhere = Id::new();
         let other_bot_run = Id::new();
+        let subagent = Id::new();
+        let sibling = Id::new();
+        let subagent_run = Id::new();
+        let sibling_run = Id::new();
+        let later_subagent_run = Id::new();
         let mut state = State::default();
         for (run, run_bot, run_thread) in [
             (first, bot, thread),
@@ -2206,6 +2219,18 @@ mod tests {
             view.bot = run_bot;
             view.chat = chat;
             view.thread_id = Some(run_thread);
+            state.runs.insert(run, view);
+        }
+        for (run, child) in [
+            (subagent_run, subagent),
+            (sibling_run, sibling),
+            (later_subagent_run, subagent),
+        ] {
+            let mut view = run_view(run);
+            view.bot = bot;
+            view.chat = chat;
+            view.thread_id = Some(thread);
+            view.subagent = Some(child);
             state.runs.insert(run, view);
         }
         let shared = SharedState::from_state(state);
@@ -2233,6 +2258,23 @@ mod tests {
             key,
             super::cache_key_for_run(&shared, other_bot_run).expect("the other Bot holds a key"),
             "another Bot keeps its own cache route"
+        );
+        let subagent_key =
+            super::cache_key_for_run(&shared, subagent_run).expect("the Subagent Run holds a key");
+        assert_ne!(
+            key, subagent_key,
+            "a Subagent Run keeps its own cache route"
+        );
+        assert_eq!(
+            subagent_key,
+            super::cache_key_for_run(&shared, later_subagent_run)
+                .expect("the later Subagent Run holds a key"),
+            "a later Run of the same Subagent keeps the same key"
+        );
+        assert_ne!(
+            subagent_key,
+            super::cache_key_for_run(&shared, sibling_run).expect("the sibling Run holds a key"),
+            "sibling Subagents keep their own cache routes"
         );
     }
 
