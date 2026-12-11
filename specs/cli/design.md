@@ -30,7 +30,7 @@ The CLI never forwards an identity command to the Command surface. [Space design
 
 Management is what a signed-in User changes on a Space: its Providers and Models, the Vault, a Bot and its memory, the access and Workspace of that Bot's Computer, Approval rules, and its Users' roles and Space invitations. An authenticated browser session and the CLI reach the same Space management operations.
 
-The browser's Bot details panel, Settings dialog, and Computers section issue the same commands the CLI issues for a Bot, its memory, a Model, and a Computer. The Settings dialog's Members and Invitations sections use the same Space routes as the CLI. Turning full access on means the same consent in both.
+The browser's Bot details panel, Settings dialog, and Computers section issue the same commands the CLI issues for a Bot, its memory, a Model, and a Computer. The Settings dialog's Members section (including Space invitations) uses the same Space routes as the CLI. Turning full access on means the same consent in both.
 
 Settings' Vault section and the CLI both change one entry's label, hint, and Bots and replace its value. The browser issues the `vault_update` and `vault_replace` commands that `neha vault edit` and `neha vault replace` send; a value comes from `NEHA_VAULT_VALUE` or a prompt that hides it, never from an argument, and no command prints it.
 

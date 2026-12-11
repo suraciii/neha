@@ -96,6 +96,8 @@ final class AppUpdater {
     private volatile boolean downloadCancelled;
     private volatile HttpURLConnection downloadConnection;
     private volatile boolean destroyed;
+    /** Monotonic generation invalidating in-flight checks across channel switches. */
+    private final AtomicInteger checkGeneration = new AtomicInteger();
     /** The Beta preference changed since the last check read the feed. */
     private boolean channelChanged;
     private boolean spaceVisible;
@@ -253,6 +255,10 @@ final class AppUpdater {
         }
         if (destroyed || isBusy() || receiveBeta() == enabled) return;
         preferences.edit().putBoolean(RECEIVE_BETA, enabled).apply();
+        // Invalidate any in-flight check on the previous channel so its stale
+        // result cannot overwrite the new channel's state or manifest cache.
+        checkGeneration.incrementAndGet();
+        boolean wasChecking = state == UpdateState.CHECKING;
         // The next silent check reads a different feed; do not let the
         // cooldown from the previous channel hide the new channel's release.
         channelChanged = true;
@@ -261,6 +267,7 @@ final class AppUpdater {
         progress = 0;
         failure = null;
         changed();
+        if (wasChecking) finishCheckCallbacks();
         if (automaticUpdatesEnabled()) check(false, null);
     }
 
@@ -335,6 +342,7 @@ final class AppUpdater {
             return;
         }
 
+        final int generation = checkGeneration.incrementAndGet();
         if (callback != null) checkCallbacks.add(callback);
         checkHasManualCaller = manual;
         channelChanged = false;
@@ -346,19 +354,20 @@ final class AppUpdater {
         changed();
         io.execute(
             () -> {
+                if (destroyed || generation != checkGeneration.get()) return;
                 try {
                     UpdateManifest manifest = fetchManifest();
                     if (manifest == null) {
-                        onCheckWithoutUpdate();
+                        onCheckWithoutUpdate(generation);
                     } else if (!manifest.isCompatibleWith(Build.VERSION.SDK_INT)) {
-                        onCheckIncompatible();
+                        onCheckIncompatible(generation);
                     } else if (!manifest.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)) {
-                        onCheckWithoutUpdate();
+                        onCheckWithoutUpdate(generation);
                     } else {
-                        onCheckAvailable(manifest);
+                        onCheckAvailable(generation, manifest);
                     }
                 } catch (IOException | RuntimeException refused) {
-                    onCheckFailure();
+                    onCheckFailure(generation);
                 }
             }
         );
@@ -440,10 +449,10 @@ final class AppUpdater {
         pruneInBackground(null);
     }
 
-    private void onCheckWithoutUpdate() {
+    private void onCheckWithoutUpdate(int generation) {
         main.post(
             () -> {
-                if (destroyed) return;
+                if (destroyed || generation != checkGeneration.get()) return;
                 boolean manual = checkHasManualCaller;
                 if (UpdatePolicy.shouldWithdrawAvailable(true, false)) clearAvailable();
                 state = manual ? UpdateState.UP_TO_DATE : UpdateState.IDLE;
@@ -455,10 +464,10 @@ final class AppUpdater {
         );
     }
 
-    private void onCheckIncompatible() {
+    private void onCheckIncompatible(int generation) {
         main.post(
             () -> {
-                if (destroyed) return;
+                if (destroyed || generation != checkGeneration.get()) return;
                 boolean manual = checkHasManualCaller;
                 if (UpdatePolicy.shouldWithdrawAvailable(true, false)) clearAvailable();
                 if (manual) {
@@ -475,10 +484,10 @@ final class AppUpdater {
         );
     }
 
-    private void onCheckFailure() {
+    private void onCheckFailure(int generation) {
         main.post(
             () -> {
-                if (destroyed) return;
+                if (destroyed || generation != checkGeneration.get()) return;
                 boolean manual = checkHasManualCaller;
                 failure = UpdateFailure.CHECK;
                 if (UpdatePolicy.shouldWithdrawAvailable(false, false)) clearAvailable();
@@ -497,15 +506,16 @@ final class AppUpdater {
         );
     }
 
-    private void onCheckAvailable(UpdateManifest manifest) {
+    private void onCheckAvailable(int generation, UpdateManifest manifest) {
+        if (destroyed || generation != checkGeneration.get()) return;
         String keep = UpdatePolicy.apkName(manifest.version());
         UpdatePolicy.prune(cacheDirectory, keep);
         boolean validCache = cacheMatches(manifest);
         if (!validCache) new File(cacheDirectory, keep).delete();
-        InstallSessionRecord.writeManifest(manifestStore(preferences), manifest.toJson());
         main.post(
             () -> {
-                if (destroyed) return;
+                if (destroyed || generation != checkGeneration.get()) return;
+                InstallSessionRecord.writeManifest(manifestStore(preferences), manifest.toJson());
                 available = manifest;
                 cached = validCache;
                 state = validCache ? UpdateState.READY_TO_INSTALL : UpdateState.AVAILABLE;
@@ -635,6 +645,7 @@ final class AppUpdater {
     }
 
     private void restoreCache() {
+        final int generation = checkGeneration.get();
         boolean supported = automaticUpdatesEnabled();
         io.execute(
             () -> {
@@ -665,7 +676,7 @@ final class AppUpdater {
                 boolean restoredCache = validCache;
                 main.post(
                     () -> {
-                        if (destroyed) return;
+                        if (destroyed || generation != checkGeneration.get()) return;
                         if (restored != null) {
                             available = restored;
                             cached = restoredCache;

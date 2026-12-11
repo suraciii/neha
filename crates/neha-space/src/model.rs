@@ -2164,8 +2164,9 @@ mod tests {
         };
 
         assert_eq!(kind, TransportKind::ConnectionRefused);
+        let lower = detail.to_ascii_lowercase();
         assert!(
-            detail.to_ascii_lowercase().contains("connection refused"),
+            lower.contains("connection refused") || lower.contains("actively refused"),
             "{detail}"
         );
         assert!(!detail.contains(&address.to_string()), "{detail}");

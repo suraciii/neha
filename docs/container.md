@@ -57,9 +57,9 @@ version when a deployment must not change until an Operator upgrades it.
 The release publishes four images: `neha-space`, `neha-supervisor`,
 `neha-worker`, and `neha-supervisor-k8s` for the Kubernetes Supervisor. This
 Compose stack runs the Space and the Supervisor as services. The Supervisor
-pulls `neha-worker` on demand when a Hosted Computer first wakes, so
-`docker compose pull` does not fetch the Worker image. The base stack sets
-`NEHA_WORKER_PULL_MISSING=true` for that pull.
+pulls `neha-worker` in the background on demand when a Hosted Computer first
+wakes, so `docker compose pull` does not fetch the Worker image. The base stack
+sets `NEHA_WORKER_PULL_MISSING=true` for that pull.
 
 ## Build the images
 
@@ -567,7 +567,7 @@ Pull the release the deployment should run, then recreate the services:
 ```bash
 cd deploy
 docker compose pull
-docker pull "${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG}"
+(set -a && . ./.env && set +a && docker pull "${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-beta}")
 docker compose up -d
 ```
 

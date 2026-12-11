@@ -652,17 +652,18 @@ export default function ProviderCard(props: {
                       : t("settings.providers.test.modelMissing")}
                   </p>
                 </Show>
-                <Show when={result().suggested_base_url}>
+                <Show when={props.maintain !== false && custom() && result().suggested_base_url}>
                   {(suggested) => (
                     <button
                       class="link-btn"
                       type="button"
                       onClick={() => {
-                        // The suggestion changes one field of an already
-                        // initialized edit form, so opening it here never
-                        // leaves the name, protocol, or metadata blank.
-                        openEdit();
+                        // Initialize the edit form from the saved Provider only
+                        // when closed; when already editing, keep unsaved name,
+                        // protocol, metadata, and replacement key edits intact.
+                        if (!editing()) openEdit();
                         setEditBaseUrl(suggested());
+                        setTestResult(null);
                       }}
                     >
                       {t("settings.providers.test.useSuggested", { url: suggested() })}
