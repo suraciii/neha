@@ -2774,8 +2774,8 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
     .unwrap();
     for stmt in [
         "CREATE TABLE _sync_writes (tbl TEXT NOT NULL)",
-        "CREATE TRIGGER _tr_host_accounts_u AFTER UPDATE ON accounts BEGIN INSERT INTO _sync_writes VALUES ('accounts'); END",
-        "CREATE TRIGGER _tr_host_spaces_u AFTER UPDATE ON spaces BEGIN INSERT INTO _sync_writes VALUES ('spaces'); END",
+        "CREATE TRIGGER _tr_host_accounts_u AFTER UPDATE ON host_accounts BEGIN INSERT INTO _sync_writes VALUES ('host_accounts'); END",
+        "CREATE TRIGGER _tr_host_spaces_u AFTER UPDATE ON host_spaces BEGIN INSERT INTO _sync_writes VALUES ('host_spaces'); END",
         "CREATE TRIGGER _tr_host_members_i AFTER INSERT ON space_members BEGIN INSERT INTO _sync_writes VALUES ('space_members'); END",
         "CREATE TRIGGER _tr_host_members_u AFTER UPDATE ON space_members BEGIN INSERT INTO _sync_writes VALUES ('space_members'); END",
     ] {
@@ -2857,9 +2857,9 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
     );
 
     // 3. Clearing `directory_synced_seq` (simulating an N-1 / pre-upgrade row)
-    //    backfills ONLY `spaces.directory_synced_seq`, with zero writes to
-    //    `accounts` or `space_members`.
-    sqlx::query("UPDATE spaces SET directory_synced_seq = NULL WHERE id = ?")
+    //    backfills ONLY `host_spaces.directory_synced_seq`, with zero writes to
+    //    `host_accounts` or `space_members`.
+    sqlx::query("UPDATE host_spaces SET directory_synced_seq = NULL WHERE id = ?")
         .bind(space_id.to_string())
         .execute(&mut host_conn)
         .await
@@ -2880,8 +2880,8 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         .unwrap();
     assert_eq!(
         changed_tables,
-        vec!["spaces".to_owned()],
-        "backfilling NULL directory_synced_seq must write only spaces, not accounts or space_members"
+        vec!["host_spaces".to_owned()],
+        "backfilling NULL directory_synced_seq must write only host_spaces, not host_accounts or space_members"
     );
     let space_writes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sync_writes")
         .fetch_one(&mut space_conn)
@@ -2896,8 +2896,8 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         .await
         .unwrap();
 
-    // 4. A real role change writes ONLY `spaces` (advancing `directory_synced_seq`)
-    //    and the changed `space_members` row, never `accounts`.
+    // 4. A real role change writes ONLY `host_spaces` (advancing `directory_synced_seq`)
+    //    and the changed `space_members` row, never `host_accounts`.
     super::execute_test_command(
         &runtime.server,
         &owner_local,
@@ -2914,8 +2914,8 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         .unwrap();
     assert_eq!(
         changed_tables,
-        vec!["spaces".to_owned(), "space_members".to_owned()],
-        "promoting one Member must update only spaces.directory_synced_seq and that space_members row"
+        vec!["host_spaces".to_owned(), "space_members".to_owned()],
+        "promoting one Member must update only host_spaces.directory_synced_seq and that space_members row"
     );
     let promoted_seq = runtime.server.roster_seq();
     assert!(promoted_seq > baseline_seq);

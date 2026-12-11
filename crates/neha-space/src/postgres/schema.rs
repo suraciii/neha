@@ -569,9 +569,10 @@ pub async fn verify_existing_space_objects_in_tx(
     if !v37_tables_present(connection).await?
         || !v38_tables_present(connection).await?
         || !v40_tables_present(connection).await?
+        || !v42_tables_present(connection).await?
     {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, or 40 objects; run migrate-schema --expand before startup"
+            "the PostgreSQL schema has no schema 37, 38, 40, or 42 objects; run migrate-schema --expand before startup"
                 .into(),
         )));
     }
@@ -588,6 +589,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v37_schema(connection).await?;
     ensure_v38_schema(connection).await?;
     ensure_v40_schema(connection).await?;
+    ensure_v42_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -867,7 +869,7 @@ pub async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), Sche
     Ok(())
 }
 
-/// Creates the additive schema 41 external channel tables without changing
+/// Creates the additive schema 42 external channel tables without changing
 /// either baseline.
 ///
 /// The channel tables extend a database that already reached the schema 40

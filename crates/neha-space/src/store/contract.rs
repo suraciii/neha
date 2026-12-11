@@ -3,10 +3,13 @@
 //! Each backend supplies one fixture. The test bodies below use only the public
 //! store handles and domain types, so a second backend reuses every case.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
+use neha::role::Role;
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
 use neha::time::Timestamp;
@@ -14,7 +17,11 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use crate::home::Home;
-use crate::identity::{Account, Identity, PAIRING_TTL_SECS, PairingState};
+use crate::identity::{
+    Account, Identity, IdentityError, MAX_CODE_TRIES, MAX_DISPLAY_NAME_CHARS,
+    MAX_LOCAL_TICKETS_PER_OWNER, MAX_PENDING_PER_SOURCE, PAIRING_TTL_SECS, PairingClaim,
+    PairingState,
+};
 use crate::secrets::{Secrets, SecretsError};
 use crate::store::read::{HistoryAuthor, HistorySearchRequest, HistoryWindowRequest};
 use crate::store::{
@@ -2028,6 +2035,283 @@ async fn pairing_publishes_only_a_final_token<F: ContractFixture>() {
     );
 }
 
+async fn identity_accounts_tickets_tokens_and_pairing_contract<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let id = &fixture.identity;
+
+    // Accounts & delegated identities.
+    assert_eq!(id.owner_account().await.unwrap(), None);
+    let too_long = "x".repeat(MAX_DISPLAY_NAME_CHARS + 1);
+    for bad in ["   ", too_long.as_str()] {
+        let err = id
+            .create_delegated_account("issuer-a", "sub-bad", bad, Role::Owner)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, IdentityError::InvalidName));
+    }
+
+    let owner = id
+        .create_delegated_account("issuer-a", "sub-owner", " Ada ", Role::Owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        (owner.display_name.as_str(), owner.role, owner.is_admin),
+        ("Ada", Role::Owner, true)
+    );
+    assert_eq!(id.owner_account().await.unwrap(), Some(owner.clone()));
+    assert_eq!(
+        id.create_delegated_account("issuer-a", "sub-owner", "Ignored", Role::Owner)
+            .await
+            .unwrap(),
+        owner
+    );
+    assert!(matches!(
+        id.create_delegated_account("issuer-a", "sub-owner-2", "Second", Role::Owner)
+            .await,
+        Err(IdentityError::AlreadyInitialized)
+    ));
+
+    let member = id
+        .create_delegated_account("issuer-a", "sub-member", "Grace", Role::Member)
+        .await
+        .unwrap();
+    assert_eq!((member.role, member.is_admin), (Role::Member, false));
+    assert!(matches!(
+        id.create_delegated_account("issuer-a", "sub-dup", "Grace", Role::Member)
+            .await,
+        Err(IdentityError::NameTaken)
+    ));
+
+    let mut ids = id.account_ids().await.unwrap();
+    ids.sort();
+    let mut expected_ids = vec![owner.id, member.id];
+    expected_ids.sort();
+    assert_eq!(ids, expected_ids);
+    assert_eq!(
+        id.account_roles().await.unwrap(),
+        HashMap::from([(owner.id, Role::Owner), (member.id, Role::Member)])
+    );
+    assert!(id.set_role(member.id, Role::Admin).await.unwrap());
+    assert!(!id.set_role(member.id, Role::Admin).await.unwrap());
+    let promoted = id
+        .delegated_account("issuer-a", "sub-member")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((promoted.role, promoted.is_admin), (Role::Admin, true));
+    assert_eq!(
+        id.sync_roles(&[(owner.id, Role::Owner), (member.id, Role::Member)])
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        id.account_roles().await.unwrap(),
+        HashMap::from([(owner.id, Role::Owner), (member.id, Role::Member)])
+    );
+    assert_eq!(
+        id.delegated_accounts("issuer-a").await.unwrap(),
+        HashMap::from([
+            ("sub-owner".to_owned(), owner.id),
+            ("sub-member".to_owned(), member.id)
+        ])
+    );
+    assert!(
+        id.delegated_accounts("issuer-other")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        id.delegated_subject(member.id).await.unwrap().as_deref(),
+        Some("sub-member")
+    );
+    id.forget_delegated_account(member.id).await.unwrap();
+    assert_eq!(
+        id.delegated_account("issuer-a", "sub-member")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(id.delegated_subject(member.id).await.unwrap(), None);
+    assert_eq!(id.account_ids().await.unwrap(), vec![owner.id]);
+
+    // Local tickets.
+    let ttl = Duration::from_secs(600);
+    let single_hash = id
+        .remember_local_ticket("ticket-single", owner.id, ttl)
+        .await
+        .unwrap();
+    assert_eq!(
+        id.claim_local_ticket("ticket-single").await.unwrap(),
+        Some((owner.id, single_hash))
+    );
+    assert_eq!(id.claim_local_ticket("ticket-single").await.unwrap(), None);
+
+    let mut issued = Vec::new();
+    for i in 0..(MAX_LOCAL_TICKETS_PER_OWNER + 2) {
+        let ticket = format!("ticket-cap-{i}");
+        let hash = id
+            .remember_local_ticket(&ticket, owner.id, ttl)
+            .await
+            .unwrap();
+        issued.push((ticket, hash));
+    }
+    let mut claimed = 0_i64;
+    for (ticket, expected_hash) in issued {
+        if let Some((claimed_owner, hash)) = id.claim_local_ticket(&ticket).await.unwrap() {
+            assert_eq!((claimed_owner, hash), (owner.id, expected_hash));
+            claimed += 1;
+        }
+    }
+    assert_eq!(claimed, MAX_LOCAL_TICKETS_PER_OWNER);
+
+    id.remember_local_ticket("ticket-clear", owner.id, ttl)
+        .await
+        .unwrap();
+    id.clear_local_tickets().await.unwrap();
+    assert_eq!(id.claim_local_ticket("ticket-clear").await.unwrap(), None);
+
+    // Computer tokens.
+    let (recorded, ensured, forgotten) = (Id::new(), Id::new(), Id::new());
+    id.record_computer_token(recorded, "tok-recorded")
+        .await
+        .unwrap();
+    assert_eq!(
+        id.authenticate_computer("tok-recorded").await.unwrap(),
+        Some(recorded)
+    );
+    assert_eq!(id.authenticate_computer("tok-unknown").await.unwrap(), None);
+
+    id.ensure_computer_token(ensured, "tok-ensured")
+        .await
+        .unwrap();
+    id.ensure_computer_token(Id::new(), "tok-ensured")
+        .await
+        .unwrap();
+    assert_eq!(
+        id.authenticate_computer("tok-ensured").await.unwrap(),
+        Some(ensured)
+    );
+
+    id.record_computer_token(forgotten, "tok-forgotten")
+        .await
+        .unwrap();
+    id.forget_computer_token("tok-forgotten").await.unwrap();
+    assert_eq!(
+        id.authenticate_computer("tok-forgotten").await.unwrap(),
+        None
+    );
+
+    assert_eq!(
+        id.forget_unrecorded_computer_tokens(&[recorded])
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        id.authenticate_computer("tok-recorded").await.unwrap(),
+        Some(recorded)
+    );
+    assert_eq!(id.authenticate_computer("tok-ensured").await.unwrap(), None);
+
+    // Pairing & revocation.
+    let mut limited = Vec::new();
+    for i in 0..MAX_PENDING_PER_SOURCE {
+        let p = id
+            .begin_pairing_from(
+                "src-limit",
+                "Machine",
+                "/ws",
+                &format!("lt-{i}"),
+                &format!("lp-{i}"),
+            )
+            .await
+            .unwrap();
+        limited.push(p);
+    }
+    assert!(matches!(
+        id.begin_pairing_from("src-limit", "Overflow", "/ws", "ov-tok", "ov-poll")
+            .await,
+        Err(IdentityError::TooManyPending)
+    ));
+    for _ in 0..MAX_CODE_TRIES {
+        let req = id.pairing_request(&limited[0].code).await.unwrap().unwrap();
+        assert_eq!(req.device, limited[0].device);
+    }
+    assert_eq!(id.pairing_request(&limited[0].code).await.unwrap(), None);
+
+    let started = id
+        .begin_pairing("Laptop", "/repo", "pair-token", "pair-poll")
+        .await
+        .unwrap();
+    let paired = Id::new();
+    assert_eq!(
+        id.pairing(&started.device, "pair-poll").await.unwrap(),
+        Some(PairingState::Pending)
+    );
+    assert!(
+        id.reserve_pairing(&started.code, owner.id, paired)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        id.pairing(&started.device, "pair-poll").await.unwrap(),
+        Some(PairingState::Pending)
+    );
+    assert_eq!(
+        id.pairing_claims().await.unwrap(),
+        vec![PairingClaim {
+            owner: owner.id,
+            computer: paired,
+            finalized: false
+        }]
+    );
+    assert!(id.release_pairing(owner.id, paired).await.unwrap());
+    assert!(!id.release_pairing(owner.id, paired).await.unwrap());
+    assert!(id.pairing_claims().await.unwrap().is_empty());
+
+    assert!(
+        id.reserve_pairing(&started.code, owner.id, paired)
+            .await
+            .unwrap()
+    );
+    assert!(id.finalize_pairing(owner.id, paired).await.unwrap());
+    assert!(id.finalize_pairing(owner.id, paired).await.unwrap());
+    assert!(!id.finalize_pairing(owner.id, Id::new()).await.unwrap());
+    assert_eq!(
+        id.pairing(&started.device, "pair-poll").await.unwrap(),
+        Some(PairingState::Approved { computer: paired })
+    );
+    assert_eq!(
+        id.pairing_claims().await.unwrap(),
+        vec![PairingClaim {
+            owner: owner.id,
+            computer: paired,
+            finalized: true
+        }]
+    );
+
+    let dup = id
+        .begin_pairing_from("src-dup", "Desktop", "/repo", "pair-token", "dup-poll")
+        .await
+        .unwrap();
+    assert!(matches!(
+        id.reserve_pairing(&dup.code, owner.id, Id::new()).await,
+        Err(IdentityError::TokenTaken)
+    ));
+
+    assert!(id.revoke_computer(paired).await.unwrap());
+    assert!(!id.revoke_computer(paired).await.unwrap());
+    assert_eq!(id.authenticate_computer("pair-token").await.unwrap(), None);
+    assert!(id.pairing_claims().await.unwrap().is_empty());
+    assert_eq!(
+        id.pairing(&started.device, "pair-poll").await.unwrap(),
+        None
+    );
+    assert_eq!(id.pairing(&dup.device, "dup-poll").await.unwrap(), None);
+}
+
 /// The cursors one seeded history keeps for its assertions.
 struct HistoryContract {
     chat: Id,
@@ -3647,6 +3931,15 @@ macro_rules! contract_tests {
                     return;
                 }
                 super::pairing_publishes_only_a_final_token::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn identity_accounts_tickets_tokens_and_pairing_contract() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::identity_accounts_tickets_tokens_and_pairing_contract::<$fixture>().await;
             }
 
             #[tokio::test]

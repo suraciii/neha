@@ -10,8 +10,9 @@ use tempfile::{TempDir, tempdir};
 
 use crate::RegistrationMode;
 use crate::store::{
-    HostBackendInternal, HostDefaultModelUpdate, HostDeploymentConfig, HostModelRecord,
-    HostProviderRecord,
+    HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentConfigExt as _, HostModelRecord,
+    HostProviderRecord, SpaceInvitationStatus, email_change_code_purpose, hash_token,
+    reset_code_purpose, security_tests, space_invitation_code_purpose,
 };
 use crate::{HostError, HostStore, SpaceLeave};
 
@@ -37,12 +38,7 @@ struct SqliteFixture;
 impl ContractFixture for SqliteFixture {
     async fn open() -> ContractStores {
         let directory = tempdir().unwrap();
-        let host_backend: Arc<dyn HostBackendInternal> = Arc::new(
-            crate::store::sqlite::SqliteHostStore::open(directory.path())
-                .await
-                .unwrap(),
-        );
-        let host = Arc::new(HostStore::from_backend(host_backend));
+        let host = Arc::new(HostStore::open(directory.path()).await.unwrap());
         ContractStores {
             _directory: directory,
             host,
@@ -70,30 +66,7 @@ impl ContractFixture for PostgresFixture {
         let (pool, _schema) = if shared {
             let _open_lock = PG_CONTRACT_LOCK.lock().await;
             let (pool, _schema) = crate::postgres::test_pool_shared(&url).await.unwrap();
-            for table in [
-                "host_accounts",
-                "host_sessions",
-                "host_spaces",
-                "sealed_addresses",
-                "space_sessions",
-                "handoffs",
-                "operator_tokens",
-                "account_invitations",
-                "email_codes",
-                "space_members",
-                "space_invitations",
-                "host_passkeys",
-                "host_authenticators",
-                "host_device_logins",
-                "host_deployment_config",
-                "host_providers",
-                "host_models",
-                "host_space_credits",
-                "host_account_initial_credits",
-                "host_space_credit_grants",
-                "host_deployment_usage",
-                "host_deployment_compute_usage",
-            ] {
+            for table in crate::store::schema::HOST_SHARED_TABLES {
                 neha_space::postgres::pg_query(&format!("DELETE FROM {table}"))
                     .execute(&*pool)
                     .await
@@ -104,12 +77,7 @@ impl ContractFixture for PostgresFixture {
             crate::postgres::test_pool(&url).await.unwrap()
         };
         let directory = tempdir().unwrap();
-        let host_backend: Arc<dyn HostBackendInternal> = Arc::new(
-            crate::store::postgres::PostgresHostStore::open_postgres((*pool).clone())
-                .await
-                .unwrap(),
-        );
-        let host = Arc::new(HostStore::from_backend(host_backend));
+        let host = Arc::new(HostStore::open_postgres((*pool).clone()).await.unwrap());
         ContractStores {
             _directory: directory,
             host,
@@ -1310,6 +1278,1949 @@ async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
     assert_sibling_config(&config);
 }
 
+async fn security_passkey_authenticator_and_device_login_contract<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let host = &fixture.host;
+    security_tests::passkey_contract(host).await;
+    security_tests::authenticator_contract(host).await;
+    security_tests::device_login_contract(host).await;
+
+    // confirmed_authenticators lists only confirmed Authenticator seeds.
+    let pending_auth = host
+        .create_local_account("pending-auth", "Pending Auth", "hash", false, 1)
+        .await
+        .unwrap();
+    let confirmed_auth = host
+        .create_local_account("confirmed-auth", "Confirmed Auth", "hash", false, 1)
+        .await
+        .unwrap();
+    host.put_authenticator(pending_auth.id, b"pending-seed", 1)
+        .await
+        .unwrap();
+    host.put_authenticator(confirmed_auth.id, b"confirmed-seed", 1)
+        .await
+        .unwrap();
+    assert!(
+        host.confirm_authenticator(confirmed_auth.id, b"confirmed-seed", 20, 2)
+            .await
+            .unwrap()
+    );
+    let confirmed = host.confirmed_authenticators().await.unwrap();
+    assert!(confirmed.contains(&confirmed_auth.id));
+    assert!(!confirmed.contains(&pending_auth.id));
+    assert!(
+        host.remove_authenticator(confirmed_auth.id, None, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !host
+            .confirmed_authenticators()
+            .await
+            .unwrap()
+            .contains(&confirmed_auth.id)
+    );
+
+    // device_approval returns only an unexpired approval bound to the matching Account.
+    let approver = host
+        .create_local_account("approver", "Approver", "hash", false, 1)
+        .await
+        .unwrap();
+    let other = host
+        .create_local_account("other-approver", "Other", "hash", false, 1)
+        .await
+        .unwrap();
+    let now = Timestamp::now().as_microseconds();
+    let started = host
+        .begin_device_login(now, "Laptop", &[30; 32], &hash_token("poll-30"))
+        .await
+        .unwrap();
+    assert!(
+        host.device_approval(&started.code, approver.id, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let approved = host
+        .approve_device_login(&started.code, approver.id, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!approved.already_bound);
+    let found = host
+        .device_approval(&started.code, approver.id, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.account.id, approver.id);
+    assert!(found.already_bound);
+    assert!(
+        host.device_approval(&started.code, other.id, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let expired_at = now + 15 * 60 * 1_000_000;
+    assert!(
+        host.device_approval(&started.code, approver.id, expired_at)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Disabled Accounts are refused on both passkey sign-in and device-login approval.
+    let disabled = host
+        .create_local_account("disabled-sec", "Disabled", "hash", false, 1)
+        .await
+        .unwrap();
+    let session = host
+        .create_session(disabled.id, "browser", "Web", &[31; 32])
+        .await
+        .unwrap();
+    host.add_passkey(disabled.id, session.id, b"disabled-cred", "{}", None)
+        .await
+        .unwrap();
+    let device = host
+        .begin_device_login(now, "CLI", &[32; 32], &[33; 32])
+        .await
+        .unwrap();
+    host.disable_account(disabled.id).await.unwrap();
+    assert!(matches!(
+        host.finish_passkey_sign_in(
+            disabled.id,
+            b"disabled-cred",
+            "browser",
+            "Web",
+            &[34; 32],
+            Box::new(|_| Ok(None)),
+        )
+        .await,
+        Err(HostError::AccountDisabled)
+    ));
+    assert!(matches!(
+        host.approve_device_login(&device.code, disabled.id, now)
+            .await,
+        Err(HostError::AccountDisabled)
+    ));
+    assert!(host.authenticate(&[32; 32]).await.unwrap().is_none());
+    assert!(host.authenticate(&[34; 32]).await.unwrap().is_none());
+}
+
+async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
+    use neha_space::server::{ComputeUsageDebit, DeploymentUsageDebit};
+
+    let fixture = F::open().await;
+    let host = &fixture.host;
+
+    // A fresh unconfigured deployment config row follows the deployment rate default.
+    host.set_deployment_config(&HostDeploymentConfig {
+        updated_at: 1,
+        ..HostDeploymentConfig::default()
+    })
+    .await
+    .unwrap();
+    let fresh = host.deployment_config().await.unwrap();
+    assert!(!fresh.hosted_compute_rate_configured);
+    assert_eq!(
+        fresh
+            .with_rate_default(Some("0.065"))
+            .hosted_compute_rate_micro_usd_per_hour,
+        65_000
+    );
+
+    security_tests::compute_billing_contract(host).await;
+
+    // A $0 compute slice never fabricates a credit row, while a later paid slice opens it.
+    let zero_space = Id::new();
+    assert!(host.space_credit(zero_space).await.unwrap().is_none());
+    let zero_debit = |session: &str, cost_micro_usd: u64| ComputeUsageDebit {
+        idempotency_key: format!("compute:{zero_space}:{session}:0"),
+        space_id: zero_space,
+        computer_id: Id::new(),
+        session_id: session.to_owned(),
+        slice_index: 0,
+        duration_seconds: 60,
+        rate_micro_usd_per_hour: 0,
+        cost_micro_usd,
+        created_at: 10,
+        month_key: "2026-12".to_owned(),
+        day_key: "2026-12-10".to_owned(),
+    };
+    let free = host
+        .record_host_compute_usage(&zero_debit("free", 0))
+        .await
+        .unwrap();
+    assert_eq!(free.spent_micro_usd, 0);
+    assert_eq!(free.compute_spent_micro_usd, 0);
+    assert!(host.space_credit(zero_space).await.unwrap().is_none());
+    host.record_host_compute_usage(&zero_debit("paid", 1_000))
+        .await
+        .unwrap();
+    let opened = host.space_credit(zero_space).await.unwrap().unwrap();
+    assert_eq!(opened.spent_micro_usd, 1_000);
+    assert_eq!(opened.compute_spent_micro_usd, 1_000);
+
+    // Host providers & models listing and cascading deletion (including default model clearing).
+    let make_provider = |name: &str, at: i64| HostProviderRecord {
+        id: Id::new(),
+        name: name.to_owned(),
+        protocol: "openai_compatible".to_owned(),
+        base_url: format!("https://{name}.example/v1"),
+        vendor: Some(name.to_owned()),
+        sealed_api_key: vec![1, 2, 3, 4],
+        enabled: true,
+        created_at: at,
+        updated_at: at,
+    };
+    let make_model = |provider_id: Id, name: &str, at: i64| HostModelRecord {
+        id: Id::new(),
+        provider_id,
+        name: name.to_owned(),
+        display_name: Some(name.to_owned()),
+        context_limit: 128_000,
+        max_output: 8_192,
+        reads_images: true,
+        tools: true,
+        thinking: None,
+        pricing: None,
+        published: true,
+        created_at: at,
+        updated_at: at,
+    };
+    let provider1 = make_provider("alpha", 100);
+    let model1 = make_model(provider1.id, "alpha-1", 100);
+    let provider2 = make_provider("beta", 200);
+    let model2 = make_model(provider2.id, "beta-1", 200);
+    assert_eq!(
+        host.insert_host_provider_with_models(
+            &provider1,
+            std::slice::from_ref(&model1),
+            Some(model1.id),
+        )
+        .await
+        .unwrap(),
+        Some(model1.id)
+    );
+    assert_eq!(
+        host.insert_host_provider_with_models(
+            &provider2,
+            std::slice::from_ref(&model2),
+            Some(model2.id),
+        )
+        .await
+        .unwrap(),
+        Some(model1.id)
+    );
+    let providers = host.list_host_providers().await.unwrap();
+    assert_eq!(
+        providers.iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![provider1.id, provider2.id]
+    );
+    assert!(host.delete_host_provider(provider1.id).await.unwrap());
+    assert!(!host.delete_host_provider(provider1.id).await.unwrap());
+    assert_eq!(
+        host.list_host_providers()
+            .await
+            .unwrap()
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
+        vec![provider2.id]
+    );
+    assert!(
+        host.list_host_models(Some(provider1.id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        host.deployment_config().await.unwrap().default_model_id,
+        None,
+        "deleting the default model's provider must clear default_model_id"
+    );
+
+    // One-time initial credit per Account, credit listing, and grant audit ledger.
+    let account_id = Id::new();
+    let admin_id = Id::new();
+    let space_a = Id::new();
+    let space_b = Id::new();
+    assert!(
+        !host
+            .grant_initial_credit_once(account_id, space_a)
+            .await
+            .unwrap(),
+        "zero default initial credit grants nothing"
+    );
+    let mut cfg = host.deployment_config().await.unwrap();
+    cfg.default_initial_credit_micro_usd = 2_500_000;
+    cfg.updated_at = 300;
+    host.set_deployment_config(&cfg).await.unwrap();
+    assert!(
+        host.grant_initial_credit_once(account_id, space_a)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !host
+            .grant_initial_credit_once(account_id, space_b)
+            .await
+            .unwrap(),
+        "one Account receives initial credit at most once across Spaces"
+    );
+    assert!(host.space_credit(space_b).await.unwrap().is_none());
+    host.grant_space_credit(space_a, 1_000_000, Some("top-up"), admin_id)
+        .await
+        .unwrap();
+    host.revoke_space_credit(space_a, 500_000, Some("adjust"), admin_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.revoke_space_credit(space_a, 10_000_000, None, admin_id)
+            .await,
+        Err(HostError::InsufficientCredit)
+    ));
+    let credits = host.list_space_credits().await.unwrap();
+    let credit_a = credits
+        .iter()
+        .find(|row| row.space_id == space_a)
+        .expect("space_a in list_space_credits");
+    assert_eq!(credit_a.granted_micro_usd, 3_000_000);
+    assert_eq!(credit_a.spent_micro_usd, 0);
+
+    let grants = host.list_space_credit_grants(space_a).await.unwrap();
+    assert_eq!(grants.len(), 3);
+    assert!(grants.iter().any(|g| {
+        g.kind == "initial" && g.amount_micro_usd == 2_500_000 && g.created_by.is_none()
+    }));
+    assert!(grants.iter().any(|g| {
+        g.kind == "grant"
+            && g.amount_micro_usd == 1_000_000
+            && g.note.as_deref() == Some("top-up")
+            && g.created_by == Some(admin_id)
+    }));
+    assert!(grants.iter().any(|g| {
+        g.kind == "revoke"
+            && g.amount_micro_usd == -500_000
+            && g.note.as_deref() == Some("adjust")
+            && g.created_by == Some(admin_id)
+    }));
+
+    // Deployment model usage recording (idempotent) and filtered listing.
+    let make_usage = |key: &str, space_id: Id, cost: u64, created_at: i64| DeploymentUsageDebit {
+        idempotency_key: key.to_owned(),
+        space_id,
+        provider_id: provider2.id,
+        model_id: Some(model2.id),
+        model_name: model2.name.clone(),
+        usage: neha::usage::Usage {
+            uncached_input: 100,
+            cache_read: 50,
+            cache_write: 25,
+            output: 40,
+            reasoning: 10,
+        },
+        cost_micro_usd: cost,
+        cache_savings_micro_usd: 15,
+        created_at,
+        month_key: "2026-12".to_owned(),
+        day_key: "2026-12-11".to_owned(),
+    };
+    let d1 = make_usage("usage:a:1", space_a, 400, 10_000);
+    assert!(host.record_deployment_usage(&d1).await.unwrap());
+    assert!(
+        !host.record_deployment_usage(&d1).await.unwrap(),
+        "replayed model usage key must not double-debit"
+    );
+    assert!(
+        host.record_deployment_usage(&make_usage("usage:b:1", space_b, 200, 15_000))
+            .await
+            .unwrap()
+    );
+    assert!(
+        host.record_deployment_usage(&make_usage("usage:a:2", space_a, 600, 20_000))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        host.space_credit(space_a)
+            .await
+            .unwrap()
+            .unwrap()
+            .spent_micro_usd,
+        1_000
+    );
+    let space_a_usage = host
+        .list_deployment_usage(None, Some(space_a))
+        .await
+        .unwrap();
+    assert_eq!(
+        space_a_usage
+            .iter()
+            .map(|r| r.created_at)
+            .collect::<Vec<_>>(),
+        vec![20_000, 10_000]
+    );
+    assert_eq!(space_a_usage[0].cost_micro_usd, 600);
+    assert_eq!(space_a_usage[0].cache_savings_micro_usd, 15);
+    assert_eq!(space_a_usage[0].usage.uncached_input, 100);
+    assert_eq!(space_a_usage[0].model_id, Some(model2.id));
+
+    let recent_usage = host
+        .list_deployment_usage(Some(15_000), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        recent_usage
+            .iter()
+            .map(|r| r.created_at)
+            .collect::<Vec<_>>(),
+        vec![20_000, 15_000]
+    );
+}
+
+async fn operator_claim_invitations_and_email_lifecycle_contract<F: ContractFixture>() {
+    // 1. Local Operator claim on a fresh deployment.
+    {
+        let local_fixture = F::open().await;
+        let host = &local_fixture.host;
+        assert!(!host.has_accounts().await.unwrap());
+        let now = Timestamp::now().as_microseconds();
+        host.create_operator_token(&[1; 32], now - 1).await.unwrap();
+        assert!(matches!(
+            host.setup_ready(&[1; 32]).await,
+            Err(HostError::Token)
+        ));
+        host.create_operator_token(&[2; 32], now + 60_000_000)
+            .await
+            .unwrap();
+        host.setup_ready(&[2; 32]).await.unwrap();
+        assert!(matches!(
+            host.claim_local_operator(&[2; 32], " bad", "Op", "hash", 5)
+                .await,
+            Err(HostError::InvalidUsername(_))
+        ));
+        // Validation error never spends the setup token.
+        host.setup_ready(&[2; 32]).await.unwrap();
+        let local_op = host
+            .claim_local_operator(&[2; 32], "LocalAdmin", "Local Admin", "hash", 5)
+            .await
+            .unwrap();
+        assert!(local_op.is_operator);
+        assert_eq!(local_op.email, None);
+        assert_eq!(local_op.username.as_deref(), Some("localadmin"));
+        assert_eq!(local_op.space_quota, 5);
+        assert!(host.has_accounts().await.unwrap());
+        assert!(matches!(
+            host.setup_ready(&[2; 32]).await,
+            Err(HostError::AlreadyInitialized)
+        ));
+        assert!(matches!(
+            host.claim_local_operator(&[2; 32], "other", "Other", "hash", 1)
+                .await,
+            Err(HostError::AlreadyInitialized)
+        ));
+    }
+
+    // 2. Email Operator claim (with setup-token replacement) and account listing.
+    let fixture = F::open().await;
+    let host = &fixture.host;
+    assert!(!host.has_accounts().await.unwrap());
+    let now = Timestamp::now().as_microseconds();
+    host.create_operator_token(&[10; 32], now + 60_000_000)
+        .await
+        .unwrap();
+    host.create_operator_token(&[11; 32], now + 60_000_000)
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.setup_ready(&[10; 32]).await,
+        Err(HostError::Token)
+    ));
+    host.setup_ready(&[11; 32]).await.unwrap();
+    let operator = host
+        .claim_operator(&[11; 32], "Op@Example.COM", "Operator", "op-hash", 5)
+        .await
+        .unwrap();
+    assert!(operator.is_operator);
+    assert_eq!(operator.email.as_deref(), Some("op@example.com"));
+    assert!(host.has_accounts().await.unwrap());
+    assert!(matches!(
+        host.claim_operator(&[11; 32], "second@example.com", "Second", "hash", 1)
+            .await,
+        Err(HostError::AlreadyInitialized)
+    ));
+
+    // 3. Account invitations: live/expired expires flags, quota check, revoke, accept, rollback.
+    assert!(matches!(
+        host.create_account_invitation(operator.id, 0, Duration::from_secs(60))
+            .await,
+        Err(HostError::Invitation(_))
+    ));
+    let (live_token, live_inv) = host
+        .create_account_invitation(operator.id, 4, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let (expired_token, expired_inv) = host
+        .create_account_invitation(operator.id, 2, Duration::ZERO)
+        .await
+        .unwrap();
+    let (revoked_token, revoked_inv) = host
+        .create_account_invitation(operator.id, 3, Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(!live_inv.expires);
+    assert!(expired_inv.expires);
+    assert_eq!(
+        host.live_invitation_quota(&live_token).await.unwrap(),
+        Some(4)
+    );
+    assert_eq!(
+        host.live_invitation_quota(&expired_token).await.unwrap(),
+        None
+    );
+
+    let listed = host.list_account_invitations().await.unwrap();
+    let listed_live = listed.iter().find(|i| i.id == live_inv.id).unwrap();
+    let listed_expired = listed.iter().find(|i| i.id == expired_inv.id).unwrap();
+    assert!(
+        !listed_live.expires,
+        "live invitation must report expires == false"
+    );
+    assert!(
+        listed_expired.expires,
+        "expired invitation must report expires == true"
+    );
+
+    assert!(
+        host.revoke_account_invitation(revoked_inv.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !host
+            .revoke_account_invitation(revoked_inv.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        host.live_invitation_quota(&revoked_token).await.unwrap(),
+        None
+    );
+
+    let member = host
+        .create_account("member@example.com", "Member", "hash", false, 2)
+        .await
+        .unwrap();
+    let (same_quota_token, _) = host
+        .create_account_invitation(operator.id, 2, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let (unchanged, raised) = host
+        .accept_account_invitation(&same_quota_token, member.id)
+        .await
+        .unwrap();
+    assert!(!raised);
+    assert_eq!(unchanged.space_quota, 2);
+    assert_eq!(
+        host.live_invitation_quota(&same_quota_token).await.unwrap(),
+        Some(2),
+        "non-raising acceptance must not consume the invitation"
+    );
+    let (upgraded, raised) = host
+        .accept_account_invitation(&live_token, member.id)
+        .await
+        .unwrap();
+    assert!(raised);
+    assert_eq!(upgraded.space_quota, 4);
+    assert_eq!(host.live_invitation_quota(&live_token).await.unwrap(), None);
+    assert!(
+        !host.revoke_account_invitation(live_inv.id).await.unwrap(),
+        "used invitation cannot be revoked"
+    );
+    assert!(matches!(
+        host.accept_account_invitation(&expired_token, member.id)
+            .await,
+        Err(HostError::Invitation(_))
+    ));
+    let invite_code = host
+        .create_email_code("invite", "member@example.com", Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.redeem_account_invitation(
+            &same_quota_token,
+            "member@example.com",
+            "Dup",
+            "hash",
+            &[19; 32],
+            Some(&invite_code),
+            true,
+        )
+        .await,
+        Err(HostError::EmailTaken)
+    ));
+    assert!(
+        host.consume_email_code("invite", "member@example.com", &invite_code)
+            .await
+            .unwrap(),
+        "failed invitation redemption must roll back the email code"
+    );
+    let all_accounts = host.all_accounts().await.unwrap();
+    assert_eq!(all_accounts.len(), 2);
+
+    // 4. Email codes: replacement, check without spending, single-use consume, 5-attempt lockout, expiry.
+    let first_code = host
+        .create_email_code("signup", "Code@Example.com", Duration::from_secs(60))
+        .await
+        .unwrap();
+    let second_code = host
+        .create_email_code("signup", "code@example.com", Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(
+        !host
+            .check_email_code("signup", "code@example.com", &first_code)
+            .await
+            .unwrap()
+    );
+    assert!(
+        host.check_email_code("signup", "code@example.com", &second_code)
+            .await
+            .unwrap()
+    );
+    assert!(
+        host.consume_email_code("signup", "code@example.com", &second_code)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !host
+            .consume_email_code("signup", "code@example.com", &second_code)
+            .await
+            .unwrap()
+    );
+
+    let lock_code = host
+        .create_email_code("lock", "lock@example.com", Duration::from_secs(60))
+        .await
+        .unwrap();
+    let wrong_code = if lock_code == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    for _ in 0..5 {
+        assert!(
+            !host
+                .consume_email_code("lock", "lock@example.com", wrong_code)
+                .await
+                .unwrap()
+        );
+    }
+    assert!(
+        !host
+            .consume_email_code("lock", "lock@example.com", &lock_code)
+            .await
+            .unwrap(),
+        "five wrong attempts must lock the email code"
+    );
+
+    let expired_code = host
+        .create_email_code("expired", "exp@example.com", Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(
+        !host
+            .check_email_code("expired", "exp@example.com", &expired_code)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !host
+            .consume_email_code("expired", "exp@example.com", &expired_code)
+            .await
+            .unwrap()
+    );
+
+    // 5. mark_email_verified_for, verify_account_email, reset_password, set_password_hash & revoke.
+    let proved = host
+        .create_account("proved@example.com", "Proved", "hash", false, 1)
+        .await
+        .unwrap();
+    assert!(
+        !host
+            .mark_email_verified_for(proved.id, "elsewhere@example.com")
+            .await
+            .unwrap()
+    );
+    assert!(
+        host.mark_email_verified_for(proved.id, "Proved@Example.COM")
+            .await
+            .unwrap()
+    );
+    assert!(
+        host.account(proved.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .email_verified
+    );
+
+    let reset_acct = host
+        .create_account("reset@example.com", "Reset", "old-hash", false, 1)
+        .await
+        .unwrap();
+    let reset_session = host
+        .create_session(reset_acct.id, "browser", "Web", &[40; 32])
+        .await
+        .unwrap();
+    let reset_space = host
+        .insert_space(Id::new(), "reset-space", "Reset Space", reset_acct.id)
+        .await
+        .unwrap();
+    host.activate_space(reset_space.id).await.unwrap();
+    host.issue_space_session(reset_space.id, reset_acct.id, reset_session.id)
+        .await
+        .unwrap();
+    let reset_code = host
+        .create_email_code(
+            &reset_code_purpose(reset_acct.id),
+            "reset@example.com",
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        host.reset_password(reset_acct.id, "reset@example.com", &reset_code, "new-hash")
+            .await
+            .unwrap(),
+        None,
+        "unverified account cannot reset password"
+    );
+    let wrong_addr_code = host
+        .create_email_code("account", "wrong@example.com", Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(
+        host.verify_account_email(reset_acct.id, "wrong@example.com", &wrong_addr_code)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let verify_code = host
+        .create_email_code("account", "reset@example.com", Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(
+        host.verify_account_email(reset_acct.id, "reset@example.com", &verify_code)
+            .await
+            .unwrap()
+            .unwrap()
+            .email_verified
+    );
+    assert_eq!(
+        host.reset_password(reset_acct.id, "reset@example.com", "000000-bad", "new-hash")
+            .await
+            .unwrap(),
+        None
+    );
+    let revoked = host
+        .reset_password(reset_acct.id, "reset@example.com", &reset_code, "new-hash")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(revoked.sessions, vec![reset_session.id]);
+    assert_eq!(
+        revoked.credentials,
+        vec![(reset_space.id, reset_session.id)]
+    );
+    assert_eq!(
+        host.account_password_hash(reset_acct.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("new-hash")
+    );
+    assert!(host.session_ids(reset_acct.id).await.unwrap().is_empty());
+    assert!(
+        host.live_space_sessions(reset_space.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert!(
+        host.set_password_hash(reset_acct.id, "direct-hash")
+            .await
+            .unwrap()
+    );
+    assert!(!host.set_password_hash(Id::new(), "x").await.unwrap());
+    let keep_s = host
+        .create_session(reset_acct.id, "browser", "Keep", &[41; 32])
+        .await
+        .unwrap();
+    let drop_s = host
+        .create_session(reset_acct.id, "cli", "Drop", &[42; 32])
+        .await
+        .unwrap();
+    host.issue_space_session(reset_space.id, reset_acct.id, drop_s.id)
+        .await
+        .unwrap();
+    assert!(
+        host.set_password_and_revoke(reset_acct.id, keep_s.id, "wrong-hash", "final-hash")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let pw_revoked = host
+        .set_password_and_revoke(reset_acct.id, keep_s.id, "direct-hash", "final-hash")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pw_revoked.sessions, vec![drop_s.id]);
+    assert_eq!(pw_revoked.credentials, vec![(reset_space.id, drop_s.id)]);
+    assert!(host.session_active(keep_s.id).await.unwrap());
+    assert!(!host.session_active(drop_s.id).await.unwrap());
+
+    // 6. change_email & change_email_with_code: caller survival, revocation, proof drop, boundaries.
+    let mover = host
+        .create_account("mover@example.com", "Mover", "hash", false, 1)
+        .await
+        .unwrap();
+    let caller_s = host
+        .create_session(mover.id, "browser", "Caller", &[43; 32])
+        .await
+        .unwrap();
+    let other_s = host
+        .create_session(mover.id, "cli", "Other", &[44; 32])
+        .await
+        .unwrap();
+    let mover_space = host
+        .insert_space(Id::new(), "mover-space", "Mover Space", mover.id)
+        .await
+        .unwrap();
+    host.activate_space(mover_space.id).await.unwrap();
+    host.issue_space_session(mover_space.id, mover.id, caller_s.id)
+        .await
+        .unwrap();
+    host.issue_space_session(mover_space.id, mover.id, other_s.id)
+        .await
+        .unwrap();
+    let bystander_s = host
+        .create_session(member.id, "browser", "Bystander", &[45; 32])
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        host.change_email(mover.id, caller_s.id, "OP@Example.COM")
+            .await,
+        Err(HostError::EmailTaken)
+    ));
+    let stale_proof = host
+        .create_email_code("reset", "mover@example.com", Duration::from_secs(300))
+        .await
+        .unwrap();
+    let (changed, revoked) = host
+        .change_email(mover.id, caller_s.id, "Moved@Example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.account.email.as_deref(), Some("moved@example.com"));
+    assert!(!changed.account.email_verified);
+    assert_eq!(changed.previous_email, "mover@example.com");
+    assert!(!changed.previous_verified);
+    assert_eq!(revoked.sessions, vec![other_s.id]);
+    assert_eq!(revoked.credentials, vec![(mover_space.id, other_s.id)]);
+    assert!(host.authenticate(&[43; 32]).await.unwrap().is_some());
+    assert!(host.authenticate(&[44; 32]).await.unwrap().is_none());
+    assert_eq!(
+        host.live_space_sessions(mover_space.id).await.unwrap(),
+        vec![(mover.id, caller_s.id)]
+    );
+    assert!(host.session_active(bystander_s.id).await.unwrap());
+    assert!(
+        !host
+            .check_email_code("reset", "mover@example.com", &stale_proof)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        host.change_email(mover.id, other_s.id, "revoked@example.com")
+            .await,
+        Err(HostError::Invalid(_))
+    ));
+
+    let other2_s = host
+        .create_session(mover.id, "cli", "Other2", &[46; 32])
+        .await
+        .unwrap();
+    let old_reset_code = host
+        .create_email_code(
+            &reset_code_purpose(mover.id),
+            "moved@example.com",
+            Duration::from_secs(300),
+        )
+        .await
+        .unwrap();
+    let change_code = host
+        .create_email_code(
+            &email_change_code_purpose(mover.id),
+            "verified-move@example.com",
+            Duration::from_secs(300),
+        )
+        .await
+        .unwrap();
+    let wrong_change = if change_code == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    assert!(
+        host.change_email_with_code(
+            mover.id,
+            caller_s.id,
+            "verified-move@example.com",
+            wrong_change
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert!(host.session_active(other2_s.id).await.unwrap());
+
+    let (verified_move, move_revoked) = host
+        .change_email_with_code(
+            mover.id,
+            caller_s.id,
+            "Verified-Move@Example.com",
+            &change_code,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        verified_move.account.email.as_deref(),
+        Some("verified-move@example.com")
+    );
+    assert!(verified_move.account.email_verified);
+    assert_eq!(move_revoked.sessions, vec![other2_s.id]);
+    assert!(
+        host.change_email_with_code(
+            mover.id,
+            caller_s.id,
+            "verified-move@example.com",
+            &change_code,
+        )
+        .await
+        .unwrap()
+        .is_none(),
+        "spent change code cannot be reused"
+    );
+    assert_eq!(
+        host.reset_password(mover.id, "moved@example.com", &old_reset_code, "hijacked")
+            .await
+            .unwrap(),
+        None,
+        "reset proof issued for old address must not cross an address change"
+    );
+    assert!(
+        host.change_email(mover.id, caller_s.id, "unproved@example.com")
+            .await
+            .unwrap()
+            .is_none(),
+        "verified email must not change without proof"
+    );
+    assert_eq!(
+        host.account(mover.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .email
+            .as_deref(),
+        Some("verified-move@example.com")
+    );
+}
+
+async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let host = &fixture.host;
+
+    // 1. create_session_checked rejects stale password hash and moved email.
+    let alice = host
+        .create_account("alice@example.com", "Alice", "old-hash", false, 2)
+        .await
+        .unwrap();
+    let s0 = host
+        .create_session(alice.id, "browser", "Main", &[1; 32])
+        .await
+        .unwrap();
+    host.set_password_hash(alice.id, "new-hash").await.unwrap();
+    assert!(matches!(
+        host.create_session_checked(alice.id, "old-hash", None, "browser", "Stale", &[2; 32])
+            .await,
+        Err(HostError::AccountDisabled)
+    ));
+    let _s1 = host
+        .create_session_checked(
+            alice.id,
+            "new-hash",
+            Some("alice@example.com"),
+            "browser",
+            "Checked",
+            &[3; 32],
+        )
+        .await
+        .unwrap();
+    host.change_email(alice.id, s0.id, "alice-moved@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        host.create_session_checked(
+            alice.id,
+            "new-hash",
+            Some("alice@example.com"),
+            "browser",
+            "OldAddr",
+            &[4; 32],
+        )
+        .await,
+        Err(HostError::AccountDisabled)
+    ));
+    assert!(host.authenticate(&[4; 32]).await.unwrap().is_none());
+    let s2 = host
+        .create_session_checked(
+            alice.id,
+            "new-hash",
+            Some("alice-moved@example.com"),
+            "cli",
+            "Terminal",
+            &[5; 32],
+        )
+        .await
+        .unwrap();
+
+    // 2. sessions_for metadata, session_ids, touch_session, scoped revocations, revoke_all.
+    host.add_passkey(alice.id, s0.id, b"pk-cred", "{}", Some("Key"))
+        .await
+        .unwrap();
+    let pk_s = host
+        .finish_passkey_sign_in(
+            alice.id,
+            b"pk-cred",
+            "browser",
+            "Passkey Web",
+            &[6; 32],
+            Box::new(|_| Ok(None)),
+        )
+        .await
+        .unwrap();
+    let live = host.sessions_for(alice.id).await.unwrap();
+    assert_eq!(live.len(), 3);
+    let pk_row = live.iter().find(|s| s.id == pk_s.id).unwrap();
+    assert_eq!(pk_row.kind, "browser");
+    assert_eq!(pk_row.name, "Passkey Web");
+    assert_eq!(pk_row.passkey_id, Some(b"pk-cred".to_vec()));
+    assert_eq!(host.session_ids(alice.id).await.unwrap().len(), 3);
+    host.touch_session(s2.id).await.unwrap();
+    assert!(host.session_active(s2.id).await.unwrap());
+
+    let bob = host
+        .create_account("bob@example.com", "Bob", "hash", false, 1)
+        .await
+        .unwrap();
+    let space = host
+        .insert_space(Id::new(), "sess-space", "Sess Space", alice.id)
+        .await
+        .unwrap();
+    host.activate_space(space.id).await.unwrap();
+    host.ensure_space_member(space.id, bob.id, "member")
+        .await
+        .unwrap();
+    host.issue_space_session(space.id, alice.id, s2.id)
+        .await
+        .unwrap();
+    assert!(
+        host.revoke_session_for_account(bob.id, s2.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "another Account cannot revoke someone else's Session"
+    );
+    let revoked_one = host
+        .revoke_session_for_account(alice.id, s2.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(revoked_one.sessions, vec![s2.id]);
+    assert_eq!(revoked_one.credentials, vec![(space.id, s2.id)]);
+    assert!(!host.session_active(s2.id).await.unwrap());
+
+    assert!(
+        host.revoke_all_for_caller(alice.id, s2.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "revoked caller cannot revoke all Sessions"
+    );
+    let revoked_all = host
+        .revoke_all_for_caller(alice.id, s0.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(revoked_all.sessions.len(), 2);
+    assert!(revoked_all.sessions.contains(&s0.id));
+    assert!(revoked_all.sessions.contains(&pk_s.id));
+    assert!(host.session_ids(alice.id).await.unwrap().is_empty());
+
+    let bob_s1 = host
+        .create_session(bob.id, "browser", "B1", &[7; 32])
+        .await
+        .unwrap();
+    let _bob_s2 = host
+        .create_session(bob.id, "cli", "B2", &[8; 32])
+        .await
+        .unwrap();
+    host.issue_space_session(space.id, bob.id, bob_s1.id)
+        .await
+        .unwrap();
+    host.revoke_all(bob.id).await.unwrap();
+    assert!(host.session_ids(bob.id).await.unwrap().is_empty());
+    assert!(
+        host.live_space_sessions_for_account(space.id, bob.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    host.revoke_all(Id::new()).await.unwrap();
+
+    // 3. Handoffs, Space sessions, resolution, and per-Space revocation.
+    let space2 = host
+        .insert_space(Id::new(), "sess-space-2", "Sess Space 2", alice.id)
+        .await
+        .unwrap();
+    host.activate_space(space2.id).await.unwrap();
+    let h1 = host
+        .create_session(alice.id, "browser", "H1", &[10; 32])
+        .await
+        .unwrap();
+    let h2 = host
+        .create_session(bob.id, "browser", "H2", &[11; 32])
+        .await
+        .unwrap();
+    let outsider = host
+        .create_account("outsider@example.com", "Outsider", "hash", false, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        host.host_session_account(space.id, h1.id).await.unwrap(),
+        Some(alice.id)
+    );
+    assert_eq!(
+        host.space_session_account(space.id, h1.id).await.unwrap(),
+        None
+    );
+
+    let now = Timestamp::now().as_microseconds();
+    assert!(matches!(
+        host.create_handoff(&[20; 32], space.id, outsider.id, h1.id, now + 60_000_000)
+            .await,
+        Err(HostError::SpaceNotFound)
+    ));
+    host.create_handoff(&[21; 32], space.id, alice.id, h1.id, now - 1)
+        .await
+        .unwrap();
+    assert!(
+        host.consume_handoff(&[21; 32], space.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let handoff_hash = [22; 32];
+    host.create_handoff(&handoff_hash, space.id, alice.id, h1.id, now + 60_000_000)
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.issue_space_session_from_handoff(space.id, alice.id, h1.id, &handoff_hash)
+            .await,
+        Err(HostError::SpaceNotFound)
+    ));
+    assert!(
+        host.consume_handoff(&handoff_hash, space2.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let consumed = host
+        .consume_handoff(&handoff_hash, space.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(consumed.account_id, alice.id);
+    assert_eq!(consumed.host_session_id, h1.id);
+    assert!(
+        host.consume_handoff(&handoff_hash, space.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let space_token = host
+        .issue_space_session_from_handoff(space.id, alice.id, h1.id, &handoff_hash)
+        .await
+        .unwrap();
+    let resolved = host
+        .resolve_space_session(space.id, &space_token)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.space_id, space.id);
+    assert_eq!(resolved.account_id, alice.id);
+    assert_eq!(resolved.host_session_id, h1.id);
+    assert!(
+        host.resolve_space_session(space2.id, &space_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        host.resolve_space_session(space.id, "wrong-token")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    host.issue_space_session(space.id, bob.id, h2.id)
+        .await
+        .unwrap();
+    host.issue_space_session(space2.id, alice.id, h1.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        host.space_session_account(space.id, h1.id).await.unwrap(),
+        Some(alice.id)
+    );
+    let live_space = host.live_space_sessions(space.id).await.unwrap();
+    assert_eq!(live_space.len(), 2);
+    assert!(live_space.contains(&(alice.id, h1.id)));
+    assert!(live_space.contains(&(bob.id, h2.id)));
+
+    host.revoke_space_session(space.id, h1.id).await.unwrap();
+    assert!(
+        host.resolve_space_session(space.id, &space_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        host.space_session_account(space.id, h1.id).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        host.live_space_sessions(space.id).await.unwrap(),
+        vec![(bob.id, h2.id)]
+    );
+    assert!(host.session_active(h1.id).await.unwrap());
+    assert_eq!(
+        host.space_session_account(space2.id, h1.id).await.unwrap(),
+        Some(alice.id)
+    );
+
+    // 4. Offline password and Authenticator recovery clear Sessions, Space credentials, and handoffs.
+    let ada = host
+        .create_local_account("ada", "Ada", "old-hash", true, 1)
+        .await
+        .unwrap();
+    let ada_session = host
+        .create_session(ada.id, "cli", "Terminal", &[50; 32])
+        .await
+        .unwrap();
+    let home = host
+        .insert_space(Id::new(), "home", "Home", ada.id)
+        .await
+        .unwrap();
+    host.activate_space(home.id).await.unwrap();
+    host.issue_space_session(home.id, ada.id, ada_session.id)
+        .await
+        .unwrap();
+    host.create_handoff(&[51; 32], home.id, ada.id, ada_session.id, now + 60_000_000)
+        .await
+        .unwrap();
+    host.put_authenticator(ada.id, b"sealed-seed", now)
+        .await
+        .unwrap();
+    host.confirm_authenticator(ada.id, b"sealed-seed", 1, now + 1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.create_session_checked(ada.id, "old-hash", None, "cli", "X", &[52; 32])
+            .await,
+        Err(HostError::AuthenticatorRequired)
+    ));
+
+    let pw_rec = host
+        .recover_password_offline(ada.id, "recovered-hash")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pw_rec.account_id, ada.id);
+    assert_eq!(pw_rec.revoked.sessions, vec![ada_session.id]);
+    assert_eq!(pw_rec.revoked.credentials, vec![(home.id, ada_session.id)]);
+    assert!(!pw_rec.removed_authenticator);
+    assert_eq!(pw_rec.revoked_handoffs, 1);
+    assert_eq!(
+        host.account_password_hash(ada.id).await.unwrap().as_deref(),
+        Some("recovered-hash")
+    );
+    assert!(host.authenticator(ada.id).await.unwrap().is_some());
+    assert!(host.sessions_for(ada.id).await.unwrap().is_empty());
+    assert!(
+        host.consume_handoff(&[51; 32], home.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        host.recover_password_offline(Id::new(), "x")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let ada_session2 = host
+        .create_session(ada.id, "cli", "Terminal 2", &[53; 32])
+        .await
+        .unwrap();
+    host.create_handoff(
+        &[54; 32],
+        home.id,
+        ada.id,
+        ada_session2.id,
+        now + 60_000_000,
+    )
+    .await
+    .unwrap();
+    let auth_rec = host
+        .recover_authenticator_offline(ada.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(auth_rec.removed_authenticator);
+    assert_eq!(auth_rec.revoked.sessions, vec![ada_session2.id]);
+    assert_eq!(auth_rec.revoked_handoffs, 1);
+    assert!(host.authenticator(ada.id).await.unwrap().is_none());
+    assert!(host.sessions_for(ada.id).await.unwrap().is_empty());
+    assert!(
+        host.consume_handoff(&[54; 32], home.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        host.recover_authenticator_offline(Id::new())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let host = &fixture.host;
+
+    // 1. Local ASCII case-folded usernames, nullable email, and validation boundaries.
+    let alice = host
+        .create_local_account("Alice", "Alice", "hash", false, 1)
+        .await
+        .unwrap();
+    assert_eq!(alice.email, None);
+    assert_eq!(alice.username.as_deref(), Some("alice"));
+    let (found, hash) = host.account_by_username("ALICE").await.unwrap().unwrap();
+    assert_eq!(found.id, alice.id);
+    assert_eq!(hash, "hash");
+    assert!(matches!(
+        host.create_local_account("alice", "Duplicate", "hash", false, 1)
+            .await,
+        Err(HostError::UsernameTaken)
+    ));
+    let upper_unicode = host
+        .create_local_account("Ä", "Upper", "hash", false, 1)
+        .await
+        .unwrap();
+    let lower_unicode = host
+        .create_local_account("ä", "Lower", "hash", false, 1)
+        .await
+        .unwrap();
+    assert_ne!(upper_unicode.id, lower_unicode.id);
+    for invalid in ["", " leading", "trailing ", "bad\nname", "bad\tname"] {
+        assert!(matches!(
+            host.create_local_account(invalid, "Invalid", "hash", false, 1)
+                .await,
+            Err(HostError::InvalidUsername(_))
+        ));
+    }
+    assert!(matches!(
+        host.create_local_account(&"x".repeat(65), "Invalid", "hash", false, 1)
+            .await,
+        Err(HostError::InvalidUsername(_))
+    ));
+
+    let owner = host
+        .create_account(" Owner@Example.COM ", "Owner", "hash", true, 5)
+        .await
+        .unwrap();
+    assert_eq!(owner.email.as_deref(), Some("owner@example.com"));
+    assert_eq!(owner.username, None);
+    assert_eq!(
+        host.account_by_email("OWNER@example.com")
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+            .id,
+        owner.id
+    );
+
+    // 2. Space lifecycle: insert, reserve (quota, capacity, sealed address), queries, status, rename, delete, restore.
+    let main_space = host
+        .insert_space(Id::new(), "main-space", "Before", owner.id)
+        .await
+        .unwrap();
+    assert_eq!(main_space.status, "creating");
+    assert_eq!(
+        host.space_by_address("main-space")
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        main_space.id
+    );
+    assert!(!host.address_free("main-space").await.unwrap());
+    assert!(host.address_free("unused-addr").await.unwrap());
+    assert_eq!(
+        host.spaces_by_status("creating")
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![main_space.id]
+    );
+
+    let now = Timestamp::now().as_microseconds();
+    assert!(matches!(
+        host.delete_space(main_space.id, owner.id, "Before", now)
+            .await,
+        Err(HostError::SpaceNotFound)
+    ));
+    host.activate_space(main_space.id).await.unwrap();
+
+    // Reservation holds the last quota slot even while creating; deployment capacity caps total Spaces.
+    let alice_space = host
+        .reserve_space(Id::new(), "alice-one", "Alice One", alice.id, 1, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.reserve_space(Id::new(), "alice-two", "Alice Two", alice.id, 1, None)
+            .await,
+        Err(HostError::Quota)
+    ));
+    assert!(matches!(
+        host.reserve_space(Id::new(), "over-cap", "Over Cap", owner.id, 10, Some(2))
+            .await,
+        Err(HostError::Capacity)
+    ));
+    host.activate_space(alice_space.id).await.unwrap();
+
+    assert!(matches!(
+        host.set_space_status(main_space.id, "bogus").await,
+        Err(HostError::Invalid(_))
+    ));
+    assert!(!host.set_space_status(Id::new(), "disabled").await.unwrap());
+    assert!(
+        host.set_space_status(main_space.id, "disabled")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        host.spaces_by_status("disabled")
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![main_space.id]
+    );
+    assert!(
+        host.set_space_status(main_space.id, "active")
+            .await
+            .unwrap()
+    );
+
+    assert!(matches!(
+        host.rename_space(main_space.id, alice.id, "Hijack").await,
+        Err(HostError::SpaceNotFound)
+    ));
+    host.rename_space(main_space.id, owner.id, "After")
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.delete_space(main_space.id, owner.id, "", now).await,
+        Err(HostError::ConfirmationMismatch)
+    ));
+    assert!(matches!(
+        host.delete_space(main_space.id, owner.id, "Before", now)
+            .await,
+        Err(HostError::ConfirmationMismatch)
+    ));
+    assert!(!host.sealed_address("main-space").await.unwrap());
+
+    let deleted = host
+        .delete_space(main_space.id, owner.id, "After", now)
+        .await
+        .unwrap();
+    assert_eq!(deleted.status, "deleted");
+    assert_eq!(deleted.deleted_at, Some(now));
+    assert!(matches!(
+        host.delete_space(main_space.id, owner.id, "After", now)
+            .await,
+        Err(HostError::SpaceNotFound)
+    ));
+    assert_eq!(
+        host.all_spaces()
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![alice_space.id]
+    );
+    assert_eq!(host.all_space_rows().await.unwrap().len(), 2);
+    assert_eq!(
+        host.deleted_spaces()
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![main_space.id]
+    );
+    assert!(host.sealed_address("main-space").await.unwrap());
+    assert!(
+        host.addresses()
+            .await
+            .unwrap()
+            .contains(&"main-space".to_owned())
+    );
+    assert!(matches!(
+        host.reserve_space(Id::new(), "main-space", "Reuse", owner.id, 10, None)
+            .await,
+        Err(HostError::AddressTaken)
+    ));
+
+    // Releasing a sealed address never frees one owned by an existing Space row.
+    assert!(host.release_sealed_address("main-space").await.unwrap());
+    assert!(!host.release_sealed_address("main-space").await.unwrap());
+    assert!(!host.address_free("main-space").await.unwrap());
+    let restored = host.restore_deleted_space(main_space.id).await.unwrap();
+    assert_eq!(restored.status, "active");
+    assert_eq!(restored.deleted_at, None);
+    assert!(!host.address_free("main-space").await.unwrap());
+
+    // After purging a deleted Space row, its sealed address still blocks reserve_space until released.
+    let purged = host
+        .reserve_space(Id::new(), "sealed-only", "Sealed", owner.id, 10, None)
+        .await
+        .unwrap();
+    host.activate_space(purged.id).await.unwrap();
+    host.delete_space(purged.id, owner.id, "Sealed", now)
+        .await
+        .unwrap();
+    host.delete_space_row(purged.id).await.unwrap();
+    assert!(host.sealed_address("sealed-only").await.unwrap());
+    assert!(!host.address_free("sealed-only").await.unwrap());
+    assert!(
+        host.addresses()
+            .await
+            .unwrap()
+            .contains(&"sealed-only".to_owned())
+    );
+    assert!(matches!(
+        host.reserve_space(Id::new(), "sealed-only", "Reuse", owner.id, 10, None)
+            .await,
+        Err(HostError::AddressTaken)
+    ));
+    assert!(host.release_sealed_address("sealed-only").await.unwrap());
+    assert!(host.address_free("sealed-only").await.unwrap());
+
+    // 3. Space invitations, rollback preserving email code, and Local Space registration.
+    let (inv_tok, inv) = host
+        .create_space_invitation(
+            owner.id,
+            main_space.id,
+            Duration::from_secs(60),
+            Some("team"),
+            1,
+        )
+        .await
+        .unwrap();
+    let (_exp_tok, exp_inv) = host
+        .create_space_invitation(owner.id, main_space.id, Duration::ZERO, Some("old"), 1)
+        .await
+        .unwrap();
+    let (rev_tok, rev_inv) = host
+        .create_space_invitation(
+            owner.id,
+            main_space.id,
+            Duration::from_secs(60),
+            Some("withdraw"),
+            1,
+        )
+        .await
+        .unwrap();
+    let (reg_tok, reg_inv) = host
+        .create_space_invitation(
+            owner.id,
+            main_space.id,
+            Duration::from_secs(60),
+            Some("register"),
+            1,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        host.space_invitation(&inv_tok).await.unwrap().unwrap().id,
+        inv.id
+    );
+    assert_eq!(
+        host.live_space_invitation(&inv_tok)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        inv.id
+    );
+    assert_eq!(
+        host.space_invitation_info(&inv_tok).await.unwrap(),
+        Some((main_space.id, owner.id, inv.expires_at, false))
+    );
+    assert_eq!(host.space_invitation_used_by(&inv_tok).await.unwrap(), None);
+
+    assert!(
+        host.revoke_space_invitation(main_space.id, rev_inv.id)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        host.revoke_space_invitation(main_space.id, rev_inv.id)
+            .await,
+        Err(HostError::InvitationNotPending)
+    ));
+    assert!(
+        !host
+            .revoke_space_invitation(main_space.id, Id::new())
+            .await
+            .unwrap()
+    );
+    assert!(
+        host.live_space_invitation(&rev_tok)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        host.space_invitation_info(&rev_tok)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        host.accept_space_invitation(&rev_tok, alice.id).await,
+        Err(HostError::Invitation(_))
+    ));
+
+    let (_accepted, joined) = host
+        .accept_space_invitation(&inv_tok, alice.id)
+        .await
+        .unwrap();
+    assert!(joined);
+    assert_eq!(
+        host.space_invitation_used_by(&inv_tok).await.unwrap(),
+        Some(alice.id)
+    );
+    assert_eq!(
+        host.space_invitation_info(&inv_tok).await.unwrap(),
+        Some((main_space.id, owner.id, inv.expires_at, true))
+    );
+    assert!(
+        host.live_space_invitation(&inv_tok)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let summaries = host.list_space_invitations(main_space.id).await.unwrap();
+    assert!(matches!(
+        summaries
+            .iter()
+            .find(|s| s.id == reg_inv.id)
+            .unwrap()
+            .status,
+        SpaceInvitationStatus::Pending
+    ));
+    assert!(matches!(
+        summaries.iter().find(|s| s.id == inv.id).unwrap().status,
+        SpaceInvitationStatus::Used
+    ));
+    assert!(matches!(
+        summaries
+            .iter()
+            .find(|s| s.id == exp_inv.id)
+            .unwrap()
+            .status,
+        SpaceInvitationStatus::Expired
+    ));
+    assert!(matches!(
+        summaries
+            .iter()
+            .find(|s| s.id == rev_inv.id)
+            .unwrap()
+            .status,
+        SpaceInvitationStatus::Revoked
+    ));
+
+    // spaces_for_owner vs spaces_for_account reflect ownership vs membership.
+    assert_eq!(
+        host.spaces_for_owner(owner.id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![main_space.id]
+    );
+    assert_eq!(
+        host.spaces_for_owner(alice.id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![alice_space.id]
+    );
+    let alice_spaces: Vec<Id> = host
+        .spaces_for_account(alice.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(alice_spaces.len(), 2);
+    assert!(alice_spaces.contains(&alice_space.id));
+    assert!(alice_spaces.contains(&main_space.id));
+
+    // Failed register_space_account rolls back every write and keeps its email code.
+    let reg_purpose = space_invitation_code_purpose(reg_inv.id);
+    let reg_code = host
+        .create_email_code(
+            &reg_purpose,
+            "newmember@example.com",
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    host.create_session(owner.id, "browser", "Collide", &[42; 32])
+        .await
+        .unwrap();
+    assert!(
+        host.register_space_account(
+            &reg_tok,
+            "newmember@example.com",
+            "New Member",
+            "pw-hash",
+            &[42; 32],
+            Some(&reg_code),
+            true,
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        host.account_by_email("newmember@example.com")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !host
+            .space_invitation_info(&reg_tok)
+            .await
+            .unwrap()
+            .unwrap()
+            .3
+    );
+    assert!(
+        host.check_email_code(&reg_purpose, "newmember@example.com", &reg_code)
+            .await
+            .unwrap(),
+        "rolled-back registration must preserve its email code"
+    );
+    let (reg_acct, reg_sess, reg_space) = host
+        .register_space_account(
+            &reg_tok,
+            "newmember@example.com",
+            "New Member",
+            "pw-hash",
+            &[43; 32],
+            Some(&reg_code),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_space, main_space.id);
+    assert_eq!(reg_acct.space_quota, 0);
+    assert!(reg_acct.email_verified);
+    assert_eq!(reg_sess.kind, "space-invitation");
+    assert_eq!(
+        host.space_membership(main_space.id, reg_acct.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("member")
+    );
+    assert_eq!(
+        host.space_invitation_used_by(&reg_tok).await.unwrap(),
+        Some(reg_acct.id)
+    );
+    assert!(
+        !host
+            .check_email_code(&reg_purpose, "newmember@example.com", &reg_code)
+            .await
+            .unwrap()
+    );
+
+    // Local Space invitation registration creates a username-only Account and Membership.
+    let (local_tok, _) = host
+        .create_space_invitation(owner.id, main_space.id, Duration::from_secs(60), None, 1)
+        .await
+        .unwrap();
+    let (colleague, local_sess, joined_space) = host
+        .register_local_space_account(&local_tok, "Colleague", "Colleague", "hash", &[44; 32])
+        .await
+        .unwrap();
+    assert_eq!(joined_space, main_space.id);
+    assert_eq!(colleague.email, None);
+    assert_eq!(colleague.username.as_deref(), Some("colleague"));
+    assert_eq!(local_sess.kind, "space-invitation");
+    assert_eq!(local_sess.name, "Space invitation");
+    let (dup_local_tok, _) = host
+        .create_space_invitation(owner.id, main_space.id, Duration::from_secs(60), None, 1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.register_local_space_account(&dup_local_tok, "COLLEAGUE", "Dup", "hash", &[45; 32])
+            .await,
+        Err(HostError::UsernameTaken)
+    ));
+
+    // 4. Memberships, disabled-but-present check, removal, and pending cleanup tracking.
+    assert_eq!(
+        host.space_membership(main_space.id, owner.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("owner")
+    );
+    host.set_account_status(colleague.id, "disabled")
+        .await
+        .unwrap();
+    assert!(
+        host.space_member_present(main_space.id, colleague.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !host
+            .space_member_active(main_space.id, colleague.id)
+            .await
+            .unwrap()
+    );
+
+    assert!(matches!(
+        host.remove_space_member(main_space.id, owner.id).await,
+        Err(HostError::SpaceOwnerCannotLeave)
+    ));
+    let alice_sess = host
+        .create_session(alice.id, "browser", "Alice", &[46; 32])
+        .await
+        .unwrap();
+    host.issue_space_session(main_space.id, alice.id, alice_sess.id)
+        .await
+        .unwrap();
+    let removed = host
+        .remove_space_member(main_space.id, alice.id)
+        .await
+        .unwrap();
+    assert!(!removed.cleaned);
+    assert_eq!(removed.host_sessions, vec![alice_sess.id]);
+    assert!(matches!(
+        host.remove_space_member(main_space.id, alice.id).await,
+        Err(HostError::SpaceNotFound)
+    ));
+    assert!(
+        !host
+            .space_member_present(main_space.id, alice.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        host.space_membership(main_space.id, alice.id)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        host.space_membership_exists(main_space.id, alice.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !host
+            .space_membership_exists(main_space.id, Id::new())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        host.pending_member_cleanup_generation(main_space.id, alice.id)
+            .await
+            .unwrap(),
+        Some(removed.generation)
+    );
+    assert!(
+        host.spaces_with_pending_member_cleanups()
+            .await
+            .unwrap()
+            .contains(&main_space.id)
+    );
+    host.complete_space_member_cleanup(main_space.id, alice.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        host.pending_member_cleanup_generation(main_space.id, alice.id)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        !host
+            .spaces_with_pending_member_cleanups()
+            .await
+            .unwrap()
+            .contains(&main_space.id)
+    );
+}
+
 macro_rules! host_storage_contract_tests {
     ($name:ident, $fixture:ty) => {
         mod $name {
@@ -1339,6 +3250,51 @@ macro_rules! host_storage_contract_tests {
                     $fixture,
                 >()
                 .await;
+            }
+
+            #[tokio::test]
+            async fn security_passkey_authenticator_and_device_login_contract() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::security_passkey_authenticator_and_device_login_contract::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn compute_and_deployment_billing_contract() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::compute_and_deployment_billing_contract::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn operator_claim_invitations_and_email_lifecycle_contract() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::operator_claim_invitations_and_email_lifecycle_contract::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn sessions_handoffs_and_offline_recovery_contract() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::sessions_handoffs_and_offline_recovery_contract::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn spaces_invitations_and_memberships_contract() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::spaces_invitations_and_memberships_contract::<$fixture>().await;
             }
         }
     };

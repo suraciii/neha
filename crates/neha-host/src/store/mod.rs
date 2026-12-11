@@ -3,37 +3,63 @@
 //! This database is the hosting layer's authority. A Space never reads it; it
 //! learns only the narrow facts a delegated session needs.
 
-use std::collections::{BTreeSet, HashMap};
-use std::ops::Deref;
+use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::RwLock;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use futures_util::future::BoxFuture;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::id::Id;
-use neha::seq::Seq;
+use neha_space::db::{DbRead, DbTx};
 use serde::Serialize;
-use sha2::Sha256;
-use sqlx::sqlite::SqliteConnectOptions;
+use sha2::{Digest, Sha256};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool};
 use sqlx::{Connection as _, Row as _, SqliteConnection};
 use thiserror::Error;
 
-pub(crate) mod host_rows;
-#[cfg(feature = "postgres")]
-pub(crate) mod postgres;
+mod accounts;
+mod billing;
+mod rows;
+pub(crate) mod schema;
+mod security;
 #[cfg(test)]
 mod security_tests;
-pub(crate) mod sqlite;
+mod sessions;
+mod spaces;
+
+use sessions::liveness_cutoffs;
 
 pub(crate) use neha_space::identity::{
     normalize_code as normalize_device_code, random_code as random_device_code,
 };
-pub(crate) use sqlite::{
-    canonical_invitation_token, hash_token, random_token, space_invitation_code_purpose,
-};
+
+/// Makes a random URL-safe secret.
+pub(crate) fn random_token() -> String {
+    use rand::RngExt as _;
+    let mut bytes = [0_u8; 32];
+    rand::rng().fill(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Returns a secret's SHA-256 digest.
+pub(crate) fn hash_token(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+/// Binds one email code to the exact Space invitation it verifies.
+pub(crate) fn space_invitation_code_purpose(invitation: Id) -> String {
+    format!("space-invite:{invitation}")
+}
+
+/// Returns whether a string has the exact shape of an invitation token.
+pub(crate) fn canonical_invitation_token(token: &str) -> bool {
+    token.len() == 43
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
 
 /// Makes a 16-byte URL-safe device identifier.
 pub(crate) fn random_device_id() -> String {
@@ -100,14 +126,14 @@ pub use crate::HOST_SCHEMA_VERSION as SCHEMA_VERSION;
 /// operator token, or in-flight device login issued before the backup must not
 /// survive it.
 const RESTORED_CREDENTIAL_TABLES: [&str; 8] = [
-    "sessions",
+    "host_sessions",
     "space_sessions",
     "handoffs",
     "operator_tokens",
     "email_codes",
     "account_invitations",
     "space_invitations",
-    "device_logins",
+    "host_device_logins",
 ];
 
 /// Refuses a restored Host database written by a newer build.
@@ -693,869 +719,6 @@ pub struct Handoff {
     pub host_session_id: Id,
 }
 
-pub trait HostBackend: Send + Sync {
-    fn has_accounts(&self) -> BoxFuture<'_, Result<bool, HostError>>;
-    fn create_account<'a>(
-        &'a self,
-        email: &'a str,
-        display_name: &'a str,
-        password_hash: &'a str,
-        is_operator: bool,
-        space_quota: u32,
-    ) -> BoxFuture<'a, Result<HostAccount, HostError>>;
-    /// Creates one Local Account with a case-folded username and no email.
-    fn create_local_account<'a>(
-        &'a self,
-        username: &'a str,
-        display_name: &'a str,
-        password_hash: &'a str,
-        is_operator: bool,
-        space_quota: u32,
-    ) -> BoxFuture<'a, Result<HostAccount, HostError>>;
-    fn claim_operator<'a>(
-        &'a self,
-        token_hash: &'a [u8; 32],
-        email: &'a str,
-        display_name: &'a str,
-        password_hash: &'a str,
-        space_quota: u32,
-    ) -> BoxFuture<'a, Result<HostAccount, HostError>>;
-    /// Claims the first Local Operator in one write transaction.
-    fn claim_local_operator<'a>(
-        &'a self,
-        token_hash: &'a [u8; 32],
-        username: &'a str,
-        display_name: &'a str,
-        password_hash: &'a str,
-        space_quota: u32,
-    ) -> BoxFuture<'a, Result<HostAccount, HostError>>;
-    fn setup_ready<'a>(&'a self, token_hash: &'a [u8; 32]) -> BoxFuture<'a, Result<(), HostError>>;
-    fn account_by_email<'a>(
-        &'a self,
-        email: &'a str,
-    ) -> BoxFuture<'a, Result<Option<(HostAccount, String)>, HostError>>;
-    /// Returns the Account one username names, with its password hash.
-    fn account_by_username<'a>(
-        &'a self,
-        username: &'a str,
-    ) -> BoxFuture<'a, Result<Option<(HostAccount, String)>, HostError>>;
-    fn create_email_code<'a>(
-        &'a self,
-        purpose: &'a str,
-        email: &'a str,
-        ttl: Duration,
-    ) -> BoxFuture<'a, Result<String, HostError>>;
-    fn consume_email_code<'a>(
-        &'a self,
-        purpose: &'a str,
-        email: &'a str,
-        code: &'a str,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn verify_account_email<'a>(
-        &'a self,
-        account_id: Id,
-        email: &'a str,
-        code: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HostAccount>, HostError>>;
-    fn check_email_code<'a>(
-        &'a self,
-        purpose: &'a str,
-        email: &'a str,
-        code: &'a str,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn set_password_hash<'a>(
-        &'a self,
-        account_id: Id,
-        password_hash: &'a str,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    /// Replaces a password and clears every credential derived from the old
-    /// one in one transaction. `None` means no such Account.
-    fn recover_password_offline<'a>(
-        &'a self,
-        account: Id,
-        password_hash: &'a str,
-    ) -> BoxFuture<'a, Result<Option<OfflineRecovery>, HostError>>;
-    /// Removes an Authenticator and clears every Session and handoff in one
-    /// transaction. `None` means no such Account.
-    fn recover_authenticator_offline(
-        &self,
-        account: Id,
-    ) -> BoxFuture<'_, Result<Option<OfflineRecovery>, HostError>>;
-
-    fn account(&self, account: Id) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>>;
-    fn operator_account(&self) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>>;
-    fn all_accounts(&self) -> BoxFuture<'_, Result<Vec<HostAccount>, HostError>>;
-    fn account_labels_by_ids<'a>(
-        &'a self,
-        ids: &'a [Id],
-    ) -> BoxFuture<'a, Result<HashMap<Id, String>, HostError>>;
-    fn set_account_status<'a>(
-        &'a self,
-        id: Id,
-        status: &'a str,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn create_account_invitation(
-        &self,
-        created_by: Id,
-        quota: u32,
-        ttl: Duration,
-    ) -> BoxFuture<'_, Result<(String, HostInvitation), HostError>>;
-    fn list_account_invitations(&self) -> BoxFuture<'_, Result<Vec<HostInvitation>, HostError>>;
-    fn revoke_account_invitation(&self, id: Id) -> BoxFuture<'_, Result<bool, HostError>>;
-    fn live_invitation_quota<'a>(
-        &'a self,
-        token: &'a str,
-    ) -> BoxFuture<'a, Result<Option<u32>, HostError>>;
-    #[allow(clippy::too_many_arguments)]
-    fn redeem_account_invitation<'a>(
-        &'a self,
-        token: &'a str,
-        email: &'a str,
-        display_name: &'a str,
-        password_hash: &'a str,
-        session_hash: &'a [u8; 32],
-        email_code: Option<&'a str>,
-        require_code: bool,
-    ) -> BoxFuture<'a, Result<HostAccount, HostError>>;
-    fn accept_account_invitation<'a>(
-        &'a self,
-        token: &'a str,
-        account_id: Id,
-    ) -> BoxFuture<'a, Result<(HostAccount, bool), HostError>>;
-    fn disable_account(&self, id: Id) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
-    fn create_session_checked<'a>(
-        &'a self,
-        account: Id,
-        password_hash: &'a str,
-        expected_email: Option<&'a str>,
-        kind: &'a str,
-        name: &'a str,
-        token_hash: &'a [u8; 32],
-    ) -> BoxFuture<'a, Result<HostSession, HostError>>;
-    /// Adds one passkey for a live Session, enforcing the Account's limit.
-    fn add_passkey<'a>(
-        &'a self,
-        account: Id,
-        session: Id,
-        credential_id: &'a [u8],
-        passkey_json: &'a str,
-        name: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<HostPasskey, HostError>>;
-    /// Returns one Account's passkeys, newest first.
-    fn passkeys(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostPasskey>, HostError>>;
-    /// Returns passkey metadata with live Session counts.
-    fn passkey_views(
-        &self,
-        account: Id,
-        current_session: Id,
-    ) -> BoxFuture<'_, Result<Vec<crate::passkey::PasskeyView>, HostError>>;
-    /// Renames one of an Account's passkeys.
-    fn rename_passkey<'a>(
-        &'a self,
-        account: Id,
-        session: Id,
-        credential_id: &'a [u8],
-        name: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    /// Removes a passkey and every Session it signed in, with their Spaces.
-    fn remove_passkey<'a>(
-        &'a self,
-        account: Id,
-        credential_id: &'a [u8],
-    ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>>;
-    /// Re-reads and updates a verified credential while inserting its Session.
-    #[allow(clippy::too_many_arguments)]
-    fn finish_passkey_sign_in<'a>(
-        &'a self,
-        account: Id,
-        credential_id: &'a [u8],
-        kind: &'a str,
-        name: &'a str,
-        token_hash: &'a [u8; 32],
-        update: HostPasskeyUpdate<'a>,
-    ) -> BoxFuture<'a, Result<HostSession, HostError>>;
-    /// Returns one Account's sealed Authenticator row.
-    fn authenticator(
-        &self,
-        account: Id,
-    ) -> BoxFuture<'_, Result<Option<HostAuthenticator>, HostError>>;
-    /// Stores a waiting seed only when the Account has no seed yet.
-    fn put_authenticator<'a>(
-        &'a self,
-        account: Id,
-        sealed_seed: &'a [u8],
-        updated_at: i64,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    /// Confirms the same waiting seed and consumes its step atomically.
-    fn confirm_authenticator<'a>(
-        &'a self,
-        account: Id,
-        sealed_seed: &'a [u8],
-        step: u64,
-        updated_at: i64,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    /// Removes the exact seed a current code authorized, or resets another
-    /// Account when both the seed and step are absent.
-    fn remove_authenticator<'a>(
-        &'a self,
-        account: Id,
-        sealed_seed: Option<&'a [u8]>,
-        step: Option<u64>,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    /// Returns whether an Account has a confirmed Authenticator.
-    fn has_authenticator(&self, account: Id) -> BoxFuture<'_, Result<bool, HostError>>;
-    /// Returns every Account with a confirmed Authenticator.
-    fn confirmed_authenticators(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
-    /// Completes a password-plus-code sign-in while checking the password,
-    /// sealed seed, unconsumed step, and expected address under one write lock.
-    #[allow(clippy::too_many_arguments)]
-    fn finish_authenticator_sign_in<'a>(
-        &'a self,
-        account: Id,
-        password_hash: &'a str,
-        sealed_seed: &'a [u8],
-        step: u64,
-        expected_email: Option<&'a str>,
-        kind: &'a str,
-        name: &'a str,
-        token_hash: &'a [u8; 32],
-    ) -> BoxFuture<'a, Result<HostSession, HostError>>;
-    /// Advances the confirmed Authenticator's last accepted step when the
-    /// code's step is greater, under the same monotonic rule as sign-in.
-    fn consume_authenticator_step<'a>(
-        &'a self,
-        account: Id,
-        sealed_seed: &'a [u8],
-        step: u64,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    /// Starts a device login, retaining only the CLI's digests.
-    #[allow(clippy::too_many_arguments)]
-    fn begin_device_login<'a>(
-        &'a self,
-        now: i64,
-        client: &'a str,
-        token_hash: &'a [u8; 32],
-        poll_hash: &'a [u8; 32],
-    ) -> BoxFuture<'a, Result<DeviceLoginStart, HostError>>;
-    /// Polls one device login with its plaintext polling secret.
-    fn poll_device_login<'a>(
-        &'a self,
-        device: &'a str,
-        secret: &'a str,
-        now: i64,
-    ) -> BoxFuture<'a, Result<Option<DeviceLoginState>, HostError>>;
-    /// Previews a pending code without claiming it.
-    fn preview_device_login<'a>(
-        &'a self,
-        code: &'a str,
-        now: i64,
-    ) -> BoxFuture<'a, Result<Option<DeviceLoginPreview>, HostError>>;
-    /// Claims a code and inserts its token as an ordinary CLI Session.
-    fn approve_device_login<'a>(
-        &'a self,
-        code: &'a str,
-        account: Id,
-        now: i64,
-    ) -> BoxFuture<'a, Result<Option<DeviceApproval>, HostError>>;
-    /// Returns an unexpired approval already bound to this Account and code.
-    fn device_approval<'a>(
-        &'a self,
-        code: &'a str,
-        account: Id,
-        now: i64,
-    ) -> BoxFuture<'a, Result<Option<DeviceApproval>, HostError>>;
-    /// Declines a pending code.
-    fn deny_device_login<'a>(
-        &'a self,
-        code: &'a str,
-        now: i64,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn create_session<'a>(
-        &'a self,
-        account: Id,
-        kind: &'a str,
-        name: &'a str,
-        token_hash: &'a [u8; 32],
-    ) -> BoxFuture<'a, Result<HostSession, HostError>>;
-    fn authenticate<'a>(
-        &'a self,
-        token_hash: &'a [u8; 32],
-    ) -> BoxFuture<'a, Result<Option<(HostAccount, HostSession)>, HostError>>;
-    /// Returns every live Session of one Account, oldest first.
-    fn sessions_for(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSession>, HostError>>;
-    fn session_active(&self, session: Id) -> BoxFuture<'_, Result<bool, HostError>>;
-    /// Returns live Space credentials with their Host Sessions and Memberships.
-    fn live_space_sessions(&self, space_id: Id) -> BoxFuture<'_, Result<Vec<(Id, Id)>, HostError>>;
-    /// Returns live Space credential Host Session ids for one Account in one Space.
-    fn live_space_sessions_for_account(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
-    /// Returns the live Account a Host Session admits to one active Space.
-    fn host_session_account(
-        &self,
-        space_id: Id,
-        host_session_id: Id,
-    ) -> BoxFuture<'_, Result<Option<Id>, HostError>>;
-    fn space_session_account(
-        &self,
-        space_id: Id,
-        host_session_id: Id,
-    ) -> BoxFuture<'_, Result<Option<Id>, HostError>>;
-    fn space_member_present(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<bool, HostError>>;
-    fn space_member_active(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<bool, HostError>>;
-    /// Indexed O(1) active-Member check by `(space_id, subject)`.
-    /// Returns `Some(true)` if active, `Some(false)` if departed/disabled/inactive,
-    /// or `None` when no `space_members` row carries `subject`.
-    fn member_active_by_subject<'a>(
-        &'a self,
-        space_id: Id,
-        subject: &'a str,
-    ) -> BoxFuture<'a, Result<Option<bool>, HostError>>;
-    /// Indexed O(1) lookup of one active Member's Account id by `(space_id, subject)`.
-    fn account_by_space_subject<'a>(
-        &'a self,
-        space_id: Id,
-        subject: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Id>, HostError>>;
-    /// Indexed batch lookup of `(subject -> account_id)` for one Space, including
-    /// departed Members for directory reconciliation.
-    fn accounts_by_space_subjects<'a>(
-        &'a self,
-        space_id: Id,
-        subjects: &'a [&'a str],
-    ) -> BoxFuture<'a, Result<HashMap<String, Id>, HostError>>;
-    /// Indexed O(1) lookup of active `(space_id, account_id)` memberships matching `subject`.
-    fn spaces_by_subject<'a>(
-        &'a self,
-        subject: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<(Id, Id)>, HostError>>;
-    /// Returns Account ids in `space_members` for `space_id` whose `subject` is `NULL`.
-    fn unbackfilled_space_member_accounts(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
-    /// Returns active Space ids that still contain at least one `space_members` row with `subject IS NULL`.
-    fn spaces_with_unbackfilled_subjects(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
-    /// Lazily populates `space_members.subject` for rows where `subject IS NULL`.
-    fn set_space_member_subjects<'a>(
-        &'a self,
-        space_id: Id,
-        subjects: &'a [(Id, String)],
-    ) -> BoxFuture<'a, Result<usize, HostError>>;
-    fn pending_member_cleanup_generation(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<Option<i64>, HostError>>;
-    fn space_membership_exists(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<bool, HostError>>;
-    fn revoke_session(
-        &self,
-        session: Id,
-    ) -> BoxFuture<'_, Result<Option<SessionRevocation>, HostError>>;
-    /// Revokes one Session only when its Account matches the caller.
-    fn revoke_session_for_account(
-        &self,
-        account: Id,
-        session: Id,
-    ) -> BoxFuture<'_, Result<Option<SessionRevocation>, HostError>>;
-    fn touch_session(&self, session: Id) -> BoxFuture<'_, Result<(), HostError>>;
-    fn revoke_all(&self, account: Id) -> BoxFuture<'_, Result<(), HostError>>;
-    fn revoke_all_for_caller(
-        &self,
-        account: Id,
-        caller: Id,
-    ) -> BoxFuture<'_, Result<Option<SessionRevocation>, HostError>>;
-    /// Returns one Account's stored password hash.
-    fn account_password_hash(
-        &self,
-        account: Id,
-    ) -> BoxFuture<'_, Result<Option<String>, HostError>>;
-    /// Replaces a password hash only if it still matches the expected value,
-    /// and revokes every Session except the caller in the same transaction.
-    fn set_password_and_revoke<'a>(
-        &'a self,
-        account: Id,
-        caller: Id,
-        expected_old_hash: &'a str,
-        new_password_hash: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>>;
-    /// Replaces an unverified Account's email without an Email code and ends
-    /// every other Session of it. `None` means the stored row was already
-    /// verified (or gone), so nothing changed.
-    fn change_email<'a>(
-        &'a self,
-        account: Id,
-        caller: Id,
-        email: &'a str,
-    ) -> BoxFuture<'a, Result<Option<(EmailChange, SessionRevocation)>, HostError>>;
-    /// Spends one `email-change:<account>` Email code and replaces the email in
-    /// the same transaction. `None` means the code, the Session, or the row no
-    /// longer matched, so nothing changed. One accepted code always verifies
-    /// the new address.
-    fn change_email_with_code<'a>(
-        &'a self,
-        account: Id,
-        caller: Id,
-        email: &'a str,
-        code: &'a str,
-    ) -> BoxFuture<'a, Result<Option<(EmailChange, SessionRevocation)>, HostError>>;
-    fn spaces_for_account(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>>;
-    fn leave_space(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<SpaceLeave, HostError>>;
-    fn remove_space_member(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<SpaceLeave, HostError>>;
-    fn complete_space_member_cleanup(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<(), HostError>>;
-    fn pending_space_member_cleanups(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'_, Result<Vec<(Id, i64)>, HostError>>;
-    fn spaces_with_pending_member_cleanups(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
-    fn spaces_for_owner(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>>;
-    fn space_membership(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<Option<String>, HostError>>;
-    /// Replaces one Space's cached directory and, for a single-Space Deployment,
-    /// makes its Owner the only Operator in the same transaction, advancing
-    /// `directory_synced_seq` when `synced_seq` is known.
-    fn apply_space_directory<'a>(
-        &'a self,
-        space_id: Id,
-        owner: Id,
-        roles: &'a [(Id, &'a str)],
-        operator_owner: Option<Id>,
-        synced_seq: Option<Seq>,
-    ) -> BoxFuture<'a, Result<(), HostError>>;
-    fn space_role(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<Option<String>, HostError>>;
-    fn space_members(&self, space_id: Id)
-    -> BoxFuture<'_, Result<Vec<HostSpaceMember>, HostError>>;
-    fn space_member_accounts(&self, space_id: Id) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
-    fn ensure_space_member<'a>(
-        &'a self,
-        space_id: Id,
-        account_id: Id,
-        role: &'a str,
-    ) -> BoxFuture<'a, Result<(), HostError>>;
-    fn create_space_invitation<'a>(
-        &'a self,
-        created_by: Id,
-        space_id: Id,
-        ttl: Duration,
-        label: Option<&'a str>,
-        max_uses: u32,
-    ) -> BoxFuture<'a, Result<(String, HostSpaceInvitation), HostError>>;
-    /// Creates an invitation for an explicit request id, or returns its
-    /// redacted stored answer when that request is replayed.
-    #[allow(clippy::too_many_arguments)]
-    fn create_space_invitation_idempotent<'a>(
-        &'a self,
-        created_by: Id,
-        space_id: Id,
-        ttl: Duration,
-        label: Option<&'a str>,
-        max_uses: u32,
-        requested_id: Option<Id>,
-        token_key: &'a [u8; 32],
-    ) -> BoxFuture<'a, Result<(Option<String>, HostSpaceInvitation), HostError>>;
-    fn list_space_invitations(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'_, Result<Vec<HostSpaceInvitationSummary>, HostError>>;
-    fn revoke_space_invitation(
-        &self,
-        space_id: Id,
-        invitation_id: Id,
-    ) -> BoxFuture<'_, Result<bool, HostError>>;
-    fn space_invitation<'a>(
-        &'a self,
-        token: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HostSpaceInvitation>, HostError>>;
-    fn live_space_invitation<'a>(
-        &'a self,
-        token: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HostSpaceInvitation>, HostError>>;
-    fn space_invitation_used_by<'a>(
-        &'a self,
-        token: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Id>, HostError>>;
-    fn space_invitation_info<'a>(
-        &'a self,
-        token: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SpaceInvitationLookup>, HostError>>;
-    fn accept_space_invitation<'a>(
-        &'a self,
-        token: &'a str,
-        account_id: Id,
-    ) -> BoxFuture<'a, Result<(HostSpaceInvitation, bool), HostError>>;
-    #[allow(clippy::too_many_arguments)]
-    fn register_space_account<'a>(
-        &'a self,
-        token: &'a str,
-        email: &'a str,
-        display_name: &'a str,
-        password_hash: &'a str,
-        session_hash: &'a [u8; 32],
-        email_code: Option<&'a str>,
-        require_code: bool,
-    ) -> BoxFuture<'a, Result<(HostAccount, HostSession, Id), HostError>>;
-    /// Creates a Local Account, Membership, and Session from one invitation.
-    fn register_local_space_account<'a>(
-        &'a self,
-        token: &'a str,
-        username: &'a str,
-        display_name: &'a str,
-        password_hash: &'a str,
-        session_hash: &'a [u8; 32],
-    ) -> BoxFuture<'a, Result<(HostAccount, HostSession, Id), HostError>>;
-    /// Creates an open-registration Account and its initial Host Session in one transaction.
-    #[allow(clippy::too_many_arguments)]
-    fn create_open_account<'a>(
-        &'a self,
-        email: Option<&'a str>,
-        username: Option<&'a str>,
-        display_name: &'a str,
-        password_hash: &'a str,
-        space_quota: u32,
-        email_verified: bool,
-        session_hash: &'a [u8; 32],
-        client_kind: &'a str,
-        client_name: &'a str,
-        email_otp: Option<(&'a str, &'a str)>,
-    ) -> BoxFuture<'a, Result<(HostAccount, HostSession), HostError>>;
-    /// Adds an active Account as a Member of an active Space without an invitation.
-    fn add_space_member(
-        &self,
-        space_id: Id,
-        account_id: Id,
-    ) -> BoxFuture<'_, Result<bool, HostError>>;
-    /// Marks an existing Account's email address as verified.
-    fn mark_email_verified(&self, account_id: Id) -> BoxFuture<'_, Result<(), HostError>>;
-    /// Marks one Account's address verified only while it still equals `email`,
-    /// returning whether the row carried that address. An Email code proves the
-    /// address it was sent to, so a concurrent change makes the proof stale.
-    fn mark_email_verified_for<'a>(
-        &'a self,
-        account_id: Id,
-        email: &'a str,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn space_by_address<'a>(
-        &'a self,
-        address: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HostSpace>, HostError>>;
-    fn addresses(&self) -> BoxFuture<'_, Result<Vec<String>, HostError>>;
-    fn all_spaces(&self) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>>;
-    /// Returns every Space row, including deleted rows, for layout validation.
-    fn all_space_rows(&self) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>>;
-    fn spaces_by_status<'a>(
-        &'a self,
-        status: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<HostSpace>, HostError>>;
-    fn forget_space(&self, id: Id) -> BoxFuture<'_, Result<(), HostError>>;
-    fn space(&self, id: Id) -> BoxFuture<'_, Result<Option<HostSpace>, HostError>>;
-    fn delete_space<'a>(
-        &'a self,
-        id: Id,
-        owner: Id,
-        expected_name: &'a str,
-        now: i64,
-    ) -> BoxFuture<'a, Result<HostSpace, HostError>>;
-    fn restore_deleted_space(&self, id: Id) -> BoxFuture<'_, Result<HostSpace, HostError>>;
-    fn release_sealed_address<'a>(
-        &'a self,
-        address: &'a str,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn deleted_spaces(&self) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>>;
-    fn purge_deleted_spaces(
-        &self,
-        before: i64,
-    ) -> BoxFuture<'_, Result<Vec<(Id, String)>, HostError>>;
-    fn delete_space_row(&self, id: Id) -> BoxFuture<'_, Result<(), HostError>>;
-    fn insert_space<'a>(
-        &'a self,
-        id: Id,
-        address: &'a str,
-        name: &'a str,
-        owner: Id,
-    ) -> BoxFuture<'a, Result<HostSpace, HostError>>;
-    fn reserve_space<'a>(
-        &'a self,
-        id: Id,
-        address: &'a str,
-        name: &'a str,
-        owner: Id,
-        quota: u32,
-        deployment_max: Option<u32>,
-    ) -> BoxFuture<'a, Result<HostSpace, HostError>>;
-    fn session_ids(&self, account: Id) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
-    fn activate_space(&self, id: Id) -> BoxFuture<'_, Result<(), HostError>>;
-    fn set_space_status<'a>(
-        &'a self,
-        id: Id,
-        status: &'a str,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn rename_space<'a>(
-        &'a self,
-        id: Id,
-        owner: Id,
-        name: &'a str,
-    ) -> BoxFuture<'a, Result<(), HostError>>;
-    fn active_owned(&self, account: Id) -> BoxFuture<'_, Result<u32, HostError>>;
-    fn create_handoff<'a>(
-        &'a self,
-        code_hash: &'a [u8; 32],
-        space: Id,
-        account: Id,
-        host_session: Id,
-        expires_at: i64,
-    ) -> BoxFuture<'a, Result<(), HostError>>;
-    fn consume_handoff<'a>(
-        &'a self,
-        code_hash: &'a [u8; 32],
-        space: Id,
-    ) -> BoxFuture<'a, Result<Option<Handoff>, HostError>>;
-    fn issue_space_session(
-        &self,
-        space: Id,
-        account: Id,
-        host_session: Id,
-    ) -> BoxFuture<'_, Result<String, HostError>>;
-    fn issue_space_session_from_handoff<'a>(
-        &'a self,
-        space: Id,
-        account: Id,
-        host_session: Id,
-        code_hash: &'a [u8; 32],
-    ) -> BoxFuture<'a, Result<String, HostError>>;
-    fn resolve_space_session<'a>(
-        &'a self,
-        space: Id,
-        token: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SpaceSession>, HostError>>;
-    fn revoke_space_session(
-        &self,
-        space: Id,
-        host_session: Id,
-    ) -> BoxFuture<'_, Result<(), HostError>>;
-    fn create_operator_token<'a>(
-        &'a self,
-        token_hash: &'a [u8; 32],
-        expires_at: i64,
-    ) -> BoxFuture<'a, Result<(), HostError>>;
-    fn address_free<'a>(&'a self, address: &'a str) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn sealed_address<'a>(&'a self, address: &'a str) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn deployment_config(&self) -> BoxFuture<'_, Result<HostDeploymentConfig, HostError>>;
-    fn set_deployment_config<'a>(
-        &'a self,
-        config: &'a HostDeploymentConfig,
-    ) -> BoxFuture<'a, Result<(), HostError>>;
-    fn list_host_providers(&self) -> BoxFuture<'_, Result<Vec<HostProviderRecord>, HostError>>;
-    fn host_provider(&self, id: Id)
-    -> BoxFuture<'_, Result<Option<HostProviderRecord>, HostError>>;
-    fn insert_host_provider_with_models<'a>(
-        &'a self,
-        provider: &'a HostProviderRecord,
-        models: &'a [HostModelRecord],
-        adopt_default_model: Option<Id>,
-    ) -> BoxFuture<'a, Result<Option<Id>, HostError>>;
-    fn delete_host_provider(&self, id: Id) -> BoxFuture<'_, Result<bool, HostError>>;
-    fn list_host_models(
-        &self,
-        provider_id: Option<Id>,
-    ) -> BoxFuture<'_, Result<Vec<HostModelRecord>, HostError>>;
-    fn host_model(&self, id: Id) -> BoxFuture<'_, Result<Option<HostModelRecord>, HostError>>;
-    fn update_host_model<'a>(
-        &'a self,
-        model: &'a HostModelRecord,
-        default_update: HostDefaultModelUpdate,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn space_credit(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'_, Result<Option<HostSpaceCreditRecord>, HostError>>;
-    fn list_space_credits(&self) -> BoxFuture<'_, Result<Vec<HostSpaceCreditRecord>, HostError>>;
-    fn list_space_credit_grants(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'_, Result<Vec<HostSpaceCreditGrant>, HostError>>;
-    fn grant_space_credit<'a>(
-        &'a self,
-        space_id: Id,
-        amount_micro_usd: u64,
-        note: Option<&'a str>,
-        created_by: Id,
-    ) -> BoxFuture<'a, Result<HostSpaceCreditRecord, HostError>>;
-    fn revoke_space_credit<'a>(
-        &'a self,
-        space_id: Id,
-        amount_micro_usd: u64,
-        note: Option<&'a str>,
-        created_by: Id,
-    ) -> BoxFuture<'a, Result<HostSpaceCreditRecord, HostError>>;
-    fn set_space_credit_suspended(
-        &self,
-        space_id: Id,
-        suspended: bool,
-    ) -> BoxFuture<'_, Result<HostSpaceCreditRecord, HostError>>;
-    fn grant_initial_credit_once(
-        &self,
-        account_id: Id,
-        space_id: Id,
-    ) -> BoxFuture<'_, Result<bool, HostError>>;
-    fn record_deployment_usage<'a>(
-        &'a self,
-        debit: &'a crate::control_plane::seam::UsageDebit,
-    ) -> BoxFuture<'a, Result<bool, HostError>>;
-    fn list_deployment_usage(
-        &self,
-        since_micros: Option<i64>,
-        space_id: Option<Id>,
-    ) -> BoxFuture<'_, Result<Vec<HostDeploymentUsageRow>, HostError>>;
-    fn record_host_compute_usage<'a>(
-        &'a self,
-        debit: &'a crate::control_plane::seam::ComputeUsageDebit,
-    ) -> BoxFuture<'a, Result<HostSpaceCreditRecord, HostError>>;
-    fn list_host_compute_usage(
-        &self,
-        since_micros: Option<i64>,
-        space_id: Option<Id>,
-    ) -> BoxFuture<'_, Result<Vec<HostComputeUsageRow>, HostError>>;
-    /// Sums billed Hosted Compute seconds per Space, optionally for one Space.
-    fn list_host_compute_seconds(
-        &self,
-        space_id: Option<Id>,
-    ) -> BoxFuture<'_, Result<Vec<(Id, u64)>, HostError>>;
-}
-
-pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
-    /// Binds the Deployment key used to populate `space_members.subject` on writes.
-    fn set_subject_key(&self, _key: [u8; 32]) {}
-
-    /// Returns the PostgreSQL control pool, when this backend has one.
-    ///
-    /// The channel manager opens a Space's Record outside a runtime on a Pod
-    /// that may not own it; a PostgreSQL Space then needs the same control
-    /// pool the Host store uses for leases and envelopes.
-    #[cfg(feature = "postgres")]
-    fn control_pool(&self) -> Option<sqlx::PgPool> {
-        None
-    }
-
-    /// Invalidates a Space's old owner before a lifecycle action.
-    fn bump_space_fencing(&self, _space_id: Id) -> BoxFuture<'_, Result<u64, HostError>> {
-        Box::pin(async { Ok(0) })
-    }
-
-    /// Bumps the fencing epoch and persists the Worker cleanup it requires.
-    fn bump_space_fencing_with_worker_cleanup(
-        &self,
-        space_id: Id,
-        _keep_data: bool,
-    ) -> BoxFuture<'_, Result<u64, HostError>> {
-        self.bump_space_fencing(space_id)
-    }
-
-    /// Takes the cross-process maintenance lease when the backend has one.
-    fn try_maintenance_lock(
-        &self,
-    ) -> BoxFuture<'_, Result<Option<HostMaintenanceLock>, HostError>> {
-        Box::pin(async { Ok(Some(HostMaintenanceLock::Local)) })
-    }
-
-    /// Serializes ownership transfers against Membership departures across Hosts.
-    fn lock_space_transfer(
-        &self,
-        _space_id: Id,
-    ) -> BoxFuture<'_, Result<HostSpaceTransferLock, HostError>> {
-        Box::pin(async { Ok(HostSpaceTransferLock::Local) })
-    }
-
-    /// Upgrades a held transfer lock into a directory lock on the same
-    /// database transaction without acquiring a second pool connection.
-    fn upgrade_transfer_to_directory_lock(
-        &self,
-        _lock: HostSpaceTransferLock,
-        _space_id: Id,
-    ) -> BoxFuture<'_, Result<HostSpaceDirectoryLock, HostError>> {
-        Box::pin(async { Ok(HostSpaceDirectoryLock::Local) })
-    }
-
-    /// Serializes one Space's Record read and directory write across Hosts.
-    fn lock_space_directory(
-        &self,
-        _space_id: Id,
-    ) -> BoxFuture<'_, Result<HostSpaceDirectoryLock, HostError>> {
-        Box::pin(async { Ok(HostSpaceDirectoryLock::Local) })
-    }
-
-    /// Writes a directory through a lock already held by its Record reader.
-    fn apply_space_directory_locked<'a>(
-        &'a self,
-        lock: HostSpaceDirectoryLock,
-        space_id: Id,
-        owner: Id,
-        roles: &'a [(Id, &'a str)],
-        operator_owner: Option<Id>,
-        synced_seq: Option<Seq>,
-    ) -> BoxFuture<'a, Result<(), HostError>> {
-        let _ = lock;
-        self.apply_space_directory(space_id, owner, roles, operator_owner, synced_seq)
-    }
-
-    /// Reconciles one Space's directory, re-checks departure authorization
-    /// against the freshly synced rows, and commits the departure atomically
-    /// under the caller's held directory lock.
-    #[allow(clippy::too_many_arguments)]
-    fn sync_and_depart_space_member_locked<'a>(
-        &'a self,
-        lock: HostSpaceDirectoryLock,
-        space_id: Id,
-        owner: Id,
-        roles: &'a [(Id, &'a str)],
-        operator_owner: Option<Id>,
-        synced_seq: Option<Seq>,
-        caller_id: Option<Id>,
-        target_id: Id,
-        self_leave: bool,
-    ) -> BoxFuture<'a, Result<DepartLockedOutcome, HostError>>;
-
-    fn reset_password<'a>(
-        &'a self,
-        account_id: Id,
-        email: &'a str,
-        code: &'a str,
-        password_hash: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>>;
-}
-
 /// A held maintenance lease. PostgreSQL holds a transaction-scoped advisory
 /// lock until this value is dropped.
 pub enum HostMaintenanceLock {
@@ -1610,127 +773,64 @@ pub(crate) enum HostSpaceDirectoryLock {
     },
 }
 
+pub(super) enum StorePool {
+    Sqlite(SqlitePool),
+    #[cfg(feature = "postgres")]
+    Postgres {
+        pool: sqlx::PgPool,
+        control_pool: sqlx::PgPool,
+        directory_lock_pool: sqlx::PgPool,
+    },
+}
+
 /// The deployment's accounts, sessions, and Space directory.
 pub struct HostStore {
-    backend: Arc<dyn HostBackendInternal>,
+    pub(super) pool: StorePool,
+    subject_key: RwLock<Option<[u8; 32]>>,
     schema_version: i64,
 }
 
 impl HostStore {
-    /// Invalidates a Space's old owner before a lifecycle action.
-    pub(crate) async fn bump_space_fencing(&self, space_id: Id) -> Result<u64, HostError> {
-        self.backend.bump_space_fencing(space_id).await
-    }
-
-    /// Bumps the fencing epoch and persists the Worker cleanup it requires.
-    pub(crate) async fn bump_space_fencing_with_worker_cleanup(
-        &self,
-        space_id: Id,
-        keep_data: bool,
-    ) -> Result<u64, HostError> {
-        self.backend
-            .bump_space_fencing_with_worker_cleanup(space_id, keep_data)
-            .await
-    }
-
-    /// Takes the cross-process maintenance lease.
-    pub(crate) async fn try_maintenance_lock(
-        &self,
-    ) -> Result<Option<HostMaintenanceLock>, HostError> {
-        self.backend.try_maintenance_lock().await
-    }
-
-    /// Returns the PostgreSQL control pool, when this deployment has one.
-    #[cfg(feature = "postgres")]
-    pub(crate) fn control_pool(&self) -> Option<sqlx::PgPool> {
-        self.backend.control_pool()
-    }
-
-    /// Takes the cross-process transfer/departure serialization lock for one Space.
-    pub(crate) async fn lock_space_transfer(
-        &self,
-        space_id: Id,
-    ) -> Result<HostSpaceTransferLock, HostError> {
-        self.backend.lock_space_transfer(space_id).await
-    }
-
-    /// Upgrades a held transfer lock into a directory lock on the same
-    /// database transaction.
-    pub(crate) async fn upgrade_transfer_to_directory_lock(
-        &self,
-        lock: HostSpaceTransferLock,
-        space_id: Id,
-    ) -> Result<HostSpaceDirectoryLock, HostError> {
-        self.backend
-            .upgrade_transfer_to_directory_lock(lock, space_id)
-            .await
-    }
-
-    /// Takes the cross-process ordering lock for one Space directory.
-    pub(crate) async fn lock_space_directory(
-        &self,
-        space_id: Id,
-    ) -> Result<HostSpaceDirectoryLock, HostError> {
-        self.backend.lock_space_directory(space_id).await
-    }
-
     /// Binds the Deployment HMAC key so every Membership write stores `subject`.
     pub(crate) fn set_subject_key(&self, key: [u8; 32]) {
-        self.backend.set_subject_key(key);
+        *self
+            .subject_key
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(key);
     }
 
-    /// Replaces one Space directory while its Record-read lock is held.
-    pub(crate) async fn apply_space_directory_locked(
-        &self,
-        lock: HostSpaceDirectoryLock,
-        space_id: Id,
-        owner: Id,
-        roles: &[(Id, &str)],
-        operator_owner: Option<Id>,
-        synced_seq: Option<Seq>,
-    ) -> Result<(), HostError> {
-        self.backend
-            .apply_space_directory_locked(lock, space_id, owner, roles, operator_owner, synced_seq)
-            .await
+    pub(super) fn subject_for(&self, space_id: Id, account_id: Id) -> Option<String> {
+        (*self
+            .subject_key
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()))
+        .map(|key| pairwise_subject(&key, space_id, account_id))
     }
 
-    /// Reconciles one Space directory, re-checks departure authorization, and
-    /// commits the departure atomically under the held directory lock.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn sync_and_depart_space_member_locked(
-        &self,
-        lock: HostSpaceDirectoryLock,
-        space_id: Id,
-        owner: Id,
-        roles: &[(Id, &str)],
-        operator_owner: Option<Id>,
-        synced_seq: Option<Seq>,
-        caller_id: Option<Id>,
-        target_id: Id,
-        self_leave: bool,
-    ) -> Result<DepartLockedOutcome, HostError> {
-        self.backend
-            .sync_and_depart_space_member_locked(
-                lock,
-                space_id,
-                owner,
-                roles,
-                operator_owner,
-                synced_seq,
-                caller_id,
-                target_id,
-                self_leave,
-            )
-            .await
+    pub(super) async fn begin_read(&self) -> Result<DbRead, HostError> {
+        match &self.pool {
+            StorePool::Sqlite(pool) => Ok(DbRead::acquire_sqlite(pool).await?),
+            #[cfg(feature = "postgres")]
+            StorePool::Postgres { pool, .. } => Ok(DbRead::acquire_postgres(pool).await?),
+        }
+    }
+
+    pub(super) async fn begin_write(&self) -> Result<DbTx, HostError> {
+        match &self.pool {
+            StorePool::Sqlite(pool) => Ok(DbTx::begin_sqlite_immediate(pool).await?),
+            #[cfg(feature = "postgres")]
+            StorePool::Postgres { pool, .. } => Ok(DbTx::begin_postgres(pool).await?),
+        }
     }
 
     /// Opens the deployment tables in the process-wide PostgreSQL pool.
     #[cfg(feature = "postgres")]
     #[cfg(test)]
     pub(crate) async fn open_postgres(pool: sqlx::PgPool) -> Result<Self, HostError> {
-        let backend = postgres::PostgresHostStore::open_postgres(pool).await?;
-        let schema_version = backend.schema_version().await?;
-        Ok(Self::from_backend_at(Arc::new(backend), schema_version))
+        let control_pool = neha_space::postgres::control_pool_from(&pool)
+            .await
+            .map_err(|error| HostError::Invalid(error.to_string()))?;
+        Self::open_postgres_with_control(pool, control_pool).await
     }
 
     /// Opens the deployment tables with an isolated control pool.
@@ -1739,17 +839,35 @@ impl HostStore {
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
     ) -> Result<Self, HostError> {
-        let backend =
-            postgres::PostgresHostStore::open_postgres_with_control(pool, control_pool).await?;
-        let schema_version = backend.schema_version().await?;
-        Ok(Self::from_backend_at(Arc::new(backend), schema_version))
+        crate::postgres::verify_schema_versions(&pool)
+            .await
+            .map_err(|error| HostError::Invalid(error.to_string()))?;
+        let directory_lock_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(16)
+            .connect_with(control_pool.connect_options().as_ref().clone())
+            .await?;
+        let schema_version: i64 = sqlx::query_scalar("SELECT version FROM host_schema")
+            .fetch_one(&control_pool)
+            .await?;
+        Ok(Self {
+            pool: StorePool::Postgres {
+                pool,
+                control_pool,
+                directory_lock_pool,
+            },
+            subject_key: RwLock::new(None),
+            schema_version,
+        })
     }
 
     /// Opens the deployment database under `root/host`.
     pub async fn open(root: &Path) -> Result<Self, HostError> {
-        Ok(Self::from_backend(Arc::new(
-            sqlite::SqliteHostStore::open(root).await?,
-        )))
+        let pool = schema::open_sqlite(root).await?;
+        Ok(Self {
+            pool: StorePool::Sqlite(pool),
+            subject_key: RwLock::new(None),
+            schema_version: SCHEMA_VERSION,
+        })
     }
 
     /// Opens the deployment database under `root/host` without creating it or
@@ -1759,7 +877,12 @@ impl HostStore {
     /// upgrades it, and refusing a newer one keeps a recovery from writing a
     /// database this build does not understand.
     pub async fn open_offline(root: &Path) -> Result<Self, HostError> {
-        sqlite::SqliteHostStore::open_offline(root).await
+        let (pool, schema_version) = schema::open_sqlite_offline(root).await?;
+        Ok(Self {
+            pool: StorePool::Sqlite(pool),
+            subject_key: RwLock::new(None),
+            schema_version,
+        })
     }
 
     /// Opens a PostgreSQL deployment by URL for an offline recovery command.
@@ -1771,10 +894,7 @@ impl HostStore {
         let control = neha_space::postgres::control_pool_from(&pool)
             .await
             .map_err(|error| HostError::Invalid(error.to_string()))?;
-        let backend =
-            postgres::PostgresHostStore::open_postgres_with_control(pool, control).await?;
-        let schema_version = backend.schema_version().await?;
-        Ok(Self::from_backend_at(Arc::new(backend), schema_version))
+        Self::open_postgres_with_control(pool, control).await
     }
 
     /// Returns the Account one email or username names.
@@ -1785,48 +905,14 @@ impl HostStore {
         let identifier = identifier.trim();
         if identifier.contains('@') {
             Ok(self
-                .backend
                 .account_by_email(identifier)
                 .await?
                 .map(|(account, _)| account))
         } else {
             Ok(self
-                .backend
                 .account_by_username(identifier)
                 .await?
                 .map(|(account, _)| account))
-        }
-    }
-
-    /// Replaces an Account's password and clears its credentials offline.
-    pub(crate) async fn recover_password_offline(
-        &self,
-        account: Id,
-        password_hash: &str,
-    ) -> Result<Option<OfflineRecovery>, HostError> {
-        self.backend
-            .recover_password_offline(account, password_hash)
-            .await
-    }
-
-    /// Removes an Account's Authenticator and clears its credentials offline.
-    pub(crate) async fn recover_authenticator_offline(
-        &self,
-        account: Id,
-    ) -> Result<Option<OfflineRecovery>, HostError> {
-        self.backend.recover_authenticator_offline(account).await
-    }
-
-    /// Wraps an already opened backend.
-    pub(crate) fn from_backend(backend: Arc<dyn HostBackendInternal>) -> Self {
-        Self::from_backend_at(backend, SCHEMA_VERSION)
-    }
-
-    /// Wraps an opened backend with its physical schema version.
-    fn from_backend_at(backend: Arc<dyn HostBackendInternal>, schema_version: i64) -> Self {
-        Self {
-            backend,
-            schema_version,
         }
     }
 
@@ -1834,19 +920,6 @@ impl HostStore {
     #[must_use]
     pub(crate) fn schema_version(&self) -> i64 {
         self.schema_version
-    }
-
-    /// Changes a password and revokes Sessions in one transaction.
-    pub(crate) async fn reset_password(
-        &self,
-        account_id: Id,
-        email: &str,
-        code: &str,
-        password_hash: &str,
-    ) -> Result<Option<SessionRevocation>, HostError> {
-        self.backend
-            .reset_password(account_id, email, code, password_hash)
-            .await
     }
 
     pub fn validate_signup(email: &str, display_name: &str) -> Result<(), HostError> {
@@ -1972,14 +1045,6 @@ fn is_unprintable(character: char) -> bool {
                 | '\u{FEFF}'
                 | '\u{061C}'
         )
-}
-
-impl Deref for HostStore {
-    type Target = dyn HostBackend;
-
-    fn deref(&self) -> &Self::Target {
-        self.backend.as_ref()
-    }
 }
 
 #[cfg(test)]

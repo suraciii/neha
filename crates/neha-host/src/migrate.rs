@@ -15,6 +15,7 @@ use neha::id::Id;
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnection, PgPool};
 
+use crate::store::schema::HOST_SHARED_TABLES;
 use crate::store::{DATABASE_FILE as HOST_DATABASE_FILE, SCHEMA_VERSION as HOST_SCHEMA_VERSION};
 use neha_space::kek::{EnvKek, FileKek, KekProvider};
 pub use neha_space::migration::{MigrationError, MigrationReport};
@@ -29,37 +30,6 @@ use neha_space::migration::{
 };
 use neha_space::postgres;
 use neha_space::schema::SCHEMA_VERSION;
-
-const HOST_TABLE_MAP: [(&str, &str); 22] = [
-    ("accounts", "host_accounts"),
-    ("sessions", "host_sessions"),
-    ("spaces", "host_spaces"),
-    ("sealed_addresses", "sealed_addresses"),
-    ("space_sessions", "space_sessions"),
-    ("handoffs", "handoffs"),
-    ("operator_tokens", "operator_tokens"),
-    ("account_invitations", "account_invitations"),
-    ("email_codes", "email_codes"),
-    ("space_members", "space_members"),
-    ("space_invitations", "space_invitations"),
-    ("passkeys", "host_passkeys"),
-    ("authenticators", "host_authenticators"),
-    ("device_logins", "host_device_logins"),
-    ("host_deployment_config", "host_deployment_config"),
-    ("host_providers", "host_providers"),
-    ("host_models", "host_models"),
-    ("host_space_credits", "host_space_credits"),
-    (
-        "host_account_initial_credits",
-        "host_account_initial_credits",
-    ),
-    ("host_space_credit_grants", "host_space_credit_grants"),
-    ("host_deployment_usage", "host_deployment_usage"),
-    (
-        "host_deployment_compute_usage",
-        "host_deployment_compute_usage",
-    ),
-];
 
 /// Host tables a stopped older v12 source may predate.
 ///
@@ -534,18 +504,17 @@ impl SourceHost {
         let mut connection = open_sqlite(path).await?;
         verify_source_version(&mut connection, HOST_SCHEMA_VERSION, "Host", false).await?;
         let tables = list_tables(&mut connection).await?;
-        for (source, _) in HOST_TABLE_MAP {
-            if OPTIONAL_HOST_SOURCE_TABLES.contains(&source) && !tables.contains(source) {
+        for table in HOST_SHARED_TABLES {
+            if OPTIONAL_HOST_SOURCE_TABLES.contains(&table) && !tables.contains(table) {
                 continue;
             }
-            require(tables.contains(source), || {
-                format!("Host database is missing table {source}")
+            require(tables.contains(table), || {
+                format!("Host database is missing table {table}")
             })?;
         }
         for table in &tables {
             require(
-                HOST_TABLE_MAP.iter().any(|(source, _)| source == table)
-                    || table.starts_with("sqlite_"),
+                HOST_SHARED_TABLES.contains(&table.as_str()) || table.starts_with("sqlite_"),
                 || {
                     format!(
                         "Host database has unknown table {table}; upgrade Neha before migrating"
@@ -555,30 +524,31 @@ impl SourceHost {
         }
         let mut columns = BTreeMap::new();
         let mut counts = BTreeMap::new();
-        for (source, _) in HOST_TABLE_MAP {
-            if !tables.contains(source) {
+        for table in HOST_SHARED_TABLES {
+            if !tables.contains(table) {
                 continue;
             }
             columns.insert(
-                source.to_owned(),
-                table_columns(&mut connection, source).await?,
+                table.to_owned(),
+                table_columns(&mut connection, table).await?,
             );
             counts.insert(
-                source.to_owned(),
-                count_sqlite(&mut connection, source).await?,
+                table.to_owned(),
+                count_sqlite(&mut connection, table).await?,
             );
         }
-        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM spaces")
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces")
             .fetch_all(&mut connection)
             .await?;
         let space_ids = ids
             .into_iter()
             .map(|id| parse_id(&id))
             .collect::<Result<_, _>>()?;
-        let has_confirmed_authenticator: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM authenticators WHERE confirmed <> 0)")
-                .fetch_one(&mut connection)
-                .await?;
+        let has_confirmed_authenticator: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM host_authenticators WHERE confirmed <> 0)",
+        )
+        .fetch_one(&mut connection)
+        .await?;
         Ok(Self {
             path: path.to_path_buf(),
             counts,
@@ -595,7 +565,7 @@ impl SourceHost {
 /// Host columns a pre-version source may lack without stopping the copy: the
 /// PostgreSQL target supplies each one's default.
 const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 6] = [
-    ("spaces", "directory_synced_seq"),
+    ("host_spaces", "directory_synced_seq"),
     ("space_members", "subject"),
     (
         "host_deployment_config",
@@ -611,23 +581,23 @@ async fn build_host_plans(
     source_columns: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let mut plans = Vec::new();
-    for (source, target) in HOST_TABLE_MAP {
-        let Some(source_table_columns) = source_columns.get(source) else {
+    for table in HOST_SHARED_TABLES {
+        let Some(source_table_columns) = source_columns.get(table) else {
             // A stopped older v12 source predates this optional table; the
             // target starts it empty and nothing is copied.
             continue;
         };
-        let columns = target_columns(connection, target)
+        let columns = target_columns(connection, table)
             .await?
             .into_iter()
             .filter(|column| {
                 let present = source_table_columns.contains(column.name.as_str());
-                present || !OPTIONAL_HOST_SOURCE_COLUMNS.contains(&(source, column.name.as_str()))
+                present || !OPTIONAL_HOST_SOURCE_COLUMNS.contains(&(table, column.name.as_str()))
             })
             .collect();
         plans.push(TablePlan {
-            source: source.to_owned(),
-            target: target.to_owned(),
+            source: table.to_owned(),
+            target: table.to_owned(),
             columns,
             space: false,
             synthetic: false,
@@ -702,7 +672,7 @@ async fn target_has_data(
 }
 
 async fn target_host_has_data(connection: &mut PgConnection) -> Result<bool, MigrationError> {
-    for (_, table) in HOST_TABLE_MAP {
+    for table in HOST_SHARED_TABLES {
         if table_exists(connection, table).await? {
             let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {}",

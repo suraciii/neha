@@ -2704,7 +2704,7 @@ async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_s
     .unwrap();
     for stmt in [
         "CREATE TABLE _batch_writes (space_id TEXT NOT NULL, tbl TEXT NOT NULL)",
-        "CREATE TRIGGER _tr_batch_spaces_u AFTER UPDATE ON spaces BEGIN INSERT INTO _batch_writes VALUES (NEW.id, 'spaces'); END",
+        "CREATE TRIGGER _tr_batch_spaces_u AFTER UPDATE ON host_spaces BEGIN INSERT INTO _batch_writes VALUES (NEW.id, 'host_spaces'); END",
         "CREATE TRIGGER _tr_batch_members_i AFTER INSERT ON space_members BEGIN INSERT INTO _batch_writes VALUES (NEW.space_id, 'space_members'); END",
         "CREATE TRIGGER _tr_batch_members_u AFTER UPDATE ON space_members BEGIN INSERT INTO _batch_writes VALUES (NEW.space_id, 'space_members'); END",
     ] {
@@ -2731,8 +2731,8 @@ async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_s
     assert_eq!(
         writes,
         vec![
+            (beta_id.to_string(), "host_spaces".to_owned()),
             (beta_id.to_string(), "space_members".to_owned()),
-            (beta_id.to_string(), "spaces".to_owned()),
         ],
         "batch sync must touch only drifted Beta and zero rows for clean Alpha"
     );

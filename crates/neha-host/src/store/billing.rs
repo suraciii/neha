@@ -1,0 +1,923 @@
+//! Unified SQLite + PostgreSQL storage for Control Plane Deployment Providers,
+//! Models, Space Credits, anti-abuse one-time initial grants, and Deployment
+//! usage debits.
+
+use neha::id::Id;
+use neha::time::Timestamp;
+
+use super::rows::{
+    compute_usage_from_row, credit_from_row, deployment_config_from_row, ensure_grant_capacity,
+    grant_from_row, model_from_row, positive_micro_usd, provider_from_row, usage_from_row,
+};
+use super::{
+    HostComputeUsageRow, HostDefaultModelUpdate, HostDeploymentConfig,
+    HostDeploymentConfigExt as _, HostDeploymentUsageRow, HostError, HostModelRecord,
+    HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord, HostStore,
+};
+use crate::control_plane::seam::{ComputeUsageDebit, UsageDebit as DeploymentUsageDebit};
+
+impl HostStore {
+    pub async fn deployment_config(&self) -> Result<HostDeploymentConfig, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT managed_models_paused, default_initial_credit_micro_usd, \
+                    default_model_id, registration_mode, default_space_quota, updated_at, \
+                    hosted_compute_rate_micro_usd_per_hour, hosted_compute_rate_configured, \
+                    hosted_compute_paused \
+             FROM host_deployment_config WHERE config_key = 'default'",
+        );
+        let row = exec.fetch_optional(q).await?;
+        let Some(row) = row else {
+            return Ok(HostDeploymentConfig::default().with_environment_rate_default());
+        };
+        Ok(deployment_config_from_row(&row)?.with_environment_rate_default())
+    }
+
+    pub async fn set_deployment_config(
+        &self,
+        config: &HostDeploymentConfig,
+    ) -> Result<(), HostError> {
+        // An unconfigured rate is an environment default merged in on read;
+        // persisting it here would freeze that default as an Operator choice.
+        let config = config.clone().normalized_for_persistence();
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let mut q = exec.sql();
+        q.insert("host_deployment_config")
+            .col("config_key", "default")
+            .col_flag("managed_models_paused", config.managed_models_paused)
+            .col(
+                "default_initial_credit_micro_usd",
+                i64::try_from(config.default_initial_credit_micro_usd).unwrap_or(i64::MAX),
+            )
+            .col("default_model_id", config.default_model_id)
+            .col(
+                "registration_mode",
+                config.registration_mode.map(|mode| mode.as_str()),
+            )
+            .col(
+                "default_space_quota",
+                config.default_space_quota.map(i64::from),
+            )
+            .col("updated_at", config.updated_at)
+            .col(
+                "hosted_compute_rate_micro_usd_per_hour",
+                i64::try_from(config.hosted_compute_rate_micro_usd_per_hour).unwrap_or(i64::MAX),
+            )
+            .col_flag(
+                "hosted_compute_rate_configured",
+                config.hosted_compute_rate_configured,
+            )
+            .col_flag("hosted_compute_paused", config.hosted_compute_paused)
+            .finish()
+            .push(
+                " ON CONFLICT (config_key) DO UPDATE SET \
+                    managed_models_paused = EXCLUDED.managed_models_paused, \
+                    default_initial_credit_micro_usd = EXCLUDED.default_initial_credit_micro_usd, \
+                    default_model_id = EXCLUDED.default_model_id, \
+                    registration_mode = EXCLUDED.registration_mode, \
+                    default_space_quota = EXCLUDED.default_space_quota, \
+                    updated_at = EXCLUDED.updated_at, \
+                    hosted_compute_rate_micro_usd_per_hour = \
+                        EXCLUDED.hosted_compute_rate_micro_usd_per_hour, \
+                    hosted_compute_rate_configured = EXCLUDED.hosted_compute_rate_configured, \
+                    hosted_compute_paused = EXCLUDED.hosted_compute_paused",
+            );
+        exec.execute(q).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn list_host_providers(&self) -> Result<Vec<HostProviderRecord>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT id, name, protocol, base_url, vendor, sealed_api_key, enabled, \
+                    created_at, updated_at \
+             FROM host_providers ORDER BY created_at ASC, id ASC",
+        );
+        let rows = exec.fetch_all(q).await?;
+        rows.iter()
+            .map(provider_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub async fn host_provider(&self, id: Id) -> Result<Option<HostProviderRecord>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT id, name, protocol, base_url, vendor, sealed_api_key, enabled, \
+                    created_at, updated_at \
+             FROM host_providers WHERE id = ",
+        )
+        .bind(id);
+        let row = exec.fetch_optional(q).await?;
+        row.as_ref()
+            .map(provider_from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub async fn insert_host_provider_with_models(
+        &self,
+        provider: &HostProviderRecord,
+        models: &[HostModelRecord],
+        adopt_default_model: Option<Id>,
+    ) -> Result<Option<Id>, HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let mut q = exec.sql();
+        q.insert("host_providers")
+            .col("id", provider.id)
+            .col("name", &provider.name)
+            .col("protocol", &provider.protocol)
+            .col("base_url", &provider.base_url)
+            .col("vendor", provider.vendor.as_deref())
+            .col("sealed_api_key", &provider.sealed_api_key)
+            .col_flag("enabled", provider.enabled)
+            .col("created_at", provider.created_at)
+            .col("updated_at", provider.updated_at)
+            .finish();
+        exec.execute(q).await?;
+
+        for model in models {
+            let thinking_json = model
+                .thinking
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| HostError::Invalid(e.to_string()))?;
+            let pricing_json = model
+                .pricing
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| HostError::Invalid(e.to_string()))?;
+            let mut q = exec.sql();
+            q.insert("host_models")
+                .col("id", model.id)
+                .col("provider_id", model.provider_id)
+                .col("name", &model.name)
+                .col("display_name", model.display_name.as_deref())
+                .col("context_limit", i64::from(model.context_limit))
+                .col("max_output", i64::from(model.max_output))
+                .col_flag("reads_images", model.reads_images)
+                .col_flag("tools", model.tools)
+                .col("thinking_json", thinking_json)
+                .col("pricing_json", pricing_json)
+                .col_flag("published", model.published)
+                .col("created_at", model.created_at)
+                .col("updated_at", model.updated_at)
+                .finish();
+            exec.execute(q).await?;
+        }
+
+        if let Some(candidate) = adopt_default_model {
+            let mut q = exec.sql();
+            q.push(
+                "INSERT INTO host_deployment_config \
+                 (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+                  default_model_id, updated_at) \
+                 VALUES ('default', 0, 0, ",
+            )
+            .bind(candidate)
+            .push(", ")
+            .bind(provider.updated_at)
+            .push(
+                ") ON CONFLICT (config_key) DO UPDATE SET \
+                    default_model_id = COALESCE(host_deployment_config.default_model_id, EXCLUDED.default_model_id), \
+                    updated_at = CASE \
+                        WHEN host_deployment_config.default_model_id IS NULL THEN EXCLUDED.updated_at \
+                        ELSE host_deployment_config.updated_at \
+                    END",
+            );
+            exec.execute(q).await?;
+        }
+
+        let mut q = exec.sql();
+        q.push("SELECT default_model_id FROM host_deployment_config WHERE config_key = 'default'");
+        let default_model_id = exec
+            .fetch_optional(q)
+            .await?
+            .map(|row| row.get_opt_id("default_model_id"))
+            .transpose()?
+            .flatten();
+        tx.commit().await?;
+        Ok(default_model_id)
+    }
+
+    pub async fn delete_host_provider(&self, id: Id) -> Result<bool, HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let provider_str = id.to_string();
+
+        let mut q = exec.sql();
+        q.push(
+            "UPDATE host_deployment_config SET default_model_id = NULL \
+             WHERE config_key = 'default' AND default_model_id IN \
+               (SELECT id FROM host_models WHERE provider_id = ",
+        )
+        .bind(&provider_str)
+        .push(")");
+        exec.execute(q).await?;
+
+        let mut q = exec.sql();
+        q.push("DELETE FROM host_models WHERE provider_id = ")
+            .bind(&provider_str);
+        exec.execute(q).await?;
+
+        let mut q = exec.sql();
+        q.push("DELETE FROM host_providers WHERE id = ")
+            .bind(&provider_str);
+        let deleted = exec.execute(q).await?;
+        tx.commit().await?;
+        Ok(deleted > 0)
+    }
+
+    pub async fn list_host_models(
+        &self,
+        provider_id: Option<Id>,
+    ) -> Result<Vec<HostModelRecord>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        if let Some(provider_id) = provider_id {
+            q.push(
+                "SELECT id, provider_id, name, display_name, context_limit, max_output, \
+                        reads_images, tools, thinking_json, pricing_json, published, \
+                        created_at, updated_at \
+                 FROM host_models WHERE provider_id = ",
+            )
+            .bind(provider_id)
+            .push(" ORDER BY name ASC, id ASC");
+        } else {
+            q.push(
+                "SELECT id, provider_id, name, display_name, context_limit, max_output, \
+                        reads_images, tools, thinking_json, pricing_json, published, \
+                        created_at, updated_at \
+                 FROM host_models ORDER BY provider_id ASC, name ASC, id ASC",
+            );
+        }
+        let rows = exec.fetch_all(q).await?;
+        rows.iter()
+            .map(model_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub async fn host_model(&self, id: Id) -> Result<Option<HostModelRecord>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT id, provider_id, name, display_name, context_limit, max_output, \
+                    reads_images, tools, thinking_json, pricing_json, published, \
+                    created_at, updated_at \
+             FROM host_models WHERE id = ",
+        )
+        .bind(id);
+        let row = exec.fetch_optional(q).await?;
+        row.as_ref()
+            .map(model_from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub async fn update_host_model(
+        &self,
+        model: &HostModelRecord,
+        default_update: HostDefaultModelUpdate,
+    ) -> Result<bool, HostError> {
+        let thinking_json = model
+            .thinking
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| HostError::Invalid(e.to_string()))?;
+        let pricing_json = model
+            .pricing
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| HostError::Invalid(e.to_string()))?;
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let mut q = exec.sql();
+        q.push("UPDATE host_models SET display_name = ")
+            .bind(model.display_name.as_deref())
+            .push(", context_limit = ")
+            .bind(i64::from(model.context_limit))
+            .push(", max_output = ")
+            .bind(i64::from(model.max_output))
+            .push(", reads_images = ")
+            .bind_flag(model.reads_images)
+            .push(", tools = ")
+            .bind_flag(model.tools)
+            .push(", thinking_json = ")
+            .bind(thinking_json)
+            .push(", pricing_json = ")
+            .bind(pricing_json)
+            .push(", published = ")
+            .bind_flag(model.published)
+            .push(", updated_at = ")
+            .bind(model.updated_at)
+            .push(" WHERE id = ")
+            .bind(model.id);
+        let updated = exec.execute(q).await?;
+        if updated > 0 {
+            match default_update {
+                HostDefaultModelUpdate::Keep => {}
+                HostDefaultModelUpdate::Set(id) => {
+                    let mut q = exec.sql();
+                    q.push(
+                        "INSERT INTO host_deployment_config \
+                         (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+                          default_model_id, updated_at) \
+                         VALUES ('default', 0, 0, ",
+                    )
+                    .bind(id)
+                    .push(", ")
+                    .bind(model.updated_at)
+                    .push(
+                        ") ON CONFLICT (config_key) DO UPDATE SET \
+                            default_model_id = EXCLUDED.default_model_id, \
+                            updated_at = EXCLUDED.updated_at",
+                    );
+                    exec.execute(q).await?;
+                }
+                HostDefaultModelUpdate::ClearIf(id) => {
+                    let mut q = exec.sql();
+                    q.push(
+                        "UPDATE host_deployment_config SET default_model_id = NULL, updated_at = ",
+                    )
+                    .bind(model.updated_at)
+                    .push(" WHERE config_key = 'default' AND default_model_id = ")
+                    .bind(id);
+                    exec.execute(q).await?;
+                }
+            }
+        }
+        tx.commit().await?;
+        Ok(updated > 0)
+    }
+
+    pub async fn space_credit(
+        &self,
+        space_id: Id,
+    ) -> Result<Option<HostSpaceCreditRecord>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits WHERE space_id = ",
+        )
+        .bind(space_id);
+        let row = exec.fetch_optional(q).await?;
+        row.as_ref()
+            .map(credit_from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub async fn list_space_credits(&self) -> Result<Vec<HostSpaceCreditRecord>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits ORDER BY updated_at DESC",
+        );
+        let rows = exec.fetch_all(q).await?;
+        rows.iter()
+            .map(credit_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub async fn list_space_credit_grants(
+        &self,
+        space_id: Id,
+    ) -> Result<Vec<HostSpaceCreditGrant>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT id, space_id, kind, amount_micro_usd, note, created_by, created_at \
+             FROM host_space_credit_grants WHERE space_id = ",
+        )
+        .bind(space_id)
+        .push(" ORDER BY created_at DESC, id DESC");
+        let rows = exec.fetch_all(q).await?;
+        rows.iter()
+            .map(grant_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub async fn grant_space_credit(
+        &self,
+        space_id: Id,
+        amount_micro_usd: u64,
+        note: Option<&str>,
+        created_by: Id,
+    ) -> Result<HostSpaceCreditRecord, HostError> {
+        let amount_i64 = positive_micro_usd(amount_micro_usd, "grant")?;
+        let now = Timestamp::now().as_microseconds();
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let space_str = space_id.to_string();
+
+        let mut q = exec.sql();
+        q.push("SELECT granted_micro_usd FROM host_space_credits WHERE space_id = ")
+            .bind(&space_str)
+            .for_update();
+        let current_granted = exec.fetch_opt_i64(q).await?;
+        ensure_grant_capacity(current_granted, amount_i64)?;
+
+        let mut q = exec.sql();
+        q.push(
+            "INSERT INTO host_space_credits \
+             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+             VALUES (",
+        )
+        .bind(&space_str)
+        .push(", ")
+        .bind(amount_i64)
+        .push(", 0, 0, ")
+        .bind(now)
+        .push(
+            ") ON CONFLICT (space_id) DO UPDATE SET \
+                granted_micro_usd = host_space_credits.granted_micro_usd + EXCLUDED.granted_micro_usd, \
+                updated_at = EXCLUDED.updated_at",
+        );
+        exec.execute(q).await?;
+
+        let mut q = exec.sql();
+        q.insert("host_space_credit_grants")
+            .col("id", Id::new())
+            .col("space_id", &space_str)
+            .col("kind", "grant")
+            .col("amount_micro_usd", amount_i64)
+            .col("note", note)
+            .col("created_by", created_by)
+            .col("created_at", now)
+            .finish();
+        exec.execute(q).await?;
+
+        let mut q = exec.sql();
+        q.push(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits WHERE space_id = ",
+        )
+        .bind(&space_str);
+        let row = exec.fetch_one(q).await?;
+        let record = credit_from_row(&row)?;
+        tx.commit().await?;
+        Ok(record)
+    }
+
+    pub async fn revoke_space_credit(
+        &self,
+        space_id: Id,
+        amount_micro_usd: u64,
+        note: Option<&str>,
+        created_by: Id,
+    ) -> Result<HostSpaceCreditRecord, HostError> {
+        let amount_i64 = positive_micro_usd(amount_micro_usd, "revoke")?;
+        let now = Timestamp::now().as_microseconds();
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let space_str = space_id.to_string();
+
+        let mut q = exec.sql();
+        q.push(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits WHERE space_id = ",
+        )
+        .bind(&space_str)
+        .for_update();
+        let current = exec.fetch_optional(q).await?;
+        let Some(current) = current else {
+            return Err(HostError::InsufficientCredit);
+        };
+        let current = credit_from_row(&current)?;
+        let remaining = current
+            .granted_micro_usd
+            .saturating_sub(current.spent_micro_usd);
+        if amount_micro_usd > remaining {
+            return Err(HostError::InsufficientCredit);
+        }
+        let new_granted = current.granted_micro_usd - amount_micro_usd;
+
+        let mut q = exec.sql();
+        q.push("UPDATE host_space_credits SET granted_micro_usd = ")
+            .bind(i64::try_from(new_granted).unwrap_or(i64::MAX))
+            .push(", updated_at = ")
+            .bind(now)
+            .push(" WHERE space_id = ")
+            .bind(&space_str);
+        exec.execute(q).await?;
+
+        let mut q = exec.sql();
+        q.insert("host_space_credit_grants")
+            .col("id", Id::new())
+            .col("space_id", &space_str)
+            .col("kind", "revoke")
+            .col("amount_micro_usd", -amount_i64)
+            .col("note", note)
+            .col("created_by", created_by)
+            .col("created_at", now)
+            .finish();
+        exec.execute(q).await?;
+
+        let record = HostSpaceCreditRecord {
+            space_id,
+            granted_micro_usd: new_granted,
+            spent_micro_usd: current.spent_micro_usd,
+            compute_spent_micro_usd: current.compute_spent_micro_usd,
+            suspended: current.suspended,
+            updated_at: now,
+        };
+        tx.commit().await?;
+        Ok(record)
+    }
+
+    pub async fn set_space_credit_suspended(
+        &self,
+        space_id: Id,
+        suspended: bool,
+    ) -> Result<HostSpaceCreditRecord, HostError> {
+        let now = Timestamp::now().as_microseconds();
+        let space_str = space_id.to_string();
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+
+        let mut q = exec.sql();
+        q.push(
+            "INSERT INTO host_space_credits \
+             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+             VALUES (",
+        )
+        .bind(&space_str)
+        .push(", 0, 0, ")
+        .bind_flag(suspended)
+        .push(", ")
+        .bind(now)
+        .push(
+            ") ON CONFLICT (space_id) DO UPDATE SET \
+                suspended = EXCLUDED.suspended, \
+                updated_at = EXCLUDED.updated_at",
+        );
+        exec.execute(q).await?;
+
+        let mut q = exec.sql();
+        q.push(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits WHERE space_id = ",
+        )
+        .bind(&space_str);
+        let row = exec.fetch_one(q).await?;
+        let record = credit_from_row(&row)?;
+        tx.commit().await?;
+        Ok(record)
+    }
+
+    /// Grants the Deployment's configured default initial credit at most once per
+    /// Account (on that Account's first created Space). Deleting and recreating Spaces
+    /// never triggers a second grant.
+    pub async fn grant_initial_credit_once(
+        &self,
+        account_id: Id,
+        space_id: Id,
+    ) -> Result<bool, HostError> {
+        let now = Timestamp::now().as_microseconds();
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+
+        let mut q = exec.sql();
+        q.push(
+            "SELECT default_initial_credit_micro_usd \
+             FROM host_deployment_config WHERE config_key = 'default'",
+        );
+        let amount = exec.fetch_opt_i64(q).await?.unwrap_or(0);
+        if amount <= 0 {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        let account_str = account_id.to_string();
+        let space_str = space_id.to_string();
+
+        let mut q = exec.sql();
+        q.insert("host_account_initial_credits")
+            .col("account_id", &account_str)
+            .col("first_space_id", &space_str)
+            .col("granted_micro_usd", amount)
+            .col("granted_at", now)
+            .finish()
+            .push(" ON CONFLICT (account_id) DO NOTHING");
+        let claimed = exec.execute(q).await?;
+        if claimed == 0 {
+            tx.commit().await?;
+            return Ok(false);
+        }
+
+        let mut q = exec.sql();
+        q.push(
+            "INSERT INTO host_space_credits \
+             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+             VALUES (",
+        )
+        .bind(&space_str)
+        .push(", ")
+        .bind(amount)
+        .push(", 0, 0, ")
+        .bind(now)
+        .push(
+            ") ON CONFLICT (space_id) DO UPDATE SET \
+                granted_micro_usd = host_space_credits.granted_micro_usd + EXCLUDED.granted_micro_usd, \
+                updated_at = EXCLUDED.updated_at",
+        );
+        exec.execute(q).await?;
+
+        let mut q = exec.sql();
+        q.insert("host_space_credit_grants")
+            .col("id", Id::new())
+            .col("space_id", &space_str)
+            .col("kind", "initial")
+            .col("amount_micro_usd", amount)
+            .col("note", "Initial welcome credit")
+            .col("created_by", Option::<&str>::None)
+            .col("created_at", now)
+            .finish();
+        exec.execute(q).await?;
+
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn record_deployment_usage(
+        &self,
+        debit: &DeploymentUsageDebit,
+    ) -> Result<bool, HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+
+        let mut q = exec.sql();
+        q.insert("host_deployment_usage")
+            .col("id", Id::new())
+            .col("idempotency_key", &debit.idempotency_key)
+            .col("space_id", debit.space_id)
+            .col("provider_id", debit.provider_id)
+            .col("model_id", debit.model_id)
+            .col("model_name", &debit.model_name)
+            .col(
+                "uncached_input",
+                i64::try_from(debit.usage.uncached_input).unwrap_or(i64::MAX),
+            )
+            .col(
+                "cache_read",
+                i64::try_from(debit.usage.cache_read).unwrap_or(i64::MAX),
+            )
+            .col(
+                "cache_write",
+                i64::try_from(debit.usage.cache_write).unwrap_or(i64::MAX),
+            )
+            .col(
+                "output",
+                i64::try_from(debit.usage.output).unwrap_or(i64::MAX),
+            )
+            .col(
+                "reasoning",
+                i64::try_from(debit.usage.reasoning).unwrap_or(i64::MAX),
+            )
+            .col(
+                "cost_micro_usd",
+                i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX),
+            )
+            .col(
+                "cache_savings_micro_usd",
+                i64::try_from(debit.cache_savings_micro_usd).unwrap_or(i64::MAX),
+            )
+            .col("created_at", debit.created_at)
+            .col("month_key", &debit.month_key)
+            .col("day_key", &debit.day_key)
+            .finish()
+            .push(" ON CONFLICT (idempotency_key) DO NOTHING");
+        let inserted = exec.execute(q).await?;
+        if inserted == 0 {
+            tx.commit().await?;
+            return Ok(false);
+        }
+
+        let cost = i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX);
+        let mut q = exec.sql();
+        q.push(
+            "INSERT INTO host_space_credits \
+             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+             VALUES (",
+        )
+        .bind(debit.space_id)
+        .push(", 0, ")
+        .bind(cost)
+        .push(", 0, ")
+        .bind(debit.created_at)
+        .push(
+            ") ON CONFLICT (space_id) DO UPDATE SET \
+                spent_micro_usd = host_space_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
+                updated_at = EXCLUDED.updated_at",
+        );
+        exec.execute(q).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn list_deployment_usage(
+        &self,
+        since_micros: Option<i64>,
+        space_id: Option<Id>,
+    ) -> Result<Vec<HostDeploymentUsageRow>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT id, idempotency_key, space_id, provider_id, model_id, model_name, \
+                    uncached_input, cache_read, cache_write, output, reasoning, \
+                    cost_micro_usd, cache_savings_micro_usd, created_at, month_key, day_key \
+             FROM host_deployment_usage WHERE 1=1",
+        );
+        if let Some(since) = since_micros {
+            q.push(" AND created_at >= ").bind(since);
+        }
+        if let Some(space_id) = space_id {
+            q.push(" AND space_id = ").bind(space_id);
+        }
+        q.push(" ORDER BY created_at DESC, id DESC");
+        let rows = exec.fetch_all(q).await?;
+        rows.iter()
+            .map(usage_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Records one Hosted Compute slice idempotently and debits the Space
+    /// balance in the same transaction.
+    ///
+    /// A replayed idempotency key inserts nothing, so the balance is debited
+    /// exactly once; the returned record is the current one either way.
+    pub async fn record_host_compute_usage(
+        &self,
+        debit: &ComputeUsageDebit,
+    ) -> Result<HostSpaceCreditRecord, HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+
+        let mut q = exec.sql();
+        q.insert("host_deployment_compute_usage")
+            .col("id", Id::new())
+            .col("idempotency_key", &debit.idempotency_key)
+            .col("space_id", debit.space_id)
+            .col("computer_id", debit.computer_id)
+            .col("session_id", &debit.session_id)
+            .col(
+                "slice_index",
+                i64::try_from(debit.slice_index).unwrap_or(i64::MAX),
+            )
+            .col(
+                "duration_seconds",
+                i64::try_from(debit.duration_seconds).unwrap_or(i64::MAX),
+            )
+            .col(
+                "rate_micro_usd_per_hour",
+                i64::try_from(debit.rate_micro_usd_per_hour).unwrap_or(i64::MAX),
+            )
+            .col(
+                "cost_micro_usd",
+                i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX),
+            )
+            .col("created_at", debit.created_at)
+            .col("month_key", &debit.month_key)
+            .col("day_key", &debit.day_key)
+            .finish()
+            .push(" ON CONFLICT (idempotency_key) DO NOTHING");
+        let inserted = exec.execute(q).await?;
+
+        let space_str = debit.space_id.to_string();
+        // A Free (`$0/hr`) slice never needs a credit row: inserting an empty
+        // one would turn the Space's absent balance into a false "exhausted
+        // $0/$0" summary. A paid slice still debits only when it inserted.
+        if inserted > 0 && debit.cost_micro_usd > 0 {
+            let cost = i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX);
+            let mut q = exec.sql();
+            q.push(
+                "INSERT INTO host_space_credits \
+                 (space_id, granted_micro_usd, spent_micro_usd, \
+                  compute_spent_micro_usd, suspended, updated_at) \
+                 VALUES (",
+            )
+            .bind(&space_str)
+            .push(", 0, ")
+            .bind(cost)
+            .push(", ")
+            .bind(cost)
+            .push(", 0, ")
+            .bind(debit.created_at)
+            .push(
+                ") ON CONFLICT (space_id) DO UPDATE SET \
+                    spent_micro_usd = \
+                        host_space_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
+                    compute_spent_micro_usd = \
+                        host_space_credits.compute_spent_micro_usd \
+                        + EXCLUDED.compute_spent_micro_usd, \
+                    updated_at = EXCLUDED.updated_at",
+            );
+            exec.execute(q).await?;
+        }
+
+        let mut q = exec.sql();
+        q.push(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits WHERE space_id = ",
+        )
+        .bind(&space_str);
+        let row = exec.fetch_optional(q).await?;
+        let record = match row {
+            Some(row) => credit_from_row(&row)?,
+            None => HostSpaceCreditRecord {
+                space_id: debit.space_id,
+                ..HostSpaceCreditRecord::default()
+            },
+        };
+        tx.commit().await?;
+        Ok(record)
+    }
+
+    pub async fn list_host_compute_usage(
+        &self,
+        since_micros: Option<i64>,
+        space_id: Option<Id>,
+    ) -> Result<Vec<HostComputeUsageRow>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT id, idempotency_key, space_id, computer_id, session_id, slice_index, \
+                    duration_seconds, rate_micro_usd_per_hour, cost_micro_usd, created_at, \
+                    month_key, day_key \
+             FROM host_deployment_compute_usage WHERE 1=1",
+        );
+        if let Some(since) = since_micros {
+            q.push(" AND created_at >= ").bind(since);
+        }
+        if let Some(space_id) = space_id {
+            q.push(" AND space_id = ").bind(space_id);
+        }
+        q.push(" ORDER BY created_at DESC, id DESC");
+        let rows = exec.fetch_all(q).await?;
+        rows.iter()
+            .map(compute_usage_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Sums billed Hosted Compute seconds per Space without loading the ledger rows.
+    pub async fn list_host_compute_seconds(
+        &self,
+        space_id: Option<Id>,
+    ) -> Result<Vec<(Id, u64)>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT space_id, CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds \
+             FROM host_deployment_compute_usage WHERE 1=1",
+        );
+        if let Some(space_id) = space_id {
+            q.push(" AND space_id = ").bind(space_id);
+        }
+        q.push(" GROUP BY space_id");
+        let rows = exec.fetch_all(q).await?;
+        rows.iter()
+            .map(|row| {
+                let space_id = row.get_id("space_id")?;
+                let seconds = row.get_i64("seconds")?;
+                Ok((space_id, u64::try_from(seconds.max(0)).unwrap_or(0)))
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
+            .map_err(Into::into)
+    }
+}
