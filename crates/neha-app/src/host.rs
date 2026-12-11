@@ -137,11 +137,7 @@ impl HostCredential {
             Err(error) => {
                 let value: Value = serde_json::from_slice(&bytes)
                     .context("the saved deployment credential is corrupt")?;
-                if value
-                    .get("account")
-                    .and_then(|account| account.get("is_admin"))
-                    .is_some()
-                {
+                if serde_json::from_value::<LegacyLocalCredential>(value).is_ok() {
                     if legacy_state_for(path)?.join("host.json").exists() {
                         return Self::migrate_legacy_host_from(path);
                     }
@@ -422,6 +418,26 @@ pub fn populate_known_spaces(credential: &mut HostCredential, spaces: &[SpaceVie
     {
         credential.space_id = None;
     }
+}
+
+/// The marker the retired local-Space credential carried.
+///
+/// Its Account had an `is_admin` flag; a Control Plane Account never does. The
+/// typed probe replaces the old field lookups so the credential loader reads
+/// no response or saved file by string key.
+#[derive(Deserialize)]
+struct LegacyLocalCredential {
+    /// The retired Account. The deserializer only needs the shape to match.
+    #[allow(dead_code)]
+    account: LegacyLocalAccount,
+}
+
+/// The retired local-Space Account's admin flag.
+#[derive(Deserialize)]
+struct LegacyLocalAccount {
+    /// Whether the retired local Account administered its Space.
+    #[allow(dead_code)]
+    is_admin: bool,
 }
 
 /// The part of a sign-in answer that decides whether a code is needed.

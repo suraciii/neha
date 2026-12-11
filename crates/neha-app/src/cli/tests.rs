@@ -2548,6 +2548,33 @@ fn a_card_offers_always_only_with_a_lasting_scope() {
         "{}",
         card.options()
     );
+
+    // An explicit null is the Space's answer, not a missing field: a non-owner
+    // first-use grant sends null because it can never become a lasting rule,
+    // and the CLI must not derive one from the tool and offer Always allow.
+    let view = full_approval(
+        "shell",
+        ApprovalReason::Grant,
+        json!({
+            "summary": "write /etc/hosts",
+            "ambiguous": false,
+            "cautions": ["not_undoable"],
+            "arguments": {"command": "printf hi"},
+            "lasting_scope": null,
+        }),
+    );
+    let card = ApprovalCard::from_view(&view);
+    assert_eq!(card.lasting_scope, LastingScope::Unavailable);
+    assert!(
+        !card.options().contains("[A]lways allow"),
+        "{}",
+        card.options()
+    );
+    assert!(
+        !card.render().contains("Always allow covers"),
+        "{}",
+        card.render()
+    );
 }
 
 #[test]
@@ -3413,4 +3440,63 @@ fn approval_show_prints_a_group_review_reason_before_its_early_return() {
         "{out}"
     );
     assert!(out.contains("  conversation "), "{out}");
+}
+
+#[test]
+fn diagnostics_json_keeps_the_run_fields_the_text_view_does_not_print() {
+    let run = Id::new();
+    let bot = Id::new();
+    let report: crate::client::DiagnosticsReport = fixture(json!({
+        "report": "neha-diagnostics/1",
+        "notice": "This report comes from this machine.",
+        "build": {
+            "version": "2026.12.1",
+            "schema_version": 40,
+            "protocol_version": 28,
+            "os": "linux",
+            "arch": "x86_64",
+        },
+        "runtime": {
+            "uptime_seconds": 1,
+            "address": "public",
+            "storage": "local",
+            "workers": false,
+            "catalog_refresh_hours": 24,
+        },
+        "counts": {
+            "accounts": 1,
+            "bots": 1,
+            "chats": 1,
+            "computers": {"offline": 0, "online": 0},
+            "runs": {"queued": 0, "running": 0, "waiting": 0},
+            "approvals_pending": 0,
+        },
+        "recent_runs": [{
+            "run": run,
+            "bot": bot,
+            "status": "succeeded",
+            "queued_seq": "1",
+            "started_seq": "2",
+            "usage": {
+                "uncached_input": 3,
+                "cache_read": 4,
+                "cache_write": 5,
+                "output": 6,
+                "reasoning": 7,
+            },
+        }],
+        "configuration": {
+            "log": "info",
+            "log_format": "json",
+            "metrics_enabled": false,
+        },
+    }));
+
+    // `neha diagnostics --json` re-serializes the typed report; the run's
+    // start cursor and usage must survive even though the text view omits them.
+    let value = serde_json::to_value(&report).expect("the report serializes");
+    assert_eq!(value["recent_runs"][0]["run"], json!(run));
+    assert_eq!(value["recent_runs"][0]["started_seq"], json!("2"));
+    assert_eq!(value["recent_runs"][0]["usage"]["uncached_input"], json!(3));
+    assert_eq!(value["recent_runs"][0]["usage"]["reasoning"], json!(7));
 }

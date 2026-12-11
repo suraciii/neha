@@ -651,9 +651,9 @@ fn submitted_line(result: &VaultSubmitResult, request: Id) -> Result<String> {
 /// What an approval view said about an Always allow's reach.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LastingScope {
-    /// The view had no field; the CLI may derive a scope from the action.
+    /// The view omitted the field; the CLI may derive a scope from the action.
     Missing,
-    /// The Space said this action has no lasting scope.
+    /// The Space wrote explicit `null`: this action has no lasting scope.
     Unavailable,
     /// The Space named the scope.
     Named(String),
@@ -704,6 +704,11 @@ struct ApprovalCard {
     /// The short text the Space wrote.
     summary: String,
     /// The reason the Space gave.
+    ///
+    /// The declared `ApprovalReason` is a closed enum: a newer Space that adds
+    /// a reason is refused at the typed seam rather than rendered as an
+    /// unknown sentence. The CLI cannot safely guess whether a new reason
+    /// allows a lasting answer.
     reason: neha::record::ApprovalReason,
     /// The reviewer's sentence, when Auto review asked.
     review_reason: Option<String>,
@@ -737,10 +742,11 @@ impl ApprovalCard {
             cautions: approval.cautions.clone().unwrap_or_default(),
             lasting_scope: match &approval.lasting_scope {
                 // A field the Space omitted is derived locally when the tool
-                // and its arguments make that possible; a named range is the
-                // Space's answer.
+                // and its arguments make that possible. An explicit null is
+                // the Space's answer that this card can never become a rule.
                 None => LastingScope::Missing,
-                Some(scope) => scope_text(scope)
+                Some(None) => LastingScope::Unavailable,
+                Some(Some(scope)) => scope_text(scope)
                     .map(LastingScope::Named)
                     .unwrap_or(LastingScope::Unavailable),
             },
@@ -997,8 +1003,11 @@ fn takeover_advice(run: Id) -> String {
 /// The line that says how a terminal gives a held screen back.
 ///
 /// The command names the Bot the run belongs to, which the wait's view carries.
-/// A view from a record written before the wait named it falls back to the
-/// placeholder the User replaces.
+/// The command that ends a takeover from a terminal.
+///
+/// The declared `RunShowResult` always names the Bot; a Space whose answer does
+/// not is rejected at the typed seam. The old untyped code printed a `<bot>`
+/// placeholder instead of a command the User could correct.
 fn control_release_advice(view: &neha_space::commands::responses::RunShowResult) -> String {
     format!(
         "Give the screen back from a terminal with `neha computer control release {}`.",
@@ -1364,6 +1373,32 @@ mod typed_surface {
         None
     }
 
+    /// Returns the field name a `.get("…")` call reads, when the line has one.
+    ///
+    /// The bracket scan cannot see a map lookup; a response read spelled that
+    /// way is just as untyped.
+    fn fetched_field(line: &str) -> Option<&str> {
+        let marker = ".get(\"";
+        let rest = &line[line.find(marker)? + marker.len()..];
+        Some(&rest[..rest.find('"')?])
+    }
+
+    /// Returns whether a dynamic field read is the documented exception.
+    ///
+    /// A command Card's `arguments` and an interactive app's `input` are
+    /// genuinely dynamic JSON; the CLI derives a lasting scope or reads an app
+    /// value from them. Tests may inspect fixture JSON directly.
+    fn dynamic_read_allowed(path: &Path, field: &str) -> bool {
+        if path.file_name().is_some_and(|name| name == "tests.rs") {
+            return true;
+        }
+        match path.file_name().and_then(|name| name.to_str()) {
+            Some("cli.rs") => matches!(field, "command" | "path"),
+            Some("chats.rs") => matches!(field, "page" | "version"),
+            _ => false,
+        }
+    }
+
     #[test]
     fn the_cli_reads_command_answers_through_their_declared_types() {
         // Spell the retired patterns in two pieces, so this check does not
@@ -1395,15 +1430,17 @@ mod typed_surface {
                     number + 1
                 );
                 if let Some(field) = indexed_field(code) {
-                    // A command Card's arguments and a diagnostics report's
-                    // unused leaves are the two documented dynamic values; the
-                    // Card's own fields are typed.
-                    let allowlisted = path.ends_with("host.rs")
-                        || (path.ends_with("cli.rs")
-                            && (line.contains("input.get(") || line.contains("arguments.get(")));
                     assert!(
-                        allowlisted,
+                        dynamic_read_allowed(&path, field),
                         "{}:{}: a field read on a command answer: {field}",
+                        path.display(),
+                        number + 1
+                    );
+                }
+                if let Some(field) = fetched_field(code) {
+                    assert!(
+                        dynamic_read_allowed(&path, field),
+                        "{}:{}: a field read on a command answer: .get({field:?})",
                         path.display(),
                         number + 1
                     );
@@ -1420,6 +1457,24 @@ mod typed_surface {
         );
         assert_eq!(indexed_field("for answer in [\"yes\", \"no\"] {"), None);
         assert_eq!(indexed_field("let view = json!({\"a\": 1});"), None);
+
+        // A Host answer index is not exempt: only a test file may read fixture
+        // JSON dynamically, and a production response read stays a failure.
+        let host = Path::new("/repo/crates/neha-app/src/host.rs");
+        assert_eq!(
+            indexed_field("let credit = answer[\"credit\"];"),
+            Some("let credit = answer[\"credit\"];")
+        );
+        assert!(!dynamic_read_allowed(host, "credit"));
+        assert_eq!(
+            fetched_field("let credit = answer.get(\"credit\");"),
+            Some("credit")
+        );
+        assert!(!dynamic_read_allowed(host, "credit"));
+        // The two documented dynamic values stay readable.
+        assert!(dynamic_read_allowed(Path::new("src/cli.rs"), "command"));
+        assert!(dynamic_read_allowed(Path::new("src/cli/chats.rs"), "page"));
+        assert!(!dynamic_read_allowed(Path::new("src/cli.rs"), "status"));
     }
 }
 

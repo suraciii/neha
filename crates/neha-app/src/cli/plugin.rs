@@ -164,7 +164,13 @@ fn package_report(view: &PackageView) -> String {
 
     let mut out = String::new();
     match &view.version {
-        Some(version) => writeln!(out, "Package {} {version}", escape_text(&view.name)).unwrap(),
+        Some(version) => writeln!(
+            out,
+            "Package {} {}",
+            escape_text(&view.name),
+            escape_text(version)
+        )
+        .unwrap(),
         None => writeln!(out, "Package {}", escape_text(&view.name)).unwrap(),
     }
     if let Some(description) = view.description.as_deref() {
@@ -256,7 +262,7 @@ fn install_server_reach(server: &neha_space::commands::responses::PluginInstallS
 /// skills, or skipped parts differ. The answer states the difference rather
 /// than leaving the earlier report as the last word.
 fn install_delta(preview: &PackageView, result: &PluginInstallResult) -> Option<String> {
-    let preview_servers: Vec<(String, String, String)> = preview
+    let mut preview_servers: Vec<(String, String, String)> = preview
         .servers
         .iter()
         .map(|server| {
@@ -271,7 +277,7 @@ fn install_delta(preview: &PackageView, result: &PluginInstallResult) -> Option<
             )
         })
         .collect();
-    let installed_servers: Vec<(String, String, String)> = result
+    let mut installed_servers: Vec<(String, String, String)> = result
         .servers
         .iter()
         .map(|server| {
@@ -289,16 +295,22 @@ fn install_delta(preview: &PackageView, result: &PluginInstallResult) -> Option<
             )
         })
         .collect();
-    let preview_skills: Vec<&str> = preview
+    let mut preview_skills: Vec<&str> = preview
         .skills
         .iter()
         .map(|skill| skill.name.as_str())
         .collect();
-    let installed_skills: Vec<&str> = result
+    let mut installed_skills: Vec<&str> = result
         .skills
         .iter()
         .map(|skill| skill.name.as_str())
         .collect();
+    // A preview and the install that follows can list the same set in another
+    // order; only a different set is a difference worth reporting.
+    preview_servers.sort();
+    installed_servers.sort();
+    preview_skills.sort_unstable();
+    installed_skills.sort_unstable();
     let same = preview_servers == installed_servers
         && preview_skills == installed_skills
         && preview.skipped == result.skipped;
@@ -528,6 +540,18 @@ mod tests {
     }
 
     #[test]
+    fn a_package_version_cannot_break_its_report_line() {
+        let mut view = package("reports");
+        view.version = Some("1.2.0\nnot a new line\u{1b}[31m".to_owned());
+        let report = package_report(&view);
+        assert!(
+            report.starts_with("Package reports 1.2.0\\nnot a new line\\u{001b}[31m"),
+            "{report}"
+        );
+        assert_eq!(report.lines().count(), report.matches('\n').count());
+    }
+
+    #[test]
     fn the_package_report_flags_an_incompatible_package() {
         let mut view = package("reports");
         view.engines = Some("^9.0.0".to_owned());
@@ -583,6 +607,69 @@ mod tests {
         assert!(delta.contains("different set than it showed"), "{delta}");
         assert!(delta.contains("skill: weekly"), "{delta}");
         assert!(delta.contains("skipped: skills/weekly"), "{delta}");
+    }
+
+    #[test]
+    fn an_install_delta_ignores_the_order_of_the_same_set() {
+        let mut preview = package("reports");
+        preview.servers = vec![
+            PackageServerView {
+                server: None,
+                name: "alpha".to_owned(),
+                transport: "streamable-http".to_owned(),
+                url: Some("https://example.com/alpha".to_owned()),
+                command: None,
+            },
+            PackageServerView {
+                server: None,
+                name: "beta".to_owned(),
+                transport: "stdio".to_owned(),
+                url: None,
+                command: Some("./bin/beta".to_owned()),
+            },
+        ];
+        preview.skills = vec![
+            PackageSkillView {
+                skill: None,
+                name: "first".to_owned(),
+                description: String::new(),
+            },
+            PackageSkillView {
+                skill: None,
+                name: "second".to_owned(),
+                description: String::new(),
+            },
+        ];
+        let mut installed = install_result();
+        installed.servers = vec![
+            PluginInstallServer {
+                server: Id::new(),
+                name: "beta".to_owned(),
+                url: None,
+                command: Some("./bin/beta".to_owned()),
+                transport: Some(neha::record::McpTransport::Stdio),
+            },
+            PluginInstallServer {
+                server: Id::new(),
+                name: "alpha".to_owned(),
+                url: Some("https://example.com/alpha".to_owned()),
+                command: None,
+                transport: Some(neha::record::McpTransport::StreamableHttp),
+            },
+        ];
+        installed.skills = vec![
+            PluginInstallSkill {
+                skill: Id::new(),
+                name: "second".to_owned(),
+            },
+            PluginInstallSkill {
+                skill: Id::new(),
+                name: "first".to_owned(),
+            },
+        ];
+        // Server ids and the order the answer lists rows are not the plan; the
+        // set is. A reverse-only difference must not be reported.
+        assert!(install_delta(&preview, &installed).is_none());
     }
 
     #[test]

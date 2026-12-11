@@ -408,4 +408,140 @@ fn diagnostics_reports_a_custom_log_filter_without_its_text() {
     // The command helper clears NEHA_LOG_FORMAT, so this is the default.
     assert_eq!(report["configuration"]["log_format"], "json");
     assert_eq!(report["counts"]["accounts"], 1);
+    // A run's start cursor and usage are part of the report whenever one
+    // exists; this Home has no Runs, and the typed JSON path is pinned by the
+    // `diagnostics_json_keeps_the_run_fields_the_text_view_does_not_print`
+    // unit fixture.
+    assert!(
+        report["recent_runs"].is_array(),
+        "{}",
+        report["recent_runs"]
+    );
+}
+
+#[test]
+fn diagnostics_json_keeps_a_recent_runs_start_and_usage() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    let run = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let report = serde_json::json!({
+        "report": "neha-diagnostics/1",
+        "notice": "This report comes from this machine.",
+        "build": {
+            "version": "2026.12.1",
+            "schema_version": 40,
+            "protocol_version": 28,
+            "os": "linux",
+            "arch": "x86_64",
+        },
+        "runtime": {
+            "uptime_seconds": 1,
+            "address": "public",
+            "storage": "local",
+            "workers": false,
+            "catalog_refresh_hours": 24,
+        },
+        "counts": {
+            "accounts": 1,
+            "bots": 1,
+            "chats": 1,
+            "computers": {"offline": 0, "online": 0},
+            "runs": {"queued": 0, "running": 0, "waiting": 0},
+            "approvals_pending": 0,
+        },
+        "recent_runs": [{
+            "run": run,
+            "bot": bot,
+            "status": "succeeded",
+            "queued_seq": "1",
+            "started_seq": "2",
+            "usage": {
+                "uncached_input": 3,
+                "cache_read": 4,
+                "cache_write": 5,
+                "output": 6,
+                "reasoning": 7,
+            },
+        }],
+        "configuration": {
+            "log": "info",
+            "log_format": "json",
+            "metrics_enabled": false,
+        },
+    })
+    .to_string();
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a diagnostics listener");
+    let address = listener.local_addr().expect("a listener address");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a diagnostics request");
+        let mut request = [0_u8; 4096];
+        let _ = stream.read(&mut request);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{report}",
+            report.len()
+        );
+        stream
+            .write_all(response.as_bytes())
+            .expect("the diagnostics answer");
+    });
+
+    let directory = tempfile::tempdir().expect("home");
+    let credential = directory.path().join("credential.json");
+    std::fs::write(
+        &credential,
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "kind": "host",
+            "url": format!("http://{address}"),
+            "token": "token",
+            "account": {
+                "id": neha::id::Id::new(),
+                "email": null,
+                "display_name": "Ada",
+                "is_operator": true,
+            },
+            "space_id": "space-1",
+            "spaces": [{
+                "id": "space-1",
+                "address": "default",
+                "name": "Ada",
+                "url": format!("http://{address}"),
+                "role": "owner",
+            }],
+        }))
+        .expect("a credential"),
+    )
+    .expect("the saved credential");
+
+    let output = command(
+        directory.path(),
+        &["diagnostics", "--json"],
+        &[("NEHA_CREDENTIAL", credential.to_str().expect("a path"))],
+    )
+    .output()
+    .expect("neha diagnostics runs");
+    server.join().expect("the diagnostics server");
+    assert!(
+        output.status.success(),
+        "diagnostics failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("one JSON object");
+    assert_eq!(report["recent_runs"][0]["run"], serde_json::json!(run));
+    assert_eq!(
+        report["recent_runs"][0]["started_seq"],
+        serde_json::json!("2")
+    );
+    assert_eq!(
+        report["recent_runs"][0]["usage"]["uncached_input"],
+        serde_json::json!(3)
+    );
+    assert_eq!(
+        report["recent_runs"][0]["usage"]["reasoning"],
+        serde_json::json!(7)
+    );
 }

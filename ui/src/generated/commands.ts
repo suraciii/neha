@@ -85,6 +85,11 @@ rule?: string | null,
 cautions?: Array<Caution> | null, 
 /**
  * What an Always allow would cover.
+ *
+ * The Space writes an explicit `null` when the card can never become a
+ * lasting rule, and omits the field on answers recorded before it named
+ * one. The two are different: only the omitted field may be derived
+ * locally from the tool and its arguments.
  */
 lasting_scope?: ApprovalScopeDisplay | null, 
 /**

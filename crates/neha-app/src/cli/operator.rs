@@ -900,12 +900,7 @@ async fn operator_credit(command: OperatorCreditCommand) -> Result<()> {
             if !detail.grants.is_empty() {
                 println!("\nLedger:");
                 for grant in &detail.grants {
-                    println!(
-                        "  {}  {:<12}  {}",
-                        instant(grant.created_at),
-                        format_signed_micro_usd(grant.amount_micro_usd),
-                        escape_text(grant.note.as_deref().unwrap_or("-"))
-                    );
+                    println!("{}", credit_grant_row(grant));
                 }
             }
         }
@@ -1021,6 +1016,21 @@ async fn operator_compute(command: OperatorComputeCommand) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// One credit-ledger line: when, how much the grant changed the balance, and
+/// the note the Operator gave.
+///
+/// The Space records the signed amount of each grant or revoke; reading the
+/// ledger's old `delta_micro_usd` spelling always found nothing and printed
+/// $0.00 for every row.
+fn credit_grant_row(grant: &neha_space::hosting::HostSpaceCreditGrant) -> String {
+    format!(
+        "  {}  {:<12}  {}",
+        instant(grant.created_at),
+        format_signed_micro_usd(grant.amount_micro_usd),
+        escape_text(grant.note.as_deref().unwrap_or("-"))
+    )
 }
 
 /// Renders the Operator's Hosted Compute overview.
@@ -1321,11 +1331,14 @@ mod tests {
 
     use super::{
         AccountCommand, AddressCommand, OperatorCommand, OperatorComputeCommand, SpaceCommand,
-        hosted_compute_text, invitation_status, invitation_token, operator_usage_text,
+        credit_grant_row, hosted_compute_text, invitation_status, invitation_token,
+        operator_usage_text,
     };
     use crate::cli::usage::UsageKind;
     use crate::cli::{Cli, Top};
     use crate::host::HostInvitation;
+    use neha::id::Id;
+    use neha_space::hosting::HostSpaceCreditGrant;
     use neha_space::hosting::{AdminCreditsOverview, AdminUsageSummary};
 
     #[test]
@@ -1586,6 +1599,34 @@ mod tests {
                 }
             }
         ));
+    }
+
+    #[test]
+    fn a_credit_ledger_row_prints_its_signed_amount() {
+        // The ledger records each change as a signed `amount_micro_usd`; the
+        // old `delta_micro_usd` spelling read nothing and printed $0.00.
+        let grant = HostSpaceCreditGrant {
+            id: Id::new(),
+            space_id: Id::new(),
+            kind: "grant".to_owned(),
+            amount_micro_usd: 5_000_000,
+            note: Some("Launch credit".to_owned()),
+            created_by: Some(Id::new()),
+            created_at: 0,
+        };
+        let row = credit_grant_row(&grant);
+        assert!(row.contains("+$5.00"), "{row}");
+        assert!(row.contains("Launch credit"), "{row}");
+
+        let revoke = HostSpaceCreditGrant {
+            amount_micro_usd: -2_000_000,
+            kind: "revoke".to_owned(),
+            note: None,
+            ..grant
+        };
+        let row = credit_grant_row(&revoke);
+        assert!(row.contains("-$2.00"), "{row}");
+        assert!(row.ends_with('-'), "{row}");
     }
 
     #[test]

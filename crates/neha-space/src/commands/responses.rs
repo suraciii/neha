@@ -1042,6 +1042,20 @@ pub enum ApprovalScopeDisplay {
     Text(String),
 }
 
+/// Reads an explicit `null` as present, and leaves a missing field to `default`.
+///
+/// `Option<Option<T>>` alone reads both as `None`; this deserializer keeps the
+/// Space's explicit "no lasting scope" distinct from an older answer that did
+/// not name the field.
+fn deserialize_present<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<ApprovalScopeDisplay>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<ApprovalScopeDisplay>::deserialize(deserializer).map(Some)
+}
+
 /// One Approval as `approval_list` answers it.
 ///
 /// The caller's own Approval carries the full card; another member's carries
@@ -1094,9 +1108,19 @@ pub struct ApprovalCardFull {
     #[ts(optional = nullable)]
     pub cautions: Option<Vec<neha::record::Caution>>,
     /// What an Always allow would cover.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// The Space writes an explicit `null` when the card can never become a
+    /// lasting rule, and omits the field on answers recorded before it named
+    /// one. The two are different: only the omitted field may be derived
+    /// locally from the tool and its arguments.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[ts(optional = nullable)]
-    pub lasting_scope: Option<ApprovalScopeDisplay>,
+    #[ts(as = "Option<ApprovalScopeDisplay>")]
+    pub lasting_scope: Option<Option<ApprovalScopeDisplay>>,
     /// The reader-safe copy of the scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]

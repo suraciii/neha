@@ -512,26 +512,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             let result: Vec<ProviderView> =
                 client::command_typed(&credential, CommandCall::ProviderList).await?;
             for provider in &result {
-                let scope = provider.owner.map_or("space", |_| "personal");
-                let name = provider
-                    .name
-                    .as_deref()
-                    .map(visible_text)
-                    .unwrap_or_else(|| "-".to_owned());
-                println!(
-                    "{}  {}  {}  {}  {}  {}{}",
-                    provider.id,
-                    scope,
-                    name,
-                    provider.vendor.as_deref().unwrap_or("-"),
-                    provider.protocol,
-                    provider.base_url,
-                    if provider.enabled == Some(false) {
-                        "  paused"
-                    } else {
-                        ""
-                    }
-                );
+                println!("{}", provider_row(provider));
             }
         }
     }
@@ -1036,6 +1017,29 @@ impl ModelFacts for PreviewModel {
     }
 }
 
+/// One `neha provider list` row: identity, scope, protocol, address, and state.
+fn provider_row(provider: &ProviderView) -> String {
+    let name = provider
+        .name
+        .as_deref()
+        .map(visible_text)
+        .unwrap_or_else(|| "-".to_owned());
+    format!(
+        "{}  {}  {}  {}  {}  {}{}",
+        provider.id,
+        provider.scope.as_str(),
+        name,
+        provider.vendor.as_deref().unwrap_or("-"),
+        provider.protocol,
+        provider.base_url,
+        if provider.enabled == Some(false) {
+            "  paused"
+        } else {
+            ""
+        }
+    )
+}
+
 /// Prints the resolved fields shared by catalog and custom previews.
 fn print_resolved_provider<T: ModelFacts>(
     title: &str,
@@ -1447,11 +1451,59 @@ fn provider_key_optional() -> Option<String> {
 mod tests {
     use super::parse_override_field;
     use super::provider_add_overrides;
-    use super::{model_markers, provider_edit, provider_state_edit};
+    use super::{model_markers, provider_edit, provider_row, provider_state_edit};
     use neha::id::Id;
     use neha::surface::{ModelOverrideField, ModelOverrides, ProviderProtocol, ThinkingOverride};
     use neha::usage::ProviderScope;
-    use neha_space::state::ModelView;
+    use neha_space::state::{ModelView, ProviderView};
+
+    /// One Provider whose owner and scope can disagree, as a Deployment
+    /// Provider's do: no owner, but the authoritative `deployment` scope.
+    fn provider(scope: ProviderScope, owner: Option<Id>) -> ProviderView {
+        ProviderView {
+            id: Id::new(),
+            protocol: "chat_completions".to_owned(),
+            base_url: "https://models.example.com/v1".to_owned(),
+            vendor: None,
+            metadata_vendor: None,
+            name: Some("Example".to_owned()),
+            enabled: None,
+            discovery_mode: None,
+            owner,
+            scope,
+        }
+    }
+
+    #[test]
+    fn a_provider_row_names_its_authoritative_scope() {
+        // A Deployment-hosted Provider has no owner but is not a Space
+        // Provider; the row reads the scope the Space assigned.
+        let deployment = provider(ProviderScope::Deployment, None);
+        assert!(
+            provider_row(&deployment).contains("  deployment  "),
+            "{}",
+            provider_row(&deployment)
+        );
+        let space = provider(ProviderScope::Space, None);
+        assert!(
+            provider_row(&space).contains("  space  "),
+            "{}",
+            provider_row(&space)
+        );
+        let personal = provider(ProviderScope::Personal, Some(Id::new()));
+        assert!(
+            provider_row(&personal).contains("  personal  "),
+            "{}",
+            provider_row(&personal)
+        );
+        let mut paused = provider(ProviderScope::Space, None);
+        paused.enabled = Some(false);
+        assert!(
+            provider_row(&paused).ends_with("  paused"),
+            "{}",
+            provider_row(&paused)
+        );
+    }
 
     #[test]
     fn a_provider_declaration_without_capability_flags_inherits_everything() {

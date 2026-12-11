@@ -533,6 +533,12 @@ pub struct DiagnosticsRun {
     pub status: RunStatus,
     /// The cursor that queued it.
     pub queued_seq: neha::seq::Seq,
+    /// Fields this CLI does not display, kept so `--json` still reports them.
+    ///
+    /// The Space reports when the Run started and what it used; the text view
+    /// shows neither, so the report keeps them for `neha diagnostics --json`.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The configuration facts a diagnostics report carries.
