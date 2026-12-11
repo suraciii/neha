@@ -71,7 +71,7 @@ pub(crate) enum ControlText {
         /// The answer.
         kind: TagKind,
         /// The numeric tag, without the `#A` prefix.
-        tag: u32,
+        tag: u64,
     },
     /// `全部允许` / `allow all`
     AllowAll,
@@ -233,7 +233,7 @@ pub(crate) fn read_inbound(inbound: &ChannelInbound) -> Reading {
 }
 
 /// Parses `1 #A3`, `允许 #A3`, or `always #A3` into an answer and its tag.
-fn parse_tagged(text: &str) -> Option<(TagKind, u32)> {
+fn parse_tagged(text: &str) -> Option<(TagKind, u64)> {
     let mut tokens = text.split_whitespace().collect::<Vec<_>>();
     let tag_token = tokens.pop()?;
     if tokens.is_empty() {
@@ -252,7 +252,7 @@ fn parse_tagged(text: &str) -> Option<(TagKind, u32)> {
     if digits.is_empty() || !digits.chars().all(|character| character.is_ascii_digit()) {
         return None;
     }
-    let tag = digits.parse::<u32>().ok()?;
+    let tag = digits.parse::<u64>().ok()?;
     (tag > 0).then_some((kind, tag))
 }
 
@@ -549,7 +549,7 @@ async fn decide_tagged(
     session: &Session,
     inbound: &ChannelInbound,
     kind: TagKind,
-    tag: u32,
+    tag: u64,
 ) -> Result<(), ApiError> {
     let tag_text = format!("#A{tag}");
     let Some(approval) = server
@@ -1352,6 +1352,18 @@ mod tests {
         assert_eq!(classify_text("#A3"), ControlText::Text);
         assert_eq!(classify_text("3 #A3"), ControlText::Text);
         assert_eq!(classify_text("allow"), ControlText::Text);
+    }
+
+    #[test]
+    fn a_generated_64_bit_tag_parses_back() {
+        let tag = 7_707_600_624_730_209_436_u64;
+        assert_eq!(
+            classify_text(&format!("1 #A{tag}")),
+            ControlText::Tagged {
+                kind: TagKind::Allow,
+                tag,
+            }
+        );
     }
 
     #[test]

@@ -494,6 +494,10 @@ impl OfflineSpace {
                         id.to_string(),
                     ),
                     (
+                        "DELETE FROM channel_approval_tags WHERE connection_id = ?",
+                        id.to_string(),
+                    ),
+                    (
                         "DELETE FROM channel_connections WHERE id = ?",
                         id.to_string(),
                     ),
