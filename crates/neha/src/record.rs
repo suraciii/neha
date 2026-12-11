@@ -91,8 +91,9 @@ pub use mcp::{
     BotMcpDisabled, BotMcpEnabled, MAX_MCP_ARG_BYTES, MAX_MCP_ARGS, MAX_MCP_ARGS_BYTES,
     MAX_MCP_COMMAND_BYTES, MAX_MCP_CWD_BYTES, MAX_MCP_ENV, MAX_MCP_ENV_BYTES,
     MAX_MCP_ENV_NAME_BYTES, MAX_MCP_ENV_VALUE_BYTES, MAX_MCP_NAME_BYTES, McpScope, McpServerAdded,
-    McpServerRemoved, McpServerUpdated, McpTransport, StdioServer, normalize_relative,
-    normalize_stdio_command, symbolic_working_directory_stays_inside, valid_mcp_env_name,
+    McpServerRemoved, McpServerUpdated, McpTransport, OAuthTokenAuthMethod, StdioServer,
+    normalize_relative, normalize_stdio_command, symbolic_working_directory_stays_inside,
+    valid_mcp_env_name,
 };
 
 #[path = "record/data/page.rs"]

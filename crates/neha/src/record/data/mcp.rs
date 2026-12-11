@@ -24,6 +24,36 @@ pub enum McpScope {
     User,
 }
 
+/// How an OAuth client authenticates at its authorization server's token
+/// endpoint.
+///
+/// A dynamically registered MCP client is public and authenticates with its
+/// `client_id` alone. An Admin or Operator preconfigured client is confidential
+/// and carries a `client_secret`, which RFC 6749 lets a client present in the
+/// HTTP Basic header or in the form body. The method is recorded with the
+/// preconfigured client so a refresh can repeat the exact exchange the sign-in
+/// used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthTokenAuthMethod {
+    /// A public client: only the `client_id` is sent.
+    #[default]
+    None,
+    /// A confidential client: the secret travels in the HTTP Basic header.
+    ClientSecretBasic,
+    /// A confidential client: the secret travels in the form body.
+    ClientSecretPost,
+}
+
+impl OAuthTokenAuthMethod {
+    /// Returns whether this method presents a client secret.
+    #[must_use]
+    pub const fn presents_secret(self) -> bool {
+        matches!(self, Self::ClientSecretBasic | Self::ClientSecretPost)
+    }
+}
+
 /// The longest name an MCP server may take.
 ///
 /// A tool's model-facing name is `mcp__<server>__<tool>`, and the Model's tool
