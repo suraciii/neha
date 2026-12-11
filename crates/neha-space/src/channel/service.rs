@@ -775,13 +775,23 @@ impl Channels {
     /// would answer `Ok` without delivering and the poller would advance past
     /// the message.
     pub(crate) async fn resume_for_inbound(&self, connection: Id, generation: i64) -> bool {
-        let written = matches!(
+        let resumed = matches!(
             self.store
                 .resume_channel_inbound(connection, generation, now_micros())
                 .await,
             Ok(true)
         );
-        if !written {
+        // The manager may have already resumed the row while this Space's
+        // cache still says paused; accept the authoritative active row.
+        let active = if resumed {
+            true
+        } else {
+            matches!(
+                self.store.channel_connection(connection).await,
+                Ok(Some(row)) if row.token_generation == generation && row.status == "active"
+            )
+        };
+        if !active {
             return false;
         }
         if let Ok(mut state) = self.state.write()

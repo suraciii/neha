@@ -589,8 +589,11 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                     event = "channel.manager.route_unknown",
                                     space = %spec.space,
                                     connection = %spec.connection,
-                                    "a channel delivery timed out; its receipt is kept to avoid a second action"
+                                    "a channel delivery outcome is unknown; its receipt is kept to avoid a second action"
                                 );
+                                // Do not advance the page: the messages after
+                                // this one have not been attempted.
+                                delivered = false;
                             } else {
                                 let _ = spec
                                     .offline
@@ -901,7 +904,7 @@ async fn pause_connection(spec: &PollSpec, reason: &str) -> Result<(), String> {
 
 /// Returns whether a route error leaves the Owner's commit unknown.
 fn route_outcome_unknown(error: &HostingError) -> bool {
-    error.to_string().contains("timed out")
+    matches!(error, HostingError::ChannelUnknown)
 }
 
 /// Returns the Pod addresses that currently own Cluster Spaces.
@@ -1223,12 +1226,18 @@ impl DeploymentRuntime {
                 .send(),
         )
         .await
-        .map_err(|_| {
-            HostingError::Unavailable("the Owner Pod channel request timed out".to_owned())
-        })?;
-        let response = sent.map_err(|error| {
-            HostingError::Unavailable(format!("the Owner Pod channel request failed: {error}"))
-        })?;
+        .map_err(|_| HostingError::ChannelUnknown)?;
+        let response = match sent {
+            Ok(response) => response,
+            // A connect failure never reached the Owner; anything later may
+            // have committed before the reply was lost.
+            Err(error) if error.is_connect() => {
+                return Err(HostingError::Unavailable(format!(
+                    "the Owner Pod channel request could not connect: {error}"
+                )));
+            }
+            Err(_) => return Err(HostingError::ChannelUnknown),
+        };
         if response.status().is_success() {
             Ok(())
         } else if response.status() == axum::http::StatusCode::MISDIRECTED_REQUEST {

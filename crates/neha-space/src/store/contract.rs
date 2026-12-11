@@ -1647,6 +1647,36 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
             .unwrap()
     );
 
+    // A pause resumes only after its deadline; an active row needs no resume.
+    let now = neha::time::Timestamp::now().as_microseconds();
+    assert!(
+        fixture
+            .store
+            .resume_channel_inbound(connection.id, connection.token_generation, now)
+            .await
+            .unwrap(),
+        "an expired pause resumes"
+    );
+    fixture
+        .store
+        .update_channel_status(
+            connection.id,
+            connection.token_generation,
+            "paused".to_owned(),
+            None,
+            Some(now + 3_600_000_000),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .store
+            .resume_channel_inbound(connection.id, connection.token_generation, now)
+            .await
+            .unwrap(),
+        "a future pause stays paused"
+    );
+
     // One external message routes at most once, then the connection delete
     // removes the marker with the row.
     assert!(
