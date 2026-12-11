@@ -128,6 +128,20 @@ pub mod test_support {
         super::projection::HOT_STATE_MANIFEST_VERSION
     }
 
+    /// Installs a pause before one Bot's next Subagent tool call runs.
+    ///
+    /// The Model reply is already recorded when the pause is reached, so a
+    /// restart test can stop the Space where `neha.subagent.answered` is still
+    /// missing.
+    pub fn pause_subagent_call_for_test(
+        bot: neha::id::Id,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        super::bot::run::journal::subagent_pause::pause_for_test(bot)
+    }
+
     /// Returns whether a replayed projection still marks one Run tainted.
     ///
     /// The live flag is not part of the record; a restart test replays the

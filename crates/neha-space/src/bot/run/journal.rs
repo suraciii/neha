@@ -808,6 +808,47 @@ pub(crate) mod memory_pause {
     }
 }
 
+/// A test seam: a test pauses one Bot's next Subagent tool call, after its
+/// Model reply is recorded and before the call runs or records its answer.
+#[cfg(feature = "test-support")]
+pub(crate) mod subagent_pause {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use neha::id::Id;
+    use tokio::sync::Notify;
+
+    /// The (reached, release) pair one test waits on and opens.
+    pub(crate) type SubagentPause = (Arc<Notify>, Arc<Notify>);
+
+    static SUBAGENT_PAUSES: Mutex<Option<HashMap<Id, SubagentPause>>> = Mutex::new(None);
+
+    /// Installs a pause for one Bot's next Subagent tool call; returns
+    /// (reached, release).
+    pub(crate) fn pause_for_test(bot: Id) -> SubagentPause {
+        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        SUBAGENT_PAUSES
+            .lock()
+            .expect("subagent pause lock")
+            .get_or_insert_with(HashMap::new)
+            .insert(bot, pause.clone());
+
+        pause
+    }
+
+    /// Waits before a Subagent tool call runs, when a test installed a pause.
+    pub(crate) async fn before_call(bot: Id) {
+        let pause = SUBAGENT_PAUSES
+            .lock()
+            .ok()
+            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            release.notified().await;
+        }
+    }
+}
+
 /// Records the steps and actions of one run.
 pub(crate) struct RunRecorder<'a> {
     pub(crate) log: RunLog<'a>,
@@ -2341,6 +2382,10 @@ impl Recorder for RunRecorder<'_> {
         call: &LoopCall,
         request: &SubagentCall,
     ) -> Result<ToolOutput, LoopError> {
+        // The Model reply is already recorded here; a test can stop the Space
+        // in this window, before the call records its answer.
+        #[cfg(feature = "test-support")]
+        subagent_pause::before_call(self.log.bot).await;
         let output = match request {
             SubagentCall::Spawn { title, prompt } => {
                 self.spawn_subagent(step, call, title, prompt).await?
@@ -3834,7 +3879,7 @@ impl RunRecorder<'_> {
             .map_err(|error| LoopError::Record(error.to_string()))?;
         // A detail read answers with the Subagent's output or error: text this
         // Run did not write, so its next durable write is reviewed. A plain
-        // list only names the Subagents and taints nothing.
+        // list keeps its per-Subagent summaries and taints nothing.
         if one.is_some_and(|id| batch.runs.iter().any(|run| run.subagent == id)) {
             self.tainted = true;
         }

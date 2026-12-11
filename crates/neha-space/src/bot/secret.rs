@@ -81,9 +81,8 @@ fn find_at(
 /// another kind does not end a private-key block, so the scan keeps looking.
 ///
 /// A BEGIN or END header must close with `-----` on its own line, within
-/// [`MAX_HEADER_BYTES`]. Bounding that lookup keeps a text full of unclosed
-/// `-----BEGIN ` markers linear instead of rescanning the rest of the text
-/// once per marker.
+/// [`MAX_HEADER_BYTES`]. Each marker therefore checks a fixed window rather
+/// than rescanning the rest of the text.
 fn private_key_at(text: &str, at: usize) -> Option<Range<usize>> {
     const BEGIN: &str = "-----BEGIN ";
     const END: &str = "-----END ";
@@ -112,13 +111,13 @@ fn private_key_at(text: &str, at: usize) -> Option<Range<usize>> {
     Some(at..text.len())
 }
 
-/// The longest PEM header line one scan reads.
+/// The bounded header window one PEM marker checks.
 const MAX_HEADER_BYTES: usize = 128;
 
 /// Returns the offset of the first `-----` at or after `from` on its line.
 ///
-/// A header's dashes never cross a line break, and a header is short, so the
-/// lookup stops at the first newline or after [`MAX_HEADER_BYTES`].
+/// A header's dashes never cross a line break, so the lookup stops at the
+/// first newline or at the end of its fixed [`MAX_HEADER_BYTES`] window.
 fn line_dashes(text: &str, from: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let end = (from + MAX_HEADER_BYTES).min(bytes.len());
@@ -160,6 +159,13 @@ fn url_credentials_at(text: &str, at: usize) -> Option<Range<usize>> {
         if !is_userinfo_byte(byte) {
             return None;
         }
+        if byte == b'%'
+            && !(bytes.get(cursor + 1).copied().is_some_and(is_ascii_hex)
+                && bytes.get(cursor + 2).copied().is_some_and(is_ascii_hex))
+        {
+            // A percent sign is only userinfo as a complete `%HH` escape.
+            return None;
+        }
         if byte == b':' && separator.is_none() {
             separator = Some(cursor);
         }
@@ -170,6 +176,11 @@ fn url_credentials_at(text: &str, at: usize) -> Option<Range<usize>> {
     }
 
     None
+}
+
+/// Returns whether one byte is an ASCII hexadecimal digit.
+fn is_ascii_hex(byte: u8) -> bool {
+    byte.is_ascii_hexdigit()
 }
 
 /// Returns whether one byte belongs to RFC 3986 userinfo.
@@ -255,20 +266,27 @@ fn authorization_at(text: &str, at: usize) -> Option<Range<usize>> {
     (end > cursor).then_some(cursor..end)
 }
 
-/// Returns the end of one value that sits inside an outer quote.
+/// Returns the end of one value that sits inside an outer shell quote.
 ///
 /// The closing quote is excluded, so the quote and whatever follows it remain
 /// in the review text. A value without its closing quote stops at the line end.
+/// The delimiter follows POSIX shell quoting: a single quote closes at the
+/// first `'` with no escape, while a double-quoted `\"` and `\\` are escapes
+/// and any other backslash is a literal.
 fn quoted_argument_end(text: &str, start: usize, quote: u8) -> usize {
     let bytes = text.as_bytes();
     let mut end = start;
     while end < bytes.len() {
         match bytes[end] {
             b'\n' | b'\r' => break,
-            b'\\' if end + 1 < bytes.len() && !matches!(bytes[end + 1], b'\n' | b'\r') => {
+            byte if byte == quote => break,
+            b'\\'
+                if quote == b'"'
+                    && end + 1 < bytes.len()
+                    && matches!(bytes[end + 1], b'"' | b'\\') =>
+            {
                 end += 2;
             }
-            byte if byte == quote => break,
             _ => end += 1,
         }
     }
@@ -567,6 +585,24 @@ mod tests {
             masked,
             "curl -H \"Authorization: [redacted]\" https://example.com/x --data @foo"
         );
+
+        // A single-quoted shell argument has no escape: the first `'` closes
+        // it, and only the header value is hidden.
+        let masked =
+            mask("curl -H 'Authorization: Bearer tok\\' https://example.com/x --data @foo");
+        assert_eq!(
+            masked,
+            "curl -H 'Authorization: [redacted]' https://example.com/x --data @foo"
+        );
+
+        // Double quotes keep `\\"` as an escaped quote; the real closing quote
+        // still ends the value and leaves the URL visible.
+        let masked =
+            mask("curl -H \"Authorization: Bearer \\\"tok\\\"\" https://example.com/x --data @foo");
+        assert_eq!(
+            masked,
+            "curl -H \"Authorization: [redacted]\" https://example.com/x --data @foo"
+        );
     }
 
     #[test]
@@ -578,6 +614,14 @@ mod tests {
         // redacted across it either.
         let text = "https://alice:pa\"ss@example.com/x";
         assert_eq!(mask(text), text);
+
+        // A percent sign is userinfo only as a complete `%HH` escape.
+        for text in [
+            "https://alice:pa%2@example.com/x",
+            "https://alice:pa%zz@example.com/x",
+        ] {
+            assert_eq!(mask(text), text, "{text}");
+        }
     }
 
     #[test]
@@ -599,8 +643,8 @@ mod tests {
         let text = "-----BEGIN PRIVATE KEY\n----- not a header";
         assert_eq!(mask(text), text);
 
-        // Many unclosed BEGIN markers return without rescanning the rest of
-        // the text once per marker.
+        // Each marker checks only its own fixed header window, so many
+        // unclosed markers stay bounded.
         let text = "-----BEGIN ".repeat(8_000);
         assert_eq!(mask(&text), text);
         assert!(!has_private_key(&text));
