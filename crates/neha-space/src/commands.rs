@@ -203,7 +203,6 @@ use crate::bot::run::RunLog;
 use crate::bot::run::RunRecorder;
 #[cfg(test)]
 pub(crate) use crate::bot::run::allows_silent;
-pub(crate) use crate::bot::run::known_usage;
 pub(crate) use crate::bot::run::maybe_settle_legacy_command;
 #[cfg(test)]
 use crate::bot::run::{Compactor, PromptParts};
@@ -1306,7 +1305,26 @@ async fn execute_inner(
                 command_id,
                 fingerprint,
                 request,
-                value.into_inner(),
+                Some(value),
+                None,
+                None,
+                None,
+                false,
+            )
+            .await
+        }
+        CommandCall::VaultSubmitScoped(submission) => {
+            vault_submit(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                submission.request,
+                submission.value,
+                submission.secrets,
+                submission.values,
+                submission.grant,
+                submission.ephemeral,
             )
             .await
         }
@@ -1316,14 +1334,19 @@ async fn execute_inner(
         CommandCall::VaultUpdate(arguments) => {
             vault_update(context, account, command_id, fingerprint, arguments).await
         }
-        CommandCall::VaultReplace { entry, value } => {
+        CommandCall::VaultReplace {
+            entry,
+            value,
+            secrets,
+        } => {
             vault_replace(
                 context,
                 account,
                 command_id,
                 fingerprint,
                 entry,
-                value.into_inner(),
+                value,
+                secrets,
             )
             .await
         }

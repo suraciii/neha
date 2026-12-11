@@ -1,12 +1,19 @@
 //! Vault entries.
 //!
-//! A Vault entry is a credential a User keeps in the Space: its kind, the name a
-//! tool names, a label and a hint the User reads, the Bots that may use it, and a
-//! value that lives only in the Space's encrypted store. The record carries the
-//! entry's metadata as `neha.vault.*` events; this module owns the vocabulary
-//! those events, the command surface, and the loop share, and it owns every rule
-//! that decides what an entry may hold.
+//! A Vault entry is a credential a User keeps in the Space: its kind, the name
+//! a tool names, a label and a hint the User reads, the Bots that may use it, a
+//! schema that shapes its fields, and the values that live only in the Space's
+//! encrypted store. The record carries the entry's metadata as `neha.vault.*`
+//! events; this module owns the vocabulary those events, the command surface,
+//! and the loop share, and it owns every rule that decides what an entry may
+//! hold.
+//!
+//! One typed schema serves every kind of credential. An entry declares ordered
+//! fields with a type and a title; a field marked `x-secret` never leaves the
+//! Space as plain text, while the other fields are the metadata a Bot may read.
+//! A schema names 1 to 12 fields and at least one of them is secret.
 
+use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -20,8 +27,26 @@ pub const MAX_NAME_BYTES: usize = 64;
 pub const MAX_LABEL_BYTES: usize = 80;
 /// The largest `hint` or credential request `purpose`, in UTF-8 bytes.
 pub const MAX_HINT_BYTES: usize = 200;
-/// The largest value one Vault entry holds, in UTF-8 bytes.
+/// The largest single-line value one field holds, in UTF-8 bytes.
 pub const MAX_VALUE_BYTES: usize = 16 * 1024;
+/// The largest `multiline` value one field holds, in UTF-8 bytes.
+pub const MAX_MULTILINE_VALUE_BYTES: usize = 64 * 1024;
+/// The largest non-secret value one field holds, in UTF-8 bytes.
+pub const MAX_PUBLIC_VALUE_BYTES: usize = 512;
+/// The largest number of secret bytes one entry holds, in UTF-8 bytes.
+pub const MAX_ENTRY_SECRET_BYTES: usize = 128 * 1024;
+/// The most fields one schema declares.
+pub const MAX_SCHEMA_FIELDS: usize = 12;
+/// The largest field key, in UTF-8 bytes.
+pub const MAX_FIELD_KEY_BYTES: usize = 32;
+/// The largest field title, in UTF-8 bytes.
+pub const MAX_FIELD_TITLE_BYTES: usize = 80;
+/// The largest field description, in UTF-8 bytes.
+pub const MAX_FIELD_DESCRIPTION_BYTES: usize = 200;
+/// The most choices an `enum` field declares.
+pub const MAX_FIELD_ENUM_ITEMS: usize = 20;
+/// The largest choice an `enum` field declares, in UTF-8 bytes.
+pub const MAX_FIELD_ENUM_BYTES: usize = 64;
 /// The largest number of Vault entries one User may hold.
 pub const MAX_ENTRIES: usize = 1000;
 /// The shortest value whose encoded forms are scrubbed from recorded results.
@@ -71,9 +96,8 @@ impl VaultKind {
     /// Returns whether this build can store an entry of this kind and deliver it
     /// to a Bot's actions.
     ///
-    /// Only a secret has an exit in this build: its value enters a Computer
-    /// action's environment. The other kinds wait for the exits their specs
-    /// describe.
+    /// Every built-in template is a secret with its own schema, so `secret`
+    /// stays the one kind with an exit in this build.
     #[must_use]
     pub const fn is_usable(self) -> bool {
         matches!(self, Self::Secret)
@@ -105,6 +129,643 @@ impl std::fmt::Display for VaultKind {
 #[derive(Debug, thiserror::Error)]
 #[error("unknown Vault kind: {0}")]
 pub struct UnknownVaultKind(pub String);
+
+/// The shape of a Vault entry a User or a Bot starts from.
+///
+/// A built-in template is a schema this crate owns; `custom` carries the schema
+/// the caller supplies. `secret` keeps the single-value entry every record
+/// written before schemas existed holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum VaultTemplate {
+    /// One secret value under the entry's own variable.
+    Secret,
+    /// An SSH host, port, username, and one of a key, a passphrase, or a password.
+    Ssh,
+    /// A site, a username, and a password.
+    Login,
+    /// A database engine, host, port, database, username, and password.
+    Database,
+    /// Fields the caller declares in a schema.
+    Custom,
+}
+
+impl VaultTemplate {
+    /// Every template, in the order the Vault presents them.
+    pub const ALL: [Self; 5] = [
+        Self::Secret,
+        Self::Ssh,
+        Self::Login,
+        Self::Database,
+        Self::Custom,
+    ];
+
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Secret => "secret",
+            Self::Ssh => "ssh",
+            Self::Login => "login",
+            Self::Database => "database",
+            Self::Custom => "custom",
+        }
+    }
+
+    /// Returns the built-in schema this template names, or `None` for `custom`.
+    #[must_use]
+    pub fn schema(self) -> Option<VaultSchema> {
+        match self {
+            Self::Secret => Some(VaultSchema::secret()),
+            Self::Ssh => Some(VaultSchema::ssh()),
+            Self::Login => Some(VaultSchema::login()),
+            Self::Database => Some(VaultSchema::database()),
+            Self::Custom => None,
+        }
+    }
+}
+
+impl FromStr for VaultTemplate {
+    type Err = UnknownVaultTemplate;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "secret" => Ok(Self::Secret),
+            "ssh" => Ok(Self::Ssh),
+            "login" => Ok(Self::Login),
+            "database" => Ok(Self::Database),
+            "custom" => Ok(Self::Custom),
+            _ => Err(UnknownVaultTemplate(text.to_owned())),
+        }
+    }
+}
+
+impl std::fmt::Display for VaultTemplate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// A Vault template this version does not know.
+#[derive(Debug, thiserror::Error)]
+#[error("unknown Vault template: {0}")]
+pub struct UnknownVaultTemplate(pub String);
+
+/// The type of one schema field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum VaultFieldType {
+    /// Text.
+    String,
+    /// A whole number.
+    Integer,
+    /// A number.
+    Number,
+    /// A truth value.
+    Boolean,
+}
+
+impl VaultFieldType {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Integer => "integer",
+            Self::Number => "number",
+            Self::Boolean => "boolean",
+        }
+    }
+}
+
+impl FromStr for VaultFieldType {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "string" => Ok(Self::String),
+            "integer" => Ok(Self::Integer),
+            "number" => Ok(Self::Number),
+            "boolean" => Ok(Self::Boolean),
+            _ => Err(format!(
+                "a field type is string, integer, number, or boolean, not {text:?}"
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for VaultFieldType {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// A hint that gives one string field a shape a client renders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum VaultFieldFormat {
+    /// A URI.
+    Uri,
+    /// An email address.
+    Email,
+    /// Text that keeps its line breaks, delivered to an action as a file.
+    Multiline,
+}
+
+impl VaultFieldFormat {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Uri => "uri",
+            Self::Email => "email",
+            Self::Multiline => "multiline",
+        }
+    }
+}
+
+impl FromStr for VaultFieldFormat {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "uri" => Ok(Self::Uri),
+            "email" => Ok(Self::Email),
+            "multiline" => Ok(Self::Multiline),
+            _ => Err(format!(
+                "a field format is uri, email, or multiline, not {text:?}"
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for VaultFieldFormat {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// The object type every Vault schema declares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum VaultObjectType {
+    /// A JSON object.
+    #[default]
+    Object,
+}
+
+/// One field of a Vault schema.
+///
+/// The field's key is the property name that carries it; the rest is the JSON
+/// Schema vocabulary a browser or a Model reads. Only `x-secret` is outside the
+/// standard: a field that names it never leaves the Space as plain text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultFieldSpec {
+    /// The field's key: the property name that carries it.
+    pub key: String,
+    /// The text a form shows above the field.
+    pub title: String,
+    /// The sentence a form shows under the title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The value's type.
+    #[serde(rename = "type")]
+    pub field_type: VaultFieldType,
+    /// A rendering hint for a string field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<VaultFieldFormat>,
+    /// The non-secret value a form starts with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "unknown")]
+    pub default: Option<serde_json::Value>,
+    /// The fixed choices a non-secret string field takes.
+    #[serde(rename = "enum", default, skip_serializing_if = "Option::is_none")]
+    pub enum_values: Option<Vec<String>>,
+    /// Whether the field's value is secret.
+    #[serde(rename = "x-secret", default, skip_serializing_if = "is_false")]
+    pub secret: bool,
+}
+
+impl VaultFieldSpec {
+    /// Returns a text field.
+    #[must_use]
+    pub fn text(key: &str, title: &str) -> Self {
+        Self {
+            key: key.to_owned(),
+            title: title.to_owned(),
+            description: None,
+            field_type: VaultFieldType::String,
+            format: None,
+            default: None,
+            enum_values: None,
+            secret: false,
+        }
+    }
+
+    /// Returns a whole-number field.
+    #[must_use]
+    pub fn integer(key: &str, title: &str) -> Self {
+        Self {
+            field_type: VaultFieldType::Integer,
+            ..Self::text(key, title)
+        }
+    }
+
+    /// Returns a secret text field.
+    #[must_use]
+    pub fn secret_text(key: &str, title: &str) -> Self {
+        Self {
+            secret: true,
+            ..Self::text(key, title)
+        }
+    }
+
+    /// Returns a secret field that keeps its line breaks.
+    #[must_use]
+    pub fn multiline_secret(key: &str, title: &str) -> Self {
+        Self {
+            format: Some(VaultFieldFormat::Multiline),
+            ..Self::secret_text(key, title)
+        }
+    }
+
+    /// Returns the field with a description.
+    #[must_use]
+    pub fn described(mut self, description: &str) -> Self {
+        self.description = Some(description.to_owned());
+        self
+    }
+
+    /// Returns the field with a rendering format.
+    #[must_use]
+    pub const fn formatted(mut self, format: VaultFieldFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+
+    /// Returns the field with choices.
+    #[must_use]
+    pub fn choosing(mut self, choices: &[&str]) -> Self {
+        self.enum_values = Some(choices.iter().map(|choice| (*choice).to_owned()).collect());
+        self
+    }
+
+    /// Returns the field with a starting value.
+    #[must_use]
+    pub fn defaulting(mut self, value: serde_json::Value) -> Self {
+        self.default = Some(value);
+        self
+    }
+
+    /// Returns whether the field's value is delivered to an action as a file.
+    #[must_use]
+    pub const fn is_file(&self) -> bool {
+        self.secret && matches!(self.format, Some(VaultFieldFormat::Multiline))
+    }
+}
+
+/// A flat JSON Schema-like object that shapes one Vault entry.
+///
+/// `fields` is an array rather than a `properties` object so the declared order
+/// survives every JSON round trip without depending on a map's key order. Each
+/// field carries its own `key`; `required` names the keys a save needs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultSchema {
+    /// The object type, always `object`.
+    #[serde(rename = "type")]
+    pub object_type: VaultObjectType,
+    /// The fields, in the order a form shows them.
+    pub fields: Vec<VaultFieldSpec>,
+    /// The field keys a save needs.
+    #[serde(default)]
+    pub required: Vec<String>,
+}
+
+impl VaultSchema {
+    /// Builds a schema from its ordered fields.
+    #[must_use]
+    pub fn new(fields: Vec<VaultFieldSpec>, required: Vec<String>) -> Self {
+        Self {
+            object_type: VaultObjectType::Object,
+            fields,
+            required,
+        }
+    }
+
+    /// Returns the built-in `secret` schema: one secret value.
+    #[must_use]
+    pub fn secret() -> Self {
+        Self::new(
+            vec![
+                VaultFieldSpec::secret_text("value", "Value")
+                    .described("The API key, token, or password."),
+            ],
+            vec!["value".to_owned()],
+        )
+    }
+
+    /// Returns the built-in `ssh` schema.
+    #[must_use]
+    pub fn ssh() -> Self {
+        Self::new(
+            vec![
+                VaultFieldSpec::text("host", "Host"),
+                VaultFieldSpec {
+                    description: Some("Defaults to 22.".to_owned()),
+                    default: Some(serde_json::json!(22)),
+                    ..VaultFieldSpec::integer("port", "Port")
+                },
+                VaultFieldSpec::text("username", "Username"),
+                VaultFieldSpec::multiline_secret("private_key", "Private key")
+                    .described("Paste the key or load it from a file."),
+                VaultFieldSpec::secret_text("passphrase", "Key passphrase"),
+                VaultFieldSpec::secret_text("password", "Password"),
+            ],
+            vec!["host".to_owned(), "username".to_owned()],
+        )
+    }
+
+    /// Returns the built-in `login` schema.
+    #[must_use]
+    pub fn login() -> Self {
+        Self::new(
+            vec![
+                VaultFieldSpec::text("url", "Site").formatted(VaultFieldFormat::Uri),
+                VaultFieldSpec::text("username", "Username"),
+                VaultFieldSpec::secret_text("password", "Password"),
+            ],
+            vec![
+                "url".to_owned(),
+                "username".to_owned(),
+                "password".to_owned(),
+            ],
+        )
+    }
+
+    /// Returns the built-in `database` schema.
+    #[must_use]
+    pub fn database() -> Self {
+        Self::new(
+            vec![
+                VaultFieldSpec::text("engine", "Engine")
+                    .choosing(&["postgres", "mysql", "redis", "mongodb", "sqlite"]),
+                VaultFieldSpec::text("host", "Host"),
+                VaultFieldSpec::integer("port", "Port"),
+                VaultFieldSpec::text("database", "Database"),
+                VaultFieldSpec::text("username", "Username"),
+                VaultFieldSpec::secret_text("password", "Password"),
+            ],
+            vec!["host".to_owned(), "password".to_owned()],
+        )
+    }
+
+    /// Returns one field by key.
+    #[must_use]
+    pub fn field(&self, key: &str) -> Option<&VaultFieldSpec> {
+        self.fields.iter().find(|field| field.key == key)
+    }
+
+    /// Returns whether this schema is the single secret value the plain name
+    /// variable delivers.
+    ///
+    /// A `multiline` value keeps its `_FILE` delivery even when it is the only
+    /// field, because a private key must not enter an environment variable.
+    #[must_use]
+    pub fn is_single_value(&self) -> bool {
+        matches!(
+            self.fields.as_slice(),
+            [field] if field.key == "value" && field.secret && !field.is_file()
+        )
+    }
+
+    /// Returns the secret fields.
+    pub fn secret_fields(&self) -> impl Iterator<Item = (&str, &VaultFieldSpec)> {
+        self.fields
+            .iter()
+            .filter(|field| field.secret)
+            .map(|field| (field.key.as_str(), field))
+    }
+
+    /// Checks the schema's own shape.
+    pub fn check(&self) -> Result<(), VaultError> {
+        if !(1..=MAX_SCHEMA_FIELDS).contains(&self.fields.len()) {
+            return Err(VaultError::Schema(format!(
+                "a Vault schema declares 1 to {MAX_SCHEMA_FIELDS} fields"
+            )));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for field in &self.fields {
+            check_field_key(&field.key)?;
+            if !seen.insert(field.key.as_str()) {
+                return Err(VaultError::Schema(format!(
+                    "a Vault schema declares the field {:?} once",
+                    field.key
+                )));
+            }
+            check_field_spec(field)?;
+        }
+        let mut required = std::collections::HashSet::new();
+        for key in &self.required {
+            if !required.insert(key) {
+                return Err(VaultError::Schema(format!(
+                    "a Vault schema requires the field {key:?} once"
+                )));
+            }
+            if self.field(key).is_none() {
+                return Err(VaultError::Schema(format!(
+                    "a Vault schema requires a field it declares: {key:?}"
+                )));
+            }
+        }
+        if self.secret_fields().next().is_none() {
+            return Err(VaultError::Schema(
+                "a Vault schema declares at least one secret field".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Checks a partial set of public values, such as a card's defaults.
+    pub fn check_partial_public(
+        &self,
+        values: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), VaultError> {
+        check_value_keys(self, values.keys(), false)?;
+        for (key, value) in values {
+            let field = self.field(key).ok_or_else(|| {
+                VaultError::Field(format!("the Vault schema has no field {key:?}"))
+            })?;
+            check_public_value(key, field, value)?;
+        }
+
+        Ok(())
+    }
+
+    /// Checks the complete set of public values one save records.
+    pub fn check_public_save(
+        &self,
+        values: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), VaultError> {
+        check_value_keys(self, values.keys(), false)?;
+        for (key, value) in values {
+            let field = self.field(key).ok_or_else(|| {
+                VaultError::Field(format!("the Vault schema has no field {key:?}"))
+            })?;
+            check_public_value(key, field, value)?;
+        }
+        for key in &self.required {
+            let field = self.field(key).ok_or_else(|| {
+                VaultError::Schema(format!(
+                    "the Vault schema requires a field it declares: {key:?}"
+                ))
+            })?;
+            if !field.secret && !values.contains_key(key) {
+                return Err(VaultError::Field(format!(
+                    "the Vault field {key:?} is required"
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Checks one save's public and secret values against the schema.
+    ///
+    /// Every required field is present, every value has its field's type, and
+    /// at least one secret field carries a value. Empty secret values are
+    /// treated as absent: an optional secret a User left blank is not stored.
+    pub fn check_values(
+        &self,
+        public: &BTreeMap<String, serde_json::Value>,
+        secrets: &BTreeMap<String, String>,
+    ) -> Result<(), VaultError> {
+        check_value_keys(self, public.keys(), false)?;
+        check_value_keys(self, secrets.keys(), true)?;
+        let mut secret_present = false;
+        for (key, value) in secrets {
+            let Some(field) = self.field(key) else {
+                return Err(VaultError::Field(format!(
+                    "the Vault schema has no secret field {key:?}"
+                )));
+            };
+            if !field.secret {
+                return Err(VaultError::Field(format!(
+                    "the Vault field {key:?} is not secret"
+                )));
+            }
+            if value.is_empty() {
+                continue;
+            }
+            check_secret_value(field, value)?;
+            secret_present = true;
+        }
+        // The sealed plaintext is the JSON object that joins the fields, so the
+        // bound counts its keys, quotes, and escapes too, not only the bytes a
+        // User typed.
+        let encoded = serde_json::to_vec(secrets).map_err(|error| {
+            VaultError::Field(format!("cannot encode the Vault values: {error}"))
+        })?;
+        if encoded.len() > MAX_ENTRY_SECRET_BYTES {
+            return Err(VaultError::Field(format!(
+                "a Vault entry holds at most {MAX_ENTRY_SECRET_BYTES} bytes of encoded secret values"
+            )));
+        }
+        for (key, value) in public {
+            let field = self.field(key).ok_or_else(|| {
+                VaultError::Field(format!("the Vault schema has no field {key:?}"))
+            })?;
+            if field.secret {
+                return Err(VaultError::Field(format!(
+                    "the Vault field {key:?} is secret; send it among the secrets"
+                )));
+            }
+            check_public_value(key, field, value)?;
+        }
+        for key in &self.required {
+            let field = self.field(key).ok_or_else(|| {
+                VaultError::Schema(format!(
+                    "the Vault schema requires a field it declares: {key:?}"
+                ))
+            })?;
+            let present = if field.secret {
+                secrets.get(key).is_some_and(|value| !value.is_empty())
+            } else {
+                public.contains_key(key)
+            };
+            if !present {
+                return Err(VaultError::Field(format!(
+                    "the Vault field {key:?} is required"
+                )));
+            }
+        }
+        if !secret_present {
+            return Err(VaultError::Field(
+                "a Vault entry carries at least one secret value".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Checks a patch of public values against the schema.
+    ///
+    /// A patch names only the fields it changes; `null` clears an optional
+    /// field. Required fields may not be cleared.
+    pub fn check_public_patch(
+        &self,
+        patch: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), VaultError> {
+        check_value_keys(self, patch.keys(), false)?;
+        for (key, value) in patch {
+            let field = self.field(key).ok_or_else(|| {
+                VaultError::Field(format!("the Vault schema has no field {key:?}"))
+            })?;
+            if field.secret {
+                return Err(VaultError::Field(format!(
+                    "the Vault field {key:?} is secret; replace its value instead"
+                )));
+            }
+            if value.is_null() {
+                if self.required.contains(key) {
+                    return Err(VaultError::Field(format!(
+                        "the Vault field {key:?} is required"
+                    )));
+                }
+                continue;
+            }
+            check_public_value(key, field, value)?;
+        }
+
+        Ok(())
+    }
+
+    /// Merges a public-value patch into the values an entry holds.
+    #[must_use]
+    pub fn apply_public_patch(
+        &self,
+        current: &BTreeMap<String, serde_json::Value>,
+        patch: &BTreeMap<String, serde_json::Value>,
+    ) -> BTreeMap<String, serde_json::Value> {
+        let mut merged = current.clone();
+        for (key, value) in patch {
+            if value.is_null() {
+                merged.remove(key);
+            } else {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+        merged
+    }
+}
 
 /// Who may use a Vault entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -146,8 +807,8 @@ pub enum VaultError {
     /// The value is empty, too long, or carries a control character.
     #[error("a Vault value is 1 to 16384 bytes of text without control characters")]
     Value,
-    /// The Bot list is empty, too long, or repeats a Bot.
-    #[error("a Vault entry names 1 to 64 different Bots")]
+    /// The Bot list repeats a Bot.
+    #[error("a Vault entry names 0 to 64 different Bots")]
     Bots,
     /// The name derives a variable the environment reserves.
     #[error("a Vault entry name may not derive the reserved variable {0}")]
@@ -155,14 +816,20 @@ pub enum VaultError {
     /// The kind has no exit in this build.
     #[error("a Vault entry of kind {0} is not available in this build")]
     Unavailable(VaultKind),
+    /// The schema itself is invalid.
+    #[error("{0}")]
+    Schema(String),
+    /// A field or a value does not fit its schema.
+    #[error("{0}")]
+    Field(String),
 }
 
 /// Checks a Vault entry's name.
 ///
 /// A name is 1 to 64 bytes: lower-case ASCII letters, digits, and dashes, and it
-/// starts and ends with a letter or a digit. A secret's name also derives the
-/// shell variable its value arrives in, so the name is what the Model reads back
-/// and what a User's tools refer to.
+/// starts and ends with a letter or a digit. A single-value secret's name also
+/// derives the shell variable its value arrives in, so the name is what the
+/// Model reads back and what a User's tools refer to.
 pub fn check_name(name: &str) -> Result<(), VaultError> {
     let bytes = name.as_bytes();
     let ends_with_letter_or_digit = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
@@ -201,10 +868,10 @@ pub fn check_hint(hint: &str) -> Result<(), VaultError> {
     if valid { Ok(()) } else { Err(VaultError::Hint) }
 }
 
-/// Checks a Vault entry's value.
+/// Checks a single-value Vault entry's value.
 ///
-/// A value is a single line of 1 to 16 KiB: a secret that needs a line break or a
-/// control character belongs in another kind of entry.
+/// A legacy value is a single line of 1 to 16 KiB. A structured entry checks
+/// each secret field against its own schema instead.
 pub fn check_value(value: &str) -> Result<(), VaultError> {
     let valid =
         !value.is_empty() && value.len() <= MAX_VALUE_BYTES && !value.chars().any(char::is_control);
@@ -227,12 +894,13 @@ pub fn check_kind_usable(kind: VaultKind) -> Result<(), VaultError> {
 
 /// Checks who may use a Vault entry.
 ///
-/// `All` is always valid; a chosen list names 1 to 64 different Bots.
+/// `All` is always valid; a chosen list names 0 to 64 different Bots. An empty
+/// list pauses every Bot without deleting the entry.
 pub fn check_bots(bots: &VaultBots) -> Result<(), VaultError> {
     let VaultBots::Chosen(chosen) = bots else {
         return Ok(());
     };
-    if chosen.is_empty() || chosen.len() > MAX_CHOSEN_BOTS {
+    if chosen.len() > MAX_CHOSEN_BOTS {
         return Err(VaultError::Bots);
     }
     let mut seen = std::collections::HashSet::new();
@@ -257,6 +925,96 @@ pub fn secret_variable(name: &str) -> Result<String, VaultError> {
     Ok(variable)
 }
 
+/// One place a schema field reaches an action.
+///
+/// A single-line secret arrives in the environment under its variable; a
+/// `multiline` secret is written to a file and the variable holds its path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+pub struct VaultVariable {
+    /// The schema field the variable carries.
+    pub field: String,
+    /// The environment variable.
+    pub variable: String,
+    /// Whether the variable names a file that holds the value.
+    pub file: bool,
+}
+
+/// Returns the variables one entry's secret fields reach an action under.
+///
+/// Without a schema, the entry is the single value every record written before
+/// schemas existed holds, and its name derives the variable. With a schema, a
+/// field's variable is the name and the field key joined by an underscore; a
+/// `multiline` field's variable ends in `_FILE`. Every derived name is checked
+/// against the reserved list.
+pub fn entry_variables(
+    name: &str,
+    schema: Option<&VaultSchema>,
+) -> Result<Vec<VaultVariable>, VaultError> {
+    let single = || {
+        Ok(vec![VaultVariable {
+            field: "value".to_owned(),
+            variable: secret_variable(name)?,
+            file: false,
+        }])
+    };
+    let Some(schema) = schema else {
+        return single();
+    };
+    if schema.is_single_value() {
+        return single();
+    }
+    let prefix = name.to_ascii_uppercase().replace('-', "_");
+    let mut variables = Vec::new();
+    for (key, field) in schema.secret_fields() {
+        let mut variable = format!("{prefix}_{}", key.to_ascii_uppercase());
+        if field.is_file() {
+            variable.push_str("_FILE");
+        }
+        if is_reserved_variable(&variable) {
+            return Err(VaultError::Variable(variable));
+        }
+        variables.push(VaultVariable {
+            field: key.to_owned(),
+            variable,
+            file: field.is_file(),
+        });
+    }
+
+    Ok(variables)
+}
+
+/// Splits the plaintext one entry's secret fields were sealed as.
+///
+/// A legacy entry holds its single value directly; a structured entry holds a
+/// JSON object of field to secret. A plaintext that is not the shape the
+/// schema names is unreadable, never a value to guess at.
+#[must_use]
+pub fn decode_secret_values(
+    schema: Option<&VaultSchema>,
+    plaintext: &str,
+) -> Option<BTreeMap<String, String>> {
+    match schema {
+        None => Some(BTreeMap::from([("value".to_owned(), plaintext.to_owned())])),
+        Some(_) => serde_json::from_str::<BTreeMap<String, String>>(plaintext).ok(),
+    }
+}
+
+/// Joins one entry's secret fields into the plaintext the Space seals.
+pub fn encode_secret_values(
+    schema: Option<&VaultSchema>,
+    secrets: &BTreeMap<String, String>,
+) -> Result<String, VaultError> {
+    match schema {
+        None => secrets
+            .get("value")
+            .cloned()
+            .ok_or_else(|| VaultError::Field("the Vault entry has no value".to_owned())),
+        Some(_) => serde_json::to_string(secrets)
+            .map_err(|error| VaultError::Field(format!("cannot encode the Vault values: {error}"))),
+    }
+}
+
 /// Returns whether an environment variable name is reserved.
 ///
 /// An entry's value may not arrive under a variable a process or a shell plugin
@@ -277,168 +1035,203 @@ pub fn is_reserved_variable(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        MAX_HINT_BYTES, MAX_LABEL_BYTES, MAX_NAME_BYTES, MAX_VALUE_BYTES, VaultBots, VaultError,
-        VaultKind, check_bots, check_hint, check_kind_usable, check_label, check_name, check_value,
-        is_reserved_variable, secret_variable,
-    };
-    use crate::id::Id;
-    use std::str::FromStr;
+/// A field key: 1 to 32 bytes of lower-case letters, digits, and underscores,
+/// starting with a letter.
+fn check_field_key(key: &str) -> Result<(), VaultError> {
+    let bytes = key.as_bytes();
+    let valid = (1..=MAX_FIELD_KEY_BYTES).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes
+            .iter()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'));
 
-    #[test]
-    fn vault_kinds_round_trip_on_the_wire() {
-        for (kind, wire) in [
-            (VaultKind::Key, "key"),
-            (VaultKind::Login, "login"),
-            (VaultKind::Card, "card"),
-            (VaultKind::Contact, "contact"),
-            (VaultKind::Secret, "secret"),
-        ] {
-            assert_eq!(serde_json::to_value(kind).unwrap(), serde_json::json!(wire));
-            assert_eq!(VaultKind::from_str(wire).unwrap(), kind);
-            assert_eq!(kind.as_str(), wire);
-        }
-        assert_eq!(VaultKind::ALL.len(), 5);
-        assert!(VaultKind::from_str("password").is_err());
-    }
-
-    #[test]
-    fn only_a_secret_is_usable() {
-        for kind in VaultKind::ALL {
-            assert_eq!(kind.is_usable(), kind == VaultKind::Secret);
-            assert_eq!(check_kind_usable(kind).is_ok(), kind.is_usable());
-        }
-        assert!(matches!(
-            check_kind_usable(VaultKind::Login),
-            Err(VaultError::Unavailable(VaultKind::Login))
-        ));
-    }
-
-    #[test]
-    fn a_name_uses_lower_case_letters_digits_and_dashes() {
-        for name in [
-            "a",
-            "1",
-            "a1",
-            "site-api-key",
-            "api-2",
-            &"a".repeat(MAX_NAME_BYTES),
-        ] {
-            assert_eq!(check_name(name), Ok(()), "{name}");
-        }
-        for name in [
-            "",
-            "-a",
-            "a-",
-            "A",
-            "api_key",
-            "api key",
-            "api.key",
-            "é",
-            "a\nb",
-            &"a".repeat(MAX_NAME_BYTES + 1),
-        ] {
-            assert_eq!(check_name(name), Err(VaultError::Name), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_label_and_a_hint_are_short_printable_text() {
-        for label in ["a", "Deploy key", &"a".repeat(MAX_LABEL_BYTES)] {
-            assert_eq!(check_label(label), Ok(()), "{label}");
-        }
-        for label in ["", "   ", "two\nlines", &"a".repeat(MAX_LABEL_BYTES + 1)] {
-            assert_eq!(check_label(label), Err(VaultError::Label), "{label}");
-        }
-
-        for hint in ["a", "Use it for deploys", &"a".repeat(MAX_HINT_BYTES)] {
-            assert_eq!(check_hint(hint), Ok(()), "{hint}");
-        }
-        for hint in ["", " \t ", "two\nlines", &"a".repeat(MAX_HINT_BYTES + 1)] {
-            assert_eq!(check_hint(hint), Err(VaultError::Hint), "{hint}");
-        }
-    }
-
-    #[test]
-    fn a_value_is_one_line_of_bounded_bytes() {
-        for value in ["x", "a-long-api-key-4f2c", &"a".repeat(MAX_VALUE_BYTES)] {
-            assert_eq!(check_value(value), Ok(()), "{value}");
-        }
-        for value in [
-            "",
-            "two\nlines",
-            "tab\there",
-            "nul\0here",
-            &"a".repeat(MAX_VALUE_BYTES + 1),
-        ] {
-            assert_eq!(check_value(value), Err(VaultError::Value), "{value}");
-        }
-    }
-
-    #[test]
-    fn a_bot_list_is_all_or_one_to_sixty_four_different_bots() {
-        let first = Id::new();
-        let second = Id::new();
-        let bots: Vec<Id> = (0..64).map(|_| Id::new()).collect();
-
-        assert_eq!(check_bots(&VaultBots::All), Ok(()));
-        assert_eq!(check_bots(&VaultBots::Chosen(vec![first])), Ok(()));
-        assert_eq!(check_bots(&VaultBots::Chosen(bots)), Ok(()));
-        assert_eq!(
-            check_bots(&VaultBots::Chosen(Vec::new())),
-            Err(VaultError::Bots)
-        );
-        assert_eq!(
-            check_bots(&VaultBots::Chosen(vec![first, first])),
-            Err(VaultError::Bots)
-        );
-        assert_eq!(
-            check_bots(&VaultBots::Chosen((0..65).map(|_| Id::new()).collect())),
-            Err(VaultError::Bots)
-        );
-
-        assert!(VaultBots::All.allows(first));
-        assert!(VaultBots::Chosen(vec![first, second]).allows(second));
-        assert!(!VaultBots::Chosen(vec![first]).allows(second));
-    }
-
-    #[test]
-    fn a_secret_variable_is_the_upper_case_name() {
-        assert_eq!(secret_variable("site-api-key").unwrap(), "SITE_API_KEY");
-        assert_eq!(secret_variable("webhook").unwrap(), "WEBHOOK");
-        assert_eq!(secret_variable("a1").unwrap(), "A1");
-    }
-
-    #[test]
-    fn a_reserved_variable_is_refused() {
-        for name in ["PATH", "HOME", "TMPDIR", "USER", "SHELL"] {
-            assert!(is_reserved_variable(name), "{name}");
-            let entry = name.to_ascii_lowercase();
-            assert!(matches!(
-                secret_variable(&entry),
-                Err(VaultError::Variable(_))
-            ));
-        }
-        for prefix in [
-            "LD_",
-            "DYLD_",
-            "GIT_CONFIG_",
-            "NPM_CONFIG_",
-            "NEHA_",
-            "PLUGIN_",
-        ] {
-            let variable = format!("{prefix}TOKEN");
-            assert!(is_reserved_variable(&variable), "{variable}");
-            let entry = variable.to_ascii_lowercase().replace('_', "-");
-            assert!(matches!(
-                secret_variable(&entry),
-                Err(VaultError::Variable(_))
-            ));
-        }
-        for variable in ["PATHWAY", "LDAP", "PLUGIN", "NEHAS", "SITE_API_KEY"] {
-            assert!(!is_reserved_variable(variable), "{variable}");
-        }
+    if valid {
+        Ok(())
+    } else {
+        Err(VaultError::Schema(format!(
+            "a Vault field key is 1 to {MAX_FIELD_KEY_BYTES} bytes of lower-case letters, \
+             digits, and underscores, starting with a letter: {key:?}"
+        )))
     }
 }
+
+/// Checks one field's declared shape.
+fn check_field_spec(field: &VaultFieldSpec) -> Result<(), VaultError> {
+    let title = field.title.trim();
+    if title.is_empty()
+        || field.title.len() > MAX_FIELD_TITLE_BYTES
+        || field.title.chars().any(char::is_control)
+    {
+        return Err(VaultError::Schema(format!(
+            "a Vault field title is 1 to {MAX_FIELD_TITLE_BYTES} bytes of text without control \
+             characters"
+        )));
+    }
+    if let Some(description) = &field.description
+        && (description.trim().is_empty()
+            || description.len() > MAX_FIELD_DESCRIPTION_BYTES
+            || description.chars().any(char::is_control))
+    {
+        return Err(VaultError::Schema(format!(
+            "a Vault field description is 1 to {MAX_FIELD_DESCRIPTION_BYTES} bytes of text \
+             without control characters"
+        )));
+    }
+    if field.format.is_some() && field.field_type != VaultFieldType::String {
+        return Err(VaultError::Schema(
+            "a Vault field format belongs to a string field".to_owned(),
+        ));
+    }
+    if matches!(field.format, Some(VaultFieldFormat::Multiline)) && !field.secret {
+        return Err(VaultError::Schema(
+            "only a secret Vault field is multiline".to_owned(),
+        ));
+    }
+    if field.secret && field.field_type != VaultFieldType::String {
+        return Err(VaultError::Schema(
+            "a secret Vault field is a string field".to_owned(),
+        ));
+    }
+    if let Some(choices) = &field.enum_values {
+        if field.field_type != VaultFieldType::String || field.secret {
+            return Err(VaultError::Schema(
+                "a Vault enum belongs to a non-secret string field".to_owned(),
+            ));
+        }
+        if !(2..=MAX_FIELD_ENUM_ITEMS).contains(&choices.len()) {
+            return Err(VaultError::Schema(format!(
+                "a Vault enum declares 2 to {MAX_FIELD_ENUM_ITEMS} choices"
+            )));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for choice in choices {
+            if choice.is_empty()
+                || choice.len() > MAX_FIELD_ENUM_BYTES
+                || choice.chars().any(char::is_control)
+                || !seen.insert(choice)
+            {
+                return Err(VaultError::Schema(format!(
+                    "a Vault enum choice is 1 to {MAX_FIELD_ENUM_BYTES} bytes of distinct text \
+                     without control characters"
+                )));
+            }
+        }
+    }
+    if let Some(default) = &field.default {
+        if field.secret {
+            return Err(VaultError::Schema(
+                "a secret Vault field names no default value".to_owned(),
+            ));
+        }
+        check_public_value("<default>", field, default)?;
+    }
+
+    Ok(())
+}
+
+/// Checks the keys a value map names belong to the schema.
+fn check_value_keys<'a>(
+    schema: &VaultSchema,
+    keys: impl Iterator<Item = &'a String>,
+    secret: bool,
+) -> Result<(), VaultError> {
+    for key in keys {
+        let Some(field) = schema.field(key) else {
+            return Err(VaultError::Field(format!(
+                "the Vault schema has no field {key:?}"
+            )));
+        };
+        if field.secret != secret {
+            return Err(VaultError::Field(format!(
+                "the Vault field {key:?} is {}secret",
+                if secret { "not " } else { "" }
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Checks one non-secret value against its field.
+fn check_public_value(
+    key: &str,
+    field: &VaultFieldSpec,
+    value: &serde_json::Value,
+) -> Result<(), VaultError> {
+    match field.field_type {
+        VaultFieldType::String => {
+            let text = value
+                .as_str()
+                .ok_or_else(|| VaultError::Field(format!("the Vault field {key:?} is text")))?;
+            if text.len() > MAX_PUBLIC_VALUE_BYTES || text.chars().any(char::is_control) {
+                return Err(VaultError::Field(format!(
+                    "the Vault field {key:?} holds at most {MAX_PUBLIC_VALUE_BYTES} bytes of text \
+                     without control characters"
+                )));
+            }
+            if let Some(choices) = &field.enum_values
+                && !choices.contains(&text.to_owned())
+            {
+                return Err(VaultError::Field(format!(
+                    "the Vault field {key:?} takes one of its choices"
+                )));
+            }
+        }
+        VaultFieldType::Integer => {
+            if value.as_i64().is_none() {
+                return Err(VaultError::Field(format!(
+                    "the Vault field {key:?} is a whole number"
+                )));
+            }
+        }
+        VaultFieldType::Number => {
+            if !value.is_number() {
+                return Err(VaultError::Field(format!(
+                    "the Vault field {key:?} is a number"
+                )));
+            }
+        }
+        VaultFieldType::Boolean => {
+            if !value.is_boolean() {
+                return Err(VaultError::Field(format!(
+                    "the Vault field {key:?} is true or false"
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Checks one secret value against its field's format.
+fn check_secret_value(field: &VaultFieldSpec, value: &str) -> Result<(), VaultError> {
+    let valid = match field.format {
+        Some(VaultFieldFormat::Multiline) => {
+            !value.is_empty()
+                && value.len() <= MAX_MULTILINE_VALUE_BYTES
+                && !value.chars().any(|character| {
+                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                })
+        }
+        _ => check_value(value).is_ok(),
+    };
+    if valid {
+        Ok(())
+    } else if field.format == Some(VaultFieldFormat::Multiline) {
+        Err(VaultError::Field(format!(
+            "the Vault field {:?} holds 1 to {MAX_MULTILINE_VALUE_BYTES} bytes of text without \\
+             control characters other than line breaks and tabs",
+            field.title
+        )))
+    } else {
+        Err(VaultError::Value)
+    }
+}
+
+/// Returns whether a boolean is false, for skipping a wire key.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[cfg(test)]
+mod tests;

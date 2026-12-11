@@ -550,6 +550,7 @@ export default function App() {
     resetWorkspace,
     saveBotModel,
     saveCredential,
+    grantCredential,
     setManageBots,
     setPrimaryBot,
     screenOpen,
@@ -623,6 +624,30 @@ export default function App() {
     outdated,
     retryWorkspace,
   } = session;
+
+  // A credential Card offers the entries the User already holds. The Settings
+  // read is lazy, so a waiting request pulls the Vault in as soon as it
+  // appears instead of waiting for Settings to open.
+  let vaultPulledForRequest = false;
+  createEffect(
+    () =>
+      chatState.credentials.some(
+        (request) =>
+          request.saved !== true &&
+          request.declined !== true &&
+          request.granted_entry == null &&
+          request.expired !== true,
+      ),
+    (waiting) => {
+      if (!waiting) {
+        vaultPulledForRequest = false;
+        return;
+      }
+      if (vaultPulledForRequest) return;
+      vaultPulledForRequest = true;
+      void refreshVault();
+    },
+  );
 
   // The deployment decides which entry the page shows before the Space's own
   // session: the root of a multi-Space deployment is the Host pages, an
@@ -1585,6 +1610,7 @@ export default function App() {
                               taskEvents={taskEvents()}
                               threadRequest={threadRequest()}
                               chatView={chatView}
+                              vaultEntries={settingsState.vault}
                               panes={panes}
                               leavingChat={leavingChat}
                               chat={chatState}
@@ -1658,6 +1684,7 @@ export default function App() {
                               decideApproval={decideApproval}
                               decideQuestion={decideQuestion}
                               saveCredential={saveCredential}
+                              grantCredential={grantCredential}
                               declineCredential={declineCredential}
                               allowAllApprovals={allowAllApprovals}
                               decideTakeover={decideTakeover}

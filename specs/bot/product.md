@@ -492,15 +492,21 @@ A Group or unattended Run keeps its first use and first MCP write, and a tainted
 
 ## Credentials
 
-A Bot can ask the Acting User for a credential, such as an API key. The Card appears in the Chat, its Bot's roster row names the wait, and it names what the Bot needs the credential for.
+A Bot can ask the Acting User for a credential, such as an API key, an SSH login, or a database password. The Card appears in the Chat, its Bot's roster row names the wait, and it names what the Bot needs the credential for.
 
-The User types the value into a field that hides it, then saves or declines. A save lets the Bot continue, and a decline ends the run.
+The request names a template, or the fields of a custom entry, and MAY start the Card with non-secret values such as a host or a username.
+
+The User MAY fill the entry's fields and save it, save it for that Run alone, grant an entry they already hold, or decline.
+
+A save or a grant lets the Bot continue, and a one-off entry ends with the Run. A decline lets the Bot continue without the entry, and the Run does not fail.
 
 The request limits in [Asking before an action](#asking-before-an-action) apply to a Credential request.
 
 An expired Credential request saves no value. The Bot receives `expired` as the tool call's result, and the run continues. The Bot says that the request expired.
 
-The value goes to the Vault and never appears in the Chat, the record, or what the Bot reads. [Vault](../vault/product.md) states the entry it becomes, who can use it, and how the owner changes it; [Settings](../client/product.md#vault) and [the CLI](../cli/product.md#vault) show the entry's metadata.
+The secret values go to the Vault and never appear in the Chat, the record, or what the Bot reads. The non-secret values are metadata, and the Bot MAY read them while it MAY use the entry.
+
+[Vault](../vault/product.md) states the entry it becomes, who can use it, and how the owner changes it; [Settings](../client/product.md#vault) and [the CLI](../cli/product.md#vault) show the entry's metadata.
 
 ## Deleting a Bot
 
@@ -607,7 +613,7 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 - A template shared across Spaces is not yet specified.
 - Vault entries of kinds other than `secret`, and the browser fill or HTTP injection they enable, are not available.
 - A saved entry is used without asking each time; an entry that asks before each use is not available.
-- A Bot cannot generate a password, import one from a password manager, or keep an entry for one run only.
+- A Bot cannot generate a password or import one from a password manager.
 - A Watcher that asks the Bot's Model to judge command output is not available.
 - Automations have no event triggers from webhooks, email, or Slack.
 - Automations accept no cron or RRULE expression.

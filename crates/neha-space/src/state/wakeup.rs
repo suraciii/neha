@@ -578,6 +578,7 @@ pub(crate) fn event_affects_wakeup(kind: EventKind) -> bool {
             | EventKind::ApprovalExpired
             | EventKind::VaultRequested
             | EventKind::VaultSaved
+            | EventKind::VaultRequestGranted
             | EventKind::VaultDeclined
             | EventKind::VaultAnswered
             | EventKind::CredentialExpired

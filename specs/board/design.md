@@ -56,8 +56,8 @@ The Task owner, the Bot's owner, or a User with Group `Manage` MAY stop the Run.
 | --- | --- |
 | The active Run posts a Question, Approval (including Space management), Credential request, or Control request Card | Claimed becomes blocked; `active_run` stays bound |
 | The Acting User accepts a Control request with Take control | Blocked stays blocked until control ends |
-| An authorized User answers or skips a Question (via Card or Message), allows an Approval, saves a Credential request, answers a Control request with Not now, or ends an accepted Control request (including Space restart) | The same Run resumes; blocked becomes claimed |
-| An authorized User denies an Approval or declines a Credential request | The Run fails; blocked becomes failed |
+| An authorized User answers or skips a Question (via Card or Message), allows an Approval, answers a Credential request, answers a Control request with Not now, or ends an accepted Control request (including Space restart) | The same Run resumes; blocked becomes claimed |
+| An authorized User denies an Approval | The Run fails; blocked becomes failed |
 | The active Run fails | `active_run` clears; claimed or blocked becomes failed |
 | The active Run stops or recovery finds it dead | `active_run` clears; blocked becomes ready |
 | The Task is canceled | The Task becomes canceled; `active_run` is canceled |

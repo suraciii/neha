@@ -140,18 +140,21 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
         .expect("the listing's answer");
     assert_eq!(listing.data["step"], 2);
     // The listing is asserted on its parsed shape, not through the production
-    // formatter: one line names the entry's name, kind, and hint, and it never
-    // names the label.
+    // formatter: one line names the entry's name, kind, label, and hint.
     let listing_answer = listing.data["answer"]
         .as_str()
         .expect("the listing's answer text");
     let lines: Vec<&str> = listing_answer.lines().collect();
-    assert_eq!(lines.len(), 2, "{listing_answer}");
+    assert_eq!(lines.len(), 3, "{listing_answer}");
     assert_eq!(lines[0], "The Vault holds these entries you may use:");
-    assert_eq!(lines[1], "- site-api-key (secret): Push the release");
+    assert_eq!(
+        lines[1],
+        "- site-api-key (secret): Deploy key — Push the release"
+    );
+    assert_eq!(lines[2], "  env: SITE_API_KEY");
     assert!(
-        !listing_answer.contains("Deploy key"),
-        "a listing names the hint, not the label: {listing_answer}"
+        listing_answer.contains("Deploy key — Push the release"),
+        "a listing names the label and the hint: {listing_answer}"
     );
 
     let saved: Vec<&neha::record::Event> = events
@@ -237,7 +240,7 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
     assert!(
         tool_results
             .iter()
-            .any(|text| text.contains("- site-api-key (secret): Push the release")),
+            .any(|text| text.contains("- site-api-key (secret): Deploy key — Push the release")),
         "the Model read the entry metadata: {tool_results:?}"
     );
     assert!(
@@ -682,7 +685,7 @@ async fn only_the_acting_user_answers_a_credential_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_declined_credential_request_fails_the_run() {
+async fn a_declined_credential_request_resumes_the_run() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, _gates, recorded) = gated_provider(vec![
@@ -713,11 +716,15 @@ async fn a_declined_credential_request_fails_the_run() {
     assert_eq!(declined["request"], json!(request));
     assert_eq!(declined["run"], json!(run));
 
-    let text = "I asked you for a credential and you declined, so I stopped.";
     let finished = wait_run(&mut socket, run).await;
-    assert_eq!(finished["status"], "failed");
-    assert_eq!(finished["error"], text);
-    assert_eq!(last_message(&mut socket, chat).await["text"], text);
+    assert_eq!(
+        finished["status"], "succeeded",
+        "the decline ends the card, not the run"
+    );
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "never reached"
+    );
 
     let events = live_record(&running).await;
     let declined_event = events
@@ -735,13 +742,20 @@ async fn a_declined_credential_request_fails_the_run() {
             .all(|event| event.kind != EventKind::VaultSaved),
         "a decline saves nothing"
     );
-    assert!(events_of_run(&events, EventKind::VaultAnswered, run).is_empty());
-    assert!(events_of_run(&events, EventKind::RunStep, run).is_empty());
+    let answer = "The user declined to provide the credential \"site-api-key\".";
+    let answers = events_of_run(&events, EventKind::VaultAnswered, run);
+    assert_eq!(answers.len(), 1, "the Bot's call reads the refusal");
+    assert_eq!(answers[0].data["answer"], json!(answer));
+    assert_eq!(
+        events_of_run(&events, EventKind::RunStep, run).len(),
+        2,
+        "the declined step completes and the resumed Run records its next step"
+    );
     assert!(started_actions(&running, run).await.is_empty());
     assert_eq!(
         recorded.lock().unwrap().len(),
-        1,
-        "a declined run asks the Model nothing more"
+        2,
+        "the resumed run asks the Model for its next step"
     );
     let listed = command(
         &mut socket,
@@ -1590,6 +1604,7 @@ async fn an_owner_edits_a_vault_entry_and_the_listing_follows() {
             label: Some("Production key".to_owned()),
             hint: None,
             bots: None,
+            values: None,
         }),
     )
     .await;
@@ -1621,6 +1636,7 @@ async fn an_owner_edits_a_vault_entry_and_the_listing_follows() {
             label: None,
             hint: Some("Push the release".to_owned()),
             bots: Some(VaultBots::Chosen(vec![bot])),
+            values: None,
         }),
     )
     .await;
@@ -1649,6 +1665,7 @@ async fn an_owner_edits_a_vault_entry_and_the_listing_follows() {
             label: None,
             hint: None,
             bots: Some(VaultBots::All),
+            values: None,
         }),
     )
     .await;
@@ -1729,6 +1746,7 @@ async fn another_user_cannot_change_a_vault_entry() {
             label: Some("Mine".to_owned()),
             hint: None,
             bots: None,
+            values: None,
         }),
     )
     .await;
@@ -1740,7 +1758,8 @@ async fn another_user_cannot_change_a_vault_entry() {
         Id::new(),
         CommandCall::VaultReplace {
             entry,
-            value: "sk-someone-elses-value".to_owned().into(),
+            value: Some("sk-someone-elses-value".to_owned().into()),
+            secrets: None,
         },
     )
     .await;
@@ -1814,6 +1833,7 @@ async fn a_vault_update_refuses_a_missing_entry_or_an_empty_change() {
             label: Some("Nope".to_owned()),
             hint: None,
             bots: None,
+            values: None,
         }),
     )
     .await;
@@ -1825,7 +1845,8 @@ async fn a_vault_update_refuses_a_missing_entry_or_an_empty_change() {
         Id::new(),
         CommandCall::VaultReplace {
             entry: unknown,
-            value: "sk-new-value".to_owned().into(),
+            value: Some("sk-new-value".to_owned().into()),
+            secrets: None,
         },
     )
     .await;
@@ -1842,13 +1863,14 @@ async fn a_vault_update_refuses_a_missing_entry_or_an_empty_change() {
             label: None,
             hint: None,
             bots: None,
+            values: None,
         }),
     )
     .await;
     let (code, message) = refused.expect_err("an empty update");
     assert_eq!(code, ErrorCode::InvalidArgument);
     assert!(
-        message.contains("update a label, a hint, or the Bots"),
+        message.contains("update a label, a hint, the values, or the Bots"),
         "{message}"
     );
 
@@ -1862,6 +1884,7 @@ async fn a_vault_update_refuses_a_missing_entry_or_an_empty_change() {
             label: None,
             hint: None,
             bots: Some(VaultBots::Chosen(vec![missing])),
+            values: None,
         }),
     )
     .await;
@@ -1934,7 +1957,8 @@ async fn a_replaced_vault_value_reaches_the_next_action_and_hides_the_old_one() 
         Id::new(),
         CommandCall::VaultReplace {
             entry,
-            value: new.to_owned().into(),
+            value: Some(new.to_owned().into()),
+            secrets: None,
         },
     )
     .await;
@@ -2093,7 +2117,8 @@ async fn a_replacement_switches_the_sealed_generation() {
         Id::new(),
         CommandCall::VaultReplace {
             entry,
-            value: new.to_owned().into(),
+            value: Some(new.to_owned().into()),
+            secrets: None,
         },
     )
     .await;
@@ -2118,6 +2143,7 @@ async fn a_replacement_switches_the_sealed_generation() {
             label: Some("Renamed API key".to_owned()),
             hint: None,
             bots: None,
+            values: None,
         }),
     )
     .await;
@@ -2406,6 +2432,7 @@ async fn a_bots_change_mid_run_changes_the_next_actions_environment() {
             label: None,
             hint: None,
             bots: Some(VaultBots::Chosen(vec![other_bot])),
+            values: None,
         }),
     )
     .await;
@@ -2446,6 +2473,7 @@ async fn a_bots_change_mid_run_changes_the_next_actions_environment() {
             label: None,
             hint: None,
             bots: Some(VaultBots::Chosen(vec![local.bot])),
+            values: None,
         }),
     )
     .await;
@@ -2567,6 +2595,7 @@ async fn a_vault_update_and_replace_replay_their_recorded_results() {
         label: Some("Replayed label".to_owned()),
         hint: None,
         bots: None,
+        values: None,
     });
     let update_id = Id::new();
     let first = command(&mut socket, update_id, update_call.clone()).await;
@@ -2591,7 +2620,8 @@ async fn a_vault_update_and_replace_replay_their_recorded_results() {
     // seals nothing again.
     let replace_call = CommandCall::VaultReplace {
         entry,
-        value: new.to_owned().into(),
+        value: Some(new.to_owned().into()),
+        secrets: None,
     };
     let replace_id = Id::new();
     let first = command(&mut socket, replace_id, replace_call.clone()).await;
@@ -2874,15 +2904,20 @@ async fn vault_list_reports_which_vault_values_it_can_read() {
             vec![
                 "bots",
                 "entry",
+                "ephemeral_run",
                 "hint",
                 "kind",
                 "label",
                 "last_used",
                 "name",
                 "owner",
-                "readable"
+                "readable",
+                "schema",
+                "template",
+                "values",
+                "variables",
             ],
-            "the listing names only metadata and the flag: {entry}"
+            "the listing names metadata, the shape's public values, and the flag: {entry}"
         );
     }
     assert_eq!(
@@ -3024,7 +3059,8 @@ async fn a_vault_replace_repairs_an_unreadable_entry() {
         Id::new(),
         CommandCall::VaultReplace {
             entry,
-            value: new.to_owned().into(),
+            value: Some(new.to_owned().into()),
+            secrets: None,
         },
     )
     .await;
@@ -3148,6 +3184,7 @@ async fn vault_list_reports_a_chats_answered_and_pending_requests() {
                 "name": "second-key",
             }),
         ),
+        text("second declined"),
         tool(
             "request_credential",
             json!({
@@ -3193,7 +3230,11 @@ async fn vault_list_reports_a_chats_answered_and_pending_requests() {
         },
     )
     .await;
-    assert_eq!(wait_run(&mut socket, second_run).await["status"], "failed");
+    assert_eq!(
+        wait_run(&mut socket, second_run).await["status"],
+        "succeeded",
+        "a decline resumes the Run, which answers its call and finishes"
+    );
 
     let third_run = run_of(&submit(&mut socket, other_chat, "third", None).await);
     wait_status(&mut socket, third_run, "waiting").await;
@@ -3675,6 +3716,114 @@ async fn space_provider_http_400_scrubs_api_key_before_record_and_chat() {
     let events = live_record(&running).await;
     let record = serde_json::to_string(&events).unwrap();
     assert!(!record.contains(api_key), "API key leaked into Record");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_granted_entry_answers_the_card_and_admits_the_bot_to_the_run() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "Deploy key",
+                "purpose": "Push the release",
+                "kind": "secret",
+                "name": "deploy-key",
+            }),
+        ),
+        text("used the grant"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let entry = save_secret(
+        &mut socket,
+        "shared-deploy",
+        "Shared deploy key",
+        "Use it to deploy",
+        "sk-shared-grant-value",
+    )
+    .await;
+    // The entry is the User's but no Bot may use it yet.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(VaultBots::Chosen(Vec::new())),
+            values: None,
+        }),
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "deploy", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let request = id_of(&pending_credential(&mut socket).await["request"]);
+    let granted = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+            request,
+            value: None,
+            secrets: None,
+            values: None,
+            grant: Some(neha::surface::VaultGrant {
+                entry,
+                persistent: false,
+            }),
+            ephemeral: false,
+        }),
+    )
+    .await;
+    assert_eq!(granted["entry"], json!(entry));
+    assert_eq!(granted["granted"], json!(true));
+
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "used the grant"
+    );
+
+    let events = live_record(&running).await;
+    assert_eq!(
+        events_of_run(&events, EventKind::VaultRequestGranted, run).len(),
+        1,
+        "the reuse is recorded as a grant, not a save"
+    );
+    assert!(
+        events_of_run(&events, EventKind::VaultSaved, run).is_empty(),
+        "a grant saves nothing"
+    );
+    let answers = events_of_run(&events, EventKind::VaultAnswered, run);
+    assert_eq!(answers.len(), 1);
+    let answer = answers[0].data["answer"]
+        .as_str()
+        .expect("the granted answer");
+    assert!(
+        answer.contains("The Vault entry \"shared-deploy\" is saved and authorized."),
+        "{answer}"
+    );
+    assert!(answer.contains("env: SHARED_DEPLOY"), "{answer}");
+    assert!(
+        !answer.contains("sk-shared-grant-value"),
+        "the answer never carries the value: {answer}"
+    );
+
+    // The one-off grant dies with the Run: the entry's sharing is unchanged.
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_eq!(listed["entries"][0]["bots"], json!({"chosen": []}));
 
     socket.close(None).await.unwrap();
     provider_task.abort();

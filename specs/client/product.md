@@ -712,9 +712,17 @@ An App MAY update the Model's context silently as the reader edits it. The next 
 
 A new top-level Thread in a Group does not carry another Thread's App state.
 
-A Credential request Card names the entry's label, the Bot's purpose, and the entry's name. It warns that the value goes to the Vault and is available to the Bot's shell.
+A Credential request Card names the Bot that asked, the entry's label, the Bot's purpose, and the entry's name. The picture and name resolve from the request's Bot, so a Group Thread shows the Bot that asked rather than one Group Bot.
 
-The User types the value into a field that hides it, then saves or declines; after an answer, the Card says whether the entry is saved or the request is declined.
+The Card warns that secret values go to the Vault and are available to the Bot's shell. The non-secret fields are values the Bot reads while it MAY use the entry.
+
+The Card renders the fields the request's schema declares, in their declared order, and starts the non-secret fields from the request's defaults. A secret field takes a masked input, and a `multiline` secret takes a file the reader loads from the machine.
+
+When the User holds a readable entry, the Card offers two modes: fill a new entry or use an existing entry. The existing-entry mode lists the User's entries and asks whether to use one for this Run alone or for its Bot from now on.
+
+Filling a new entry keeps a `Save to your Vault` switch on by default. Turning it off saves the entry for this Run alone, and no Vault listing shows it afterwards.
+
+The primary control says `Save and continue` or `Grant and continue`, and `Not now` declines. After an answer, the Card says whether the entry is saved, granted, or declined.
 
 A Chat with no Messages shows the Bot's name and starting prompts.
 

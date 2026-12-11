@@ -71,6 +71,7 @@ pub(super) async fn admit(
     let fingerprint = match command {
         CommandCall::VaultSet(_)
         | CommandCall::VaultSubmit { .. }
+        | CommandCall::VaultSubmitScoped(_)
         | CommandCall::VaultReplace { .. } => {
             bound_fingerprint(context.secrets, "vault", command_id, account.id, command)?
         }
@@ -326,6 +327,7 @@ command_specs! {
         CommandCall::VaultSet(_) => Spec::write(),
         CommandCall::VaultRemove { .. } => Spec::write(),
         CommandCall::VaultSubmit { .. } => Spec::write(),
+        CommandCall::VaultSubmitScoped(_) => Spec::write(),
         CommandCall::VaultDecline { .. } => Spec::write(),
         CommandCall::VaultUpdate(_) => Spec::write(),
         CommandCall::VaultReplace { .. } => Spec::write(),

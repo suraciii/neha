@@ -269,6 +269,9 @@ event_kinds! {
         VaultUsed(super::VaultUsed) => "neha.vault.used",
         /// The acting User changed a Vault entry's metadata.
         VaultUpdated(super::VaultUpdated) => "neha.vault.updated",
+        /// The acting User answered a credential request with an entry they
+        /// already hold.
+        VaultRequestGranted(super::VaultRequestGranted) => "neha.vault.request_granted",
         /// A User took control of a screen, gave it back, or lost it.
         ScreenControl(super::ScreenControl) => "neha.computer.control",
         /// A run stood aside for a User's screen control or takeover request.

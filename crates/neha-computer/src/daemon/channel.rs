@@ -1112,6 +1112,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             working_dir,
             access,
             env,
+            secret_files,
             traceparent,
             screen_generation,
         } => {
@@ -1157,6 +1158,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             // desktop's own programs are started with their display
             // internally.
             runtime.set_env(env);
+            runtime.set_secret_files(secret_files);
             // The worker finds the running action here when the channel goes
             // away, so it can stop the child it owns.
             *current.lock().expect("current action lock") = Some(Arc::clone(&runtime));
@@ -1418,6 +1420,7 @@ mod tests {
                 working_dir: None,
                 access: AccessFrame::default(),
                 env: Vec::new(),
+                secret_files: Vec::new(),
                 traceparent: None,
                 screen_generation: None,
             },
@@ -1526,6 +1529,7 @@ mod tests {
             access,
             working_dir: None,
             env: Vec::new(),
+            secret_files: Vec::new(),
             traceparent: None,
             screen_generation: None,
         };

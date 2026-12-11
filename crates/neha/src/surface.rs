@@ -18,7 +18,9 @@ use crate::record::{
 use crate::seq::Seq;
 use crate::time::Timestamp;
 use crate::usage::Usage;
-use crate::vault::{VaultBots, VaultKind};
+use std::collections::BTreeMap;
+
+use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: u16 = 29;
@@ -127,6 +129,13 @@ pub const VAULT_CAPABILITY: &str = "vault";
 /// the six `vault` kinds and skips an update it does not know.
 pub const VAULT_UPDATE_CAPABILITY: &str = "vault_update";
 
+/// The capability a caller names to read a schema-shaped Vault entry.
+///
+/// A caller that does not name it receives the shape written before schemas
+/// existed: the schema fields are removed from a request, a save, and an edit,
+/// and the grant event is not delivered at all. The recorded event keeps them.
+pub const VAULT_STRUCTURED_CAPABILITY: &str = "vault_structured";
+
 /// The capability a caller names to receive the screen control event kinds:
 /// who holds a screen, why a run stands aside for it, and when it works again.
 pub const SCREEN_CAPABILITY: &str = "screen";
@@ -194,6 +203,7 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::VaultRemoved
         | crate::record::EventKind::VaultUsed => Some(VAULT_CAPABILITY),
         crate::record::EventKind::VaultUpdated => Some(VAULT_UPDATE_CAPABILITY),
+        crate::record::EventKind::VaultRequestGranted => Some(VAULT_STRUCTURED_CAPABILITY),
         crate::record::EventKind::ScreenControl
         | crate::record::EventKind::RunWaiting
         | crate::record::EventKind::RunResumed => Some(SCREEN_CAPABILITY),
@@ -1122,7 +1132,12 @@ pub enum CommandCall {
         /// The entry.
         entry: Id,
     },
-    /// Answers a pending credential request with a value for the Vault.
+    /// Answers a pending credential request with one value for the Vault.
+    ///
+    /// This is the answer every client wrote before schemas existed: one value,
+    /// saved for good. A structured field set, a reuse grant, or a one-off
+    /// entry uses [`Self::VaultSubmitScoped`] instead, which a Space from
+    /// before schemas refuses outright rather than ignoring its scope.
     VaultSubmit {
         /// The request.
         request: Id,
@@ -1130,6 +1145,14 @@ pub enum CommandCall {
         #[ts(type = "string")]
         value: VaultSecret,
     },
+    /// Answers a pending credential request with a schema-shaped, granted, or
+    /// one-off entry.
+    ///
+    /// The answer carries the secret fields of a schema-shaped entry, the
+    /// non-secret values a card filled, an entry the User already holds, or a
+    /// one-off save. A Space from before schemas does not know the command, so
+    /// it refuses the answer instead of saving a one-off value for good.
+    VaultSubmitScoped(VaultSubmission),
     /// Declines a pending credential request.
     VaultDecline {
         /// The request.
@@ -1138,12 +1161,21 @@ pub enum CommandCall {
     /// Changes one of the caller's Vault entries' label, hint, or Bots.
     VaultUpdate(VaultUpdate),
     /// Replaces one of the caller's Vault entries' value.
+    ///
+    /// A structured entry names only the secret fields the User changed; an
+    /// absent field keeps its stored value and an empty field clears an
+    /// optional one.
     VaultReplace {
         /// The entry.
         entry: Id,
-        /// The value; the Space seals it and never records it.
-        #[ts(type = "string")]
-        value: VaultSecret,
+        /// The single value, for an entry written before schemas existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "string | null")]
+        value: Option<VaultSecret>,
+        /// The secret fields, keyed by schema field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "Record<string, string> | null")]
+        secrets: Option<BTreeMap<String, VaultSecret>>,
     },
     /// Lists the Space's Users and their roles.
     UserList,
@@ -1238,9 +1270,61 @@ pub struct VaultSet {
     pub label: String,
     /// When a Bot should use it.
     pub hint: String,
-    /// The value, which the Space seals and never records.
-    #[ts(type = "string")]
-    pub value: VaultSecret,
+    /// The single value, which the Space seals and never records; absent for a
+    /// schema-shaped entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "string | null")]
+    pub value: Option<VaultSecret>,
+    /// The built-in shape the entry takes; absent for a single value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom entry declares; absent for a built-in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Box<VaultSchema>>,
+    /// The non-secret values, keyed by schema field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Record<string, unknown> | null")]
+    pub values: Option<BTreeMap<String, serde_json::Value>>,
+    /// The secret values, keyed by schema field; the Space seals them and never
+    /// records them. An empty value clears an optional field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Record<string, string> | null")]
+    pub secrets: Option<BTreeMap<String, VaultSecret>>,
+    /// The Bots that may use it; absent shares it with every Bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bots: Option<VaultBots>,
+}
+
+/// The parameters of `vault_submit_scoped`.
+///
+/// It is the newer answer shape: a schema-shaped field set, an existing entry,
+/// or a one-off save. The older `vault_submit` keeps its single value so a
+/// client and a Space on adjacent versions still speak a shape both know.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultSubmission {
+    /// The request.
+    pub request: Id,
+    /// The single value, when the request names only one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "string | null")]
+    pub value: Option<VaultSecret>,
+    /// The secret fields, keyed by schema field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Record<string, string> | null")]
+    pub secrets: Option<BTreeMap<String, VaultSecret>>,
+    /// The non-secret values, keyed by schema field. A field the card leaves at
+    /// its default may be absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Record<string, unknown> | null")]
+    pub values: Option<BTreeMap<String, serde_json::Value>>,
+    /// An entry the User already holds, instead of a new value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<VaultGrant>,
+    /// Whether a newly saved entry lives only for the request's run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
 }
 
 /// The parameters of `vault_update`.
@@ -1263,6 +1347,24 @@ pub struct VaultUpdate {
     /// The Bots that may use it; absent keeps the recorded list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bots: Option<VaultBots>,
+    /// The non-secret values to change, keyed by schema field; absent keeps
+    /// them, and a null value clears an optional one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Record<string, unknown> | null")]
+    pub values: Option<BTreeMap<String, serde_json::Value>>,
+}
+
+/// The entry a credential request is answered with when the User already holds
+/// one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultGrant {
+    /// The entry to grant.
+    pub entry: Id,
+    /// Whether the grant outlives the Run that asked.
+    #[serde(default)]
+    pub persistent: bool,
 }
 
 /// The parameters of `mcp_add`.

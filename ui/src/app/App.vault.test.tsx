@@ -12,6 +12,7 @@ import {
   element,
   openSettingsSection,
   panelText,
+  record,
   renderApp,
   useView,
   type View,
@@ -31,6 +32,8 @@ const siteKey: VaultEntry = {
   label: "Site API key",
   hint: "Sign in to the site.",
   bots: "all",
+  values: {},
+  variables: [],
   readable: true,
   last_used: null,
   owner: "u1",
@@ -53,7 +56,13 @@ describe("App Vault settings", () => {
   it("lists the User's entries and who may use each", async () => {
     space.vaultEntries = [
       siteKey,
-      { ...siteKey, entry: "e2", label: "Deploy key", bots: { chosen: ["b1"] } },
+      {
+        ...siteKey,
+        entry: "e2",
+        name: "deploy-key",
+        label: "Deploy key",
+        bots: { chosen: ["b1"] },
+      },
     ];
     const view = await openVault();
 
@@ -64,9 +73,11 @@ describe("App Vault settings", () => {
     expect(rows[0]?.textContent).toContain("Secret");
     expect(rows[0]?.textContent).toContain("Sign in to the site.");
     expect(rows[0]?.textContent).toContain("Bots: all");
-    // A chosen Bot is named; the entry's own name is machine data and stays off.
+    // A chosen Bot is named alongside the entry's own name, which is the one a
+    // Bot's environment variable derives from.
     expect(rows[1]?.textContent).toContain("Bots: Scout");
-    expect(rows[1]?.textContent).not.toContain("Deploy key ·");
+    expect(rows[0]?.textContent).toContain("site-api-key");
+    expect(rows[1]?.textContent).toContain("deploy-key");
     // The section reads no value: it has no field to type or show one in.
     expect(element(view, ".settings__pane").querySelector("input")).toBeNull();
     expect(element(view, ".panel__note").textContent).toBe("A Vault entry's value is never shown.");
@@ -96,6 +107,62 @@ describe("App Vault settings", () => {
     );
     expect(button(view, "Replace value").disabled).toBe(false);
     expect(button(view, "Remove").disabled).toBe(false);
+  });
+
+  it("names the variables a structured entry delivers", async () => {
+    space.vaultEntries = [
+      {
+        ...siteKey,
+        template: "ssh",
+        name: "prod-bastion",
+        variables: [
+          { field: "private_key", variable: "PROD_BASTION_PRIVATE_KEY_FILE", file: true },
+          { field: "passphrase", variable: "PROD_BASTION_PASSPHRASE", file: false },
+        ],
+      },
+    ];
+    const view = await openVault();
+
+    const row = view.container.querySelector(".rows .row");
+    // A structured entry names its template, its own name, and the variables a
+    // Bot's shell receives.
+    expect(row?.textContent).toContain("SSH key");
+    expect(row?.textContent).toContain("prod-bastion");
+    expect(row?.textContent).toContain("Used as");
+    expect(row?.textContent).toContain("PROD_BASTION_PRIVATE_KEY_FILE");
+    expect(row?.textContent).toContain("PROD_BASTION_PASSPHRASE");
+    const file = Array.from(row?.querySelectorAll("code") ?? []).find(
+      (code) => code.textContent === "PROD_BASTION_PRIVATE_KEY_FILE",
+    );
+    expect(file?.getAttribute("title")).toBe("Key file PROD_BASTION_PRIVATE_KEY_FILE");
+  });
+
+  it("names only the Bots that still exist and says when none can use it", async () => {
+    // A deleted Bot stays in the record as a bare identifier. The row must not
+    // present that identifier as a name.
+    space.vaultEntries = [{ ...siteKey, bots: { chosen: ["b1", "b9"] } }];
+    const view = await openVault();
+
+    const row = view.container.querySelector(".rows .row");
+    expect(row?.textContent).toContain("Bots: Scout");
+    expect(row?.textContent).not.toContain("b9");
+
+    // An entry may keep no Bot at all while the User reconsiders.
+    space.vaultEntries = [{ ...siteKey, bots: { chosen: [] } }];
+    record("neha.vault.updated", {
+      entry: "e1",
+      owner: "u1",
+      label: "Site API key",
+      hint: "Sign in to the site.",
+      bots: { chosen: [] },
+      value_replaced: false,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(".rows .row")?.textContent).toContain(
+        "No Bot can use it",
+      ),
+    );
+    expect(view.container.querySelector(".rows .row")?.textContent).not.toContain("b9");
   });
 
   it("shows no warning for an entry the Space can read", async () => {

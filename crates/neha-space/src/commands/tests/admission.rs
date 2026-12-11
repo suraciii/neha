@@ -7,7 +7,7 @@ use neha::surface::CommandCall;
 
 #[test]
 fn the_command_spec_classifies_every_variant_once() {
-    // `CommandCall` declares 160 variants today. `spec()` has one arm per
+    // `CommandCall` declares 161 variants today. `spec()` has one arm per
     // variant and no wildcard, so the compiler proves coverage; the counts
     // prove an arm was not duplicated or dropped without updating this pin.
     assert_eq!(
@@ -17,12 +17,12 @@ fn the_command_spec_classifies_every_variant_once() {
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,
-        101,
+        102,
         "every other command is a write"
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        160,
+        161,
         "CommandCall's variant count"
     );
 }

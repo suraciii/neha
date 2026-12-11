@@ -30,9 +30,20 @@ use neha::folder::PathStyle;
 /// Version 11 declares screen capability and platform permission observations.
 /// Version 12 adds [`HostFrame::Cancel`] so the Space can end a queued or
 /// running action or file transfer when a caller stops waiting instead of
-/// blocking later requests. A Space accepts version 12 and version 11 during a
-/// rolling upgrade and sends no `Cancel` frame to a version 11 Computer.
-pub const CHANNEL_VERSION: u32 = 12;
+/// blocking later requests. Version 13 adds [`HostFrame::Action::secret_files`]
+/// so a multi-line credential travels to the action's sandbox as a private
+/// file: the Computer writes each pair to a `0600` file and sets its variable
+/// to that path. A Space accepts version 13 and version 12 during a rolling
+/// upgrade, sends no `Cancel` frame to a version 12 Computer, and sends no
+/// secret file to one either.
+pub const CHANNEL_VERSION: u32 = 13;
+
+/// The channel version that first carries [`HostFrame::Action::secret_files`].
+///
+/// A Space sends none to a Computer that speaks an older version. This stays
+/// its own number so the next bump does not start stripping a credential from
+/// a Computer that already understands it.
+pub const SECRET_FILES_VERSION: u32 = 13;
 
 pub use neha::record::PlatformPermission;
 
@@ -146,6 +157,16 @@ pub enum HostFrame {
         /// its short-lived Bot token here.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         env: Vec<(String, String)>,
+        /// File credentials the run adds to shell commands.
+        ///
+        /// Each pair is `(ENV_VAR_NAME, file_contents)`: the Computer writes
+        /// the contents to a private file an action can read and sets that
+        /// variable to the file's path. The file lives only for the action.
+        /// A Space sends one for a multi-line Vault credential; a Computer
+        /// that speaks an older version never receives it, and a frame a
+        /// Space wrote before the field existed carries none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        secret_files: Vec<(String, String)>,
         /// The W3C trace context of the step that asked for this action.
         /// Absent from an older Space; a newer Computer then starts a root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -613,8 +634,8 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twelve_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 12);
+    fn the_channel_is_pinned_to_version_thirteen_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 13);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 
@@ -640,6 +661,7 @@ mod tests {
                     working_dir: None,
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
+                    secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
                 },
@@ -648,6 +670,33 @@ mod tests {
                     "id": 7,
                     "bot": "bot-1",
                     "action": { "kind": "shell", "command": "pwd" },
+                }),
+            ),
+            (
+                // Version 13: a multi-line credential travels as a file the
+                // Computer writes 0600 for the action.
+                HostFrame::Action {
+                    id: 17,
+                    bot: "bot-1".to_owned(),
+                    action: WireAction::Shell {
+                        command: "cat \"$SSH_KEY_FILE\"".to_owned(),
+                    },
+                    working_dir: None,
+                    access: super::AccessFrame::default(),
+                    env: Vec::new(),
+                    secret_files: vec![(
+                        "SSH_KEY_FILE".to_owned(),
+                        "-----BEGIN OPENSSH PRIVATE KEY-----\n".to_owned(),
+                    )],
+                    traceparent: None,
+                    screen_generation: None,
+                },
+                json!({
+                    "type": "action",
+                    "id": 17,
+                    "bot": "bot-1",
+                    "action": { "kind": "shell", "command": "cat \"$SSH_KEY_FILE\"" },
+                    "secret_files": [["SSH_KEY_FILE", "-----BEGIN OPENSSH PRIVATE KEY-----\n"]],
                 }),
             ),
             (
@@ -660,6 +709,7 @@ mod tests {
                     working_dir: None,
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
+                    secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
                 },
@@ -681,6 +731,7 @@ mod tests {
                     working_dir: None,
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
+                    secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
                 },
@@ -701,6 +752,7 @@ mod tests {
                     working_dir: None,
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
+                    secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
                 },
@@ -723,6 +775,7 @@ mod tests {
                     working_dir: None,
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
+                    secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
                 },
@@ -757,6 +810,7 @@ mod tests {
                     working_dir: None,
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
+                    secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: Some(3),
                 },
@@ -1013,6 +1067,7 @@ mod tests {
                     working_dir: None,
                     access: super::AccessFrame::default(),
                     env: Vec::new(),
+                    secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
                 },
@@ -1182,6 +1237,7 @@ mod tests {
             working_dir: None,
             access: super::AccessFrame::default(),
             env: Vec::new(),
+            secret_files: Vec::new(),
             traceparent: Some(traceparent.to_owned()),
             screen_generation: None,
         };

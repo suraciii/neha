@@ -13,12 +13,14 @@
 //! is a call the Space answers from its Vault, waiting for the User when a
 //! credential is new.
 
+use std::collections::BTreeMap;
+
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{MAX_GROUP_CANVAS_BYTES, MAX_PLAN_ENTRIES, PlanEntry, PlanState, QuestionInput};
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha::vault::VaultKind;
+use neha::vault::{VaultKind, VaultSchema, VaultTemplate, VaultVariable};
 use neha_computer::Action;
 use neha_computer::local::{DEFAULT_TIMEOUT, MAX_COMMAND_BYTES, MAX_WRITE_BYTES};
 use neha_computer::screen_backend::MAX_WAIT;
@@ -866,9 +868,11 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: REQUEST_CREDENTIAL.to_owned(),
-            description: "Ask the acting User for a credential. They see a card and save it to \
-                          the Vault; the value never enters this conversation. A secret's name \
-                          is the shell variable its value arrives in."
+            description: "Ask the acting User for a credential. They save it to the Vault; \
+                          secret values never enter this conversation. Name a built-in \
+                          `template` or a custom `schema` (not both); `defaults` pre-fills \
+                          non-secret fields. The entry's name derives the variables its secret \
+                          values arrive under."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -884,15 +888,69 @@ pub fn specs() -> Vec<ToolSpec> {
                     "kind": {
                         "type": "string",
                         "enum": ["key", "login", "card", "contact", "secret"],
-                        "description": "The entry's kind; only a secret is available in this build."
+                        "description": "The entry's kind; this build stores every entry as a secret."
                     },
                     "name": {
                         "type": "string",
-                        "description": "The entry's name, and a secret's shell variable: lower-case letters, digits, and dashes."
+                        "description": "The entry's name, which derives its shell variables: lower-case letters, digits, and dashes."
                     },
                     "replace": {
                         "type": "boolean",
                         "description": "Replace an entry of this name instead of refusing the request."
+                    },
+                    "template": {
+                        "type": "string",
+                        "enum": ["secret", "ssh", "login", "database", "custom"],
+                        "description": "A built-in entry shape; omit it for a single secret value."
+                    },
+                    "schema": {
+                        "type": "object",
+                        "description": "A custom entry's flat JSON Schema: object type, an ordered `fields` array, and required names.",
+                        "properties": {
+                            "type": {
+                                "type": "string",
+                                "enum": ["object"]
+                            },
+                            "fields": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 12,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "key": {"type": "string"},
+                                        "type": {
+                                            "type": "string",
+                                            "enum": ["string", "integer", "number", "boolean"]
+                                        },
+                                        "title": {"type": "string"},
+                                        "description": {"type": "string"},
+                                        "default": {},
+                                        "enum": {
+                                            "type": "array",
+                                            "items": {"type": "string"}
+                                        },
+                                        "format": {
+                                            "type": "string",
+                                            "enum": ["uri", "email", "multiline"]
+                                        },
+                                        "x-secret": {"type": "boolean"}
+                                    },
+                                    "required": ["key", "title", "type"],
+                                    "additionalProperties": false
+                                }
+                            },
+                            "required": {
+                                "type": "array",
+                                "items": {"type": "string"}
+                            }
+                        },
+                        "required": ["type", "fields"],
+                        "additionalProperties": false
+                    },
+                    "defaults": {
+                        "type": "object",
+                        "description": "Prefilled values for non-secret fields, keyed by property name."
                     }
                 },
                 "required": ["label", "purpose", "kind", "name"],
@@ -901,8 +959,9 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: LIST_CREDENTIALS.to_owned(),
-            description: "List the Vault entries you may use, with their names, kinds, and \
-                          hints. Their values are never shown."
+            description: "List the Vault entries you may use, with their names, labels, \
+                          templates, hints, public values, and where secret values arrive. \
+                          Secret values are never shown."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1384,7 +1443,7 @@ pub enum Call {
 }
 
 /// What one Vault tool call asks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum VaultCall {
     /// Ask the acting User for one entry.
     Request {
@@ -1398,6 +1457,19 @@ pub enum VaultCall {
         name: String,
         /// Whether the request may replace an entry of this name.
         replace: bool,
+        /// The built-in shape the request starts from, when it names one.
+        ///
+        /// `None` is the single-value `secret` entry every earlier request
+        /// asked for; `Some(VaultTemplate::Custom)` takes its shape from
+        /// [`Self::Request::schema`].
+        template: Option<VaultTemplate>,
+        /// The fields a custom entry declares.
+        ///
+        /// The loop parses and keeps this shape; whether it is usable next to
+        /// a template is the Space's decision.
+        schema: Option<VaultSchema>,
+        /// The non-secret values a card starts with, keyed by property name.
+        defaults: Option<BTreeMap<String, serde_json::Value>>,
     },
     /// List the entries the Bot may use.
     List,
@@ -1407,6 +1479,10 @@ pub enum VaultCall {
         name: String,
     },
 }
+
+// A schema holds JSON values, which compare totally. The marker keeps the
+// calls comparable by `Eq` for the record tools that carry them.
+impl Eq for VaultCall {}
 
 /// What one Subagent tool call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1446,21 +1522,101 @@ pub fn request_output(name: &str) -> String {
     format!("Saved the Vault entry \"{name}\". Its value never enters this conversation.")
 }
 
+/// One entry a Bot may use, as the Vault tools report it.
+///
+/// It holds only what a Bot may read: the entry's name, its label, its
+/// template, its hint, its non-secret values, and where its secret fields are
+/// delivered. No secret value is part of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListedCredential {
+    /// The entry's name, which also derives its variables.
+    pub name: String,
+    /// The title the User gave the entry.
+    pub label: String,
+    /// The built-in shape, or `None` for the single-value secret entry.
+    pub template: Option<VaultTemplate>,
+    /// When to use the entry.
+    pub hint: String,
+    /// The non-secret fields the entry holds.
+    pub values: BTreeMap<String, serde_json::Value>,
+    /// Where the entry's secret fields reach an action.
+    pub variables: Vec<VaultVariable>,
+}
+
 /// The text the Model reads for one Vault listing.
 ///
 /// A listing with no entry says so directly instead of returning an empty
-/// header; the Bot reads the difference without parsing.
+/// header; the Bot reads the difference without parsing. Every other listing
+/// names each entry's name, template, label, hint, non-secret values, and
+/// delivery in a fixed order, so a replay reads the same text. A missing label
+/// drops the label and its separator, a missing hint drops the dash that
+/// introduces it, and an entry with neither ends its line at the template.
 #[must_use]
-pub fn list_output(entries: &[(String, VaultKind, String)]) -> String {
+pub fn list_output(entries: &[ListedCredential]) -> String {
     if entries.is_empty() {
         return "The Vault holds no entry you may use.".to_owned();
     }
     let mut text = String::from("The Vault holds these entries you may use:");
-    for (name, kind, hint) in entries {
-        text.push_str(&format!("\n- {name} ({kind}): {hint}"));
+    for entry in entries {
+        let template = entry.template.unwrap_or(VaultTemplate::Secret);
+        text.push_str(&format!("\n- {} ({template})", entry.name));
+        match (entry.label.is_empty(), entry.hint.is_empty()) {
+            (false, false) => {
+                text.push_str(&format!(": {} — {}", entry.label, entry.hint));
+            }
+            (false, true) => text.push_str(&format!(": {}", entry.label)),
+            (true, false) => text.push_str(&format!(": {}", entry.hint)),
+            (true, true) => {}
+        }
+        push_values(&mut text, &entry.values, "  ");
+        push_variables(&mut text, &entry.variables, "  ");
     }
 
     text
+}
+
+/// The text the Model reads when a request is answered by an entry.
+///
+/// The same text answers a newly saved entry and an existing entry the User
+/// let this Run reuse: the Bot reads where the secret fields arrive, never
+/// their values.
+#[must_use]
+pub fn granted_output(entry: &ListedCredential) -> String {
+    let mut text = format!(
+        "The Vault entry \"{}\" is saved and authorized.",
+        entry.name
+    );
+    push_values(&mut text, &entry.values, "");
+    push_variables(&mut text, &entry.variables, "");
+    text.push_str("\nIts secret values never enter this conversation.");
+
+    text
+}
+
+/// Appends one entry's non-secret values, sorted by key and rendered as JSON.
+fn push_values(text: &mut String, values: &BTreeMap<String, serde_json::Value>, indent: &str) {
+    if values.is_empty() {
+        return;
+    }
+    let rendered: Vec<String> = values
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    text.push_str(&format!("\n{indent}values: {}", rendered.join(", ")));
+}
+
+/// Appends where one entry's secret fields are delivered, in a fixed order.
+fn push_variables(text: &mut String, variables: &[VaultVariable], indent: &str) {
+    let mut variables: Vec<&VaultVariable> = variables.iter().collect();
+    variables.sort_by(|left, right| {
+        left.variable
+            .cmp(&right.variable)
+            .then(left.file.cmp(&right.file))
+    });
+    for variable in variables {
+        let delivery = if variable.file { "file_env" } else { "env" };
+        text.push_str(&format!("\n{indent}{delivery}: {}", variable.variable));
+    }
 }
 
 /// What one memory tool call asks for.
@@ -2280,6 +2436,9 @@ pub fn vault(name: &str, arguments: &str) -> Result<VaultCall, String> {
                 kind: arguments.kind,
                 name: arguments.name,
                 replace: arguments.replace,
+                template: arguments.template,
+                schema: arguments.schema,
+                defaults: arguments.defaults,
             })
         }
         LIST_CREDENTIALS => {
@@ -3032,6 +3191,9 @@ struct RequestCredentialArguments {
     name: String,
     #[serde(default)]
     replace: bool,
+    template: Option<VaultTemplate>,
+    schema: Option<VaultSchema>,
+    defaults: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -3106,11 +3268,13 @@ impl ScreenKind {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use neha::id::Id;
     use neha::memory::{MemoryKind, MemoryScope};
     use neha::record::MAX_PLAN_TITLE_BYTES;
     use neha::seq::Seq;
-    use neha::vault::VaultKind;
+    use neha::vault::{VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate, VaultVariable};
     use neha_computer::Action;
     use neha_computer::screen_driver::{Pointer, ScreenCommand};
 
@@ -3120,16 +3284,17 @@ mod tests {
         CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
         DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
         HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES,
-        LOAD_MCP_TOOLS, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES,
-        MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES,
-        PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
-        REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
-        SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
-        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
-        action, is_automation, is_builtin, is_computer, is_credential, is_load_mcp_tools,
-        is_memory, is_plan, is_question, is_screen, is_space_management, is_takeover, list_output,
-        load_mcp_tools_spec, multi_computer_specs, observes_screen, parse, plan_output,
-        request_output, screen_specs, space_management_specs, specs, takeover_spec, vault,
+        LOAD_MCP_TOOLS, ListedCredential, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
+        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS,
+        MemoryCall, NAMES, PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES,
+        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT,
+        SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall,
+        SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE,
+        TRANSFER_FILE, VaultCall, WRITE_FILE, action, granted_output, is_automation, is_builtin,
+        is_computer, is_credential, is_load_mcp_tools, is_memory, is_plan, is_question, is_screen,
+        is_space_management, is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs,
+        observes_screen, parse, plan_output, request_output, screen_specs, space_management_specs,
+        specs, takeover_spec, vault,
     };
 
     #[test]
@@ -4788,6 +4953,9 @@ mod tests {
             kind: VaultKind::Secret,
             name: "site-api-key".to_owned(),
             replace: false,
+            template: None,
+            schema: None,
+            defaults: None,
         };
         assert_eq!(
             parse(REQUEST_CREDENTIAL, &arguments.to_string()).unwrap(),
@@ -4814,6 +4982,9 @@ mod tests {
                 kind: VaultKind::Secret,
                 name: "site-api-key".to_owned(),
                 replace: true,
+                template: None,
+                schema: None,
+                defaults: None,
             })
         );
 
@@ -4838,6 +5009,142 @@ mod tests {
         assert!(
             vault("remember", "{}").is_err(),
             "a Vault parse names a Vault tool"
+        );
+    }
+
+    #[test]
+    fn a_vault_request_carries_its_template_schema_and_defaults() {
+        let ssh = serde_json::json!({
+            "label": "Bastion",
+            "purpose": "Reach the staging host",
+            "kind": "secret",
+            "name": "prod-bastion",
+            "template": "ssh",
+            "defaults": {"host": "10.0.1.5", "port": 22},
+        });
+        let expected = VaultCall::Request {
+            label: "Bastion".to_owned(),
+            purpose: "Reach the staging host".to_owned(),
+            kind: VaultKind::Secret,
+            name: "prod-bastion".to_owned(),
+            replace: false,
+            template: Some(VaultTemplate::Ssh),
+            schema: None,
+            defaults: Some(BTreeMap::from([
+                ("host".to_owned(), serde_json::json!("10.0.1.5")),
+                ("port".to_owned(), serde_json::json!(22)),
+            ])),
+        };
+        assert_eq!(
+            parse(REQUEST_CREDENTIAL, &ssh.to_string()).unwrap(),
+            Call::Vault(expected.clone())
+        );
+        assert_eq!(
+            vault(REQUEST_CREDENTIAL, &ssh.to_string()).unwrap(),
+            expected
+        );
+
+        // A custom entry declares its own flat JSON Schema.
+        let custom = serde_json::json!({
+            "label": "Registry",
+            "purpose": "Pull the release",
+            "kind": "secret",
+            "name": "registry",
+            "template": "custom",
+            "schema": {
+                "type": "object",
+                "fields": [
+                    {"key": "host", "type": "string", "title": "Host", "format": "uri"},
+                    {"key": "token", "type": "string", "title": "Token", "x-secret": true},
+                ],
+                "required": ["host", "token"],
+            },
+        });
+        let schema = VaultSchema::new(
+            vec![
+                VaultFieldSpec {
+                    format: Some(neha::vault::VaultFieldFormat::Uri),
+                    ..VaultFieldSpec::text("host", "Host")
+                },
+                VaultFieldSpec::secret_text("token", "Token"),
+            ],
+            vec!["host".to_owned(), "token".to_owned()],
+        );
+        assert_eq!(
+            vault(REQUEST_CREDENTIAL, &custom.to_string()).unwrap(),
+            VaultCall::Request {
+                label: "Registry".to_owned(),
+                purpose: "Pull the release".to_owned(),
+                kind: VaultKind::Secret,
+                name: "registry".to_owned(),
+                replace: false,
+                template: Some(VaultTemplate::Custom),
+                schema: Some(schema),
+                defaults: None,
+            }
+        );
+
+        // The loop keeps both when they travel together: refusing that pair is
+        // the Space's business rule, not the parser's.
+        let both = serde_json::json!({
+            "label": "x",
+            "purpose": "y",
+            "kind": "secret",
+            "name": "n",
+            "template": "login",
+            "schema": {
+                "type": "object",
+                "fields": [{"key": "value", "type": "string", "title": "Value", "x-secret": true}],
+                "required": ["value"],
+            },
+        });
+        assert!(matches!(
+            parse(REQUEST_CREDENTIAL, &both.to_string()).unwrap(),
+            Call::Vault(VaultCall::Request {
+                template: Some(VaultTemplate::Login),
+                schema: Some(_),
+                ..
+            })
+        ));
+
+        // A template the build does not know, a malformed schema, and a
+        // defaults list are refusals the Space reads as an answer.
+        for arguments in [
+            r#"{"label":"x","purpose":"y","kind":"secret","name":"n","template":"password"}"#,
+            r#"{"label":"x","purpose":"y","kind":"secret","name":"n","schema":{"type":"list"}}"#,
+            r#"{"label":"x","purpose":"y","kind":"secret","name":"n","schema":{"type":"object","fields":[{"key":"v","type":"string","title":"V"}],"extra":true}}"#,
+            r#"{"label":"x","purpose":"y","kind":"secret","name":"n","defaults":["host"]}"#,
+        ] {
+            assert!(parse(REQUEST_CREDENTIAL, arguments).is_err(), "{arguments}");
+        }
+    }
+
+    #[test]
+    fn the_vault_request_schema_advertises_its_shapes() {
+        let spec = specs()
+            .into_iter()
+            .find(|spec| spec.name == REQUEST_CREDENTIAL)
+            .expect("a request_credential schema");
+        let properties = &spec.parameters["properties"];
+        assert_eq!(
+            properties["template"]["enum"],
+            serde_json::json!(["secret", "ssh", "login", "database", "custom"])
+        );
+        let field = &properties["schema"]["properties"]["fields"]["items"];
+        assert_eq!(
+            field["properties"]["x-secret"]["type"], "boolean",
+            "a custom field declares whether its value is secret"
+        );
+        assert_eq!(
+            field["required"],
+            serde_json::json!(["key", "title", "type"]),
+            "a custom field names its key"
+        );
+        assert_eq!(properties["defaults"]["type"], "object");
+        assert_eq!(
+            spec.parameters["required"],
+            serde_json::json!(["label", "purpose", "kind", "name"]),
+            "kind stays required"
         );
     }
 
@@ -4886,23 +5193,100 @@ mod tests {
             "Saved the Vault entry \"site-api-key\". Its value never enters this conversation."
         );
         assert_eq!(list_output(&[]), "The Vault holds no entry you may use.");
-        let entries = vec![
-            (
-                "site-api-key".to_owned(),
-                VaultKind::Secret,
-                "Push the release".to_owned(),
-            ),
-            (
-                "webhook".to_owned(),
-                VaultKind::Secret,
-                "Sign the payload".to_owned(),
-            ),
-        ];
+
+        // An entry with no template is the single-value secret entry, and its
+        // name derives its variable.
+        let legacy = ListedCredential {
+            name: "site-api-key".to_owned(),
+            label: "Deploy key".to_owned(),
+            template: None,
+            hint: "Push the release".to_owned(),
+            values: BTreeMap::new(),
+            variables: vec![VaultVariable {
+                field: "value".to_owned(),
+                variable: "SITE_API_KEY".to_owned(),
+                file: false,
+            }],
+        };
+        // The listing renders values by key and delivery by variable, whatever
+        // order the Space collected them in.
+        let ssh = ListedCredential {
+            name: "prod-bastion".to_owned(),
+            label: "Production bastion".to_owned(),
+            template: Some(VaultTemplate::Ssh),
+            hint: "Reach the staging host".to_owned(),
+            values: BTreeMap::from([
+                ("username".to_owned(), serde_json::json!("ubuntu")),
+                ("host".to_owned(), serde_json::json!("10.0.1.5")),
+                ("port".to_owned(), serde_json::json!(22)),
+            ]),
+            variables: vec![
+                VaultVariable {
+                    field: "private_key".to_owned(),
+                    variable: "PROD_BASTION_PRIVATE_KEY_FILE".to_owned(),
+                    file: true,
+                },
+                VaultVariable {
+                    field: "passphrase".to_owned(),
+                    variable: "PROD_BASTION_PASSPHRASE".to_owned(),
+                    file: false,
+                },
+            ],
+        };
         assert_eq!(
-            list_output(&entries),
-            "The Vault holds these entries you may use:\n\
-             - site-api-key (secret): Push the release\n\
-             - webhook (secret): Sign the payload"
+            list_output(&[legacy.clone(), ssh.clone()]),
+            concat!(
+                "The Vault holds these entries you may use:\n",
+                "- site-api-key (secret): Deploy key — Push the release\n",
+                "  env: SITE_API_KEY\n",
+                "- prod-bastion (ssh): Production bastion — Reach the staging host\n",
+                "  values: host=\"10.0.1.5\", port=22, username=\"ubuntu\"\n",
+                "  env: PROD_BASTION_PASSPHRASE\n",
+                "  file_env: PROD_BASTION_PRIVATE_KEY_FILE",
+            )
+        );
+        // A label and a hint are each optional; a missing one leaves no
+        // dangling separator.
+        let entry = |label: &str, hint: &str| ListedCredential {
+            name: "entry".to_owned(),
+            label: label.to_owned(),
+            hint: hint.to_owned(),
+            ..ListedCredential::default()
+        };
+        let header = "The Vault holds these entries you may use:";
+        assert_eq!(
+            list_output(&[entry("Title", "Use it")]),
+            format!("{header}\n- entry (secret): Title — Use it")
+        );
+        assert_eq!(
+            list_output(&[entry("", "Use it")]),
+            format!("{header}\n- entry (secret): Use it")
+        );
+        assert_eq!(
+            list_output(&[entry("Title", "")]),
+            format!("{header}\n- entry (secret): Title")
+        );
+        assert_eq!(
+            list_output(&[entry("", "")]),
+            format!("{header}\n- entry (secret)")
+        );
+        assert_eq!(
+            granted_output(&legacy),
+            concat!(
+                "The Vault entry \"site-api-key\" is saved and authorized.\n",
+                "env: SITE_API_KEY\n",
+                "Its secret values never enter this conversation.",
+            )
+        );
+        assert_eq!(
+            granted_output(&ssh),
+            concat!(
+                "The Vault entry \"prod-bastion\" is saved and authorized.\n",
+                "values: host=\"10.0.1.5\", port=22, username=\"ubuntu\"\n",
+                "env: PROD_BASTION_PASSPHRASE\n",
+                "file_env: PROD_BASTION_PRIVATE_KEY_FILE\n",
+                "Its secret values never enter this conversation.",
+            )
         );
     }
 

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use futures_util::future::BoxFuture;
+use neha::id::Id;
 use neha::record::{Event, EventDraft};
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -604,6 +605,30 @@ impl ProjectedStoreInner {
         let reactor = self.commit_reactor.read().expect("commit reactor").clone();
         if let Some(reactor) = reactor {
             request.events = reactor(&self.record, &self.state, request.events).await?;
+        }
+        // Every path that ends a Run removes its one-off Vault values in the
+        // same transaction, whatever wrote the end: a stop, a deletion cascade,
+        // an expiry, or the run's own finish. The rows are derived from the
+        // events, after the reactor, so no caller can forget one.
+        let mut finished_runs: Vec<Id> = Vec::new();
+        for draft in &request.events {
+            if draft.kind != neha::record::EventKind::RunFinished {
+                continue;
+            }
+            let Some(run) = draft
+                .data
+                .get("run")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|text| text.parse::<Id>().ok())
+            else {
+                continue;
+            };
+            if !finished_runs.contains(&run) {
+                finished_runs.push(run);
+            }
+        }
+        for run in finished_runs {
+            crate::vault::add_ephemeral_vault_deletes(&self.state, run, &mut request.vault_writes);
         }
         let preload_request = {
             let state = self
