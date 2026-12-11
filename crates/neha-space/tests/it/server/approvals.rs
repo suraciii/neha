@@ -3969,3 +3969,128 @@ async fn a_protected_read_is_refused_without_a_card() {
     local.socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// A hand-written Ask rule for a managed start is stored as the `shell` rule
+/// the approval path reads, so the same command the User guarded asks again.
+/// Stored under the tool's own name it could never match and would run
+/// silently once the Local first use was answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hand_written_managed_start_rule_asks_the_same_command() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("read_file", json!({"path": "notes.txt"})),
+            tool(
+                "process_start",
+                json!({"command": "npm run dev", "wait_ms": 0}),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    let added = command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "process_start",
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        added["tool"], "shell",
+        "the rule is stored as the shell rule the Run reads: {added}"
+    );
+
+    let run = run_of(&submit(&mut local.socket, local.chat, "start it", None).await);
+    // The machine's first use still asks; a one-off answer covers this Run.
+    let first = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(first["reason"], "first_use_local");
+    decide_approval(&mut local.socket, id_of(&first["approval"]), true, false).await;
+    answer_next_action(&mut local.device, "").await;
+
+    // The managed start now meets the hand-written Ask rule, not silence.
+    let second = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(second["tool"], "process_start");
+    assert_eq!(
+        second["reason"], "rule",
+        "the explicit Ask rule the User wrote for this command asks: {second}"
+    );
+    decide_approval(&mut local.socket, id_of(&second["approval"]), true, false).await;
+    match next_host_frame(&mut local.device).await {
+        HostFrame::ProcessStart { id, .. } => {
+            let reply = json!({
+                "session": "process-1",
+                "stdout": {"cursor": 0, "next_cursor": 0, "text": "", "lost_bytes": 0},
+                "stderr": {"cursor": 0, "next_cursor": 0, "text": "", "lost_bytes": 0},
+                "exited": false,
+                "exit_code": null,
+                "signal": null,
+                "pty": false,
+                "written": 0,
+                "note": null
+            });
+            send_device(
+                &mut local.device,
+                DeviceFrame::Result {
+                    id,
+                    status: ActionStatus::Succeeded,
+                    output: ToolOutput::full(serde_json::to_string(&reply).unwrap()),
+                    picture: None,
+                },
+            )
+            .await;
+        }
+        other => panic!("expected a process start, got {other:?}"),
+    }
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A lasting rule for a session tool that never asks could never match, so the
+/// Space refuses to record it instead of pretending it protects anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_for_a_process_tool_that_never_asks_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(&running, &invite, vec![text("done")]).await;
+    for tool_name in [
+        "process_read",
+        "process_write",
+        "process_stop",
+        "process_list",
+    ] {
+        let refused = try_command(
+            &mut local.socket,
+            Id::new(),
+            add_rule(
+                local.bot,
+                neha::record::RuleEffect::Ask,
+                tool_name,
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+            "{tool_name} must not accept a lasting rule: {refused:?}"
+        );
+    }
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
