@@ -17,7 +17,7 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha_host::hosting::{HOST_SCHEMA_VERSION, HostStore};
+use neha_host::{HOST_SCHEMA_VERSION, HostStore};
 use neha_space::secrets::Secrets;
 use neha_space::test_support::manifest_version;
 use neha_space::test_support::postgres::{

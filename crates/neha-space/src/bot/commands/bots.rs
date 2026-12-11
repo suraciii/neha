@@ -17,8 +17,9 @@ use rand::RngExt as _;
 use serde_json::{Value, json};
 
 use crate::computer_link::AccessCapabilities;
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::{ApiError, DeploymentModelCatalog};
+use crate::seam::DeploymentModelCatalog;
 use crate::state::{BotUsage, BotView, ModelView, State, primary_bot_offer_command};
 use crate::store::Store;
 

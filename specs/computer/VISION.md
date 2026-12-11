@@ -14,6 +14,8 @@ A new Bot starts on its owner's Default Computer. Its owner can create it on ano
 
 A Local Computer is a machine a User controls. It runs Neha's Computer process, connects out to the Space, and stays reachable from any client.
 
+A Bot on a Computer uses the browser, software, and specialist tools available there—including installed coding agents such as `pi` or Codex—and returns verified outcomes to the User.
+
 A Bot has one Computer, and several Bots can share one.
 
 A Computer's Screen is a panel in the Chat: the User can watch, take control, and hand back.
@@ -47,3 +49,4 @@ The panel is part of the Chat because watching a Bot work on the User's own mach
 
 - [S4 · A Bot on every machine I own](../USER-STORIES.md#s4--a-bot-on-every-machine-i-own)
 - [S6 · A Bot that starts working on this PC](../USER-STORIES.md#s6--a-bot-that-starts-working-on-this-pc)
+- [S7 · Build a product through your Bot](../USER-STORIES.md#s7--build-a-product-through-your-bot)

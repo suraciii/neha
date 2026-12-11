@@ -11,7 +11,7 @@ use neha::record::{
     UserRemoved, UserTransferred, UserUpdated,
 };
 
-use crate::projection::RunScope;
+use super::RunScope;
 
 use super::*;
 

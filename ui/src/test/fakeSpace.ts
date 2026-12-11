@@ -2532,7 +2532,6 @@ function checkCommandShape(name: string, args: unknown): void | Promise<void> {
 export class FakeCommands {
   onConnectionChange: ((connected: boolean) => void) | null = null;
   onConnectionState: ((connected: boolean) => void) | null = null;
-  onHello: ((release: string | null) => void) | null = null;
   onOutdated: ((release: string | null) => void) | null = null;
   onComputerChanged: ((computer: string) => void) | null = null;
   static current: FakeCommands | null = null;
@@ -2571,7 +2570,6 @@ export class FakeCommands {
   async subscribe(handlers: SubscriptionHandlers): Promise<void> {
     space.handlers = handlers;
     if (space.outdatedRelease !== null) this.onOutdated?.(space.outdatedRelease);
-    this.onHello?.(space.helloRelease);
     this.setConnected(true);
     // A real Space answers a subscribe with one snapshot frame, which a page
     // that asked for no cursor reads as its first page of the record.

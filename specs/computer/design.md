@@ -17,7 +17,7 @@ A Hosted Computer depends on [Space](../space/product.md) for the Workspace it k
 5. One actor controls a screen at a time.
 6. A Computer's control and its data share one outbound connection, and its screen never shares it.
 7. The end of the control stream to the Space triggers process cleanup for every command except a process a Bot started in background mode.
-8. A Bot's command runs on pipes with its output and error kept apart. Ending it ends its process tree subject to the [platform cleanup boundary](#isolation).
+8. A Bot's `shell` command runs on separate stdout and stderr pipes, while a managed PTY session combines terminal output on one pseudo-terminal stream. Ending either ends its process tree subject to the [platform cleanup boundary](#isolation).
 9. A workspace holds no record, memory, or credential of the Space. A Bot's browser profile is the Bot's own working state, and it stays with the Bot's directory.
 10. The Space holds every File, and a lost Workspace loses no File.
 11. A Worker starts only while [Billing](../billing/design.md#admission) admits its Hosted Compute.
@@ -307,7 +307,7 @@ A reset runs only when no Bot on the Computer has a queued, running, or waiting 
 
 A process-local Hosted Computer is online while the Space process runs. A worker-backed Hosted Computer is online while its Worker's channel is up.
 
-A worker-backed Hosted Computer is created without consuming compute. Its deployment starts it when the Computer has queued, running, or waiting work, or when its Operator configured it always on. It stops after an idle period with no such work.
+A worker-backed Hosted Computer is created without consuming compute. Its deployment starts it when the Computer has queued, running, or waiting work, an active managed process session, or an always-on setting. It stops after an idle period with no such work, and Billing drain, channel disconnect, or Worker stop ends active process sessions.
 
 ### Billing gates
 

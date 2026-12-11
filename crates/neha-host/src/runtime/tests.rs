@@ -1,0 +1,1332 @@
+//! Unit tests for DeploymentRuntime drain, fencing, and startup gates.
+
+use super::*;
+use crate::store::{HostSpace, HostStore};
+use neha::id::Id;
+use neha::seq::Seq;
+use neha_space::config::Storage;
+#[cfg(feature = "postgres")]
+use neha_space::home::Home;
+#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+use neha_space::store::{AppendRequest, StoreError};
+use std::time::Duration;
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn cluster_worker_cleanup_requires_an_explicit_disabled_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open(directory.path()).await.unwrap();
+    let mut hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: "http://localhost".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: true,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.role = Role::Space;
+    });
+    crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+        cp.proxy =
+            neha_space::proxy::ProxyConfig::cluster_for_test("secret", "127.0.0.1/32").unwrap();
+    });
+    let space = Id::new();
+    assert!(hosting.stop_space_workers_at(space, true, 7).await.is_err());
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.workers_disabled = true;
+    });
+    assert!(hosting.stop_space_workers_at(space, true, 7).await.is_ok());
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.role = Role::Host;
+    });
+    assert!(hosting.stop_space_workers_at(space, true, 7).await.is_err());
+    assert_eq!(
+        hosting.open_runtime("missing").await.err(),
+        Some(StatusCode::MISDIRECTED_REQUEST)
+    );
+    assert!(hosting.purge_expired_spaces().await.is_err());
+}
+
+#[tokio::test]
+async fn the_control_plane_seam_reaches_the_running_runtime() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open(directory.path()).await.unwrap();
+    let hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: "http://localhost".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: true,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    let control = hosting
+        .cp
+        .space_control()
+        .expect("an installed runtime seam");
+    // The Control Plane asked the live runtime, not a copy: the unknown
+    // Space is the runtime's own NotFound answer.
+    assert!(matches!(
+        control.sync_space_id(Id::new()).await,
+        Err(HostingError::NotFound(_))
+    ));
+}
+
+#[test]
+fn a_hosted_drain_waits_one_model_attempt_and_only_a_handoff_has_a_successor() {
+    let handoff = DrainPolicy::graceful(true)
+        .drain()
+        .expect("a waiting drain");
+    assert_eq!(handoff.budget, neha_space::model::MODEL_ATTEMPT_TIMEOUT);
+    assert!(handoff.handoff);
+    let restart = DrainPolicy::graceful(false)
+        .drain()
+        .expect("a waiting drain");
+    assert_eq!(restart.budget, neha_space::model::MODEL_ATTEMPT_TIMEOUT);
+    assert!(!restart.handoff);
+    assert!(DrainPolicy::immediate().drain().is_none());
+}
+
+/// Builds a Local test Deployment with one active Space row.
+async fn deployment_with_space(address: &str) -> (tempfile::TempDir, Arc<Hosting>, HostSpace) {
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open(directory.path()).await.unwrap();
+    let hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: "http://localhost".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    let owner = hosting
+        .cp
+        .store
+        .create_account("owner@example.com", "Owner", "unused", true, 1)
+        .await
+        .unwrap();
+    let space = hosting
+        .cp
+        .store
+        .insert_space(Id::new(), address, "Test Space", owner.id)
+        .await
+        .unwrap();
+    hosting.cp.store.activate_space(space.id).await.unwrap();
+    (directory, hosting, space)
+}
+
+#[tokio::test]
+async fn a_draining_pod_serves_its_held_spaces_and_answers_a_released_one_with_bare_421() {
+    let (directory, hosting, space) = deployment_with_space("held").await;
+    let runtime = hosting.open_runtime("held").await.expect("the Space opens");
+    // The Pod stops accepting new work, but a Space it already serves keeps
+    // serving, so in-flight commands and Bot callbacks never see the drain.
+    hosting.cp.begin_shutdown();
+    let served = hosting
+        .open_runtime("held")
+        .await
+        .expect("a held Space keeps serving while draining");
+    assert!(Arc::ptr_eq(&served.server, &runtime.server));
+    // A released Space is moved, not failing: a bare 421 while no Owner is
+    // known, never the 503 that would report a local fault.
+    hosting.stop_space_runtime(space.id).await;
+    assert_eq!(
+        hosting.open_runtime("held").await.err(),
+        Some(StatusCode::MISDIRECTED_REQUEST)
+    );
+    // An address that never existed stays 404.
+    assert_eq!(
+        hosting.open_runtime("missing").await.err(),
+        Some(StatusCode::NOT_FOUND)
+    );
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_drain_that_begins_during_an_open_aborts_the_late_runtime() {
+    let (directory, hosting, space) = deployment_with_space("racing").await;
+    let (reached, release) = crate::runtime::test_support::pause_open_for_test(space.id);
+    let opener = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("racing").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the open reaches its pause");
+    // The drain begins while the open is still running: its result must be
+    // aborted instead of inserted after the Pod stopped taking Spaces.
+    hosting.cp.begin_shutdown();
+    release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the open finishes")
+        .expect("the open task");
+    assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
+    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(
+        open_steps_for_test(space.id).is_empty(),
+        "recovery and the Run pump wake must not start on an aborted open"
+    );
+    // The next request takes the same bare 421 path.
+    assert_eq!(
+        hosting.open_runtime("racing").await.err(),
+        Some(StatusCode::MISDIRECTED_REQUEST)
+    );
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn an_open_admitted_before_shutdown_stops_at_the_opening_lock() {
+    let (directory, hosting, space) = deployment_with_space("admission-race").await;
+    let (reached, release) = pause_opening_admission_for_test(space.id);
+    let opener = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("admission-race").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the request passes admission");
+    // Readiness flips while the request is descheduled before it registers
+    // in `opening`: the opening-lock check must refuse it, so shutdown
+    // cannot see both maps empty and break with this open still pending.
+    hosting.cp.begin_shutdown();
+    release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the request finishes")
+        .expect("the request task");
+    assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
+    assert!(hosting.opening.lock().await.is_empty());
+    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(open_steps_for_test(space.id).is_empty());
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_drain_that_begins_before_recovery_aborts_the_open_without_starting_work() {
+    let (directory, hosting, space) = deployment_with_space("late-race").await;
+    let (reached, release) = pause_before_recovery_for_test(space.id);
+    let opener = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("late-race").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the open reaches its last pause");
+    // The drain begins after the lease is acquired but before recovery and
+    // the Run pump wake: no Model attempt may start on the aborted runtime.
+    hosting.cp.begin_shutdown();
+    release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the open finishes")
+        .expect("the open task");
+    assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
+    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(
+        open_steps_for_test(space.id).is_empty(),
+        "recovery and the Run pump wake must not start after the drain"
+    );
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_shutdown_during_platform_startup_refuses_the_open_before_the_wake() {
+    let (directory, hosting, space) = deployment_with_space("publish-race").await;
+    let (reached, release) = pause_before_publish_for_test(space.id);
+    let opener = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("publish-race").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the open reaches the publish boundary");
+    // The shutdown begins after the platform startup awaits but before the
+    // runtime is published: the queue wake must not start any Run.
+    hosting.cp.begin_shutdown();
+    release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the open finishes")
+        .expect("the open task");
+    assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
+    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(hosting.opening.lock().await.is_empty());
+    let steps = open_steps_for_test(space.id);
+    assert!(
+        steps.contains(&"recovery"),
+        "the platform startup ran before the boundary: {steps:?}"
+    );
+    assert!(
+        !steps.contains(&"wake"),
+        "the Run pump wake must not start after the shutdown: {steps:?}"
+    );
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_stop_during_the_expiry_startup_scan_enqueues_nothing() {
+    let (directory, hosting, space) = deployment_with_space("expiry-gate").await;
+    neha_space::test_support::expiry::force_startup_expiry_for_test(space.id, Id::new());
+    let (reached, release) =
+        neha_space::test_support::expiry::pause_startup_enqueue_for_test(space.id);
+    let opener = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("expiry-gate").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the expiry startup scan reaches its enqueue gate");
+    // The shutdown begins after the scan started but before it enqueues:
+    // the durable expiry event stays, but no Run pump may start here.
+    hosting.cp.begin_shutdown();
+    release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the open finishes")
+        .expect("the open task");
+    assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
+    assert!(
+        neha_space::test_support::expiry::startup_enqueues_for_test(space.id).is_empty(),
+        "a stopping open enqueues no Bot"
+    );
+    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(hosting.opening.lock().await.is_empty());
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_stop_during_the_automation_startup_scan_wakes_nothing() {
+    let (directory, hosting, space) = deployment_with_space("automation-gate").await;
+    neha_space::test_support::automation::force_startup_wake_for_test(space.id, Id::new());
+    let (reached, release) =
+        neha_space::test_support::automation::pause_startup_wake_for_test(space.id);
+    let opener = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("automation-gate").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the automation startup scan reaches its wake gate");
+    // The shutdown begins before the queued Standing Work is woken: no Run
+    // pump may start on the unpublished runtime.
+    hosting.cp.begin_shutdown();
+    release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the open finishes")
+        .expect("the open task");
+    assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
+    assert!(
+        neha_space::test_support::automation::startup_wakes_for_test(space.id).is_empty(),
+        "a stopping open wakes no Standing Work"
+    );
+    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(hosting.opening.lock().await.is_empty());
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_stop_interleaved_with_the_expiry_watcher_enqueues_nothing() {
+    let (directory, hosting, space) = deployment_with_space("expiry-watcher-gate").await;
+    neha_space::test_support::expiry::force_watcher_enqueue_for_test(space.id, Id::new());
+    let (watcher_reached, watcher_release) =
+        neha_space::test_support::expiry::pause_watcher_enqueue_for_test(space.id);
+    let (publish_reached, publish_release) = pause_before_publish_for_test(space.id);
+    let opener = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("expiry-watcher-gate").await })
+    };
+    // The watcher spawned by the open is already running while the rest of
+    // the startup awaits; it stops at its own enqueue gate.
+    tokio::time::timeout(Duration::from_secs(5), watcher_reached.notified())
+        .await
+        .expect("the running expiry watcher reaches its enqueue gate");
+    hosting.cp.begin_shutdown();
+    watcher_release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), publish_reached.notified())
+        .await
+        .expect("the open reaches its publish boundary");
+    publish_release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the open finishes")
+        .expect("the open task");
+    assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
+    assert!(
+        neha_space::test_support::expiry::watcher_enqueues_for_test(space.id).is_empty(),
+        "a stopping open's watcher enqueues no Bot"
+    );
+    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(hosting.opening.lock().await.is_empty());
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_stop_refuses_a_late_default_space_activation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open(directory.path()).await.unwrap();
+    let hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: "http://localhost".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    let owner = hosting
+        .cp
+        .store
+        .create_account("owner@example.com", "Owner", "unused", true, 1)
+        .await
+        .unwrap();
+    let space = hosting
+        .cp
+        .store
+        .reserve_space(Id::new(), "default", "Default", owner.id, 1, None)
+        .await
+        .unwrap();
+    assert_eq!(space.status, "creating");
+    hosting.cp.begin_shutdown();
+    assert!(hosting.ensure_default_space(&owner).await.is_err());
+    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.opening.lock().await.is_empty());
+    assert!(open_steps_for_test(space.id).is_empty());
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_restart_drain_parks_workers_and_a_handoff_does_not() {
+    let (directory, hosting, standby) = deployment_with_space("restart-drain").await;
+    hosting
+        .open_runtime("restart-drain")
+        .await
+        .expect("the Standalone Space opens");
+    hosting
+        .unload_runtime(
+            standby.id,
+            true,
+            false,
+            Some(SpaceDrain::restart(Duration::from_millis(50))),
+        )
+        .await
+        .expect("the Standalone stop");
+    assert_eq!(
+        drain_steps_for_test(standby.id),
+        [
+            "manager_stopped",
+            "parked_workers",
+            "checkpoint",
+            "removed",
+            "closed",
+        ]
+    );
+
+    // A Cluster handoff has a successor Owner, so its Hosted Workers must
+    // keep running for the Pod that claims the Space.
+    let handoff = hosting
+        .cp
+        .store
+        .insert_space(
+            Id::new(),
+            "handoff-drain",
+            "Handoff",
+            standby.owner_account_id,
+        )
+        .await
+        .expect("a second Space row");
+    hosting
+        .cp
+        .store
+        .activate_space(handoff.id)
+        .await
+        .expect("an active second Space");
+    hosting
+        .open_runtime("handoff-drain")
+        .await
+        .expect("the Cluster Space opens");
+    hosting
+        .unload_runtime(
+            handoff.id,
+            true,
+            false,
+            Some(SpaceDrain::handoff(Duration::from_millis(50))),
+        )
+        .await
+        .expect("the Cluster handoff");
+    assert_eq!(
+        drain_steps_for_test(handoff.id),
+        ["checkpoint", "removed", "closed"]
+    );
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_handoff_checkpoints_removes_closes_and_wakes_in_that_order() {
+    use axum::routing::post;
+
+    let (directory, mut hosting, space) = deployment_with_space("handoff").await;
+    // Point the handoff wake at a fake Gateway that records the request.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway_addr = listener.local_addr().unwrap();
+    let woke = Arc::new(tokio::sync::Notify::new());
+    let route_woke = Arc::clone(&woke);
+    let gateway = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/internal/spaces/{id}/wake",
+            post(move || {
+                let woke = Arc::clone(&route_woke);
+                async move {
+                    woke.notify_one();
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        let _ = axum::serve(listener, app).await;
+    });
+    hosting
+        .gateway_url
+        .set(format!("http://{gateway_addr}"))
+        .unwrap();
+    crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+        cp.proxy = neha_space::proxy::ProxyConfig::local_with_gateway_for_test("secret");
+    });
+    let runtime = hosting
+        .open_runtime("handoff")
+        .await
+        .expect("the Space opens");
+    // One unfinished Run is what makes the checkpoint write a due-now
+    // wakeup and the handoff post the wake after the close.
+    {
+        let mut state = runtime.server.state.write().expect("the Space state");
+        let run = neha_space::state::RunView {
+            result: None,
+            delivered: false,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
+            id: Id::new(),
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            command: Id::new(),
+            settles_command: true,
+            origin: neha::record::RunOrigin::User,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: None,
+            message: Id::new(),
+            thread_id: None,
+            seq: Seq::from_i64(1).unwrap(),
+            started: Some(Seq::from_i64(2).unwrap()),
+            started_at: Some(neha::time::Timestamp::UNIX_EPOCH),
+            finished_at: None,
+            status: neha_space::state::RunStatus::Running,
+            reply: None,
+            usage: None,
+            usage_seq: Seq::ZERO,
+            error: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            once_grant: None,
+            once_read_grant: None,
+            computer: None,
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+            allow_silent: false,
+        };
+        state.runs.insert(run.id, run);
+    }
+    hosting
+        .unload_runtime(
+            space.id,
+            true,
+            false,
+            Some(SpaceDrain::handoff(Duration::from_millis(50))),
+        )
+        .await
+        .expect("the handoff unload");
+    #[cfg(feature = "postgres")]
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), woke.notified())
+            .await
+            .is_ok(),
+        "the handoff wakes the Space through the Gateway"
+    );
+    #[cfg(not(feature = "postgres"))]
+    let _ = &woke;
+    assert_eq!(
+        drain_steps_for_test(space.id),
+        ["checkpoint", "removed", "closed", "wake"]
+    );
+    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    // A WS handler decides 1012 from exactly these two facts.
+    assert!(neha_space::server::test_support::pod_draining_for_test(
+        &runtime.server
+    ));
+    assert!(neha_space::server::test_support::is_closed_for_test(
+        &runtime.server
+    ));
+    gateway.abort();
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_failed_drain_checkpoint_still_closes_and_wakes_the_next_owner() {
+    use axum::routing::post;
+
+    let (directory, mut hosting, space) = deployment_with_space("failed-checkpoint").await;
+    // Point the handoff wake at a fake Gateway that records the request.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway_addr = listener.local_addr().unwrap();
+    let woke = Arc::new(tokio::sync::Notify::new());
+    let route_woke = Arc::clone(&woke);
+    let gateway = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/internal/spaces/{id}/wake",
+            post(move || {
+                let woke = Arc::clone(&route_woke);
+                async move {
+                    woke.notify_one();
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        let _ = axum::serve(listener, app).await;
+    });
+    hosting
+        .gateway_url
+        .set(format!("http://{gateway_addr}"))
+        .unwrap();
+    crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+        cp.proxy = neha_space::proxy::ProxyConfig::local_with_gateway_for_test("secret");
+    });
+    let runtime = hosting
+        .open_runtime("failed-checkpoint")
+        .await
+        .expect("the Space opens");
+    // The checkpoint fails, so the unload must settle the handoff instead
+    // of pretending the Space is safely handed off.
+    neha_space::server::test_support::fail_next_checkpoint_for_test(&runtime.server);
+    let result = hosting
+        .unload_runtime(
+            space.id,
+            true,
+            false,
+            Some(SpaceDrain::handoff(Duration::from_millis(50))),
+        )
+        .await;
+    assert!(
+        result.is_err(),
+        "a failed checkpoint stays visible to the shutdown"
+    );
+    #[cfg(feature = "postgres")]
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), woke.notified())
+            .await
+            .is_ok(),
+        "a failed checkpoint still wakes the next owner"
+    );
+    #[cfg(not(feature = "postgres"))]
+    let _ = &woke;
+    assert_eq!(
+        drain_steps_for_test(space.id),
+        ["checkpoint", "removed", "closed", "wake"],
+        "the failure path still removes, closes, and wakes"
+    );
+    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(neha_space::server::test_support::is_closed_for_test(
+        &runtime.server
+    ));
+    gateway.abort();
+    drop(directory);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn a_standalone_restart_drain_never_fires_a_gateway_wake_even_with_gateway_url_set() {
+    use axum::routing::post;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (directory, mut hosting, space) = deployment_with_space("standalone-no-wake").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway_addr = listener.local_addr().unwrap();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let route_wakes = Arc::clone(&wakes);
+    let gateway = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/internal/spaces/{id}/wake",
+            post(move || {
+                let wakes = Arc::clone(&route_wakes);
+                async move {
+                    wakes.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        let _ = axum::serve(listener, app).await;
+    });
+    hosting
+        .gateway_url
+        .set(format!("http://{gateway_addr}"))
+        .unwrap();
+    crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+        cp.proxy = neha_space::proxy::ProxyConfig::local_with_gateway_for_test("secret");
+    });
+    let runtime = hosting
+        .open_runtime("standalone-no-wake")
+        .await
+        .expect("the Space opens");
+    {
+        let mut state = runtime.server.state.write().expect("the Space state");
+        let run = neha_space::state::RunView {
+            result: None,
+            delivered: false,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
+            id: Id::new(),
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            command: Id::new(),
+            settles_command: true,
+            origin: neha::record::RunOrigin::User,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: None,
+            message: Id::new(),
+            thread_id: None,
+            seq: Seq::from_i64(1).unwrap(),
+            started: Some(Seq::from_i64(2).unwrap()),
+            started_at: Some(neha::time::Timestamp::UNIX_EPOCH),
+            finished_at: None,
+            status: neha_space::state::RunStatus::Running,
+            reply: None,
+            usage: None,
+            usage_seq: Seq::ZERO,
+            error: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            once_grant: None,
+            once_read_grant: None,
+            computer: None,
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+            allow_silent: false,
+        };
+        state.runs.insert(run.id, run);
+    }
+    let wake = hosting
+        .drain_space(
+            space.id,
+            Some(SpaceDrain::restart(Duration::from_millis(50))),
+        )
+        .await;
+    assert!(
+        wake.is_none(),
+        "a Standalone restart drain must never spawn a Gateway handoff wake"
+    );
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    assert!(
+        !drain_steps_for_test(space.id).contains(&"wake"),
+        "no wake step is recorded for a Standalone restart drain"
+    );
+    gateway.abort();
+    drop(directory);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn concurrent_open_runtime_and_unload_runtime_during_drain_never_double_teardown() {
+    let (directory, hosting, space) = deployment_with_space("concurrent-teardown").await;
+    let (reached, release) = pause_before_publish_for_test(space.id);
+    let opener = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("concurrent-teardown").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the open reaches its publish boundary");
+    // Release the open without starting shutdown yet, then immediately
+    // start shutdown and unload concurrently with `open_runtime`'s
+    // post-init publish checks.
+    hosting.cp.begin_shutdown();
+    let unloader = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move {
+            hosting
+                .drain_space(
+                    space.id,
+                    Some(SpaceDrain::handoff(Duration::from_millis(50))),
+                )
+                .await
+        })
+    };
+    release.notify_one();
+    let open_result = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("open_runtime finishes")
+        .expect("open_runtime task");
+    let _ = tokio::time::timeout(Duration::from_secs(5), unloader)
+        .await
+        .expect("drain_space finishes")
+        .expect("drain_space task");
+    assert_eq!(open_result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
+    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.opening.lock().await.is_empty());
+    drop(directory);
+}
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test]
+async fn a_fenced_pod_returns_503_over_421_and_skips_drain_checkpoint() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL fenced-drain test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (directory, mut hosting, space) = deployment_with_space("fenced-drain").await;
+    let (pool, _schema) = neha_space::postgres::test_pool(&url).await.unwrap();
+    let control = neha_space::postgres::control_pool_from(&pool)
+        .await
+        .unwrap();
+    let node =
+        neha_space::postgres::cluster::ClusterNode::start(control, "127.0.0.1:7337".to_owned())
+            .await
+            .unwrap();
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.cluster_node = Some(Arc::clone(&node));
+    });
+    let runtime = hosting
+        .open_runtime("fenced-drain")
+        .await
+        .expect("the Space opens");
+    // Fence the Pod AND begin shutdown together: fencing must outrank
+    // draining everywhere (503 on open_runtime, and unload_runtime skips
+    // checkpoint_for_drain / settle_handoff / wake).
+    hosting.cp.begin_shutdown();
+    node.expire_watchdog_for_test();
+    let wake = hosting
+        .drain_space(
+            space.id,
+            Some(SpaceDrain::handoff(Duration::from_millis(50))),
+        )
+        .await;
+    assert!(wake.is_none(), "a fenced Pod never fires a handoff wake");
+    assert!(
+        drain_steps_for_test(space.id).is_empty(),
+        "a fenced Pod bypasses the drain checkpoint/handoff steps"
+    );
+    assert!(runtime.is_closed());
+    assert_eq!(
+        hosting.open_runtime("fenced-drain").await.err(),
+        Some(StatusCode::SERVICE_UNAVAILABLE),
+        "fencing outranks draining and returns 503 instead of 421"
+    );
+    drop(directory);
+}
+
+#[tokio::test]
+async fn readiness_answers_503_while_draining_and_liveness_stays_ok() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open(directory.path()).await.unwrap();
+    let hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: "http://localhost".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: true,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    let app = crate::control_plane::routes::router(Arc::clone(&hosting.cp));
+    let ready = |app: Router| async move {
+        app.oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    };
+    assert_eq!(ready(app.clone()).await.status(), StatusCode::OK);
+    hosting.cp.begin_shutdown();
+    assert_eq!(
+        ready(app.clone()).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let health = app
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn drain_and_passivation_release_the_lease_and_remove_the_runtime() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL drain test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open(directory.path()).await.unwrap();
+    let mut hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: "http://localhost".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: true,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    for passivate in [false, true] {
+        let space = Id::new();
+        let control = neha_space::postgres::control_pool_from(&pool)
+            .await
+            .unwrap();
+        let server = Arc::new(
+            neha_space::server::test_support::open_postgres(
+                Home::open(directory.path().join(space.to_string())).unwrap(),
+                (*pool).clone(),
+                control,
+                space,
+            )
+            .await
+            .unwrap(),
+        );
+        crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.cluster_node =
+                Some(neha_space::server::test_support::cluster_node_for_test(&server).unwrap());
+        });
+        hosting
+            .spaces
+            .lock()
+            .await
+            .insert(space, Arc::new(SpaceRuntime::from_server_for_test(server)));
+        if passivate {
+            hosting
+                .unload_runtime(space, true, true, None)
+                .await
+                .unwrap();
+        } else {
+            hosting
+                .drain_space(space, Some(SpaceDrain::handoff(Duration::from_millis(50))))
+                .await;
+        }
+        assert!(!hosting.spaces.lock().await.contains_key(&space));
+        let lease = neha_space::postgres::cluster::lease_for_test(&pool, space)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lease.0, None);
+        assert!(lease.2);
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn fencing_clears_an_in_flight_opening_without_waiting_for_it() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL opening-fence test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open(directory.path()).await.unwrap();
+    let mut hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: "http://localhost".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: true,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let control = neha_space::postgres::control_pool_from(&pool)
+        .await
+        .unwrap();
+    let node =
+        neha_space::postgres::cluster::ClusterNode::start(control, "127.0.0.1:7337".to_owned())
+            .await
+            .unwrap();
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.cluster_node = Some(Arc::clone(&node));
+    });
+
+    let space = Id::new();
+    let cell = Arc::new(tokio::sync::OnceCell::new());
+    let started = Arc::new(tokio::sync::Notify::new());
+    let waiting = started.notified();
+    let opening = tokio::spawn({
+        let cell = Arc::clone(&cell);
+        let started = Arc::clone(&started);
+        async move {
+            let _ = cell
+                .get_or_init(|| async {
+                    started.notify_one();
+                    std::future::pending::<Result<Arc<SpaceRuntime>, String>>().await
+                })
+                .await;
+        }
+    });
+    waiting.await;
+    hosting.opening.lock().await.insert(space, cell);
+    node.expire_watchdog_for_test();
+
+    tokio::time::timeout(Duration::from_secs(1), hosting.cluster_round(false))
+        .await
+        .expect("fencing must not wait for an in-flight OnceCell")
+        .unwrap();
+    assert!(
+        !hosting.opening.lock().await.contains_key(&space),
+        "fencing forgets the in-flight opening"
+    );
+    opening.abort();
+}
+
+#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+async fn open_postgres_runtime(
+    root: std::path::PathBuf,
+    pool: Arc<sqlx::postgres::PgPool>,
+    space: Id,
+) -> Arc<SpaceServer> {
+    let control = neha_space::postgres::control_pool_from(&pool)
+        .await
+        .unwrap();
+    Arc::new(
+        neha_space::server::test_support::open_postgres(
+            Home::open(root).unwrap(),
+            (*pool).clone(),
+            control,
+            space,
+        )
+        .await
+        .unwrap(),
+    )
+}
+
+#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+async fn postgres_hosting() -> Option<(tempfile::TempDir, Arc<Hosting>, Arc<sqlx::postgres::PgPool>)>
+{
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL Hosting test: NEHA_TEST_DATABASE_URL is not set");
+        return None;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open(directory.path()).await.unwrap();
+    let hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: "http://localhost".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: true,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    Some((directory, hosting, pool))
+}
+
+#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+fn invitation_event() -> neha::record::EventDraft {
+    neha::record::EventDraft::new(
+        neha::record::EventKind::InvitationChanged,
+        neha::record::Author::User(Id::new()),
+        serde_json::json!({}),
+    )
+}
+
+#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+#[tokio::test(flavor = "multi_thread")]
+async fn fatal_projection_unloads_only_the_failed_space_and_releases_its_lease() {
+    let Some((directory, mut hosting, pool)) = postgres_hosting().await else {
+        return;
+    };
+    let failed = Id::new();
+    let healthy = Id::new();
+    let failed_server =
+        open_postgres_runtime(directory.path().join("failed"), Arc::clone(&pool), failed).await;
+    let healthy_server =
+        open_postgres_runtime(directory.path().join("healthy"), Arc::clone(&pool), healthy).await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.cluster_node =
+            neha_space::server::test_support::cluster_node_for_test(&failed_server);
+    });
+    let healthy_before = neha_space::postgres::cluster::lease_for_test(&pool, healthy)
+        .await
+        .unwrap()
+        .unwrap();
+    let failed_runtime = Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(
+        &failed_server,
+    )));
+    failed_runtime.spawn_background_for_test(std::future::pending());
+    hosting
+        .spaces
+        .lock()
+        .await
+        .insert(failed, Arc::clone(&failed_runtime));
+    hosting.spaces.lock().await.insert(
+        healthy,
+        Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(
+            &healthy_server,
+        ))),
+    );
+
+    neha_space::server::test_support::fail_after_apply_for_test(&failed_server);
+    let error = neha_space::server::test_support::append_for_test(
+        &failed_server,
+        AppendRequest::new(
+            Id::new(),
+            "fatal-projection".to_owned(),
+            vec![invitation_event()],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, StoreError::FatalProjection(_)));
+    assert!(neha_space::server::test_support::is_closed_for_test(
+        &failed_server
+    ));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while failed_runtime.background_tasks_running_for_test() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a fatal projection cancels the Space's tracked tasks");
+
+    hosting.cluster_round(true).await.unwrap();
+
+    assert!(!hosting.spaces.lock().await.contains_key(&failed));
+    assert!(hosting.spaces.lock().await.contains_key(&healthy));
+    let failed_lease = neha_space::postgres::cluster::lease_for_test(&pool, failed)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed_lease.0, None);
+    assert_eq!(
+        neha_space::postgres::cluster::lease_for_test(&pool, healthy)
+            .await
+            .unwrap()
+            .unwrap(),
+        healthy_before
+    );
+    neha_space::server::test_support::append_for_test(
+        &healthy_server,
+        AppendRequest::new(
+            Id::new(),
+            "healthy-after-fatal".to_owned(),
+            vec![invitation_event()],
+        ),
+    )
+    .await
+    .unwrap();
+}
+
+#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_lease_unload_preserves_the_new_owners_lease_and_fencing_token() {
+    let Some((directory, mut hosting, pool)) = postgres_hosting().await else {
+        return;
+    };
+    let space = Id::new();
+    let old_server =
+        open_postgres_runtime(directory.path().join("old-owner"), Arc::clone(&pool), space).await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.cluster_node = neha_space::server::test_support::cluster_node_for_test(&old_server);
+    });
+    hosting.spaces.lock().await.insert(
+        space,
+        Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(&old_server))),
+    );
+
+    let bumped = neha_space::postgres::cluster::bump_fencing_token(&pool, space)
+        .await
+        .unwrap();
+    let new_root = directory.path().join("new-owner");
+    std::fs::create_dir_all(new_root.join("secrets")).unwrap();
+    std::fs::copy(
+        directory.path().join("old-owner/secrets/master.key"),
+        new_root.join("secrets/master.key"),
+    )
+    .unwrap();
+    let new_server = open_postgres_runtime(new_root, Arc::clone(&pool), space).await;
+    let new_token = neha_space::postgres::cluster::fencing_token_for_test(&pool, space)
+        .await
+        .unwrap();
+    assert!(new_token > bumped);
+    let new_lease = neha_space::postgres::cluster::lease_for_test(&pool, space)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        new_lease.0,
+        neha_space::server::test_support::pod_id_for_test(&new_server)
+    );
+
+    let error = neha_space::server::test_support::append_for_test(
+        &old_server,
+        AppendRequest::new(
+            Id::new(),
+            "stale-owner".to_owned(),
+            vec![invitation_event()],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, StoreError::AlreadyOwned));
+    assert!(!old_server.is_live_owner());
+    assert!(
+        !neha_space::server::test_support::cluster_node_for_test(&old_server)
+            .unwrap()
+            .is_fenced()
+    );
+
+    hosting.cluster_round(false).await.unwrap();
+
+    assert!(!hosting.spaces.lock().await.contains_key(&space));
+    assert_eq!(
+        neha_space::postgres::cluster::lease_for_test(&pool, space)
+            .await
+            .unwrap()
+            .unwrap(),
+        new_lease
+    );
+    neha_space::server::test_support::append_for_test(
+        &new_server,
+        AppendRequest::new(
+            Id::new(),
+            "new-owner-after-unload".to_owned(),
+            vec![invitation_event()],
+        ),
+    )
+    .await
+    .unwrap();
+}
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn fencing_while_open_is_unpublished_still_aborts_the_runtime() {
+    let Some((directory, mut hosting, pool)) = postgres_hosting().await else {
+        return;
+    };
+    let space = Id::new();
+    let server =
+        open_postgres_runtime(directory.path().join("space"), Arc::clone(&pool), space).await;
+    let node = neha_space::server::test_support::cluster_node_for_test(&server)
+        .expect("postgres cluster node");
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.cluster_node = Some(Arc::clone(&node));
+    });
+
+    let runtime = Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(&server)));
+    runtime.spawn_background_for_test(std::future::pending());
+    let cell: OpeningCell = Arc::new(tokio::sync::OnceCell::new());
+    let _ = cell.set(Ok(Arc::clone(&runtime)));
+    hosting
+        .opening
+        .lock()
+        .await
+        .insert(space, Arc::clone(&cell));
+
+    // Fencing clears `self.opening` without tearing down the in-flight cell.
+    node.expire_watchdog_for_test();
+    hosting.cluster_round(false).await.unwrap();
+    assert!(!hosting.opening.lock().await.contains_key(&space));
+    assert!(!runtime.is_closed());
+
+    // `open_runtime`'s post-await fence branch calls `abort_unpublished_open`.
+    hosting
+        .abort_unpublished_open(space, &cell, &runtime, false)
+        .await;
+    assert!(
+        runtime.is_closed(),
+        "fencing must still close an unpublished runtime after cluster_round clears opening"
+    );
+    assert_eq!(runtime.background_tasks_running_for_test(), 0);
+}

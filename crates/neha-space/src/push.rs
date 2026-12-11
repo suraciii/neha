@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{
     ApprovalRequested, Author, Event, EventKind, MessageAdded, NotificationScope,
@@ -32,11 +33,31 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
 
+use crate::presence::NoticeKind;
 use crate::secrets::{Secrets, SecretsError};
-use crate::server::SpaceServer;
-use crate::state::State;
-use crate::store::Store as DatabaseStore;
+use crate::state::{SharedState, State};
 use crate::store::read::{PushMessage, PushNotificationRequest, PushNotifications, PushRun};
+use crate::store::{ProjectedStore, Store as DatabaseStore};
+
+/// Session-liveness and presence queries the Web Push worker uses without
+/// holding `SpaceServer`.
+pub(crate) trait PushHost: Send + Sync {
+    /// Returns the currently live session ids for one Account.
+    fn live_session_ids(&self, account: Id) -> BoxFuture<'_, HashSet<Id>>;
+    /// Returns whether one Account session is still live.
+    fn session_exists(&self, account: Id, session: Id) -> BoxFuture<'_, bool>;
+    /// Returns whether an active desktop session already suppresses a notice.
+    fn suppresses(&self, account: Id, kind: NoticeKind, conversation: Id) -> bool;
+}
+
+/// Narrow handles the Web Push follower task owns.
+pub(crate) struct PushContext {
+    pub(crate) push: Arc<Push>,
+    pub(crate) store: Arc<ProjectedStore>,
+    pub(crate) state: SharedState,
+    pub(crate) events: tokio::sync::broadcast::Sender<Event>,
+    pub(crate) host: Arc<dyn PushHost>,
+}
 
 const MAX_SUBSCRIPTIONS: usize = 10;
 const MAX_ENDPOINT_BYTES: usize = 2_048;
@@ -557,7 +578,7 @@ impl Push {
     }
 
     /// Builds one batch's notifications from one projection snapshot.
-    async fn notices_batch(&self, server: &Arc<SpaceServer>, events: &[Event]) -> Vec<Notice> {
+    async fn notices_batch(&self, context: &PushContext, events: &[Event]) -> Vec<Notice> {
         if self.public.is_none() {
             return Vec::new();
         }
@@ -565,7 +586,7 @@ impl Push {
         let mut projections = PushNotifications::default();
         if !request.runs.is_empty() || !request.messages.is_empty() || !request.bots.is_empty() {
             let runs_before = {
-                let Ok(state) = server.state.read() else {
+                let Ok(state) = context.state.read() else {
                     return Vec::new();
                 };
                 request
@@ -575,7 +596,7 @@ impl Push {
                     .copied()
                     .collect::<HashSet<_>>()
             };
-            projections = match server.store.reader().push_notifications(request).await {
+            projections = match context.store.reader().push_notifications(request).await {
                 Ok(projections) => projections,
                 Err(_) => {
                     crate::metrics::install().store_error("push_notifications");
@@ -589,7 +610,7 @@ impl Push {
                     return Vec::new();
                 }
             };
-            let Ok(state) = server.state.read() else {
+            let Ok(state) = context.state.read() else {
                 return Vec::new();
             };
             // A Run present before SQL but absent afterwards was deleted in the
@@ -599,7 +620,7 @@ impl Push {
                 .runs
                 .retain(|run, _| !runs_before.contains(run) || state.runs.contains_key(run));
         }
-        let Ok(state) = server.state.read() else {
+        let Ok(state) = context.state.read() else {
             return Vec::new();
         };
         let mut notices = events
@@ -995,10 +1016,10 @@ fn check_public_addresses(
 /// task must see. The task subscribes first, then catches up through the store,
 /// because an event recorded between the capture and the subscription is in
 /// neither the channel nor before the cursor.
-pub(crate) fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
+pub(crate) fn spawn(context: PushContext, mut cursor: Seq) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut receiver = server.events.subscribe();
-        catch_up(&server, &mut cursor).await;
+        let mut receiver = context.events.subscribe();
+        catch_up(&context, &mut cursor).await;
         loop {
             match receiver.recv().await {
                 Ok(event) => {
@@ -1009,7 +1030,7 @@ pub(crate) fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()>
                     // later sequence may arrive first. Drain the ordered record
                     // instead of advancing the cursor over the missing event.
                     if cursor.next() != Some(event.seq) {
-                        catch_up(&server, &mut cursor).await;
+                        catch_up(&context, &mut cursor).await;
                         continue;
                     }
                     let mut batch = vec![event];
@@ -1034,19 +1055,19 @@ pub(crate) fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()>
                             Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                         }
                     }
-                    process_batch(&server, batch, &mut cursor).await;
+                    process_batch(&context, batch, &mut cursor).await;
                     if recover {
-                        catch_up(&server, &mut cursor).await;
+                        catch_up(&context, &mut cursor).await;
                     }
                 }
-                Err(RecvError::Lagged(_)) => catch_up(&server, &mut cursor).await,
+                Err(RecvError::Lagged(_)) => catch_up(&context, &mut cursor).await,
                 Err(RecvError::Closed) => break,
             }
         }
     })
 }
 
-async fn process_batch(server: &Arc<SpaceServer>, events: Vec<Event>, cursor: &mut Seq) {
+async fn process_batch(context: &PushContext, events: Vec<Event>, cursor: &mut Seq) {
     let Some(last) = events.last().map(|event| event.seq) else {
         return;
     };
@@ -1054,24 +1075,21 @@ async fn process_batch(server: &Arc<SpaceServer>, events: Vec<Event>, cursor: &m
         return;
     }
     *cursor = last;
-    let notices = server.push.notices_batch(server, &events).await;
+    let notices = context.push.notices_batch(context, &events).await;
     for notice in notices {
-        process_notice(server, &notice).await;
+        process_notice(context, &notice).await;
     }
-    server
+    context
         .push
         .processed
         .store(last.as_i64() as u64, Ordering::SeqCst);
 }
 
-async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
+async fn process_notice(context: &PushContext, notice: &Notice) {
     // A notice belongs to the sessions that exist now: a revoked browser, a
     // changed password, or a sign-out everywhere stops its device.
-    let live = server
-        .live_session_ids(notice.account)
-        .await
-        .unwrap_or_default();
-    let Some((subscriptions, payload)) = server.push.jobs(notice, &live).await else {
+    let live = context.host.live_session_ids(notice.account).await;
+    let Some((subscriptions, payload)) = context.push.jobs(notice, &live).await else {
         return;
     };
     // Sends are sequential: two notifications for one Chat must not race and
@@ -1085,17 +1103,13 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
         let Some(session) = subscription.session else {
             continue;
         };
-        if !server
-            .session_exists(notice.account, session)
-            .await
-            .unwrap_or(false)
-        {
+        if !context.host.session_exists(notice.account, session).await {
             continue;
         }
         let live_now = std::collections::HashSet::from([session]);
         // A slow earlier endpoint can outlive a membership or access change.
         // Recheck the notice's audience immediately before this HTTP request.
-        let (allowed, suppressed) = match server.state.read() {
+        let (allowed, suppressed) = match context.state.read() {
             Ok(state) => {
                 // A departure notice outlives the Bot and Conversation it
                 // refers to. The subscription owner is the creator the
@@ -1112,7 +1126,7 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
                                 state.can_use_bot(bot, notice.account).is_some()
                             })));
                 let suppressed = state.notification_muted(notice.account, notice.scope, notice.bot)
-                    || server.presence.suppresses(
+                    || context.host.suppresses(
                         notice.account,
                         notice.attention,
                         notice.conversation,
@@ -1124,7 +1138,7 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
         if !allowed {
             break;
         }
-        match server
+        match context
             .push
             .readiness(notice, &subscription, &live_now, suppressed)
             .await
@@ -1138,9 +1152,9 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
             Readiness::Gone => continue,
             Readiness::Ready => {}
         }
-        match server.push.deliver(&subscription, &payload).await {
+        match context.push.deliver(&subscription, &payload).await {
             Delivery::Sent => {}
-            Delivery::Gone => server.push.remove(&subscription).await,
+            Delivery::Gone => context.push.remove(&subscription).await,
             Delivery::CoolingDown { retry_ms } => {
                 let host = endpoint_host(&subscription.endpoint);
                 tracing::debug!(
@@ -1161,15 +1175,15 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
     }
 }
 
-async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq) {
-    let reader = server.store.reader();
+async fn catch_up(context: &PushContext, cursor: &mut Seq) {
+    let reader = context.store.reader();
     loop {
         let before = *cursor;
         let Ok(page) = reader.events_from(before, 256).await else {
             return;
         };
         if !page.events.is_empty() {
-            process_batch(server, page.events, cursor).await;
+            process_batch(context, page.events, cursor).await;
         }
         if page.next <= before {
             return;

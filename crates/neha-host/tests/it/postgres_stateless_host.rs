@@ -15,8 +15,8 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
-use neha_host::hosting::{Config, Hosting, Mailer, Role, RunningHosting};
 use neha_host::test_support::postgres as pg_test;
+use neha_host::{Config, Hosting, Mailer, Role, RunningHosting};
 use neha_space::config::Storage;
 use neha_space::server::test_support as server_test;
 use neha_space::workers::WorkerConfig;
@@ -1919,7 +1919,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     let invitation = invitation.json::<Value>().await.unwrap();
     let invitation_token = token(invitation["url"].as_str().unwrap());
     let (reached, release) =
-        neha_host::hosting::test_support::pause_member_provision_for_test(space_id);
+        neha_host::test_support::hosting::pause_member_provision_for_test(space_id);
     let registering_host = Arc::clone(&host);
     let registering_token = invitation_token.clone();
     let registering = tokio::spawn(async move {
@@ -3189,8 +3189,8 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
     .await
     .unwrap();
 
-    let (reached, release) = neha_host::hosting::pause_unfreeze_cleanup_for_test(space_id);
-    let done = neha_host::hosting::unfreeze_done_for_test(space_id);
+    let (reached, release) = neha_host::test_support::pause_unfreeze_cleanup_for_test(space_id);
+    let done = neha_host::test_support::unfreeze_done_for_test(space_id);
     let client = host.client.clone();
     let base = host.base.clone();
     let cookie = root_cookie.clone();

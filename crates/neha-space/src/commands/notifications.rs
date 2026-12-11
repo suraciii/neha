@@ -4,8 +4,8 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, NotificationScope};
 use serde_json::{Value, json};
 
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 use crate::state::State;
 
 use super::{CommandContext, Outcome, append, replay_owned};

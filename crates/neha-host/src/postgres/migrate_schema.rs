@@ -914,13 +914,22 @@ mod tests {
             .await
             .unwrap();
         let refused = verify_schema_versions(&runtime).await.unwrap_err();
-        assert!(refused.to_string().contains("older than 39"), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("older than {}", SCHEMA_VERSION - 2)),
+            "{refused}"
+        );
         let mut transaction = admin.begin().await.unwrap();
         let refused = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap_err();
         assert!(
-            refused.to_string().contains("Space 39 through 41"),
+            refused.to_string().contains(&format!(
+                "Space {} through {}",
+                SCHEMA_VERSION - 2,
+                SCHEMA_VERSION
+            )),
             "{refused}"
         );
         transaction.rollback().await.unwrap();

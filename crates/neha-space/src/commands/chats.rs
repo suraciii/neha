@@ -21,8 +21,8 @@ use serde_json::json;
 use crate::blobs::Blobs;
 use crate::conversation::access::require_group_bot_access;
 use crate::conversation::drafts::file_added;
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 use crate::state::{ChatListEntry, ChatStatus, ChatView, ConversationView, GroupView, State};
 use crate::store::ProjectedStore;
 

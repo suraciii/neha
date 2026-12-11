@@ -11,7 +11,7 @@ The **browser client** is the Space-served client a User reaches over HTTP and o
 1. The Space serves the browser client from its own origin.
 2. The browser client keeps every Session token only in an HttpOnly cookie.
 3. The browser client never puts the token in JavaScript state, local storage, or a URL.
-4. The browser client shows only the Chats, Groups, and Bots the signed-in User can read.
+4. The browser client shows only the Chats, Groups, Boards, and Bots the signed-in User can read.
 5. A browser client reaches one Space at a time; a multi-Space Deployment also serves its Control Plane and Your Spaces at the root origin.
 
 ## Joining
@@ -360,13 +360,13 @@ The avatar at the top left of the roster opens the account menu, and the plus at
 
 The search field sits directly below the header. The list scrolls between the field and the roster's foot and shows the Bots the User owns or can use in record order.
 
-The New menu offers **New Bot** and **New Group**. A Space with no Provider, or with no default Model, offers no New Bot item, so the menu lists New Group alone. Escape closes the menu and returns the focus to the plus.
+The New menu offers **New Bot**, **New Board**, and **New Group**. A Space with no Provider, or with no default Model, offers no New Bot item, so the menu lists New Board and New Group. Escape closes the menu and returns the focus to the plus.
 
 | Row | What it opens |
 | --- | --- |
 | A Bot | The Bot's Chat |
-| Boards | The Boards surface |
-| All Tasks | Every readable Task across the Space's Boards |
+| Active Boards | Each readable active Board, with an Archived toggle when archived Boards exist |
+| All Tasks | Every readable Task across the Space's active Boards |
 | Automations | Every Automation the User MAY manage, grouped by Bot |
 | Plugins | The unified Plugins view, with Discover selected by default |
 | Vault | The Vault workspace, where the User sees and changes their Vault entries |
@@ -394,19 +394,19 @@ The New menu's **New Group** opens a sheet that asks for a name, User and Bot me
 
 A Group header names the Group and shows its view switch, member pictures, and state. Selecting the members control opens a sheet with User and Bot Grants, the `Everyone` role, and each Bot's subscription. The Group Owner and Users with `Manage` change Grants; a Bot's owner can remove its Bot.
 
-A Group has four views: `Stream`, `Threads`, `Board`, and `Canvas`. The client remembers the selected view for each Group in this browser. The default is `Stream`, and the choice creates no Record.
+A Group has three views: `Stream`, `Threads`, and `Canvas`. The client remembers the selected view for each Group in this browser. The default is `Stream`, and the choice creates no Record.
 
 In `Stream`, the composer starts a new Thread and its placeholder says `Start a new thread…`. Each Root card shows the latest Reply preview and a reply count such as `N replies`.
 
 On a viewport 1280 CSS pixels or wider, sending a top-level Message opens that Thread in the right panel and moves focus there. On a viewport 900 CSS pixels or narrower, a Thread opens as a single pushed surface with Back.
 
-`Threads` lists active Threads by latest activity and offers a new-Thread composer. `Board` shows the attached Board's Tasks by state. Every view opens the same `ThreadView`.
+`Threads` lists active Threads by latest activity and offers a new-Thread composer. Every view opens the same `ThreadView`, where a User with `Post` or `Manage` MAY promote a Thread Root onto a Board.
 
 `Canvas` shows the Group's shared Markdown document with its revision and last writer. Users with `Post` or `Manage`, and the Group's Bots, edit it; every reader reads it.
 
-On a viewport 1280 CSS pixels or wider the Canvas opens in the right panel beside the selected `Stream`, `Threads`, or `Board` view. On a narrower viewport it is one pushed surface with Back.
+On a viewport 1280 CSS pixels or wider the Canvas opens in the right panel beside the selected `Stream` or `Threads` view. On a narrower viewport it is one pushed surface with Back.
 
-While the Canvas is open, the composer stays available beside `Stream` and `Threads`; `Board` and the narrow pushed Canvas show none.
+While the Canvas is open, the composer stays available beside `Stream` and `Threads`; the narrow pushed Canvas shows none.
 
 A save uses the revision the reader saw. A conflict says the Canvas changed and offers a reload; the client never overwrites the newer text silently.
 
@@ -422,7 +422,7 @@ The confirmation names the Bot and states what deletion removes: its private Cha
 
 Cancel takes the focus. [Bot](../bot/product.md#deleting-a-bot) owns what deletion does.
 
-The Bot and its Chats leave the client. Group Messages from that Bot keep their place with a deleted-name marker.
+The Bot and its Chats leave the client. Group and Board Messages from that Bot keep their place with a deleted-name marker.
 
 On a wide viewport the client then opens the Primary Bot's Chat. On a phone it returns to the list. A deletion another client made only cleans up and never moves the reader from a newer view.
 
@@ -436,11 +436,11 @@ Every Group reader sees the standard Question Card and whom it waits for. Users 
 
 ## Boards
 
-The roster offers **Boards** and **All Tasks**. A Board shows readable Tasks from its attached Groups; **All Tasks** shows every readable Task across Boards.
+The roster lists the User's active readable Boards and offers **All Tasks** across active Boards. A User opens a new Board solo or shared from the New menu or through a Bot with Space management, without creating a Group first.
 
-A Board view groups Tasks by state and filters by tags. A client-side assignee narrowing changes no Board. Selecting a Task opens its Group `ThreadView`.
+A Board opens on its `Tasks` view and offers `Canvas` and `Outputs` beside it. Selecting a Task opens its `ThreadView`, and client-side tag or assignee filters narrow the view without changing the Board.
 
-The Boards surface creates and manages Boards, their claimants, tags, and attached Groups. A User with Group `Manage` can attach or detach that Group's one Board.
+A Board Owner or a User with Board `Manage` shares the Board, changes its claimants, or archives and restores it. Archived Boards leave the active roster and remain readable from the Archived filter and Search.
 
 ## Automations
 
@@ -462,7 +462,7 @@ An installed client keeps its shell when the Space cannot be reached and offers 
 
 An installed browser client can receive a system notification when a Bot finishes or fails a run or waits on a request Card; [Notification](../messaging/notification/product.md#what-starts-a-notification) lists those requests. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite.
 
-A Notification names what happened and who caused it, carries no work content, and opens its Chat or Group Thread at the reply Message or request Card. Bot work names the Bot; `@` addressing names the sender.
+A Notification names what happened and who caused it, carries no work content, and opens its Chat, Group Thread, or Board Thread at the reply Message or request Card. Bot work names the Bot; `@` addressing names the sender.
 
 A User can mute Notifications within one scope.
 
@@ -470,11 +470,12 @@ A User can mute Notifications within one scope.
 | --- | --- |
 | One Bot | The Bot's details panel and roster row menu |
 | One Group | The Group header |
+| One Board | The Board header |
 | The whole Space | [Settings → Personal → Notifications](#notifications) |
 
 Each mute belongs to the signed-in User, applies to all that User's devices, and changes no unread or waiting state. Unmuting restores later delivery for that scope. The User can also turn notifications on or off for this device in [Settings → Personal → Notifications](#notifications).
 
-While the User actively uses a desktop client, the client renews an [Active lease](../messaging/notification/product.md#desktop-activity) for the open Chat or Group. It reports only that Chat or Group, never Message or work content.
+While the User actively uses a desktop client, the client renews an [Active lease](../messaging/notification/product.md#desktop-activity) for the open Chat, Group, or Board. It reports only that Chat, Group, or Board, never Message or work content.
 
 The client stops reporting when its window is no longer visible and focused, the User has not interacted recently, or the client disconnects. The lease then expires.
 
@@ -522,15 +523,15 @@ Updates have two independent layers. The Space layer replaces the browser client
 
 ### Space page updates
 
-The Space serves the built client. Each build carries a release identity in its entry point, and the Space reports the identity of the entry point it serves when it opens a session. A page compares its own identity with the Space's.
+The Space serves the built client. Each build carries a release identity in its entry point, and the Space reports its own release identity when it opens a session.
 
-When both identities are known and differ, and the Space accepted the page's protocol, the page keeps working silently. It opens no prompt or dialog and does not reload for the build change; the build it runs keeps talking to the Space for as long as the Space accepts that build's protocol.
+When the Space accepts the page's protocol, the page keeps working silently even when the Space serves a newer build. It opens no prompt or dialog and does not reload for the build change.
 
-A failed dynamic import is the one automatic reload. An installed page that asks for an asset the Space no longer serves reloads itself once to load the current entry point. The client records that reload in the tab, so a chunk that stays broken cannot reload the page more than once in ten seconds.
+A user-triggered dynamic import whose asset the Space no longer serves is the one automatic reload. Speculative background warm-ups MUST NOT trigger a reload. When the Space or Host is reachable, the client records the reload in the tab (limiting automatic reloads to once in ten seconds), drops the worker's cached shell entry, and reloads once.
 
-That reload drops the worker's cached shell entry first, so it cannot reopen the build that asked for the missing asset. Nothing else reloads without the User's action.
+When the client is offline or the Space cannot be reached, a failed dynamic import MUST keep the page and the worker's cached shell entry intact. Nothing else reloads without the User's action.
 
-When the User reloads, the page loads the build the Space serves now. The page reads the entry point from a route the client's worker does not answer, verifies it, and only then leaves the page. A failed read keeps the page.
+When the User triggers a recovery reload from the client, the page loads the build the Space serves now. It reads the entry point from a route the client's worker does not answer, verifies it, drops the worker's cached shell entry, and only then leaves the page. A failed read keeps the page.
 
 When the Space refuses the page's protocol, the page cannot talk to it at all. It replaces the client with one state that says the page needs a reload; that reload loads the Space's build. It never shows first-run setup for a Space it could not read, and it does not reconnect on its own.
 
@@ -612,13 +613,13 @@ A Chat whose Bot the User can no longer use stays in the list after the Bots, wi
 
 The roster's search field opens Search, and Cmd/Ctrl+K opens it.
 
-Search covers the newest matching Messages, Files, Bots, and Groups the User can read, grouped by kind. A User can widen the search to older matches. A File result is matched by its File name, a Bot or Group result by its name.
+Search covers the newest matching Messages, Files, Bots, Groups, Boards (active and archived), and Canvases the User can read, grouped by kind. A User can widen the search to older matches. A File result matches its File name, and a Bot, Group, or Board result matches its name.
 
-The surface holds the query field, the narrowings, and the grouped results. The narrowings are one Bot or Group, Messages with a File, and a time range; choosing a Bot clears the Group narrowing and choosing a Group clears the Bot narrowing.
+The surface holds the query field, the narrowings, and the grouped results. The narrowings are one Bot, Group, or Board, Messages with a File, and a time range; choosing one container clears the others.
 
 Each kind is a quiet heading over hairline result rows.
 
-Each result shows where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat or Group at the Message; a File opens the Message that carries it; a Bot opens its Chat; a Group opens its stream.
+Each result shows where it is, who wrote it, when it landed, and the matched words. Choosing a Message opens its Chat, Group, or Board Thread, and a File opens its Message. Choosing a Bot opens its Chat, a Group or Board opens its view, and a Canvas opens its Canvas.
 
 The surface shows its wait, says when nothing matches, and offers a retry when the Space refuses the read. Escape closes it and returns the focus to the control that opened it.
 
@@ -819,19 +820,19 @@ The Card stays until the User holds the Screen, and Not now withdraws an accepte
 
 A Page Card shows the Page's title and current version when the reader can read it. Choosing the Card opens the Page at its current version. When the current version is newer than the Card's, the Card says **New updates available**.
 
-A Page in the Bot's Library opens the same way.
+A Page in the Bot's Library or a Board's Outputs view opens the same way.
 
 A reader without Page access sees a generic **Private page** Card. It shows no title or version, and it does not request the Page or its HTML. [Library](../library/product.md#reading-and-sharing) owns access and versions.
 
-The Page viewer covers the main area and leaves the Chat or Library behind it; Back returns to the surface and scroll position it held. The viewer shows the current title, version, and HTML. It opens no older version.
+The Page viewer covers the main area and leaves the Chat, Group, Board, or Library behind it; Back returns to the surface and scroll position it held. The viewer shows the current title, version, and HTML. It opens no older version.
 
 The HTML runs in a sandbox with no same-origin access, network, forms, popups, or top-level navigation. The client fetches it from the Page's authorized content route and never inserts it into the client's own document.
 
 The owner sees Rename, Share, and Delete in the viewer; a reader who is not the owner sees none. Rename changes the title without adding a version.
 
-Share offers Private, People, and Space. A new Group Page defaults to Group access; the viewer and CLI cannot select or restore it. Saving a Page unchanged preserves Group access, and choosing another audience moves it off Group.
+Share offers Private, People, and Space. A new Group Page defaults to Group access (`PageAccess::Group`), and a new Board Page defaults to Board access (`PageAccess::Board`). Saving unchanged preserves that access, and choosing another audience moves off it.
 
-Group access follows the named Group's Grants. Delete asks once and then closes the viewer.
+Group and Board access follow that Group's or Board's Grants. Delete asks once and then closes the viewer.
 
 A Page viewer that loads, has no Page, or cannot read one states loading, unavailable, or the failure in place of the HTML. Losing access closes the viewer or replaces it with the unavailable state; no title or content stays on screen.
 
@@ -881,17 +882,17 @@ When the reason names the Model or Provider layer, the reader offers **Open Mode
 
 ## Needs attention
 
-The client has no Needs attention view, no attention icon, and no separate Inbox surface. A waiting Question, Approval, Credential request, or screen takeover request shows on the Bot's roster row and, for a Group wait, on that Group's roster row.
+The client has no Needs attention view, no attention icon, and no separate Inbox surface. A waiting Question, Approval, Credential request, or screen takeover request shows on the Bot's roster row and, for a Group or Board wait, on that Group's or Board's roster row.
 
-It also shows in the Chat or Group header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
+It also shows in the Chat, Group, or Board header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
 
 When a Chat has both active work and a waiting request, the waiting state takes precedence over working across the roster row and Chat header.
 
-Opening the client calibrates one authoritative list from `attention_list`. A wait in a Chat or Group the reader has not opened therefore still counts: its roster row shows Waiting with the request's summary, even on the first paint after a reload. The list covers every kind — Approvals, Questions, Credential requests, and takeover requests — in Chats and in Groups.
+Opening the client calibrates one authoritative list from `attention_list`. An unopened Chat, Group, or Board wait therefore still counts, showing Waiting and its summary on first paint. The list covers Approvals, Questions, Credential requests, and takeover requests across Chats, Groups, and Boards.
 
-Only requests the User MAY answer are counted. In a Group, an Approval or Question counts for a member with `Post`, except a Space management Approval, which belongs only to the acting User or the Bot's owner. A Credential request counts only for the acting User and is never shown to another member, even in a Group.
+Only requests the User MAY answer are counted. In a Group or Board, an Approval or Question counts for `Post` members, except Space management Approvals, which belong only to the acting User or Bot owner. Credential requests count only for the acting User.
 
-Every kind also needs the account's current access to the Conversation and its Bot. A lost `Post` role removes an ordinary Group Approval or Question; a Space management Approval keeps its own rule.
+Every kind also needs the account's current access to the Conversation and its Bot. A lost `Post` role removes an ordinary Group or Board Approval or Question; a Space management Approval keeps its own rule.
 
 The roster's waiting-Bot count derives from that same list. So do the desktop shell's count for an unopened Space and the window title's `({n})` prefix. One Bot with several waiting requests counts once, and an entry the page cannot place still counts because its Bot is behind it.
 
@@ -959,11 +960,11 @@ For the owner of a Bot that is not the Primary Bot, Info offers **Set as Primary
 
 [Primary Bot](../bot/product.md#primary-bot) owns the slot, which stays filled while the owner has a Bot.
 
-Info also offers the owner a **Manage your Bots & Groups** switch. It allows this Bot to manage the owner's other Bots and the Groups the owner manages.
+Info also offers the owner a **Manage your Bots, Groups & Boards** switch. It allows this Bot to manage the owner's Bots, Groups, and Boards, and to see across and route to readable Boards.
 
 When it is off, the Bot has no management tools. The Bot cannot delete itself or manage a shared Bot.
 
-[Managing Bots and Groups](../bot/product.md#managing-bots-and-groups) owns the capability and its limits.
+[Managing Bots, Groups, and Boards](../bot/product.md#managing-bots-groups-and-boards) owns the capability and its limits.
 
 A reader who does not own the Bot sees neither control.
 
@@ -1019,7 +1020,7 @@ A User also adds and changes memory in a Chat, and the Bot's tools keep doing so
 
 ### Library
 
-The Library tab lists the Pages the reader can read and the Files the Bot delivered in Chats the reader can read. [Library](../library/product.md#library-view) owns its rows, filters, pins, grouping, and states.
+The Library tab lists the Pages the reader can read and the Files the Bot delivered in Chats, Groups, and Boards the reader can read. [Library](../library/product.md#library-view) owns its rows, filters, pins, grouping, and states.
 
 A Page row opens the Page viewer at its current version. A File row downloads the File. The tab offers no search, upload, rename, delete, or older Page version.
 
@@ -1236,7 +1237,7 @@ Sending a Message never stops a Run. The Sending subsection states that only Sto
 
 The Approvals subsection chooses how often the signed-in User's Bots ask before acting. Standard, the default, asks for the actions [Bot](../bot/product.md#asking-before-an-action) names.
 
-Minimal prompts skips routine cards in an attended private Chat only. It keeps deletion, permission changes, folder grants, the User's Ask rules, and every boundary [Bot](../bot/product.md#asking-before-an-action) names. A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its Standing Work creation or update.
+Minimal prompts skips routine cards in an attended private Chat only. It keeps deletion, permission changes, folder grants, Ask rules, and every boundary [Bot](../bot/product.md#asking-before-an-action) names. A Group, Board, or unattended Run keeps first-use and MCP cards, and a tainted Run reviews Automation, Space management, and uncovered MCP writes.
 
 Auto review lets the Space's review Model judge a routine external write. The card names that Model's reason when it asks, and a Space with no review Model keeps Standard behavior.
 
@@ -1612,7 +1613,9 @@ Counts use the same translated term, such as 聊天 for Chat. Dates follow the a
 
 Every surface distinguishes loading, empty, ready, and failed. An error states what failed and what the User can do next.
 
-A failed command keeps the record the client already shows. An idempotent command that loses its connection is resent with the same command id, so the Space returns the original result instead of running it twice. A command that is not idempotent, and any terminal error, is not retried silently.
+A brief disconnection stays silent while the client reconnects. If the connection stays down for three seconds, the client shows a non-blocking, non-focusing reconnect notice until the connection returns.
+
+A failed command keeps the record the client already shows. An idempotent command that loses its connection or runs while the client is reconnecting is sent with the same command id, so the Space returns the original result instead of running it twice. A command that is not idempotent, and any terminal error, is not retried silently.
 
 ## Gaps
 
@@ -1625,3 +1628,4 @@ A failed command keeps the record the client already shows. An idempotent comman
 - Your Spaces opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.
 - A User cannot hide a Bot from the roster yet.
 - A Group's member sheet opens no Bot details panel yet.
+- Standalone solo or shared Boards with Board-owned Canvas, Outputs, Grants, and Archive controls are not yet implemented in the client; the client currently shows Boards attached to Groups.

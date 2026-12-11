@@ -14,7 +14,7 @@ use neha_loop::{RecordedCall as LoopCall, Resume, call_id};
 use serde_json::json;
 
 use crate::bot::run::{ContinuePlan, RecoveryPlan};
-use crate::server::ApiError;
+use crate::error::ApiError;
 use crate::state::{State, StateCollections as _};
 use crate::store::ProjectedStore;
 use crate::store::read::HistorySnapshot;
@@ -1604,6 +1604,26 @@ pub(crate) fn prepare_recovery(
             from = index;
             break;
         }
+        if is_question_call(call) {
+            if call.refused.is_some() {
+                let historical = action_iter.as_slice().first().is_some_and(|action| {
+                    call_matches_action(action, call, mcp)
+                        && action.finished
+                        && action.status == RecordedActionStatus::Failed
+                });
+                if historical {
+                    action_iter.next();
+                }
+                from = index + 1;
+                continue;
+            }
+            if question_answer(state, Some(&snapshot), run.id, next_step, &call.call).is_some() {
+                from = index + 1;
+                continue;
+            }
+            from = index;
+            break;
+        }
         if is_subagent_call(call) {
             if subagent_call_finished(state, &snapshot, run.id, next_step, call) {
                 from = index + 1;
@@ -2100,5 +2120,76 @@ mod tests {
                 .is_none(),
             "an unfinished Action does not answer as a failed result"
         );
+    }
+
+    #[test]
+    fn prepare_recovery_replays_a_refused_question_before_a_finished_action() {
+        let mut run = run();
+        let finished = action(
+            "shell",
+            true,
+            ActionStatusRecorded::Succeeded,
+            "finished output",
+        );
+        run.actions = vec![finished];
+        let id = run.id;
+        let state = state_with(
+            run.clone(),
+            vec![reply(
+                id,
+                1,
+                vec![
+                    recorded_call(
+                        "call-q",
+                        neha_loop::tools::ASK_USER,
+                        Some("invalid ask_user arguments"),
+                    ),
+                    recorded_call("call-shell", "shell", None),
+                    recorded_call("call-next", "shell", None),
+                ],
+            )],
+        );
+        let mcp = McpCatalog::build(Vec::new());
+        let snapshot = HistorySnapshot::from_state(
+            crate::store::read::HistoryRequest {
+                run: id,
+                chat: run.chat,
+                thread: None,
+                group: false,
+                bot: run.bot,
+                acting: run.acting,
+                after: Seq::ZERO,
+                cutoff: run.seq,
+                run_seq: run.seq,
+                subagent: None,
+                message_ids: Vec::new(),
+                run_ids: Vec::new(),
+                include_subagent_catalog: false,
+            },
+            &state,
+        );
+        let input = RecoveryInput {
+            history: Vec::new(),
+            history_cursors: Vec::new(),
+            snapshot,
+            mcp: &mcp,
+        };
+
+        let plan = prepare_recovery(&state, &run, input, &HashMap::new())
+            .expect("a refused ask_user before a finished Action must recover cleanly");
+        let RecoveryPlan::Continue(plan) = plan else {
+            panic!("the unfinished step continues from the remaining call");
+        };
+        let resume = plan.resume.expect("the step builds a Resume");
+        assert_eq!(
+            resume.from, 2,
+            "both the refused ask_user and finished Action replay"
+        );
+        assert_eq!(plan.history.len(), 2);
+        assert_eq!(
+            plan.history[0].content.as_deref(),
+            Some("invalid ask_user arguments")
+        );
+        assert_eq!(plan.history[1].content.as_deref(), Some("finished output"));
     }
 }

@@ -52,6 +52,7 @@ pub mod space_backend;
 pub(crate) mod space_tasks;
 pub mod state;
 pub mod store;
+mod store_error;
 pub mod ticket;
 #[doc(hidden)]
 pub mod transport;

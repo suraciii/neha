@@ -1,0 +1,793 @@
+//! Control Plane directory: the offline Space directory read and reconcile,
+//! Space invitations, and the entry into a Space a redeemed invitation grants.
+
+use std::collections::{HashMap, HashSet};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Arc;
+
+use neha::id::Id;
+
+use super::*;
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) type DirectoryPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(any(test, feature = "test-support"))]
+static DIRECTORY_SYNC_FAILURES: std::sync::Mutex<Option<HashSet<Id>>> = std::sync::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-support"))]
+static OFFLINE_DIRECTORY_PAUSES: std::sync::Mutex<Option<HashMap<Id, DirectoryPause>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn fail_next_directory_sync_for_test(space_id: Id) {
+    if let Ok(mut failures) = DIRECTORY_SYNC_FAILURES.lock() {
+        failures.get_or_insert_with(HashSet::new).insert(space_id);
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_offline_directory_for_test(space_id: Id) -> DirectoryPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    if let Ok(mut pauses) = OFFLINE_DIRECTORY_PAUSES.lock() {
+        pauses
+            .get_or_insert_with(HashMap::new)
+            .insert(space_id, pause.clone());
+    }
+    pause
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn take_directory_sync_failure(id: Id) -> bool {
+    DIRECTORY_SYNC_FAILURES
+        .lock()
+        .ok()
+        .is_some_and(|mut failures| failures.get_or_insert_with(HashSet::new).remove(&id))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn has_directory_sync_failure(id: Id) -> bool {
+    DIRECTORY_SYNC_FAILURES
+        .lock()
+        .ok()
+        .and_then(|failures| failures.as_ref().map(|failures| failures.contains(&id)))
+        .unwrap_or(false)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn has_offline_directory_pause(id: Id) -> bool {
+    OFFLINE_DIRECTORY_PAUSES
+        .lock()
+        .ok()
+        .and_then(|pauses| pauses.as_ref().map(|pauses| pauses.contains_key(&id)))
+        .unwrap_or(false)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn pause_offline_directory(id: Id) {
+    let pause = OFFLINE_DIRECTORY_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+impl ControlPlane {
+    /// Lazily populates `space_members.subject` for any pre-upgrade rows in
+    /// one Space whose `subject` is still `NULL`.
+    pub(crate) async fn ensure_space_member_subjects(
+        &self,
+        space_id: Id,
+    ) -> Result<usize, HostError> {
+        let missing = self
+            .store
+            .unbackfilled_space_member_accounts(space_id)
+            .await?;
+        if missing.is_empty() {
+            return Ok(0);
+        }
+        let pairs: Vec<(Id, String)> = missing
+            .into_iter()
+            .map(|account_id| (account_id, self.subject(space_id, account_id)))
+            .collect();
+        self.store.set_space_member_subjects(space_id, &pairs).await
+    }
+
+    /// Resolves an active Member's Host Account id by indexed `(space_id, subject)`,
+    /// backfilling pre-upgrade `NULL` subjects for that Space on a miss.
+    pub(crate) async fn resolve_active_member_account(
+        &self,
+        space_id: Id,
+        subject: &str,
+    ) -> Result<Option<Id>, HostError> {
+        if let Some(account_id) = self
+            .store
+            .account_by_space_subject(space_id, subject)
+            .await?
+        {
+            return Ok(Some(account_id));
+        }
+        // Always retry the indexed lookup after backfill even if this call
+        // updated 0 rows: a concurrent task or Pod may have populated `subject`
+        // between our first miss and our `UPDATE ... WHERE subject IS NULL`.
+        let _ = self.ensure_space_member_subjects(space_id).await?;
+        if let Some(account_id) = self
+            .store
+            .account_by_space_subject(space_id, subject)
+            .await?
+        {
+            return Ok(Some(account_id));
+        }
+        if let Some(space) = self.store.space(space_id).await?
+            && self.subject(space_id, space.owner_account_id) == subject
+        {
+            return Ok(Some(space.owner_account_id));
+        }
+        Ok(None)
+    }
+
+    /// Matches Space-local roles against delegated host Account subjects using
+    /// the indexed `space_members.subject` column (after lazily backfilling any
+    /// `NULL` subjects for this Space). Never scans deployment-wide Accounts.
+    pub(crate) async fn resolve_space_directory(
+        &self,
+        space: Id,
+        space_owner: Option<Id>,
+        roles: &[(Id, neha::role::Role)],
+        delegated: &HashMap<String, Id>,
+    ) -> Result<(Option<Id>, Vec<(Id, &'static str)>), HostingError> {
+        let role_by_local: HashMap<Id, neha::role::Role> = roles.iter().copied().collect();
+        let expected_subjects: Vec<&str> = delegated
+            .iter()
+            .filter(|(_, local_id)| role_by_local.contains_key(local_id))
+            .map(|(subject, _)| subject.as_str())
+            .collect();
+        if expected_subjects.is_empty() {
+            return Ok((None, Vec::new()));
+        }
+
+        self.ensure_space_member_subjects(space).await?;
+        let by_subject = self
+            .store
+            .accounts_by_space_subjects(space, &expected_subjects)
+            .await?;
+
+        let mut matched_locals = HashSet::with_capacity(expected_subjects.len());
+        let mut directory = Vec::with_capacity(expected_subjects.len());
+        let mut owner = None;
+
+        for (subject, account_id) in by_subject {
+            let Some(local_id) = delegated.get(&subject) else {
+                continue;
+            };
+            let Some(role) = role_by_local.get(local_id) else {
+                continue;
+            };
+            if !matched_locals.insert(*local_id) {
+                continue;
+            }
+            if role.owns() {
+                owner = Some(account_id);
+            }
+            directory.push((account_id, role.as_str()));
+        }
+
+        if let Some(space_owner) = space_owner {
+            let owner_subject = self.subject(space, space_owner);
+            if let Some(local_id) = delegated.get(&owner_subject)
+                && let Some(role) = role_by_local.get(local_id)
+                && matched_locals.insert(*local_id)
+            {
+                if role.owns() {
+                    owner = Some(space_owner);
+                }
+                directory.push((space_owner, role.as_str()));
+            }
+        }
+
+        Ok((owner, directory))
+    }
+
+    /// Reads and resolves one cold Space's offline directory while the caller
+    /// already holds its per-Space ordering lock.
+    pub(crate) async fn read_and_resolve_offline_directory(
+        &self,
+        space: &HostSpace,
+    ) -> Result<Option<(Id, Vec<(Id, &'static str)>, Option<Seq>)>, HostingError> {
+        let offline = match self.space_backend.read_directory(space.id).await {
+            Ok(offline) => offline,
+            // Only a Space still being created has no Record yet. An active or
+            // frozen Space that lost its home must not fall back to a stale
+            // host Owner.
+            Err(SpaceBackendError::DirectoryUnavailable) if space.status == "creating" => {
+                return Ok(None);
+            }
+            Err(SpaceBackendError::DirectoryUnavailable) => {
+                return Err(HostingError::DirectoryUnavailable);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let roles = offline.roles;
+        let (owner, mut directory) = self
+            .resolve_space_directory(
+                space.id,
+                Some(space.owner_account_id),
+                &roles,
+                &offline.accounts,
+            )
+            .await?;
+        let Some(owner) = owner.or_else(|| {
+            // A Space created and owned by the deployment root may not have a
+            // delegated local Account yet. Only when no Member mapped at all
+            // may its host row stand in; a partially mapped Record must not
+            // fall back to a stale Owner.
+            (directory.is_empty() && roles.iter().any(|(_, role)| role.owns()))
+                .then_some(space.owner_account_id)
+        }) else {
+            return Err(HostingError::Message(
+                "the Space Record has no Owner".to_owned(),
+            ));
+        };
+        if !directory.iter().any(|(account, _)| *account == owner) {
+            directory.push((owner, "owner"));
+        }
+        Ok(Some((owner, directory, offline.roster_seq)))
+    }
+
+    /// Rebuilds one Space's directory from its durable Record without opening
+    /// the Space. This covers a cold or disabled Space after a role change or
+    /// transfer, where no runtime is available to reconcile from.
+    pub(crate) async fn sync_directory_offline_inner(
+        &self,
+        space: &HostSpace,
+        transfer_lock: Option<store::HostSpaceTransferLock>,
+    ) -> Result<bool, HostingError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if take_directory_sync_failure(space.id) {
+            return Err(HostingError::Unavailable(
+                "the Space directory sync failed; retry the command".to_owned(),
+            ));
+        }
+        let pause_pending = {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                has_offline_directory_pause(space.id)
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            {
+                false
+            }
+        };
+        let has_transfer_lock = transfer_lock.is_some();
+        if !pause_pending
+            && !has_transfer_lock
+            && let Some(synced_seq) = space.directory_synced_seq
+        {
+            match self.space_backend.roster_watermark(space.id).await {
+                Ok(Some(watermark)) if watermark > Seq::ZERO && watermark == synced_seq => {
+                    self.space_control()?.clear_directory_sync_pending(space.id);
+                    return Ok(false);
+                }
+                Ok(_) => {}
+                Err(SpaceBackendError::DirectoryUnavailable) if space.status == "creating" => {
+                    return Ok(false);
+                }
+                Err(SpaceBackendError::DirectoryUnavailable) => {
+                    return Err(HostingError::DirectoryUnavailable);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        // The offline reader must serialize with in-process role and transfer
+        // commits, then read the Record only after acquiring that ordering.
+        let serial = self.space_control()?.directory_sync_lock(space.id).await;
+        let _serial = serial.lock().await;
+        let directory_lock = match transfer_lock {
+            Some(lock) => {
+                self.store
+                    .upgrade_transfer_to_directory_lock(lock, space.id)
+                    .await?
+            }
+            None => self.store.lock_space_directory(space.id).await?,
+        };
+        let space = self
+            .store
+            .space(space.id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if !pause_pending
+            && !has_transfer_lock
+            && let Some(synced_seq) = space.directory_synced_seq
+            && let Ok(Some(watermark)) = self.space_backend.roster_watermark(space.id).await
+            && watermark > Seq::ZERO
+            && watermark == synced_seq
+        {
+            self.space_control()?.clear_directory_sync_pending(space.id);
+            return Ok(false);
+        }
+        let Some((owner, directory, roster_seq)) =
+            self.read_and_resolve_offline_directory(&space).await?
+        else {
+            return Ok(false);
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        pause_offline_directory(space.id).await;
+        self.store
+            .apply_space_directory_locked(
+                directory_lock,
+                space.id,
+                owner,
+                &directory,
+                self.directory_operator_owner(owner),
+                roster_seq,
+            )
+            .await?;
+        self.space_control()?.clear_directory_sync_pending(space.id);
+        Ok(true)
+    }
+
+    /// Creates one invitation to join an owned Space.
+    pub async fn create_space_invitation(
+        &self,
+        account: &HostAccount,
+        space_id: Id,
+        label: Option<&str>,
+        max_uses: u32,
+    ) -> Result<(String, HostSpaceInvitation), HostingError> {
+        let (url, invitation) = self
+            .create_space_invitation_with(account, space_id, label, max_uses, None, None)
+            .await?;
+        Ok((
+            url.ok_or(HostingError::Message(
+                "the invitation was not created".to_owned(),
+            ))?,
+            invitation,
+        ))
+    }
+
+    /// Creates an invitation for a Settings request id. A replay returns no URL.
+    pub(crate) async fn create_space_invitation_idempotent(
+        &self,
+        account: &HostAccount,
+        space_id: Id,
+        label: Option<&str>,
+        max_uses: u32,
+        request_id: Option<&str>,
+    ) -> Result<(Option<String>, HostSpaceInvitation), HostingError> {
+        let requested_id = request_id.map(|request_id| {
+            Id::from_deterministic(
+                0,
+                &[
+                    b"neha-space-invitation-request-v1".as_slice(),
+                    space_id.as_uuid().as_bytes(),
+                    request_id.as_bytes(),
+                ],
+            )
+        });
+        self.create_space_invitation_with(
+            account,
+            space_id,
+            label,
+            max_uses,
+            Some(&self.key),
+            requested_id,
+        )
+        .await
+    }
+
+    async fn create_space_invitation_with(
+        &self,
+        account: &HostAccount,
+        space_id: Id,
+        label: Option<&str>,
+        max_uses: u32,
+        token_key: Option<&[u8; 32]>,
+        requested_id: Option<Id>,
+    ) -> Result<(Option<String>, HostSpaceInvitation), HostingError> {
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if space.status != "active"
+            || !matches!(
+                self.store
+                    .space_role(space_id, account.id)
+                    .await?
+                    .as_deref(),
+                Some("owner" | "admin")
+            )
+        {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        let (token, invitation) = match token_key {
+            Some(token_key) => {
+                self.store
+                    .create_space_invitation_idempotent(
+                        account.id,
+                        space_id,
+                        SPACE_INVITATION_TTL,
+                        label,
+                        max_uses,
+                        requested_id,
+                        token_key,
+                    )
+                    .await?
+            }
+            None => self
+                .store
+                .create_space_invitation(
+                    account.id,
+                    space_id,
+                    SPACE_INVITATION_TTL,
+                    label,
+                    max_uses,
+                )
+                .await
+                .map(|(token, invitation)| (Some(token), invitation))?,
+        };
+        self.space_control()?
+            .record_invitation_changed(
+                space_id,
+                account.id,
+                &format!("space-invitation:{}", invitation.id),
+            )
+            .await;
+        Ok((
+            token.map(|token| format!("{}/space-invite#{token}", self.sharing_origin())),
+            invitation,
+        ))
+    }
+
+    /// Returns one Space's invitation metadata to its Owner or Admin.
+    pub async fn list_space_invitations(
+        &self,
+        account: &HostAccount,
+        space_id: Id,
+    ) -> Result<Vec<HostSpaceInvitationSummary>, HostingError> {
+        if !matches!(
+            self.store
+                .space_role(space_id, account.id)
+                .await?
+                .as_deref(),
+            Some("owner" | "admin")
+        ) {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        Ok(self.store.list_space_invitations(space_id).await?)
+    }
+
+    /// Revokes one unused Space invitation for its Owner.
+    pub async fn revoke_space_invitation(
+        &self,
+        account: &HostAccount,
+        space_id: Id,
+        invitation_id: Id,
+    ) -> Result<(), HostingError> {
+        if !matches!(
+            self.store
+                .space_role(space_id, account.id)
+                .await?
+                .as_deref(),
+            Some("owner" | "admin")
+        ) {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        if self
+            .store
+            .revoke_space_invitation(space_id, invitation_id)
+            .await?
+        {
+            self.space_control()?
+                .record_invitation_changed(
+                    space_id,
+                    account.id,
+                    &format!("space-invitation-revoke:{invitation_id}"),
+                )
+                .await;
+            Ok(())
+        } else {
+            Err(HostingError::NotFound("no such invitation"))
+        }
+    }
+
+    /// Returns the public facts a live Space invitation reveals.
+    pub async fn lookup_space_invitation(
+        &self,
+        token: &str,
+        viewer: Option<Id>,
+    ) -> Result<SpaceInvitationInfo, HostingError> {
+        if !store::canonical_invitation_token(token) {
+            return Err(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ));
+        }
+        let (space_id, created_by, expires_at, used) = self
+            .store
+            .space_invitation_info(token)
+            .await?
+            .ok_or(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ))?;
+        if expires_at <= Timestamp::now().as_microseconds()
+            || (used && viewer != self.store.space_invitation_used_by(token).await?)
+        {
+            return Err(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ));
+        }
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .filter(|space| space.status == "active")
+            .ok_or(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ))?;
+        let inviter = self
+            .store
+            .account(created_by)
+            .await?
+            .ok_or(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ))?;
+        Ok(SpaceInvitationInfo {
+            space_name: space.name,
+            space_address: space.address,
+            inviter: inviter.display_name,
+            role: "member".to_owned(),
+        })
+    }
+
+    /// Accepts a Space invitation and finishes the delegated handoff.
+    ///
+    /// Membership and consumption commit before the Space opens. If opening or
+    /// provisioning then fails, the same Account can retry the consumed token:
+    /// the store recognizes its existing Membership and the handoff remains
+    /// idempotent.
+    pub async fn accept_space_invitation(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        session: &HostSession,
+        token: &str,
+        local_name: Option<&str>,
+    ) -> Result<String, HostingError> {
+        let local_name = match local_name.map(str::trim) {
+            Some(name) if name.is_empty() || name.chars().count() > MAX_DISPLAY_NAME_CHARS => {
+                return Err(HostingError::Host(HostError::InvalidDisplayName));
+            }
+            name => name,
+        };
+        if !store::canonical_invitation_token(token) {
+            return Err(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ));
+        }
+        let space_id = self
+            .store
+            .space_invitation_info(token)
+            .await?
+            .map(|(space_id, _, _, _)| space_id)
+            .ok_or(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ))?;
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .filter(|space| space.status == "active")
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        let (invitation, _) = self
+            .store
+            .accept_space_invitation(token, account.id)
+            .await?;
+        let result = async {
+            if !self.proxy.deployment().is_cluster() {
+                self.space_control()?
+                    .ensure_space_open(&space.address)
+                    .await?;
+            }
+            self.space_control()?
+                .enter_space_named(account, session, invitation.space_id, local_name)
+                .await
+        }
+        .await;
+        if let Err(error) = &result {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space_invitation.accept_incomplete",
+                space = %invitation.space_id,
+                account = %account.id,
+                error = %error,
+                "Membership was saved; retrying the invitation is safe"
+            );
+        }
+        result
+    }
+
+    /// Creates and signs in a new Account from a Space invitation, then
+    /// finishes the delegated handoff. The Account, Membership, invitation
+    /// consumption, email code, and root Session commit together. If opening or
+    /// provisioning fails afterwards, the person can sign in and open the Space
+    /// from Your Spaces to repair the local Membership. A display-name conflict
+    /// returns the committed Account and root Session so the caller can keep the
+    /// person signed in and retry acceptance with another name.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn register_space_invitation(
+        self: &Arc<Self>,
+        token: &str,
+        email: Option<&str>,
+        display_name: &str,
+        password: &str,
+        code: Option<&str>,
+        local_name: Option<&str>,
+    ) -> Result<SpaceInvitationRegistration, HostingError> {
+        if !store::canonical_invitation_token(token) {
+            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+        }
+        let invitation = self
+            .store
+            .space_invitation(token)
+            .await?
+            .ok_or(HostError::Invitation(
+                "the invitation is not valid or has expired",
+            ))?;
+        let email = if self.policy.security.require_email {
+            let email = store::normalize_email(
+                email.ok_or_else(|| HostingError::Message("an email is required".to_owned()))?,
+            )?;
+            HostStore::validate_signup(&email, display_name)?;
+            Some(email)
+        } else {
+            None
+        };
+        let username = if self.policy.security.require_email {
+            None
+        } else {
+            let username =
+                store::normalize_username(local_name.ok_or_else(|| {
+                    HostingError::Message(EMAIL_INVITATIONS_UNAVAILABLE.to_owned())
+                })?)?;
+            HostStore::validate_local_signup(&username, display_name)?;
+            Some(username)
+        };
+        if password.len() < crate::password::MIN_PASSWORD_BYTES {
+            return Err(HostingError::PasswordTooShort);
+        }
+        let local_name = match local_name.map(str::trim) {
+            Some(name) if name.is_empty() || name.chars().count() > MAX_DISPLAY_NAME_CHARS => {
+                return Err(HostingError::Host(HostError::InvalidDisplayName));
+            }
+            name => name,
+        };
+        let now = Timestamp::now().as_microseconds();
+        if invitation.revoked_at.is_some() {
+            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+        }
+        if invitation.expires_at <= now {
+            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+        }
+        let space = self
+            .store
+            .space(invitation.space_id)
+            .await?
+            .filter(|space| space.status == "active")
+            .ok_or(HostError::Invitation("the Space is no longer available"))?;
+        if invitation.is_exhausted() {
+            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+        }
+        if let Some(email) = &email
+            && self.store.account_by_email(email).await?.is_some()
+        {
+            return Err(HostError::AccountExists.into());
+        }
+        if let Some(username) = &username
+            && self.store.account_by_username(username).await?.is_some()
+        {
+            return Err(HostError::AccountExists.into());
+        }
+        let require_code = self.verification_required();
+        let purpose = store::space_invitation_code_purpose(invitation.id);
+        if let Some(email) = &email
+            && require_code
+            && !self
+                .store
+                .check_email_code(&purpose, email, code.unwrap_or_default())
+                .await?
+        {
+            return Err(Self::invalid_email_code());
+        }
+        let permit = Arc::clone(&self.password_work)
+            .acquire_owned()
+            .await
+            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let password = password.to_owned();
+        let hash = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::password::hash_password(&password)
+        })
+        .await
+        .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
+        let session_token = store::random_token();
+        let session_hash = store::hash_token(&session_token);
+        let membership_name = if self.policy.security.require_email {
+            local_name
+        } else {
+            None
+        };
+        let (account, session, space_id) = match (email, username) {
+            (Some(email), None) => {
+                self.store
+                    .register_space_account(
+                        token,
+                        &email,
+                        display_name,
+                        &hash,
+                        &session_hash,
+                        code,
+                        require_code,
+                    )
+                    .await?
+            }
+            (None, Some(username)) => {
+                self.store
+                    .register_local_space_account(
+                        token,
+                        &username,
+                        display_name,
+                        &hash,
+                        &session_hash,
+                    )
+                    .await?
+            }
+            _ => {
+                return Err(HostingError::Message(
+                    "the invitation registration is inconsistent".to_owned(),
+                ));
+            }
+        };
+        let result = async {
+            if !self.proxy.deployment().is_cluster() {
+                self.space_control()?
+                    .ensure_space_open(&space.address)
+                    .await?;
+            }
+            self.space_control()?
+                .enter_space_named(&account, &session, space_id, membership_name)
+                .await
+        }
+        .await;
+        if let Err(error) = &result {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space_invitation.register_incomplete",
+                space = %space_id,
+                account = %account.id,
+                error = %error,
+                "The Account and Membership were saved; signing in and opening the Space is safe"
+            );
+        }
+        match result {
+            Ok(url) => Ok(SpaceInvitationRegistration::Complete {
+                account,
+                url,
+                session_token,
+            }),
+            Err(HostingError::SpaceNameTaken) => Ok(SpaceInvitationRegistration::NameTaken {
+                account,
+                session_token,
+            }),
+            Err(HostingError::MemberProvisionPending) => Ok(SpaceInvitationRegistration::Pending {
+                account,
+                session_token,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+}

@@ -164,12 +164,32 @@ function retryDelayMs(): number {
   return RETRY_DELAY_MIN_MS + Math.random() * (RETRY_DELAY_MAX_MS - RETRY_DELAY_MIN_MS);
 }
 
-function pause(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason !== undefined
+    ? signal.reason
+    : new DOMException("The operation was aborted.", "AbortError");
+}
+
+function pause(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortReason(signal as AbortSignal));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
+  return (
+    (error instanceof DOMException || error instanceof Error) &&
+    (error.name === "AbortError" || error.name === "TimeoutError")
+  );
 }
 
 /**
@@ -178,17 +198,21 @@ function isAbortError(error: unknown): boolean {
  * returned untouched, so its parsing and `ApiError` stay the caller's.
  */
 async function fetchWithRetry(path: string, init: RequestInit, retries: number): Promise<Response> {
+  const signal = init.signal;
   let attempt = 0;
   for (;;) {
     try {
       const response = await fetch(path, init);
       if (attempt >= retries || !RETRYABLE_STATUS.has(response.status)) return response;
+      // Release the discarded handoff response body before retrying or failing.
+      void response.body?.cancel().catch(() => undefined);
     } catch (error) {
-      // A cancelled request is the caller's decision, not a handoff.
-      if (attempt >= retries || isAbortError(error)) throw error;
+      // A cancelled or timed-out request is the caller's decision, not a handoff.
+      if (attempt >= retries || signal?.aborted || isAbortError(error)) throw error;
     }
+    if (signal?.aborted) throw abortReason(signal);
     attempt += 1;
-    await pause(retryDelayMs());
+    await pause(retryDelayMs(), signal);
   }
 }
 

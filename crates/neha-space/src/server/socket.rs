@@ -181,6 +181,7 @@ async fn handle_socket(
     }
     let text = loop {
         tokio::select! {
+            biased;
             // The Space is stopping before the handshake finished.
             _ = stopping.recv() => {
                 let _ = socket.send(stopping_close(server.pod_draining())).await;
@@ -251,30 +252,28 @@ async fn handle_socket(
     // log line short even when the greeting names a huge string.
     let client_release =
         client_release.map(|release| release.chars().take(120).collect::<String>());
-    if !protocol_version_supported(hello, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION) {
-        let _ = send_raw(
-            &mut socket,
-            ServerFrame::ProtocolError {
-                message: format!(
-                    "protocol version mismatch: client speaks {hello}, Space supports {MIN_PROTOCOL_VERSION}..={PROTOCOL_VERSION}"
-                ),
-                code: Some(ErrorCode::UnsupportedVersion),
-                release: release.clone(),
-            },
-        )
-        .await;
-        tracing::warn!(
-            target: "neha::ws",
-            event = "hello.rejected",
-            client_version = hello,
-            min_version = MIN_PROTOCOL_VERSION,
-            space_version = PROTOCOL_VERSION,
-            client_release = client_release.as_deref(),
-            space_release = release.as_deref(),
-            "the client speaks a protocol version outside the Space's window"
-        );
-        return;
-    }
+    let hello_frame = match negotiate_hello(
+        hello,
+        MIN_PROTOCOL_VERSION,
+        PROTOCOL_VERSION,
+        release.clone(),
+    ) {
+        Ok(frame) => frame,
+        Err(frame) => {
+            let _ = send_raw(&mut socket, frame).await;
+            tracing::warn!(
+                target: "neha::ws",
+                event = "hello.rejected",
+                client_version = hello,
+                min_version = MIN_PROTOCOL_VERSION,
+                space_version = PROTOCOL_VERSION,
+                client_release = client_release.as_deref(),
+                space_release = release.as_deref(),
+                "the client speaks a protocol version outside the Space's window"
+            );
+            return;
+        }
+    };
     server.presence.connect(
         account.id,
         session.id,
@@ -288,20 +287,7 @@ async fn handle_socket(
         connection,
         registered_fanout: false,
     };
-    if send_raw(
-        &mut socket,
-        ServerFrame::Hello {
-            // Echo the caller's negotiated version: a client asserts that the
-            // Space answers in the protocol it sent, so the window stays
-            // usable when a later release widens it.
-            version: hello,
-            capabilities: vec![SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
-            release,
-        },
-    )
-    .await
-    .is_err()
-    {
+    if send_raw(&mut socket, hello_frame).await.is_err() {
         return;
     }
     server.fanout.register(
@@ -366,8 +352,11 @@ async fn handle_socket(
         }
         // A socket the Space ends says goodbye instead of resetting the
         // connection, so a client can tell the Space closed it. A draining
-        // Space answers 1012 so the client reconnects to the new Owner.
-        let _ = sink.send(stopping_close(close_server.pod_draining())).await;
+        // Space answers 1012 only once its drain stop/store-close reached this
+        // Space, so non-drain closes during the safe-point wait stay normal.
+        let draining_close = close_server.pod_draining()
+            && (close_server.is_closed() || close_server.store.is_closed());
+        let _ = sink.send(stopping_close(draining_close)).await;
     });
 
     let mut forwarder: Option<JoinHandle<()>> = None;
@@ -379,6 +368,7 @@ async fn handle_socket(
             break;
         }
         tokio::select! {
+            biased;
             // The Space is stopping: end this socket so its handler can drop
             // the server handle that keeps the home lock.
             _ = stopping.recv() => break,
@@ -413,6 +403,14 @@ async fn handle_socket(
                         },
                     )
                     .await;
+                    break;
+                }
+            }
+            _ = heartbeat.tick() => {
+                if send_heartbeat(&server, account.id, &session, &out)
+                    .await
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -495,7 +493,21 @@ async fn handle_socket(
                     }
                     Ok(ClientFrame::Command { id, command }) => {
                         if server.is_closed() {
-                            let _ = send(&out, ServerFrame::Error { id: Some(id), code: ErrorCode::Unavailable, message: "the Space is stopping".to_owned() }).await;
+                            if !server.pod_draining() {
+                                let _ = send(
+                                    &out,
+                                    ServerFrame::Error {
+                                        id: Some(id),
+                                        code: ErrorCode::Unavailable,
+                                        message: "the Space is stopping".to_owned(),
+                                    },
+                                )
+                                .await;
+                            }
+                            break;
+                        }
+                        if server.pod_draining() && server.store.is_closed() {
+                            wait_for_drain_close(&server, &mut stopping).await;
                             break;
                         }
                         if send(&out, ServerFrame::Accepted { id }).await.is_err() {
@@ -518,6 +530,12 @@ async fn handle_socket(
                                 break;
                             }
                             Err(error) => {
+                                if server.pod_draining()
+                                    && (server.is_closed() || server.store.is_closed())
+                                {
+                                    wait_for_drain_close(&server, &mut stopping).await;
+                                    break;
+                                }
                                 let _ = send(
                                     &out,
                                     ServerFrame::Error {
@@ -575,6 +593,18 @@ async fn handle_socket(
                                 outcome.result
                             }
                             Err(error) => {
+                                if server.pod_draining()
+                                    && error.code() == ErrorCode::Unavailable
+                                    && (server.is_closed() || server.store.is_closed())
+                                {
+                                    // The Space store closed for a Pod drain before this
+                                    // command could commit. Omit `ServerFrame::Error` and
+                                    // close with 1012 once the lease is released so the
+                                    // client keeps the command pending and replays it with
+                                    // the same `command_id` on the new Owner.
+                                    wait_for_drain_close(&server, &mut stopping).await;
+                                    break;
+                                }
                                 command_span.in_scope(|| {
                                     tracing::warn!(
                                         target: "neha::command",
@@ -610,14 +640,6 @@ async fn handle_socket(
                     }
                 }
             }
-            _ = heartbeat.tick() => {
-                if send_heartbeat(&server, account.id, &session, &out)
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
         }
     }
 
@@ -630,6 +652,48 @@ async fn handle_socket(
     }
     drop(out);
     let _ = writer.await;
+}
+
+/// Builds the handshake answer for a client's `hello` version against one
+/// supported protocol window.
+///
+/// The Space answers inside `min..=current` by echoing the caller's version,
+/// and refuses anything outside with `UnsupportedVersion`.
+fn negotiate_hello(
+    hello: u16,
+    min: u16,
+    current: u16,
+    release: Option<String>,
+) -> Result<ServerFrame, ServerFrame> {
+    if !protocol_version_supported(hello, min, current) {
+        return Err(ServerFrame::ProtocolError {
+            message: format!(
+                "protocol version mismatch: client speaks {hello}, Space supports {min}..={current}"
+            ),
+            code: Some(ErrorCode::UnsupportedVersion),
+            release,
+        });
+    }
+    Ok(ServerFrame::Hello {
+        // Echo the caller's negotiated version: a client asserts that the
+        // Space answers in the protocol it sent, so the window stays
+        // usable when a later release widens it.
+        version: hello,
+        capabilities: vec![SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
+        release,
+    })
+}
+
+/// Waits briefly for a draining Space's close signal so the socket flushes
+/// `1012` only after the drain checkpoint released the lease and removed the
+/// runtime from the serving map.
+async fn wait_for_drain_close(
+    server: &SpaceServer,
+    stopping: &mut tokio::sync::broadcast::Receiver<()>,
+) {
+    if !server.is_closed() {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), stopping.recv()).await;
+    }
 }
 
 /// Applies one frame limit to a WebSocket upgrade.
@@ -659,7 +723,9 @@ async fn send(out: &mpsc::Sender<ServerFrame>, frame: ServerFrame) -> Result<(),
 
 #[cfg(test)]
 mod tests {
-    use super::{SERVICE_RESTART, stopping_close};
+    use super::{
+        ErrorCode, PROTOCOL_VERSION, SERVICE_RESTART, ServerFrame, negotiate_hello, stopping_close,
+    };
     use axum::extract::ws::Message;
 
     #[test]
@@ -671,5 +737,46 @@ mod tests {
         assert_eq!(SERVICE_RESTART, 1012);
         // Every other stop keeps the historical empty close.
         assert!(matches!(stopping_close(false), Message::Close(None)));
+    }
+
+    #[test]
+    fn a_protocol_window_echoes_the_callers_version_and_rejects_outside_bounds() {
+        let current = PROTOCOL_VERSION;
+        let min = current - 1;
+        let release = Some("v0.99.0".to_owned());
+
+        let Ok(ServerFrame::Hello {
+            version: older_echo,
+            ..
+        }) = negotiate_hello(min, min, current, release.clone())
+        else {
+            panic!("the older bound inside min..=current is accepted");
+        };
+        assert_eq!(
+            older_echo, min,
+            "Hello.version must echo the caller's version, not PROTOCOL_VERSION"
+        );
+
+        let Ok(ServerFrame::Hello {
+            version: current_echo,
+            ..
+        }) = negotiate_hello(current, min, current, release.clone())
+        else {
+            panic!("the current bound inside min..=current is accepted");
+        };
+        assert_eq!(current_echo, current);
+
+        for rejected in [min - 1, current + 1] {
+            let Err(ServerFrame::ProtocolError {
+                code,
+                release: error_release,
+                ..
+            }) = negotiate_hello(rejected, min, current, release.clone())
+            else {
+                panic!("version {rejected} outside {min}..={current} must be rejected");
+            };
+            assert_eq!(code, Some(ErrorCode::UnsupportedVersion));
+            assert_eq!(error_release, release);
+        }
     }
 }

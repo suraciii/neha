@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::cluster::ClusterNode;
 use super::{space_query_control, space_query_scalar};
-use crate::store::StoreError;
+use crate::store_error::StoreError;
 
 struct LeaseInner {
     control_pool: PgPool,

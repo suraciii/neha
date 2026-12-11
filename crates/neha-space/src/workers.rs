@@ -67,6 +67,36 @@ pub struct WorkerConfig {
     compute_settle: Duration,
     /// How long a draining Worker may keep serving in-flight requests.
     compute_drain_grace: Duration,
+    /// Bounded connect-refusal retry policy across a Supervisor `Recreate` window.
+    connect_retry: ConnectRetryPolicy,
+}
+
+/// Bounded retry policy for Supervisor TCP connect refusals across a
+/// `Recreate` restart window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ConnectRetryPolicy {
+    base: Duration,
+    max_delay: Duration,
+    budget: Duration,
+}
+
+impl ConnectRetryPolicy {
+    const fn production() -> Self {
+        Self {
+            base: CONNECT_RETRY_BASE,
+            max_delay: CONNECT_RETRY_MAX,
+            budget: CONNECT_RETRY_BUDGET,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    const fn for_test() -> Self {
+        Self {
+            base: TEST_CONNECT_RETRY_BASE,
+            max_delay: TEST_CONNECT_RETRY_MAX,
+            budget: TEST_CONNECT_RETRY_BUDGET,
+        }
+    }
 }
 
 /// How long a draining Worker may finish an Action before it is stopped.
@@ -85,6 +115,17 @@ const WAKE_HOLD: Duration = Duration::from_secs(10 * 60);
 const SUPERVISOR_ATTEMPTS: usize = 4;
 const SUPERVISOR_RETRY_BASE: Duration = Duration::from_millis(25);
 const SUPERVISOR_RETRY_MAX: Duration = Duration::from_millis(250);
+/// Backoff parameters for Supervisor TCP connect refusals across a `Recreate`
+/// restart window: 100ms, 200ms, 400ms, 800ms, 1.6s, then 2s steps up to 12s.
+const CONNECT_RETRY_BASE: Duration = Duration::from_millis(100);
+const CONNECT_RETRY_MAX: Duration = Duration::from_secs(2);
+const CONNECT_RETRY_BUDGET: Duration = Duration::from_secs(12);
+#[cfg(any(test, feature = "test-support"))]
+const TEST_CONNECT_RETRY_BASE: Duration = Duration::from_millis(10);
+#[cfg(any(test, feature = "test-support"))]
+const TEST_CONNECT_RETRY_MAX: Duration = Duration::from_millis(40);
+#[cfg(any(test, feature = "test-support"))]
+const TEST_CONNECT_RETRY_BUDGET: Duration = Duration::from_millis(150);
 /// The wait the Local Supervisor's pull contract defaults to when its
 /// `Retry-After` header is unusable.
 const DEFAULT_IMAGE_PULL_RETRY: Duration = Duration::from_secs(2);
@@ -223,6 +264,7 @@ impl WorkerConfig {
             desktops_per_space,
             compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
+            connect_retry: ConnectRetryPolicy::production(),
         })
     }
 
@@ -249,6 +291,7 @@ impl WorkerConfig {
             desktops_per_space: 10,
             compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
+            connect_retry: ConnectRetryPolicy::for_test(),
         }
     }
 
@@ -289,6 +332,24 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_reset_lost_window(mut self, window: Duration) -> Self {
         self.reset_lost_window = window;
+        self
+    }
+
+    /// Sets the connect-refusal retry policy so tests can exercise restart
+    /// recovery in milliseconds without sleeping for the production window.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_connect_retry(
+        mut self,
+        base: Duration,
+        max_delay: Duration,
+        budget: Duration,
+    ) -> Self {
+        self.connect_retry = ConnectRetryPolicy {
+            base,
+            max_delay,
+            budget,
+        };
         self
     }
 
@@ -342,6 +403,39 @@ struct SupervisorClient {
     public_host: Option<String>,
     image: Option<String>,
     reset_lost_window: Duration,
+    connect_retry: ConnectRetryPolicy,
+}
+
+/// Transport error produced before any HTTP status arrives from the Supervisor.
+enum TransportError {
+    /// The request builder could not be cloned for retries.
+    NotCloneable,
+    /// The HTTP client returned a transport error.
+    Http(reqwest::Error),
+}
+
+/// Test-only hook forcing one `ComputerReset` command settlement to fail so
+/// tests can verify settle-before-release and recovery settlement.
+#[cfg(any(test, feature = "test-support"))]
+static FAIL_RESET_SETTLES: std::sync::LazyLock<Mutex<HashSet<Id>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Fails the next foreground `settle_command` for `command` once, for tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_next_reset_settle_for_test(command: Id) {
+    FAIL_RESET_SETTLES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(command);
+}
+
+/// Consumes a one-shot settle-failure injection for `command`, if armed.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn take_fail_reset_settle_for_test(command: Id) -> bool {
+    FAIL_RESET_SETTLES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&command)
 }
 
 /// What one Worker create did with the image.
@@ -428,6 +522,10 @@ struct ResetTracking {
     none_since: Option<tokio::time::Instant>,
     saw_running: bool,
     foreground: bool,
+    /// Set once the Supervisor has confirmed this reset complete, so a retry
+    /// of a failed `settle_command` still settles the row even if the
+    /// Supervisor later restarts and loses its in-memory reset status.
+    confirmed_complete: bool,
 }
 
 #[derive(Debug)]
@@ -486,6 +584,7 @@ impl SupervisorClient {
             public_host: config.public_host.clone(),
             image: config.image.clone(),
             reset_lost_window: config.reset_lost_window,
+            connect_retry: config.connect_retry,
         })
     }
 
@@ -714,13 +813,14 @@ impl SupervisorClient {
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
+        let connect_deadline = tokio::time::Instant::now() + self.connect_retry.budget;
         let mut maybe_accepted = false;
         let mut delay = SUPERVISOR_RETRY_BASE;
         for attempt in 1..=SUPERVISOR_ATTEMPTS {
-            let Some(request) = request.try_clone() else {
-                return ResetPostOutcome::Unknown;
-            };
-            let response = match request.send().await {
+            let response = match self
+                .send_retrying_connect("reset", &request, connect_deadline)
+                .await
+            {
                 Ok(response) => response,
                 Err(_) => return ResetPostOutcome::Unknown,
             };
@@ -831,6 +931,7 @@ impl SupervisorClient {
             none_since: None,
             saw_running: false,
             foreground: true,
+            confirmed_complete: false,
         };
         match self.post_reset(computer, epoch).await {
             ResetPostOutcome::Accepted(target) => tracking.target = Some(target),
@@ -861,6 +962,46 @@ impl SupervisorClient {
         }
     }
 
+    /// Sends one request, retrying TCP connect refusals up to
+    /// `connect_deadline`.
+    ///
+    /// A connect refusal guarantees no bytes reached the Supervisor, so
+    /// retrying survives a Supervisor `Recreate` restart window cleanly and is
+    /// safe even for non-idempotent POSTs such as `/reset`.
+    async fn send_retrying_connect(
+        &self,
+        operation: &str,
+        request: &reqwest::RequestBuilder,
+        connect_deadline: tokio::time::Instant,
+    ) -> Result<reqwest::Response, TransportError> {
+        let mut delay = self.connect_retry.base;
+        let mut attempt: usize = 0;
+        loop {
+            attempt += 1;
+            let Some(cloned) = request.try_clone() else {
+                return Err(TransportError::NotCloneable);
+            };
+            match cloned.send().await {
+                Ok(response) => return Ok(response),
+                Err(error) if error.is_connect() => {
+                    let remaining =
+                        connect_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        return Err(TransportError::Http(error));
+                    }
+                    tracing::debug!(
+                        operation,
+                        attempt,
+                        "the Supervisor connection was refused; retrying"
+                    );
+                    tokio::time::sleep(delay.min(remaining)).await;
+                    delay = delay.saturating_mul(2).min(self.connect_retry.max_delay);
+                }
+                Err(error) => return Err(TransportError::Http(error)),
+            }
+        }
+    }
+
     /// Sends one request, retrying only the Supervisor's bounded transient
     /// failures. A 409 or 400 is final; the caller needs its status and body
     /// to act on it.
@@ -871,31 +1012,28 @@ impl SupervisorClient {
     /// first attempt and the manager asks again on its next interval.
     ///
     /// A refused connection is a transient failure too: recreating the
-    /// Supervisor process leaves a window with no endpoint, and the same
-    /// bounded backoff hides it from the caller.
+    /// Supervisor process leaves a multi-second window with no endpoint, so
+    /// connect refusals use their own capped exponential backoff budget
+    /// separate from the short HTTP `503`/`429` retry loop.
     async fn send(
         &self,
         operation: &str,
         request: reqwest::RequestBuilder,
     ) -> Result<SupervisorReply, String> {
+        let connect_deadline = tokio::time::Instant::now() + self.connect_retry.budget;
         let mut delay = SUPERVISOR_RETRY_BASE;
         for attempt in 1..=SUPERVISOR_ATTEMPTS {
-            let request = request
-                .try_clone()
-                .ok_or_else(|| "the Supervisor request cannot be retried".to_owned())?;
-            let response = match request.send().await {
+            let response = match self
+                .send_retrying_connect(operation, &request, connect_deadline)
+                .await
+            {
                 Ok(response) => response,
-                Err(error) if error.is_connect() && attempt < SUPERVISOR_ATTEMPTS => {
-                    tracing::debug!(
-                        operation,
-                        attempt,
-                        "the Supervisor connection was refused; retrying"
-                    );
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
-                    continue;
+                Err(TransportError::NotCloneable) => {
+                    return Err("the Supervisor request cannot be retried".to_owned());
                 }
-                Err(error) => return Err(supervisor_failure(operation, &error)),
+                Err(TransportError::Http(error)) => {
+                    return Err(supervisor_failure(operation, &error));
+                }
             };
             let status = response.status();
             if !matches!(
@@ -1105,6 +1243,55 @@ pub struct WorkerRuntime {
 struct PullFailure {
     message: String,
     at: Instant,
+}
+
+/// Holds a confirmed Worker reset's tracking entry until the caller settles
+/// its command row in the record.
+///
+/// Dropping the lease without calling [`Self::complete`] (on a failed
+/// `settle_command` or a cancelled command task) hands the confirmed entry to
+/// background recovery and wakes the manager so `reconcile_reset` retries
+/// settlement and releases the Computer only once the row is durable.
+pub struct WorkerResetLease<'a> {
+    runtime: &'a WorkerRuntime,
+    computer: Id,
+    op_id: Id,
+    completed: bool,
+}
+
+impl std::fmt::Debug for WorkerResetLease<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WorkerResetLease")
+            .field("computer", &self.computer)
+            .field("op_id", &self.op_id)
+            .field("completed", &self.completed)
+            .finish()
+    }
+}
+
+impl WorkerResetLease<'_> {
+    /// Forgets the reset tracking after the command row has been durably settled.
+    pub fn complete(mut self) {
+        self.completed = true;
+        self.runtime.forget_reset(self.computer, self.op_id);
+    }
+
+    /// Hands the confirmed reset to background recovery and wakes the manager.
+    pub fn handoff(mut self) {
+        self.completed = true;
+        self.runtime.handoff_reset(self.op_id);
+        self.runtime.notify_demand();
+    }
+}
+
+impl Drop for WorkerResetLease<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.runtime.handoff_reset(self.op_id);
+            self.runtime.notify_demand();
+        }
+    }
 }
 
 impl WorkerRuntime {
@@ -1669,13 +1856,16 @@ impl WorkerRuntime {
     /// Clears a Worker's Workspace and waits until the Supervisor reports it
     /// complete. The Docker Supervisor answers synchronously; Kubernetes
     /// accepts the request and completes a cleanup Job in the background.
+    ///
+    /// On success, returns a [`WorkerResetLease`] keeping the tracking entry
+    /// alive until the caller settles the command row in the record.
     pub async fn reset(
         &self,
         computer: Id,
         tracker_registered: Arc<std::sync::atomic::AtomicBool>,
         command: Id,
         result: serde_json::Value,
-    ) -> Result<(), ResetError> {
+    ) -> Result<WorkerResetLease<'_>, ResetError> {
         let before = match self.client.reset_status(computer).await {
             Ok(status) => status.generation,
             Err(_) => {
@@ -1697,6 +1887,7 @@ impl WorkerRuntime {
             none_since: None,
             saw_running: false,
             foreground: true,
+            confirmed_complete: false,
         };
         {
             let mut resets = self.resets.lock().map_err(|_| {
@@ -1719,6 +1910,7 @@ impl WorkerRuntime {
             fn drop(&mut self) {
                 if !self.settled {
                     self.runtime.handoff_reset(self.op_id);
+                    self.runtime.notify_demand();
                 }
             }
         }
@@ -1738,14 +1930,30 @@ impl WorkerRuntime {
                 "the Supervisor reset request was not confirmed".to_owned(),
             )),
         };
-        self.save_reset_tracking(&tracking);
-        handoff.settled = true;
-        if matches!(&result, Err(error) if error.is_unknown()) {
-            self.handoff_reset(op_id);
-        } else {
-            self.forget_reset(computer, op_id);
+        match result {
+            Ok(()) => {
+                tracking.confirmed_complete = true;
+                self.save_reset_tracking(&tracking);
+                handoff.settled = true;
+                Ok(WorkerResetLease {
+                    runtime: self,
+                    computer,
+                    op_id,
+                    completed: false,
+                })
+            }
+            Err(error) => {
+                self.save_reset_tracking(&tracking);
+                handoff.settled = true;
+                if error.is_unknown() {
+                    self.handoff_reset(op_id);
+                    self.notify_demand();
+                } else {
+                    self.forget_reset(computer, op_id);
+                }
+                Err(error)
+            }
         }
-        result
     }
 
     fn set_reset_target(&self, op_id: Id, target: u64) {
@@ -1804,18 +2012,25 @@ impl WorkerRuntime {
         if !self.is_current_reset(computer, tracking.op_id) {
             return;
         }
-        let outcome = match self.client.poll_reset(computer, &mut tracking).await {
-            ResetPoll::Complete => Some(Ok(())),
-            ResetPoll::Released => Some(Err(
-                "a newer reset generation replaced this operation".to_owned()
-            )),
-            ResetPoll::Failed(error) if !error.is_unknown() => {
-                Some(Err(error.message().to_owned()))
+        let outcome = if tracking.confirmed_complete {
+            Some(Ok(()))
+        } else {
+            match self.client.poll_reset(computer, &mut tracking).await {
+                ResetPoll::Complete => {
+                    tracking.confirmed_complete = true;
+                    Some(Ok(()))
+                }
+                ResetPoll::Released => Some(Err(
+                    "a newer reset generation replaced this operation".to_owned(),
+                )),
+                ResetPoll::Failed(error) if !error.is_unknown() => {
+                    Some(Err(error.message().to_owned()))
+                }
+                ResetPoll::Failed(_)
+                | ResetPoll::Invalid(_)
+                | ResetPoll::Pending
+                | ResetPoll::Unavailable => None,
             }
-            ResetPoll::Failed(_)
-            | ResetPoll::Invalid(_)
-            | ResetPoll::Pending
-            | ResetPoll::Unavailable => None,
         };
         if !self.is_current_reset(computer, tracking.op_id) {
             return;
@@ -1854,6 +2069,9 @@ impl WorkerRuntime {
             return;
         }
         if let Ok(mut runtime) = server.runtime.lock() {
+            if outcome.is_err() {
+                runtime.mark_reset_failed(tracking.command);
+            }
             runtime.end_reset(computer);
         }
         self.forget_reset(computer, tracking.op_id);
@@ -3632,20 +3850,27 @@ mod tests {
         );
     }
 
-    /// A Supervisor roll recreates the process, leaving no endpoint for a few
-    /// seconds. A refused connection must take the same bounded retry as the
-    /// transient statuses instead of failing the caller's operation outright.
+    /// A Supervisor `Recreate` roll leaves no listening socket for several
+    /// seconds. Both `send` and `post_reset` must retry connect refusals across
+    /// the configured retry budget, and the production budget must span a real
+    /// restart window without slowing down tests.
     #[tokio::test]
     async fn a_refused_supervisor_connection_takes_the_transient_retry() {
+        assert!(
+            super::ConnectRetryPolicy::production().budget >= Duration::from_secs(10),
+            "production connect-retry budget must survive a Supervisor Recreate restart"
+        );
         let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = reserved.local_addr().unwrap();
         drop(reserved);
+        let budget = Duration::from_millis(80);
         let config = WorkerConfig::for_test(
             format!("http://{address}"),
             "secret",
             false,
             Duration::from_secs(1),
-        );
+        )
+        .with_connect_retry(Duration::from_millis(10), Duration::from_millis(30), budget);
         let client = SupervisorClient::new(&config).unwrap();
 
         let started = Instant::now();
@@ -3654,12 +3879,107 @@ mod tests {
             Ok(_) => panic!("a refused connection must not answer the request"),
             Err(error) => error,
         };
-
         assert!(error.contains("could not connect"), "{error}");
         assert!(
-            started.elapsed() >= Duration::from_millis(175),
-            "a refused connection must take the 25/50/100 ms retry backoff"
+            started.elapsed() >= budget,
+            "send must retry refused connections across its connect-retry budget"
         );
+
+        let post_started = Instant::now();
+        let outcome = client.post_reset(Id::new(), 1).await;
+        assert!(
+            matches!(outcome, ResetPostOutcome::Unknown),
+            "post_reset must fail closed to Unknown once connect retries exhaust: {outcome:?}"
+        );
+        assert!(
+            post_started.elapsed() >= budget,
+            "post_reset must retry refused connections across its connect-retry budget"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_supervisor_connection_recovers_in_send_and_post_reset() {
+        let computer = Id::new();
+        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+
+        // Bring the Supervisor up mid-retry to simulate a Recreate restart.
+        let server_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+            let app = Router::new()
+                .route("/v1/workers", get(|| async { axum::http::StatusCode::OK }))
+                .route(
+                    "/v1/workers/{computer}/reset",
+                    post(|| async {
+                        (
+                            axum::http::StatusCode::ACCEPTED,
+                            Json(json!({"generation": 7})),
+                        )
+                    }),
+                );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        )
+        .with_connect_retry(
+            Duration::from_millis(10),
+            Duration::from_millis(40),
+            Duration::from_secs(2),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        let request = client.client.get(format!("{}/v1/workers", client.base));
+        let reply = client
+            .send("health", request)
+            .await
+            .expect("send must succeed once the Supervisor binds")
+            .response("health")
+            .unwrap();
+        assert_eq!(reply.status(), reqwest::StatusCode::OK);
+        server_task.abort();
+
+        // Now repeat the same restart-recovery check for `post_reset`.
+        let reserved_reset = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reset_address = reserved_reset.local_addr().unwrap();
+        drop(reserved_reset);
+        let reset_server = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let listener = tokio::net::TcpListener::bind(reset_address).await.unwrap();
+            let app = Router::new().route(
+                "/v1/workers/{computer}/reset",
+                post(|| async {
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        Json(json!({"generation": 9})),
+                    )
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+        let reset_config = WorkerConfig::for_test(
+            format!("http://{reset_address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        )
+        .with_connect_retry(
+            Duration::from_millis(10),
+            Duration::from_millis(40),
+            Duration::from_secs(2),
+        );
+        let reset_client = SupervisorClient::new(&reset_config).unwrap();
+        assert!(matches!(
+            reset_client.post_reset(computer, 1).await,
+            ResetPostOutcome::Accepted(9)
+        ));
+        reset_server.abort();
     }
 
     #[tokio::test]
@@ -4467,6 +4787,7 @@ mod tests {
                     none_since: None,
                     saw_running: false,
                     foreground: false,
+                    confirmed_complete: false,
                 },
             );
             resets.insert(
@@ -4483,6 +4804,7 @@ mod tests {
                     none_since: None,
                     saw_running: false,
                     foreground: false,
+                    confirmed_complete: false,
                 },
             );
         }
@@ -5024,6 +5346,7 @@ mod tests {
             none_since: None,
             saw_running: false,
             foreground: false,
+            confirmed_complete: false,
         };
 
         assert!(matches!(
@@ -5091,6 +5414,7 @@ mod tests {
             none_since: None,
             saw_running: false,
             foreground: false,
+            confirmed_complete: false,
         };
 
         assert!(matches!(
@@ -5149,6 +5473,7 @@ mod tests {
             none_since: None,
             saw_running: false,
             foreground: false,
+            confirmed_complete: false,
         };
 
         assert!(matches!(
@@ -5195,9 +5520,9 @@ mod tests {
             let runtime = Arc::clone(&runtime);
             let registered = Arc::clone(&registered);
             tokio::spawn(async move {
-                runtime
+                let _ = runtime
                     .reset(computer, registered, Id::new(), serde_json::json!({}))
-                    .await
+                    .await;
             })
         };
         entered.notified().await;
@@ -5254,6 +5579,7 @@ mod tests {
                 none_since: None,
                 saw_running: false,
                 foreground: false,
+                confirmed_complete: false,
             },
         );
         let process = SharedRuntime::default();
@@ -5294,6 +5620,7 @@ mod tests {
                 none_since: None,
                 saw_running: true,
                 foreground: false,
+                confirmed_complete: false,
             },
         );
         let process = SharedRuntime::default();

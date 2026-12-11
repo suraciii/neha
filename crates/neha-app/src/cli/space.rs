@@ -106,7 +106,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     // default; --multi-space selects the subdomain router and directory UX.
     let home = Home::resolve_from_env()
         .context("NEHA_HOME is not set; set it to the deployment's data directory")?;
-    neha_host::hosting::reject_legacy_home(home.root())
+    neha_host::reject_legacy_home(home.root())
         .context("the old flat Space layout cannot be started")?;
     let deployment = neha_space::DeploymentMode::from_env()?;
     let storage = neha_space::config::deployment_storage(home.root())?;
@@ -132,7 +132,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         // A Local Space always serves its own stable loopback host; --domain
         // and NEHA_PUBLIC_URL add the external origin in front of it instead
         // of replacing it.
-        neha_host::hosting::local_domain(home.root())
+        neha_host::local_domain(home.root())
     } else {
         match &domain {
             Some(raw) => raw.split(':').next().unwrap_or(raw).to_owned(),
@@ -170,13 +170,13 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         }
     }
     let hosting_role = match role {
-        Role::All => neha_host::hosting::Role::All,
-        Role::Host => neha_host::hosting::Role::Host,
-        Role::Space => neha_host::hosting::Role::Space,
+        Role::All => neha_host::Role::All,
+        Role::Host => neha_host::Role::Host,
+        Role::Space => neha_host::Role::Space,
         Role::Gateway => unreachable!("the Gateway role returned above"),
     };
-    let running = neha_host::hosting::Hosting::start_with_role_and_private_roots(
-        neha_host::hosting::Config {
+    let running = neha_host::Hosting::start_with_role_and_private_roots(
+        neha_host::Config {
             root: home.root().to_path_buf(),
             storage,
             domain: host,
@@ -244,11 +244,13 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         // A Hosted single-Space deployment drains for one Model attempt. A
         // user who presses Ctrl-C again during that wait means "stop now":
         // exit 130 at once instead of making them wait the drain out.
-        tracing::info!(
-            target: "neha::space",
-            event = "space.stop.force_hint",
-            "press Ctrl-C again to stop without waiting for the drain"
-        );
+        if reason == signals::StopReason::CtrlC {
+            tracing::info!(
+                target: "neha::space",
+                event = "space.stop.force_hint",
+                "press Ctrl-C again to stop without waiting for the drain"
+            );
+        }
         tokio::select! {
             _ = stop.force_on_second_interrupt() => {}
             () = running.shutdown() => {}
@@ -303,22 +305,22 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
 /// `NEHA_MAIL_URL` selects the HTTP JSON gateway with its optional
 /// `NEHA_MAIL_TOKEN`; `NEHA_SMTP_URL` selects one standard SMTP relay whose
 /// credentials live in the URL userinfo. A deployment may set exactly one.
-fn mailer_from_env(host: &str) -> Result<Option<neha_host::hosting::Mailer>> {
+fn mailer_from_env(host: &str) -> Result<Option<neha_host::Mailer>> {
     let gateway_url = env_setting("NEHA_MAIL_URL");
     let smtp_url = env_setting("NEHA_SMTP_URL");
     let from = env_setting("NEHA_MAIL_FROM").unwrap_or_else(|| format!("no-reply@{host}"));
     let mailer = match (gateway_url, smtp_url) {
         (Some(_), Some(_)) => bail!("set NEHA_MAIL_URL or NEHA_SMTP_URL, not both"),
-        (Some(url), None) => Some(neha_host::hosting::Mailer::http(
+        (Some(url), None) => Some(neha_host::Mailer::http(
             url,
             env_setting("NEHA_MAIL_TOKEN"),
             from,
         )),
         (None, Some(url)) => {
-            let relay = neha_host::hosting::SmtpUrl::parse(&url)
-                .map_err(|message| anyhow::anyhow!(message))?;
-            Some(neha_host::hosting::Mailer::new(
-                neha_host::hosting::MailTransport::Smtp(relay),
+            let relay =
+                neha_host::SmtpUrl::parse(&url).map_err(|message| anyhow::anyhow!(message))?;
+            Some(neha_host::Mailer::new(
+                neha_host::MailTransport::Smtp(relay),
                 from,
             ))
         }

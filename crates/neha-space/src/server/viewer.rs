@@ -390,10 +390,10 @@ async fn serve_viewer(
             return;
         }
         LinkWait::Unavailable => {
-            if server.pod_draining() {
-                // The Space is draining while this watch still waits for its
-                // Computer: answer the restart code so the page reconnects to
-                // the new Owner instead of reporting an offline Computer.
+            if server.is_closed() && server.pod_draining() {
+                // The Space closed for a drain while this watch still waits for
+                // its Computer: answer the restart code so the page reconnects
+                // to the new Owner instead of reporting an offline Computer.
                 let _ = write_viewer(&mut sink, super::socket::stopping_close(true)).await;
                 end_session(&server, &session).await;
                 return;
@@ -687,9 +687,11 @@ async fn serve_viewer(
         }
     }
     drop(local_viewer);
-    // A draining Space ends the watch with the standard 1012, so the browser
-    // reconnects silently to the new Owner instead of showing a drop.
-    if server.pod_draining() {
+    // A Space that closed for a drain ends the watch with the standard 1012,
+    // so the browser reconnects silently to the new Owner instead of showing a
+    // drop. During the drain's safe-point wait (`!is_closed()`), ordinary
+    // endings such as a Bot move still report their real reason.
+    if server.is_closed() && server.pod_draining() {
         let _ = write_viewer(&mut watch.sink, super::socket::stopping_close(true)).await;
     }
     // The session leaves with the connection: nothing a viewer's watch

@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::{space_query, space_query_scalar};
-use crate::store::StoreError;
+use crate::store_error::StoreError;
 
 /// How often the single Pod membership row is renewed.
 pub const HEARTBEAT: Duration = Duration::from_secs(3);
@@ -446,20 +446,27 @@ pub async fn try_wake_scanner_lock(
     Ok(elected.then_some(transaction))
 }
 
-/// Reads due Space identifiers inside an already elected scanner transaction.
+/// Reads due Space identifiers without a live Owner inside an already elected
+/// scanner transaction.
 pub async fn due_wakeups_in(
     transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     candidates: &[Id],
 ) -> Result<Vec<Id>, StoreError> {
+    let sql = format!(
+        "SELECT w.next_due_at FROM space_next_wakeups w \
+         WHERE w.next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM space_leases l \
+               JOIN cluster_nodes n ON n.pod_id = l.owner_pod_id \
+               WHERE n.last_heartbeat >= now() - interval '{} seconds' \
+           )",
+        neha::cluster::CLUSTER_LEASE_TTL_SECS,
+    );
     let mut due = Vec::new();
     for space_id in candidates {
-        let next: Option<i64> = space_query_scalar(
-            *space_id,
-            "SELECT next_due_at FROM space_next_wakeups \
-             WHERE next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT",
-        )
-        .fetch_optional(&mut **transaction)
-        .await?;
+        let next: Option<i64> = space_query_scalar(*space_id, &sql)
+            .fetch_optional(&mut **transaction)
+            .await?;
         if next.is_some() {
             due.push(*space_id);
         }
@@ -634,5 +641,68 @@ mod tests {
             "a slow acknowledgement cannot move the send-time deadline"
         );
         admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn due_wakeups_in_skips_live_owned_spaces_and_returns_unowned_or_expired_ones() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL due_wakeups_in test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let unowned_space = Id::new();
+        let owned_space = Id::new();
+        let expired_space = Id::new();
+        let past = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+
+        let live_node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned())
+            .await
+            .unwrap();
+        let owned_lease = crate::postgres::lease::SpaceLease::acquire(
+            (*pool).clone(),
+            owned_space,
+            Arc::clone(&live_node),
+        )
+        .await
+        .unwrap();
+
+        let dead_node = ClusterNode::start((*pool).clone(), "127.0.0.1:7338".to_owned())
+            .await
+            .unwrap();
+        let _expired_lease = crate::postgres::lease::SpaceLease::acquire(
+            (*pool).clone(),
+            expired_space,
+            Arc::clone(&dead_node),
+        )
+        .await
+        .unwrap();
+        dead_node.stop_heartbeat_for_test();
+        expire_pod_for_test(&pool, dead_node.pod_id())
+            .await
+            .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        for space in [unowned_space, owned_space, expired_space] {
+            write_next_wakeup(&mut tx, space, Some(past)).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        let mut scanner = try_wake_scanner_lock(&pool).await.unwrap().unwrap();
+        let due = due_wakeups_in(&mut scanner, &[unowned_space, owned_space, expired_space])
+            .await
+            .unwrap();
+        scanner.commit().await.unwrap();
+        assert_eq!(
+            due,
+            vec![unowned_space, expired_space],
+            "a live-owned Space must not be spammed while unowned and expired Spaces stay due"
+        );
+
+        // Once the live owner releases its lease, the due wakeup becomes visible.
+        owned_lease.release().await.unwrap();
+        let mut scanner = try_wake_scanner_lock(&pool).await.unwrap().unwrap();
+        let due_after_release = due_wakeups_in(&mut scanner, &[owned_space]).await.unwrap();
+        scanner.commit().await.unwrap();
+        assert_eq!(due_after_release, vec![owned_space]);
     }
 }

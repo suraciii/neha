@@ -13,8 +13,8 @@ use neha_loop::tools;
 use serde_json::Value;
 
 use crate::commands::ensure_result_size;
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 use crate::state::{ActionView, MessageView, RunStatus, RunView, State};
 use crate::store::read::{RunListQuery, RunSnapshot, RunSnapshotBatch};
 use crate::store::{ReasoningSummary, StoredReasoning, StoredRunMetadata};

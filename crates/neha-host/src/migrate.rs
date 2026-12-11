@@ -15,9 +15,7 @@ use neha::id::Id;
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnection, PgPool};
 
-use crate::hosting::store::{
-    DATABASE_FILE as HOST_DATABASE_FILE, SCHEMA_VERSION as HOST_SCHEMA_VERSION,
-};
+use crate::store::{DATABASE_FILE as HOST_DATABASE_FILE, SCHEMA_VERSION as HOST_SCHEMA_VERSION};
 use neha_space::kek::{EnvKek, FileKek, KekProvider};
 pub use neha_space::migration::{MigrationError, MigrationReport};
 use neha_space::migration::{

@@ -1,0 +1,950 @@
+//! Durable-first cross-Pod control requests and their convergence retries.
+
+#[cfg(feature = "postgres")]
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::{Body, to_bytes};
+#[cfg(feature = "postgres")]
+use axum::http::HeaderValue;
+use axum::http::{Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use neha::cluster::GATEWAY_SIGNATURE_HEADER;
+use neha::id::Id;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+#[cfg(feature = "postgres")]
+use sqlx::Row;
+
+use super::{Hosting, HostingError, SpaceRuntime};
+
+#[cfg(any(test, feature = "test-support"))]
+type ControlPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(any(test, feature = "test-support"))]
+static MEMBER_PROVISION_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, ControlPause>>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn pause_member_provision_for_test(space_id: Id) -> ControlPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let mut pauses = MEMBER_PROVISION_PAUSES
+        .lock()
+        .expect("Member provision pause lock");
+    pauses
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(space_id, pause.clone());
+    pause
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_member_provision(space_id: Id) {
+    let pause = MEMBER_PROVISION_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space_id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// One idempotent Owner-Pod action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum ControlRequest {
+    /// Stop a durably disabled Space.
+    Freeze { space_id: Id, epoch: u64 },
+    /// Stop a durably deleted Space.
+    Delete { space_id: Id, epoch: u64 },
+    /// Finish one Membership generation's Space-local cleanup.
+    MemberCleanup {
+        space_id: Id,
+        account_id: Id,
+        generation: i64,
+    },
+    /// Provision one already-admitted Member's Space-local identity.
+    MemberProvision {
+        space_id: Id,
+        account_id: Id,
+        display_name: String,
+    },
+    /// Close a disabled Account's sockets, Runs, and owned Workers.
+    AccountFreeze { space_id: Id, account_id: Id },
+    /// Close one root Session and optionally stop the Account's work.
+    SessionRevoke {
+        space_id: Id,
+        account_id: Id,
+        session_id: Id,
+        stop_work: bool,
+    },
+    /// Refetch invitation metadata in an already-open remote Space.
+    InvitationRefresh { space_id: Id },
+}
+
+impl ControlRequest {
+    fn space_id(&self) -> Id {
+        match *self {
+            Self::Freeze { space_id, .. }
+            | Self::Delete { space_id, .. }
+            | Self::MemberCleanup { space_id, .. }
+            | Self::MemberProvision { space_id, .. }
+            | Self::AccountFreeze { space_id, .. }
+            | Self::SessionRevoke { space_id, .. }
+            | Self::InvitationRefresh { space_id } => space_id,
+        }
+    }
+
+    fn action(&self) -> &'static str {
+        match self {
+            Self::Freeze { .. } => "freeze",
+            Self::Delete { .. } => "delete",
+            Self::MemberCleanup { .. } => "member-cleanup",
+            Self::MemberProvision { .. } => "member-provision",
+            Self::AccountFreeze { .. } => "account-freeze",
+            Self::SessionRevoke { .. } => "session-revoke",
+            Self::InvitationRefresh { .. } => "invitation-refresh",
+        }
+    }
+
+    fn body(&self) -> serde_json::Value {
+        match self {
+            Self::Freeze { epoch, .. } | Self::Delete { epoch, .. } => json!({"epoch": epoch}),
+            Self::MemberCleanup {
+                account_id,
+                generation,
+                ..
+            } => json!({"account_id": account_id, "generation": generation}),
+            Self::MemberProvision {
+                account_id,
+                display_name,
+                ..
+            } => json!({"account_id": account_id, "display_name": display_name}),
+            Self::AccountFreeze { account_id, .. } => json!({"account_id": account_id}),
+            Self::SessionRevoke {
+                account_id,
+                session_id,
+                stop_work,
+                ..
+            } => json!({
+                "account_id": account_id,
+                "session_id": session_id,
+                "stop_work": stop_work,
+            }),
+            Self::InvitationRefresh { .. } => json!({}),
+        }
+    }
+
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    fn fenced_epoch(&self) -> Option<u64> {
+        match self {
+            Self::Freeze { epoch, .. } | Self::Delete { epoch, .. } => Some(*epoch),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a cold Space made the control action unnecessary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ControlDelivery {
+    /// The Owner finished the idempotent action.
+    Completed,
+    /// The Space has no Owner and was not activated.
+    Cold,
+}
+
+/// One queued Space notification and the Owner target captured before fencing.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+#[derive(Clone, Debug)]
+pub(crate) struct PendingControl {
+    request: ControlRequest,
+    target: Option<Owner>,
+    attempts: u32,
+    expires_at: i64,
+}
+
+/// How long a failed notification remains worth retrying.
+/// After one hour, durable Space state and Session checks cover a cold control.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+const CONTROL_RETRY_TTL_SECONDS: i64 = 60 * 60;
+/// The retry bound for a notification that never finds a live Owner.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+const CONTROL_RETRY_MAX_ATTEMPTS: u32 = 3_600;
+
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Local { epoch: u64 },
+    Remote { address: String },
+    Cold { epoch: u64 },
+    Unavailable,
+}
+
+impl Hosting {
+    /// Delivers one control request directly to its Owner Pod.
+    pub(super) async fn deliver_control(
+        &self,
+        request: ControlRequest,
+    ) -> Result<ControlDelivery, HostingError> {
+        self.deliver_control_inner(request, true).await
+    }
+
+    /// Makes one Member provisioning attempt and reports whether the Owner
+    /// confirmed it. A cold or moving Owner leaves the requested name pending.
+    pub(super) async fn deliver_member_provision_once(
+        &self,
+        space_id: Id,
+        account_id: Id,
+        display_name: &str,
+    ) -> Result<ControlDelivery, HostingError> {
+        #[cfg(feature = "postgres")]
+        {
+            let owner = self.owner(space_id).await?;
+            let delivery = self
+                .deliver_control_to(
+                    ControlRequest::MemberProvision {
+                        space_id,
+                        account_id,
+                        display_name: display_name.to_owned(),
+                    },
+                    owner,
+                    false,
+                )
+                .await?;
+            Ok(delivery)
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = (space_id, account_id, display_name);
+            Err(HostingError::Unavailable(
+                "Cluster Member provisioning needs PostgreSQL".to_owned(),
+            ))
+        }
+    }
+
+    async fn deliver_control_inner(
+        &self,
+        request: ControlRequest,
+        enqueue: bool,
+    ) -> Result<ControlDelivery, HostingError> {
+        if !self.cp.proxy.deployment().is_cluster() {
+            self.apply_control(&request, 0).await?;
+            return Ok(ControlDelivery::Completed);
+        }
+        #[cfg(feature = "postgres")]
+        let owner = match self.owner(request.space_id()).await {
+            Ok(owner) => owner,
+            Err(error) => {
+                if enqueue {
+                    self.enqueue_control(request, None).await;
+                }
+                return Err(error);
+            }
+        };
+        #[cfg(feature = "postgres")]
+        {
+            self.deliver_control_to(request, owner, enqueue).await
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = (request, enqueue);
+            unreachable!("non-PostgreSQL deployments returned above")
+        }
+    }
+
+    pub(super) async fn deliver_control_to(
+        &self,
+        request: ControlRequest,
+        owner: Owner,
+        enqueue: bool,
+    ) -> Result<ControlDelivery, HostingError> {
+        match owner {
+            Owner::Cold { .. } => {
+                if let Some(epoch) = request.fenced_epoch() {
+                    if let Err(error) = self
+                        .stop_space_workers_for_control(request.space_id(), true, epoch)
+                        .await
+                    {
+                        if enqueue {
+                            self.enqueue_control(request, None).await;
+                        }
+                        return Err(error);
+                    }
+                    return Ok(ControlDelivery::Completed);
+                }
+                if enqueue {
+                    self.enqueue_control(request, None).await;
+                }
+                Ok(ControlDelivery::Cold)
+            }
+            Owner::Unavailable => {
+                if let Some(epoch) = request.fenced_epoch() {
+                    if let Err(error) = self
+                        .stop_space_workers_for_control(request.space_id(), true, epoch)
+                        .await
+                    {
+                        if enqueue {
+                            self.enqueue_control(request, None).await;
+                        }
+                        return Err(error);
+                    }
+                    return Ok(ControlDelivery::Completed);
+                }
+                if enqueue {
+                    self.enqueue_control(request, None).await;
+                }
+                Err(HostingError::Unavailable(
+                    "the Space Owner is unavailable; the control action will be retried".to_owned(),
+                ))
+            }
+            Owner::Local { epoch } => match self.apply_control(&request, epoch).await {
+                Ok(_) => Ok(ControlDelivery::Completed),
+                Err(error) => {
+                    if enqueue {
+                        self.enqueue_control(request, Some(Owner::Local { epoch }))
+                            .await;
+                    }
+                    Err(error)
+                }
+            },
+            Owner::Remote { address } => match self.post_control(&address, &request).await {
+                Ok(()) => Ok(ControlDelivery::Completed),
+                Err(error) => {
+                    if enqueue {
+                        self.enqueue_control(
+                            request,
+                            Some(Owner::Remote {
+                                address: address.clone(),
+                            }),
+                        )
+                        .await;
+                    }
+                    Err(error)
+                }
+            },
+        }
+    }
+
+    async fn post_control(
+        &self,
+        address: &str,
+        request: &ControlRequest,
+    ) -> Result<(), HostingError> {
+        let path = format!(
+            "/internal/spaces/{}/{}",
+            request.space_id(),
+            request.action()
+        );
+        let url = reqwest::Url::parse(&format!("http://{address}{path}"))
+            .map_err(|error| HostingError::Message(format!("the Owner Pod address: {error}")))?;
+        let host = url
+            .host_str()
+            .map(|host| match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            })
+            .ok_or_else(|| HostingError::Message("the Owner Pod URL has no host".to_owned()))?;
+        let uri = path.parse::<axum::http::Uri>().map_err(|error| {
+            HostingError::Message(format!("the Owner Pod control path: {error}"))
+        })?;
+        let signature = self
+            .cp
+            .proxy
+            .sign_internal(&axum::http::Method::POST, &uri, &host)
+            .ok_or_else(|| {
+                HostingError::Message("the Gateway secret is not configured".to_owned())
+            })?;
+        let response = self
+            .cp
+            .mail_http
+            .post(url)
+            .header("host", host)
+            .header(GATEWAY_SIGNATURE_HEADER, signature)
+            .json(&request.body())
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .map_err(|error| {
+                HostingError::Unavailable(format!("the Owner Pod control request failed: {error}"))
+            })?;
+        if response.status().is_success() {
+            Ok(())
+        } else if response.status() == StatusCode::CONFLICT {
+            if matches!(request, ControlRequest::MemberProvision { .. }) {
+                Err(HostingError::SpaceNameTaken)
+            } else {
+                Err(HostingError::Message(format!(
+                    "the Owner Pod control request returned {}",
+                    response.status()
+                )))
+            }
+        } else if response.status() == StatusCode::MISDIRECTED_REQUEST {
+            Err(HostingError::OwnerMoved)
+        } else {
+            Err(HostingError::Unavailable(format!(
+                "the Owner Pod control request returned {}",
+                response.status()
+            )))
+        }
+    }
+
+    /// Returns the current Owner without activating a cold Space.
+    #[cfg(feature = "postgres")]
+    pub(crate) async fn owner(&self, space_id: Id) -> Result<Owner, HostingError> {
+        let Some(pool) = &self.cp.cluster_pool else {
+            return Ok(Owner::Unavailable);
+        };
+        let row = neha_space::postgres::space_query(
+            space_id,
+            &format!(
+                "SELECT sl.owner_pod_id, sl.fencing_token, cn.pod_addr, \
+                 (cn.last_heartbeat >= now() - interval '{} seconds') AS live \
+                 FROM space_leases sl LEFT JOIN cluster_nodes cn ON cn.pod_id = sl.owner_pod_id",
+                neha::cluster::CLUSTER_LEASE_TTL_SECS,
+            ),
+        )
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| {
+            HostingError::Message(format!("the Space Owner lookup failed: {error}"))
+        })?;
+        let Some(row) = row else {
+            return Ok(Owner::Cold { epoch: 0 });
+        };
+        let owner: Option<uuid::Uuid> = row
+            .try_get("owner_pod_id")
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let Some(owner) = owner else {
+            let epoch = row
+                .try_get::<i64, _>("fencing_token")
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            return Ok(Owner::Cold {
+                epoch: u64::try_from(epoch).unwrap_or(0),
+            });
+        };
+        if self
+            .cluster_node
+            .as_ref()
+            .is_some_and(|node| node.pod_id() == owner)
+        {
+            let epoch = row
+                .try_get::<i64, _>("fencing_token")
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            return Ok(Owner::Local {
+                epoch: u64::try_from(epoch).unwrap_or(0),
+            });
+        }
+        let address: Option<String> = row
+            .try_get("pod_addr")
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let live: Option<bool> = row
+            .try_get("live")
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        match address.filter(|address| !address.is_empty()) {
+            Some(address) if live == Some(true) => Ok(Owner::Remote { address }),
+            _ => Ok(Owner::Unavailable),
+        }
+    }
+
+    /// Returns a remote Owner address for the 421 response header.
+    #[cfg(feature = "postgres")]
+    pub(super) async fn owner_address(&self, space_id: Id) -> Option<String> {
+        match self.owner(space_id).await.ok()? {
+            Owner::Remote { address } => Some(address),
+            _ => None,
+        }
+    }
+
+    /// Applies one action only to an already-open local runtime.
+    ///
+    /// The internal control endpoint and the retry task reach this directly,
+    /// outside the Hosting router's debug lock-order middleware. Enter the
+    /// root here so a control action that stops Runs takes the command plane's
+    /// admits and gates with the rank stack seeded.
+    async fn apply_control(
+        &self,
+        request: &ControlRequest,
+        epoch: u64,
+    ) -> Result<StatusCode, HostingError> {
+        neha_space::commands::command_root(self.apply_control_inner(request, epoch)).await
+    }
+
+    async fn apply_control_inner(
+        &self,
+        request: &ControlRequest,
+        epoch: u64,
+    ) -> Result<StatusCode, HostingError> {
+        let space_id = request.space_id();
+        match request {
+            ControlRequest::Freeze { .. } | ControlRequest::Delete { .. } => {
+                let space = self
+                    .cp
+                    .store
+                    .space(space_id)
+                    .await?
+                    .ok_or_else(|| HostingError::NotFound("no such Space"))?;
+                let expected = if matches!(request, ControlRequest::Delete { .. }) {
+                    "deleted"
+                } else {
+                    "disabled"
+                };
+                if space.status != expected && space.deleted_at.is_none() {
+                    return Ok(StatusCode::CONFLICT);
+                }
+                self.stop_space_runtime(space_id).await;
+                self.stop_space_workers_at(space_id, true, epoch)
+                    .await
+                    .map_err(HostingError::Unavailable)?;
+                Ok(StatusCode::NO_CONTENT)
+            }
+            ControlRequest::MemberCleanup {
+                account_id,
+                generation,
+                ..
+            } => {
+                let runtime = self.local_runtime(space_id).await?;
+                self.cleanup_space_member(space_id, *account_id, *generation, &runtime)
+                    .await?;
+                Ok(StatusCode::NO_CONTENT)
+            }
+            ControlRequest::MemberProvision {
+                account_id,
+                display_name,
+                ..
+            } => {
+                self.local_runtime(space_id).await?;
+                self.ensure_cluster_identity(space_id, *account_id, display_name)
+                    .await?;
+                Ok(StatusCode::NO_CONTENT)
+            }
+            ControlRequest::AccountFreeze { account_id, .. } => {
+                let account = self
+                    .cp
+                    .store
+                    .account(*account_id)
+                    .await?
+                    .ok_or_else(|| HostingError::NotFound("no such Account"))?;
+                if account.status != "disabled" {
+                    return Ok(StatusCode::CONFLICT);
+                }
+                // A frozen Account keeps no channel credential, whether or not
+                // this Pod still has the Space open.
+                if let Err(error) = self.disable_user_channels(space_id, *account_id).await {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.user_disable_failed",
+                        space = %space_id,
+                        account = %account_id,
+                        error = %error,
+                        "a frozen Account's channel connection could not be disabled"
+                    );
+                }
+                if !self.cp.proxy.deployment().is_cluster()
+                    && self.spaces.lock().await.get(&space_id).is_none()
+                {
+                    return Ok(StatusCode::NO_CONTENT);
+                }
+                let runtime = self.local_runtime(space_id).await?;
+                runtime
+                    .server
+                    .freeze_delegated_account(&self.cp.subject(space_id, *account_id))
+                    .await
+                    .map_err(HostingError::Unavailable)?;
+                Ok(StatusCode::NO_CONTENT)
+            }
+            ControlRequest::SessionRevoke {
+                account_id,
+                session_id,
+                stop_work,
+                ..
+            } => {
+                if let Some(runtime) = self.spaces.lock().await.get(&space_id).cloned() {
+                    runtime.server.end_delegated_session(*session_id).await;
+                    if *stop_work {
+                        runtime
+                            .server
+                            .stop_delegated_account_work(&self.cp.subject(space_id, *account_id))
+                            .await
+                            .map_err(HostingError::Unavailable)?;
+                    }
+                }
+                Ok(StatusCode::NO_CONTENT)
+            }
+            ControlRequest::InvitationRefresh { .. } => {
+                let runtime = self.local_runtime(space_id).await?;
+                self.refresh_invitations_on_open(space_id, &runtime.server)
+                    .await;
+                Ok(StatusCode::NO_CONTENT)
+            }
+        }
+    }
+
+    async fn local_runtime(&self, space_id: Id) -> Result<Arc<SpaceRuntime>, HostingError> {
+        self.spaces
+            .lock()
+            .await
+            .get(&space_id)
+            .cloned()
+            .ok_or_else(|| {
+                HostingError::Unavailable("the Space Owner has no open runtime".to_owned())
+            })
+    }
+
+    /// Fans an Account freeze out to every active Owner Pod.
+    pub(super) async fn notify_account_frozen(&self, account: Id) -> Result<(), HostingError> {
+        let mut failure = None;
+        for space_id in self.cp.account_space_ids(account).await? {
+            if let Err(error) = self
+                .deliver_control(ControlRequest::AccountFreeze {
+                    space_id,
+                    account_id: account,
+                })
+                .await
+            {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    async fn enqueue_control(&self, request: ControlRequest, target: Option<Owner>) {
+        let mut queue = self.control_retries.lock().await;
+        if !queue
+            .iter()
+            .any(|pending| pending.request == request && pending.target == target)
+        {
+            queue.push_back(PendingControl {
+                request,
+                target,
+                attempts: 0,
+                expires_at: neha_space::auth_state::unix_micros_now()
+                    + CONTROL_RETRY_TTL_SECONDS * 1_000_000,
+            });
+        }
+    }
+
+    /// Retries this Pod's durable-first notifications under one singleton lock.
+    #[cfg(feature = "postgres")]
+    pub(super) async fn retry_control_round(&self) -> Result<(), HostingError> {
+        if self.control_retries.lock().await.is_empty() {
+            return Ok(());
+        }
+        let Some(pool) = &self.cp.cluster_pool else {
+            return Ok(());
+        };
+        let mut transaction = pool
+            .begin()
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let elected: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock(734_220_101, hashtext(COALESCE(current_schema(), '')))",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !elected {
+            return Ok(());
+        }
+        let pending = std::mem::take(&mut *self.control_retries.lock().await);
+        let mut failed = VecDeque::new();
+        for mut pending in pending {
+            let result = if pending.request.fenced_epoch().is_some() {
+                match pending.target.clone() {
+                    Some(Owner::Remote { address }) => {
+                        self.deliver_control_to(
+                            pending.request.clone(),
+                            Owner::Remote { address },
+                            false,
+                        )
+                        .await
+                    }
+                    Some(Owner::Local { .. })
+                    | Some(Owner::Cold { .. })
+                    | Some(Owner::Unavailable)
+                    | None => match self.owner(pending.request.space_id()).await {
+                        Ok(owner) => {
+                            self.deliver_control_to(pending.request.clone(), owner, false)
+                                .await
+                        }
+                        Err(error) => Err(error),
+                    },
+                }
+            } else {
+                // Account and Session controls always rediscover the current
+                // Owner; a captured address is only a first-attempt hint.
+                self.deliver_control_inner(pending.request.clone(), false)
+                    .await
+            };
+            match result {
+                Ok(ControlDelivery::Completed) => {}
+                Ok(ControlDelivery::Cold) => {
+                    pending.attempts = pending.attempts.saturating_add(1);
+                    if self.retry_remains_pending(&pending).await {
+                        failed.push_back(pending);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.control.retry_failed",
+                        space = %pending.request.space_id(),
+                        error = %error,
+                        "a cross-Pod control action remains pending"
+                    );
+                    pending.attempts = pending.attempts.saturating_add(1);
+                    if pending.request.fenced_epoch().is_some()
+                        && matches!(pending.target, Some(Owner::Remote { .. }))
+                    {
+                        pending.target = None;
+                    }
+                    if self.retry_remains_pending(&pending).await {
+                        failed.push_back(pending);
+                    }
+                }
+            }
+        }
+        let mut queue = self.control_retries.lock().await;
+        for pending in failed {
+            if !queue
+                .iter()
+                .any(|queued| queued.request == pending.request && queued.target == pending.target)
+            {
+                queue.push_back(pending);
+            }
+        }
+        drop(queue);
+        transaction
+            .commit()
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        Ok(())
+    }
+
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    async fn retry_remains_pending(&self, pending: &PendingControl) -> bool {
+        if pending.attempts < CONTROL_RETRY_MAX_ATTEMPTS
+            && pending.expires_at > neha_space::auth_state::unix_micros_now()
+        {
+            return true;
+        }
+        let (space_id, epoch) = match &pending.request {
+            ControlRequest::Freeze { space_id, epoch }
+            | ControlRequest::Delete { space_id, epoch } => (*space_id, *epoch),
+            _ => return false,
+        };
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = (space_id, epoch);
+            false
+        }
+        #[cfg(feature = "postgres")]
+        {
+            let Some(pool) = &self.cp.cluster_pool else {
+                return false;
+            };
+            match neha_space::postgres::cluster::pending_worker_cleanup(pool, space_id).await {
+                Ok(Some((current, _))) => current == epoch,
+                Ok(None) => false,
+                Err(_) => true,
+            }
+        }
+    }
+
+    /// Handles one signed Owner-Pod control route.
+    pub(super) async fn handle_control_request(&self, request: Request<Body>) -> Response {
+        if request.method() != axum::http::Method::POST {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let path = request.uri().path().to_owned();
+        let Some(rest) = path.strip_prefix("/internal/spaces/") else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Some((space, action)) = rest.split_once('/') else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(space_id) = space.parse::<Id>() else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let bytes = match to_bytes(request.into_body(), 64 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        };
+        let control = match action {
+            "stop-workers" => {
+                let Ok(body) = serde_json::from_slice::<StopWorkersBody>(&bytes) else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                if !body.keep_data {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+                return match self.stop_space_workers_at(space_id, true, body.epoch).await {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.control.failed",
+                            space = %space_id,
+                            error = %error,
+                            "Worker cleanup failed without activating the Space"
+                        );
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    }
+                };
+            }
+            "freeze" | "delete" => {
+                let Ok(body) = serde_json::from_slice::<FencedBody>(&bytes) else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                if action == "freeze" {
+                    ControlRequest::Freeze {
+                        space_id,
+                        epoch: body.epoch,
+                    }
+                } else {
+                    ControlRequest::Delete {
+                        space_id,
+                        epoch: body.epoch,
+                    }
+                }
+            }
+            "member-cleanup" => {
+                let Ok(body) = serde_json::from_slice::<MemberCleanupBody>(&bytes) else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                ControlRequest::MemberCleanup {
+                    space_id,
+                    account_id: body.account_id,
+                    generation: body.generation,
+                }
+            }
+            "member-provision" => {
+                let Ok(body) = serde_json::from_slice::<MemberProvisionBody>(&bytes) else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                ControlRequest::MemberProvision {
+                    space_id,
+                    account_id: body.account_id,
+                    display_name: body.display_name,
+                }
+            }
+            "account-freeze" => {
+                let Ok(body) = serde_json::from_slice::<AccountFreezeBody>(&bytes) else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                ControlRequest::AccountFreeze {
+                    space_id,
+                    account_id: body.account_id,
+                }
+            }
+            "session-revoke" => {
+                let Ok(body) = serde_json::from_slice::<SessionRevokeBody>(&bytes) else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                ControlRequest::SessionRevoke {
+                    space_id,
+                    account_id: body.account_id,
+                    session_id: body.session_id,
+                    stop_work: body.stop_work,
+                }
+            }
+            "invitation-refresh" => ControlRequest::InvitationRefresh { space_id },
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        if matches!(control, ControlRequest::MemberProvision { .. }) {
+            pause_member_provision(space_id).await;
+        }
+        match self.internal_control(control).await {
+            Ok(response) => response,
+            Err(error) => {
+                if matches!(error, HostingError::SpaceNameTaken) {
+                    return StatusCode::CONFLICT.into_response();
+                }
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.control.failed",
+                    error = %error,
+                    "an Owner-Pod control action failed"
+                );
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        }
+    }
+
+    async fn internal_control(&self, control: ControlRequest) -> Result<Response, HostingError> {
+        if !self.cp.proxy.deployment().is_cluster() {
+            return Ok(self.apply_control(&control, 0).await?.into_response());
+        }
+        #[cfg(not(feature = "postgres"))]
+        return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        #[cfg(feature = "postgres")]
+        let space_id = control.space_id();
+        #[cfg(feature = "postgres")]
+        match self.owner(space_id).await? {
+            Owner::Cold { epoch } => {
+                if control.fenced_epoch().is_some() {
+                    Ok(self.apply_control(&control, epoch).await?.into_response())
+                } else if matches!(control, ControlRequest::MemberProvision { .. }) {
+                    Ok(StatusCode::SERVICE_UNAVAILABLE.into_response())
+                } else {
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                }
+            }
+            Owner::Remote { address } => Ok((
+                StatusCode::MISDIRECTED_REQUEST,
+                [(
+                    "x-neha-owner-addr",
+                    HeaderValue::from_str(&address).unwrap_or(HeaderValue::from_static("")),
+                )],
+            )
+                .into_response()),
+            Owner::Unavailable => Ok(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+            Owner::Local { epoch } => {
+                Ok(self.apply_control(&control, epoch).await?.into_response())
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct MemberCleanupBody {
+    account_id: Id,
+    generation: i64,
+}
+
+#[derive(Deserialize)]
+struct MemberProvisionBody {
+    account_id: Id,
+    display_name: String,
+}
+
+#[derive(Deserialize)]
+struct AccountFreezeBody {
+    account_id: Id,
+}
+
+#[derive(Deserialize)]
+struct SessionRevokeBody {
+    account_id: Id,
+    session_id: Id,
+    stop_work: bool,
+}
+
+#[derive(Deserialize)]
+struct FencedBody {
+    epoch: u64,
+}
+
+#[derive(Deserialize)]
+struct StopWorkersBody {
+    epoch: u64,
+    keep_data: bool,
+}
+
+#[cfg(all(test, feature = "postgres", feature = "test-support"))]
+mod tests;

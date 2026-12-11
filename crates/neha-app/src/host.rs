@@ -9,7 +9,7 @@ use reqwest::header::{ORIGIN, SET_COOKIE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use neha_host::hosting::{
+pub use neha_host::{
     AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse,
     AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminModelUpdatedResponse,
     AdminModelsResponse, AdminProviderCreatedResponse, AdminProvidersResponse,

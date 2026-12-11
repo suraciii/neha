@@ -26,11 +26,11 @@ use crate::commit::{append, store_error};
 use crate::computer_link::ComputerLinks;
 use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::resolve_message_mentions;
+use crate::error::ApiError;
 use crate::local::LocalPluginRoot;
 use crate::model::{ModelClient, SpaceModel};
 use crate::remote::RemoteRuntime;
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 use crate::server::FanoutRouter;
 use crate::state::{
     ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, SharedRuntime,
