@@ -600,6 +600,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v37_schema(connection).await?;
     ensure_v38_schema(connection).await?;
     ensure_v40_schema(connection).await?;
+    ensure_v42_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
