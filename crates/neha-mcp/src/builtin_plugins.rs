@@ -194,7 +194,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 7]> = LazyLock::new(|| {
         ),
         package(
             "gmail",
-            "1.0.0",
+            "1.0.1",
             "Triage your Gmail inbox, summarize, and draft replies for you to send in Gmail.",
             "communication",
             &["gmail", "google", "email", "inbox", "mail", "triage"],

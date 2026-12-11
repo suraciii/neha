@@ -678,6 +678,9 @@ pub struct McpServerAuthRequired {
     /// Whether the server requires a sign-in before its tools are usable.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auth_required: bool,
+    /// The server's scope, so the broadcast audience follows the same rule as
+    /// the server addition that precedes this declaration.
+    pub scope: McpScope,
 }
 
 /// The data of `neha.mcp.oauth_client.set`.

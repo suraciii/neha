@@ -261,7 +261,7 @@ An installed Plugin holds no Record. Its calls enter the Record as Actions, and 
 | `neha.skill.added`, `neha.skill.updated`, `neha.skill.removed` | A Skill, its content, the Space or Bot it is kept for, and the Plugin that brought it when one did |
 | `neha.bot.skill.enabled`, `neha.bot.skill.disabled` | Whether a Bot can use a Skill |
 
-Each is an Authority Event, except the install's report, the two OAuth client kinds, and the lazy-auth declaration, which are Presentation. An installed Plugin declares no Event kind.
+Each is an Authority Event, except the install's report, the two OAuth client kinds, and the lazy-auth declaration, which are Presentation. The lazy-auth declaration is admitted by the `mcp_server_auth_required` capability, so a reader that predates the kind reads on without it. An installed Plugin declares no Event kind.
 
 The report's lines only state what the detail view shows, so a reader that does not know the kind skips it and reads on. The OAuth client kinds are admitted by the `mcp_oauth_client` capability, so a reader that does not name it reads on without the configuration and never stops on an unknown Authority kind.
 

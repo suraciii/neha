@@ -1,12 +1,12 @@
 use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotUpdate,
     COMPACTION_CAPABILITY, ClientFrame, CommandCall, MCP_OAUTH_CLIENT_CAPABILITY,
-    MEMORY_CAPABILITY, McpAdd, McpAppCall, McpAppResource, McpSignInStart, MessageSend, ModelSpec,
-    PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect,
-    ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking,
-    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
-    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate, event_capability,
+    MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MEMORY_CAPABILITY, McpAdd, McpAppCall, McpAppResource,
+    McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY,
+    PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY,
+    STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
+    ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
+    VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
@@ -1662,6 +1662,15 @@ fn a_message_send_result_ignores_fields_a_later_release_adds() {
     .expect("a later release's MessageSendResult field is ignored");
 
     assert!(result.targets.is_empty());
+}
+
+#[test]
+fn a_lazy_auth_declaration_needs_its_capability() {
+    assert_eq!(
+        event_capability(EventKind::McpServerAuthRequired),
+        Some(MCP_SERVER_AUTH_REQUIRED_CAPABILITY),
+        "a reader with a closed EventKind must not receive the new Presentation kind"
+    );
 }
 
 #[test]

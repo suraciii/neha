@@ -1803,7 +1803,11 @@ fn component_events(
             server_drafts.push(EventDraft::new(
                 EventKind::McpServerAuthRequired,
                 Author::User(account),
-                json!({"server": id, "auth_required": server.auth_required}),
+                json!({
+                    "server": id,
+                    "auth_required": server.auth_required,
+                    "scope": McpScope::Space,
+                }),
             ));
         }
     }

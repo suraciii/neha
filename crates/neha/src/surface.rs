@@ -179,6 +179,12 @@ pub const STANDING_WORK_CAPABILITY: &str = "standing_work";
 /// kind it cannot decode.
 pub const MCP_OAUTH_CLIENT_CAPABILITY: &str = "mcp_oauth_client";
 
+/// The capability a caller names to receive a package's lazy-auth declaration.
+///
+/// The kind is a Presentation event, but an older client's closed `EventKind`
+/// cannot decode it, so only a caller that names this capability receives it.
+pub const MCP_SERVER_AUTH_REQUIRED_CAPABILITY: &str = "mcp_server_auth_required";
+
 /// The capability the Space advertises for subscriptions that start at the
 /// current end of the record.
 pub const SUBSCRIBE_TAIL_CAPABILITY: &str = "subscribe_tail";
@@ -232,6 +238,9 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         }
         crate::record::EventKind::McpOAuthClientSet
         | crate::record::EventKind::McpOAuthClientCleared => Some(MCP_OAUTH_CLIENT_CAPABILITY),
+        crate::record::EventKind::McpServerAuthRequired => {
+            Some(MCP_SERVER_AUTH_REQUIRED_CAPABILITY)
+        }
         crate::record::EventKind::StandingWorkAdded
         | crate::record::EventKind::StandingWorkUpdated
         | crate::record::EventKind::StandingWorkRemoved

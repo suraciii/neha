@@ -745,6 +745,7 @@ export class Commands {
             "presence",
             "standing_work",
             "mcp_oauth_client",
+            "mcp_server_auth_required",
             "computer_changes",
             "model_metadata",
             "model_metadata_fields",

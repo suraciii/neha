@@ -46,14 +46,23 @@ async fn mcp_reachable(
     let mut client = client
         .with_headers(headers)
         .with_timeout(std::time::Duration::from_secs(3));
-    client.open().await?;
-    // Some servers answer the handshake with a stale bearer and refuse only
-    // the tool list. A row that shows a credential as connected must prove the
-    // list is authorized too; an anonymous probe keeps to the handshake.
-    if check_tools {
-        client.tools().await?;
-    }
-    Ok(())
+    // The handshake and the optional tool list share one budget: a slow
+    // server cannot spend three seconds per page and hold a Plugins listing.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        client.open().await?;
+        // Some servers answer the handshake with a stale bearer and refuse
+        // only the tool list. A row that shows a credential as connected must
+        // prove the list is authorized too; a resources-only server never
+        // declared tools, so it is already reachable.
+        if check_tools && client.supports_tools() {
+            client.tools().await?;
+        }
+        Ok::<_, crate::mcp::McpError>(())
+    })
+    .await
+    .map_err(|_| {
+        crate::mcp::McpError::Unreachable("the MCP server did not answer in time".to_owned())
+    })?
 }
 
 /// The fixed reason an HTTP row shows for one failed handshake.

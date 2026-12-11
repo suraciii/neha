@@ -2077,7 +2077,7 @@ fn an_oauth_client_change_replays_identically_through_the_overlay() {
         event(
             EventKind::McpServerAuthRequired,
             Author::User(owner),
-            serde_json::json!({"server": server, "auth_required": true}),
+            serde_json::json!({"server": server, "auth_required": true, "scope": "space"}),
             4,
         ),
     ] {

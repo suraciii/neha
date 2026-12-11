@@ -1447,7 +1447,12 @@ server: string,
 /**
  * Whether the server requires a sign-in before its tools are usable.
  */
-auth_required?: boolean, };
+auth_required?: boolean, 
+/**
+ * The server's scope, so the broadcast audience follows the same rule as
+ * the server addition that precedes this declaration.
+ */
+scope: McpScope, };
 
 /**
  * The data of `neha.mcp.server.removed`.

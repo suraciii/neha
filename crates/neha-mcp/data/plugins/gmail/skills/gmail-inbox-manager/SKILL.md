@@ -36,10 +36,11 @@ Ask for the time window when the User did not give one, and default to the last 
 1. Read the whole thread before drafting, including the latest message.
 2. Draft a reply in the language and tone the thread uses, and keep it short.
 3. Reply to the latest message and keep its recipients, unless the User asks for a change.
-4. Show the draft text and the recipients to the User, plus the draft's `viewUrl` when the tool returns one. Ask for confirmation before creating or updating the draft.
-5. Gmail's personal remote MCP endpoint creates and updates drafts but has no send tool. Tell the User to review and send the draft in Gmail; never claim it was sent.
+4. Show the draft text and the recipients to the User. Ask for confirmation before writing any draft to Gmail.
+5. After the User confirms, create or update the draft and show its `viewUrl` so the User can review it.
+6. Gmail's personal remote MCP endpoint creates and updates drafts but has no send tool. Tell the User to review and send the draft in Gmail; never claim it was sent.
 
-When the User asks for several replies, create every draft first, then ask for one confirmation that lists each draft and its recipients.
+When the User asks for several replies, show every draft text and its recipients first, then ask for one confirmation. Create the drafts only after that confirmation, and report each draft's `viewUrl`.
 
 ## Accept corrections as Guidelines
 

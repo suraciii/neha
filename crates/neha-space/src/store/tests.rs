@@ -691,7 +691,7 @@ fn draft(kind: EventKind) -> EventDraft {
         EventKind::McpServerAuthRequired => EventDraft::new(
             kind,
             Author::User(user),
-            serde_json::json!({"server": Id::new(), "auth_required": true}),
+            serde_json::json!({"server": Id::new(), "auth_required": true, "scope": "space"}),
         ),
         EventKind::McpServerUpdated => EventDraft::new(
             kind,

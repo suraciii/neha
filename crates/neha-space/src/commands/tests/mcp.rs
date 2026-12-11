@@ -1225,7 +1225,7 @@ async fn a_lazy_auth_server_hides_its_tools_until_sign_in() {
                 EventDraft::new(
                     EventKind::McpServerAuthRequired,
                     Author::User(admin.id),
-                    json!({"server": server, "auth_required": true}),
+                    json!({"server": server, "auth_required": true, "scope": "space"}),
                 ),
             ],
             json!({}),
@@ -1508,6 +1508,83 @@ async fn a_listing_refreshes_a_revoked_bearer_through_the_tool_list() {
     let row = &listed.result[0];
     assert_eq!(row["connected"], json!(true), "{row}");
     assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_credentialed_resources_only_server_stays_connected() {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+    let app = Router::new().route(
+        "/",
+        post(|body: axum::body::Bytes| async move {
+            let message: serde_json::Value =
+                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+            if message["method"] == "tools/list" {
+                return Response::builder()
+                    .status(StatusCode::INTERNAL_SERVER_ERROR)
+                    .body(Body::empty())
+                    .unwrap();
+            }
+            Response::builder()
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {"resources": {}},
+                            "serverInfo": {"name": "docs", "version": "1"},
+                        },
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let server = Id::new();
+    space
+        .record(
+            Id::new(),
+            "resources-only",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(admin.id),
+                json!({
+                    "server": server,
+                    "name": "docs",
+                    "url": url,
+                    "scope": "space",
+                    "by": admin.id,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, None, "token")
+        .await
+        .unwrap();
+
+    let listed = super::super::mcp_list(&context, &admin).await.unwrap();
+    let row = &listed.result[0];
+    assert_eq!(row["connected"], json!(true), "{row}");
     server_task.abort();
 }
 
