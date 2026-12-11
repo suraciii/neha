@@ -643,7 +643,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
-    offer_multi_computer_tools(&mut offered, state, pending.run, pending.bot.id);
+    offer_multi_computer_tools(&mut offered, state, &pending);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let log = RunLog {
         plane: plane.as_ref(),
@@ -1071,15 +1071,11 @@ pub(crate) async fn offered_tools(
 
 /// Adjusts one Run's tool offer for Subagents.
 ///
-/// A parent Run gets the three Subagent tools unless it is a Board Task: a
-/// Task would settle as soon as its Run ends, before the Subagent it started
-/// finished. A Subagent Run gets the ordinary work tools without the ones that
-/// address the User, hold the desktop, or govern the Bot.
-pub(crate) fn offer_subagent_tools(
-    offered: &mut OfferedTools,
-    subagent: Option<Id>,
-    origin: neha::record::RunOrigin,
-) {
+/// A parent Run gets the three Subagent tools; a Board Task defers settlement
+/// until those Subagents finish and deliver. A Subagent Run gets the ordinary
+/// work tools without the ones that address the User, hold the desktop, or
+/// govern the Bot.
+pub(crate) fn offer_subagent_tools(offered: &mut OfferedTools, subagent: Option<Id>) {
     if subagent.is_some() {
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
@@ -1097,7 +1093,7 @@ pub(crate) fn offer_subagent_tools(
                     && !neha_loop::tools::is_task(name)
             }
         });
-    } else if origin != neha::record::RunOrigin::BoardTask {
+    } else {
         offered.tools.extend(neha_loop::tools::subagent_specs());
     }
 }
@@ -1223,7 +1219,7 @@ mod tests {
     #[test]
     fn a_subagent_reads_the_canvas_but_is_never_offered_the_edit() {
         let mut tools = offered();
-        offer_subagent_tools(&mut tools, Some(Id::new()), neha::record::RunOrigin::User);
+        offer_subagent_tools(&mut tools, Some(Id::new()));
 
         let names = names(&tools);
         assert!(
@@ -1254,7 +1250,7 @@ mod tests {
             description: "Search the docs.".to_owned(),
             parameters: serde_json::json!({"type": "object"}),
         });
-        offer_subagent_tools(&mut tools, Some(Id::new()), neha::record::RunOrigin::User);
+        offer_subagent_tools(&mut tools, Some(Id::new()));
 
         let names = names(&tools);
         assert!(
@@ -1265,5 +1261,27 @@ mod tests {
             names.contains(&"mcp__docs__search"),
             "a Subagent keeps the Bot's static schema: {names:?}"
         );
+    }
+
+    #[test]
+    fn a_board_task_run_is_offered_the_subagent_tools() {
+        // A Board Task defers settlement until its Subagents deliver, so the
+        // origin no longer decides whether the parent may spawn them.
+        let mut tools = offered();
+        tools.tools.retain(|tool| {
+            !neha_loop::tools::subagent_specs()
+                .iter()
+                .any(|spec| spec.name == tool.name)
+        });
+        offer_subagent_tools(&mut tools, None);
+
+        let names = names(&tools);
+        for spec in neha_loop::tools::subagent_specs() {
+            assert!(
+                names.contains(&spec.name.as_str()),
+                "a Board Task Run is offered {}: {names:?}",
+                spec.name
+            );
+        }
     }
 }
