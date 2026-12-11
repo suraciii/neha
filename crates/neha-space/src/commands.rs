@@ -77,6 +77,7 @@ use neha_computer::LocalRuntime;
 
 mod accounts;
 mod admission;
+mod attention;
 mod billing;
 mod board;
 mod chats;
@@ -940,6 +941,9 @@ async fn execute_inner(
         CommandCall::RunList(arguments) => run_list(context, account, arguments).await,
         CommandCall::RunTrace(arguments) => run_trace(context, account, arguments).await,
         CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments).await,
+        CommandCall::AttentionList => read(context.state, |state| {
+            serde_json::to_value(attention::attention_list(state, account.id)).map_err(json_error)
+        }),
         CommandCall::ApprovalList { chat } => read(context.state, |state| {
             let mut shown = Vec::new();
             if chat.is_none_or(|id| state.chats.contains_key(&id)) {

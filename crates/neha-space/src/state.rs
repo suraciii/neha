@@ -78,7 +78,10 @@ mod vault;
 pub(crate) mod waits;
 pub(crate) mod wakeup;
 pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
+pub(crate) use questions::QuestionRefusal;
 pub(crate) use runtime::SharedRuntime;
+pub(crate) use vault::CredentialRefusal;
+pub(crate) use waits::TakeoverRefusal;
 pub(crate) use wakeup::WakeupState;
 /// A person in the Space.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

@@ -204,6 +204,7 @@ command_specs! {
         CommandCall::RunList(_) => Spec::read(),
         CommandCall::RunTrace(_) => Spec::read(),
         CommandCall::RunItemDetail(_) => Spec::read(),
+        CommandCall::AttentionList => Spec::read(),
         CommandCall::ApprovalList { .. } => Spec::read(),
         CommandCall::QuestionList { .. } => Spec::read(),
         CommandCall::RuleList { .. } => Spec::read(),

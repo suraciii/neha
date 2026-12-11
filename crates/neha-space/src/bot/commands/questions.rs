@@ -1,13 +1,13 @@
 //! The acting User's answer to a Question.
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, GroupRole, QuestionDecision};
+use neha::record::{Author, EventDraft, EventKind, QuestionDecision};
 use serde_json::json;
 
 use crate::conversation::drafts::MessageDraft;
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::state::RunStatus;
+use crate::state::{QuestionRefusal, RunStatus};
 
 use crate::commands::{
     CommandContext, Outcome, append, can_use_bot_or_not_found, recorded_outcome, replay_owned,
@@ -62,25 +62,22 @@ pub(crate) async fn question_decide(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let group = state.groups.contains_key(&view.chat);
-        if group {
-            if !state
-                .group_role(view.chat, account.id)
-                .is_some_and(|role| role.includes(GroupRole::Post))
-            {
+        match state.question_refusal(&view, account.id) {
+            None => state.groups.contains_key(&view.chat),
+            Some(QuestionRefusal::Writer) => {
                 return Err(ApiError::forbidden(
                     "only a Group writer answers a Question",
                 ));
             }
-        } else if view.acting != account.id {
-            return Err(ApiError::forbidden(
-                "only the User the Bot acts for answers a Question",
-            ));
+            Some(QuestionRefusal::Acting) => {
+                return Err(ApiError::forbidden(
+                    "only the User the Bot acts for answers a Question",
+                ));
+            }
+            Some(QuestionRefusal::Unreachable) => {
+                return Err(ApiError::not_found("no such Question"));
+            }
         }
-        if !state.can_act_in_conversation(view.chat, view.bot, account.id) {
-            return Err(ApiError::not_found("no such Question"));
-        }
-        group
     };
     if !group {
         can_use_bot_or_not_found(context, view.bot, account.id)?;

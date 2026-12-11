@@ -8,6 +8,7 @@ mod access;
 mod accounts;
 mod approval_records;
 mod approvals;
+mod attention;
 mod auto_review;
 mod auxiliary;
 mod billing;

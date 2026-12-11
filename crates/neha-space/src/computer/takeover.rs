@@ -5,14 +5,14 @@ use neha::record::{Author, EventDraft, EventKind};
 use serde_json::{Value, json};
 
 use crate::commands::{
-    CommandContext, Outcome, append, can_use_bot_or_not_found, json_error, recorded_outcome,
-    replay_owned, store_error,
+    CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::{pause_release_before_resume, pause_withdraw_before_answer};
 use crate::conversation::drafts::MessageDraft;
 use crate::identity::Account;
 use crate::server::{ApiError, control_change_draft, notify_control_change};
+use crate::state::TakeoverRefusal;
 
 /// Answers one run's takeover request.
 ///
@@ -47,7 +47,7 @@ pub(crate) async fn takeover_decide(
             (first, group)
         })
     };
-    let (first, group) = match hot_first {
+    let (first, _group) = match hot_first {
         Some(found) => found,
         None => {
             let projected = context
@@ -71,25 +71,22 @@ pub(crate) async fn takeover_decide(
             (projected, group)
         }
     };
-    if first.acting != account.id {
-        return Err(ApiError::forbidden(
-            "only the User the Bot acts for answers a takeover request",
-        ));
-    }
-    if group {
-        let allowed = {
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            state.can_act_in_conversation(first.chat, first.bot, account.id)
-        };
-        if !allowed {
-            return Err(ApiError::not_found("no such run"));
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        match state.takeover_refusal(&first, account.id) {
+            None => {}
+            Some(TakeoverRefusal::Acting) => {
+                return Err(ApiError::forbidden(
+                    "only the User the Bot acts for answers a takeover request",
+                ));
+            }
+            Some(TakeoverRefusal::Unreachable) => {
+                return Err(ApiError::not_found("no such run"));
+            }
         }
-    } else {
-        // Taking the Bot's access away takes the right to answer for its Run.
-        can_use_bot_or_not_found(context, first.bot, account.id)?;
     }
     let computer = first
         .computer
