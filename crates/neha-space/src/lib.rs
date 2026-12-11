@@ -189,12 +189,6 @@ pub mod test_support {
         super::bot::run::journal::subagent_pause::pause_for_test(bot)
     }
 
-    /// Evicts the terminal and historical rows a replay loaded, matching the
-    /// Hot state a restarted Space serves.
-    pub fn evict_cold_history(state: &mut super::state::State) {
-        state.evict_cold_history();
-    }
-
     /// Returns whether a replayed projection still marks one Run tainted.
     ///
     /// The live flag is not part of the record; a restart test replays the
