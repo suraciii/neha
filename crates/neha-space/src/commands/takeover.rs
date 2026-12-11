@@ -10,8 +10,9 @@ use crate::commands::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::{pause_release_before_resume, pause_withdraw_before_answer};
 use crate::conversation::drafts::MessageDraft;
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::{ApiError, control_change_draft, notify_control_change};
+use crate::server::{control_change_draft, notify_control_change};
 use crate::state::TakeoverRefusal;
 
 /// Answers one run's takeover request.

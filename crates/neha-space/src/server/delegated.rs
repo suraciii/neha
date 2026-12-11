@@ -533,3 +533,29 @@ fn handoff_from_root(headers: &axum::http::HeaderMap, root: &str) -> bool {
 fn delegated_error(message: String) -> ApiError {
     ApiError::internal(format!("delegated authentication failed: {message}"))
 }
+
+impl crate::push::PushHost for SpaceServer {
+    fn live_session_ids(&self, account: Id) -> futures_util::future::BoxFuture<'_, HashSet<Id>> {
+        Box::pin(async move {
+            SpaceServer::live_session_ids(self, account)
+                .await
+                .unwrap_or_default()
+        })
+    }
+
+    fn session_exists(
+        &self,
+        account: Id,
+        session: Id,
+    ) -> futures_util::future::BoxFuture<'_, bool> {
+        Box::pin(async move {
+            SpaceServer::session_exists(self, account, session)
+                .await
+                .unwrap_or(false)
+        })
+    }
+
+    fn suppresses(&self, account: Id, kind: crate::presence::NoticeKind, conversation: Id) -> bool {
+        self.presence.suppresses(account, kind, conversation)
+    }
+}

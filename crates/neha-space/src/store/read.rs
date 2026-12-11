@@ -334,23 +334,7 @@ impl WakeupHydrationRequest {
     }
 }
 
-/// One quiet Standing Work check Run needed to seed `WakeupState` occurrence
-/// logs and orphan-quiet tracking.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WakeupQuietRun {
-    pub(crate) run: Id,
-    pub(crate) work: Id,
-    pub(crate) bot: Id,
-    pub(crate) chat: Id,
-    pub(crate) scheduled_at: Timestamp,
-}
-
-/// Bounded projection rows used by [`crate::state::WakeupState::from_hot_and_projections`].
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct WakeupHydration {
-    pub(crate) standing_firings: HashMap<Id, Vec<Timestamp>>,
-    pub(crate) quiet_runs: Vec<WakeupQuietRun>,
-}
+pub(crate) use crate::state::wakeup::{WakeupHydration, WakeupQuietRun};
 /// Point-read steer Messages and their Conversation-scoped File rows.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SteerMessages {

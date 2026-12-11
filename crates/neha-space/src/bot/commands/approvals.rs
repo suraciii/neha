@@ -12,8 +12,8 @@ use crate::bot::approval::{
     persistable_grant_for, recorded_derived_rule, rule_covers_for, screen_answer_rules,
 };
 use crate::computer_link::AccessCapabilities;
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 use crate::state::{RunStatus, State};
 
 use crate::bot::commands::runs::offered_tools;

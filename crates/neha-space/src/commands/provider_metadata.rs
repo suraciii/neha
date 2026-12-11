@@ -20,13 +20,13 @@ use neha::surface::{
 use neha::usage::{ModelPricing, ProviderScope};
 use serde_json::{Value, json};
 
+use crate::error::ApiError;
 use crate::identity::Account;
 use crate::model::catalog::{Catalog, CatalogProvider};
 use crate::model::{
     DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
     is_likely_chat_model, is_unsupported_listing, suggested_v1_base,
 };
-use crate::server::ApiError;
 use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
 use crate::store::{AppendRequest, QuotaPolicyWrite};
 

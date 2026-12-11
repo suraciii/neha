@@ -5285,7 +5285,7 @@ async fn a_one_off_entry_is_dropped_when_its_run_finishes() {
         assert_eq!(environment.len(), 1);
         assert_eq!(environment[0].values[0], "sk-one-off-value");
     }
-    let deletes = crate::vault::ephemeral_vault_deletes(&space.plane.state, run);
+    let deletes = crate::commit::ephemeral_vault_deletes(&space.plane.state, run);
     assert_eq!(deletes.len(), 1, "the Run's end names one value row");
     assert!(
         matches!(&deletes[0], crate::store::VaultValueWrite::Delete { entry: deleted } if *deleted == entry),

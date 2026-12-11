@@ -8,7 +8,7 @@
 use neha::id::Id;
 use neha::surface::{Search, SearchGroup, SearchKind, SearchResult, SearchResults};
 
-use crate::server::ApiError;
+use crate::error::ApiError;
 use crate::state::{BotView, State};
 
 use super::{CommandContext, store_error};

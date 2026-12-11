@@ -5827,7 +5827,7 @@ fn corrupt(reason: impl Into<String>) -> StoreError {
 impl PostgresStore {
     async fn record_usage_inner(
         &self,
-        row: crate::billing::UsageRecordRow,
+        row: crate::store::rows::UsageRecordRow,
     ) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
@@ -5876,7 +5876,7 @@ impl PostgresStore {
         acting_user: Option<Id>,
         since_micros: Option<i64>,
         exclude_personal: bool,
-    ) -> Result<Vec<crate::billing::UsageRecordRow>, StoreError> {
+    ) -> Result<Vec<crate::store::rows::UsageRecordRow>, StoreError> {
         let mut sql = String::from(
             "SELECT id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
              bot_id, bot_name, run_id, call_kind, provider_scope, provider_id, provider_name, \
@@ -5980,7 +5980,7 @@ impl PostgresStore {
     async fn run_costs_inner(
         &self,
         runs: Vec<Id>,
-    ) -> Result<HashMap<Id, crate::billing::RunCostTotals>, StoreError> {
+    ) -> Result<HashMap<Id, crate::store::rows::RunCostTotals>, StoreError> {
         let mut totals = HashMap::new();
         for batch in runs.chunks(500) {
             let placeholders = (0..batch.len())
@@ -6012,7 +6012,7 @@ impl PostgresStore {
                 let scope_text: Option<String> = row.try_get("scope")?;
                 totals.insert(
                     run,
-                    crate::billing::RunCostTotals {
+                    crate::store::rows::RunCostTotals {
                         cost_micro_usd: u64::try_from(cost.max(0)).unwrap_or(0),
                         cache_savings_micro_usd: u64::try_from(savings.max(0)).unwrap_or(0),
                         unpriced_calls: u64::try_from(unpriced.max(0)).unwrap_or(0),
@@ -6026,7 +6026,9 @@ impl PostgresStore {
         Ok(totals)
     }
 
-    async fn quota_policy_inner(&self) -> Result<crate::billing::StoredQuotaPolicy, StoreError> {
+    async fn quota_policy_inner(
+        &self,
+    ) -> Result<crate::store::rows::StoredQuotaPolicy, StoreError> {
         let row = space_raw_query(
             self.space_id,
             "SELECT default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by \
@@ -6036,13 +6038,13 @@ impl PostgresStore {
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else {
-            return Ok(crate::billing::StoredQuotaPolicy::default());
+            return Ok(crate::store::rows::StoredQuotaPolicy::default());
         };
         let limit: Option<i64> = row.try_get("default_monthly_limit_micro_usd")?;
         let dep_model: Option<String> = row.try_get("default_deployment_model")?;
         let updated_at: i64 = row.try_get("updated_at")?;
         let updated_by: Option<String> = row.try_get("updated_by")?;
-        Ok(crate::billing::StoredQuotaPolicy {
+        Ok(crate::store::rows::StoredQuotaPolicy {
             default_monthly_limit_micro_usd: limit.and_then(|v| u64::try_from(v).ok()),
             default_deployment_model: dep_model
                 .map(|s| s.parse::<Id>())
@@ -6059,7 +6061,7 @@ impl PostgresStore {
     #[cfg(any(test, feature = "test-support"))]
     async fn set_quota_policy_inner(
         &self,
-        policy: crate::billing::StoredQuotaPolicy,
+        policy: crate::store::rows::StoredQuotaPolicy,
     ) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
@@ -6144,7 +6146,7 @@ impl PostgresStore {
 
     async fn member_quotas_inner(
         &self,
-    ) -> Result<Vec<crate::billing::StoredMemberQuota>, StoreError> {
+    ) -> Result<Vec<crate::store::rows::StoredMemberQuota>, StoreError> {
         let rows = space_raw_query(
             self.space_id,
             "SELECT user_id, mode, monthly_limit_micro_usd, updated_at, updated_by \
@@ -6165,7 +6167,7 @@ impl PostgresStore {
                 "custom" => neha::surface::MemberQuotaMode::Custom,
                 _ => neha::surface::MemberQuotaMode::Default,
             };
-            out.push(crate::billing::StoredMemberQuota {
+            out.push(crate::store::rows::StoredMemberQuota {
                 user_id: user_text
                     .parse::<Id>()
                     .map_err(|_| corrupt("member quota user_id"))?,
@@ -6183,7 +6185,7 @@ impl PostgresStore {
     #[cfg(any(test, feature = "test-support"))]
     async fn set_member_quota_inner(
         &self,
-        quota: crate::billing::StoredMemberQuota,
+        quota: crate::store::rows::StoredMemberQuota,
     ) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
@@ -6263,7 +6265,7 @@ impl PostgresStore {
 
     async fn unsynced_deployment_usage_inner(
         &self,
-    ) -> Result<Vec<crate::billing::UsageRecordRow>, StoreError> {
+    ) -> Result<Vec<crate::store::rows::UsageRecordRow>, StoreError> {
         let rows = space_raw_query(
             self.space_id,
             "SELECT id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
@@ -6327,7 +6329,7 @@ impl PostgresStore {
 
     async fn record_compute_usage_inner(
         &self,
-        row: crate::billing::ComputeUsageRecordRow,
+        row: crate::store::rows::ComputeUsageRecordRow,
     ) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
@@ -6369,7 +6371,7 @@ impl PostgresStore {
         &self,
         since: Option<i64>,
         owner: Option<Id>,
-    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
+    ) -> Result<Vec<crate::store::rows::ComputeUsageRecordRow>, StoreError> {
         let mut sql = String::from(
             "SELECT id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
              computer_id, computer_name, is_default, session_id, slice_index, \
@@ -6400,7 +6402,7 @@ impl PostgresStore {
 
     async fn unsynced_compute_usage_inner(
         &self,
-    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
+    ) -> Result<Vec<crate::store::rows::ComputeUsageRecordRow>, StoreError> {
         let rows = space_raw_query(
             self.space_id,
             "SELECT id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
@@ -6762,7 +6764,7 @@ impl RecordBackend for PostgresStore {
     }
     fn record_usage(
         &self,
-        row: crate::billing::UsageRecordRow,
+        row: crate::store::rows::UsageRecordRow,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.record_usage_inner(row))
     }
@@ -6771,7 +6773,7 @@ impl RecordBackend for PostgresStore {
         acting_user: Option<Id>,
         since_micros: Option<i64>,
         exclude_personal: bool,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::UsageRecordRow>, StoreError>> {
+    ) -> BoxFuture<'_, Result<Vec<crate::store::rows::UsageRecordRow>, StoreError>> {
         Box::pin(self.usage_records_inner(acting_user, since_micros, exclude_personal))
     }
     fn member_month_space_spend(
@@ -6790,16 +6792,18 @@ impl RecordBackend for PostgresStore {
     fn run_costs(
         &self,
         runs: Vec<Id>,
-    ) -> BoxFuture<'_, Result<HashMap<Id, crate::billing::RunCostTotals>, StoreError>> {
+    ) -> BoxFuture<'_, Result<HashMap<Id, crate::store::rows::RunCostTotals>, StoreError>> {
         Box::pin(self.run_costs_inner(runs))
     }
-    fn quota_policy(&self) -> BoxFuture<'_, Result<crate::billing::StoredQuotaPolicy, StoreError>> {
+    fn quota_policy(
+        &self,
+    ) -> BoxFuture<'_, Result<crate::store::rows::StoredQuotaPolicy, StoreError>> {
         Box::pin(self.quota_policy_inner())
     }
     #[cfg(any(test, feature = "test-support"))]
     fn set_quota_policy(
         &self,
-        policy: crate::billing::StoredQuotaPolicy,
+        policy: crate::store::rows::StoredQuotaPolicy,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.set_quota_policy_inner(policy))
     }
@@ -6814,13 +6818,13 @@ impl RecordBackend for PostgresStore {
     }
     fn member_quotas(
         &self,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::StoredMemberQuota>, StoreError>> {
+    ) -> BoxFuture<'_, Result<Vec<crate::store::rows::StoredMemberQuota>, StoreError>> {
         Box::pin(self.member_quotas_inner())
     }
     #[cfg(any(test, feature = "test-support"))]
     fn set_member_quota(
         &self,
-        quota: crate::billing::StoredMemberQuota,
+        quota: crate::store::rows::StoredMemberQuota,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.set_member_quota_inner(quota))
     }
@@ -6839,7 +6843,7 @@ impl RecordBackend for PostgresStore {
     }
     fn unsynced_deployment_usage(
         &self,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::UsageRecordRow>, StoreError>> {
+    ) -> BoxFuture<'_, Result<Vec<crate::store::rows::UsageRecordRow>, StoreError>> {
         Box::pin(self.unsynced_deployment_usage_inner())
     }
     fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
@@ -6854,7 +6858,7 @@ impl RecordBackend for PostgresStore {
 
     fn record_compute_usage(
         &self,
-        row: crate::billing::ComputeUsageRecordRow,
+        row: crate::store::rows::ComputeUsageRecordRow,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.record_compute_usage_inner(row))
     }
@@ -6862,12 +6866,12 @@ impl RecordBackend for PostgresStore {
         &self,
         since: Option<i64>,
         owner: Option<Id>,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>> {
+    ) -> BoxFuture<'_, Result<Vec<crate::store::rows::ComputeUsageRecordRow>, StoreError>> {
         Box::pin(self.compute_usage_records_inner(since, owner))
     }
     fn unsynced_compute_usage(
         &self,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>> {
+    ) -> BoxFuture<'_, Result<Vec<crate::store::rows::ComputeUsageRecordRow>, StoreError>> {
         Box::pin(self.unsynced_compute_usage_inner())
     }
     fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {

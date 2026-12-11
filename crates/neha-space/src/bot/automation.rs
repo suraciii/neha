@@ -25,7 +25,8 @@ use tokio::task::JoinHandle;
 use crate::bot::expiry::Expiry;
 use crate::commands::apply;
 use crate::config::LimitsConfig;
-use crate::server::{ApiError, FanoutRouter, SpaceServer};
+use crate::error::ApiError;
+use crate::server::{FanoutRouter, SpaceServer};
 use crate::state::{RunStatus, StandingWorkView};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::Store;

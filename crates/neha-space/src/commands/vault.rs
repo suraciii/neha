@@ -17,8 +17,8 @@ use neha::vault::{
 };
 use serde_json::{Value, json};
 
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 use crate::state::{CredentialRefusal, RunStatus, VaultView};
 use crate::store::VaultValueWrite;
 

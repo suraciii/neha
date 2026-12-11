@@ -8,14 +8,14 @@ use neha::surface::{
     SpaceQuotaMemberSet, UsageQueryScope, UsageSummaryRequest,
 };
 
+use super::authority::require_still_administers;
 use crate::billing::{
     StoredMemberQuota, StoredQuotaPolicy, aggregate_usage_summary, build_member_usage_rows,
     compute_totals_by_member, model_period_spend_by_member, period_start_micros,
     resolve_member_quota_status, unpriced_space_models,
 };
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
-use crate::space::authority::require_still_administers;
 use crate::store::{MemberQuotaWrite, QuotaPolicyWrite};
 
 use super::{CommandContext, Outcome, existing, existing_outcome, json_error, store_error};

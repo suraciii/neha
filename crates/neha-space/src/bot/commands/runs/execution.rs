@@ -30,11 +30,11 @@ use crate::bot::run::{
 use crate::commands::provider_protocol;
 use crate::commands::{selected_mcp_credential, stdio_spec};
 use crate::computer_link::ComputerLinks;
+use crate::error::ApiError;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::model::ModelClient;
 use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 use crate::state::RunStatus;
 use crate::store::ProjectedStore;
 

@@ -32,9 +32,9 @@ use crate::bot::run::{
 };
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
+use crate::error::ApiError;
 use crate::local::LocalPluginRoot;
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 #[cfg(test)]
 use crate::server::FanoutRouter;
 use crate::state::State;

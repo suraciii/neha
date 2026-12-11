@@ -12,7 +12,7 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
-use crate::server::ApiError;
+use crate::error::ApiError;
 
 /// The Run a Message queued, as the record names it.
 pub(crate) struct NewRun {

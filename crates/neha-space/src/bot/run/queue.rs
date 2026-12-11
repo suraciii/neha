@@ -31,8 +31,8 @@ use tracing::Instrument as _;
 use super::lifecycle::{fail_denied_run, fail_queued_run, resume_pending_with_billing, start_run};
 
 use crate::commands;
+use crate::error::ApiError;
 use crate::model::ModelClient;
-use crate::server::ApiError;
 use crate::state::{RunStatus, RunView};
 use crate::store::AppendRequest;
 use crate::store::read::{
