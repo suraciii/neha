@@ -1078,18 +1078,11 @@ async fn a_worker_removed_outside_the_manager_is_created_again() {
     )
     .await
     .unwrap();
+    // Signing in creates Ada's initial Neha Bot and hosted Space Computer,
+    // which is the single always-on Worker the fake supervisor gates observe.
     let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
-    let mut socket = open_socket(&running.url(), &token).await;
-
-    command(
-        &mut socket,
-        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
-            name: "Worker".to_owned(),
-            sharing: neha::record::ComputerSharing::Shared,
-        }),
-    )
-    .await;
+    let _socket = open_socket(&running.url(), &token).await;
 
     // The first start is refused, as when the container was removed while the
     // Space was running. The manager forgets its provisioning and creates the
@@ -1220,8 +1213,13 @@ async fn desktops_have_a_lifecycle() {
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(capabilities["used"], 1);
     let listed = command(&mut socket, CommandCall::ComputerList).await;
-    assert_eq!(listed.as_array().unwrap().len(), 1);
-    assert_eq!(listed[0]["asleep"], true);
+    let desktop = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(computer))
+        .expect("the created Desktop is listed");
+    assert_eq!(desktop["asleep"], true);
     // Wake before the manager has created the worker: the hold makes the
     // manager create and start it, so the command itself cannot race a start
     // of a container that does not exist yet.
@@ -1289,7 +1287,13 @@ async fn desktops_have_a_lifecycle() {
     assert_eq!(deleted_worker.epoch, "0");
     assert!(deleted_worker.query.is_empty());
     let listed = command(&mut socket, CommandCall::ComputerList).await;
-    assert!(listed.as_array().unwrap().is_empty());
+    assert!(
+        !listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(computer))
+    );
     assert!(!workspace.exists());
     assert!(!workspaces_root.exists());
 
@@ -2070,7 +2074,12 @@ async fn a_desktop_with_a_bot_is_not_deleted() {
         .expect_err("a Desktop with a Bot cannot be deleted");
     assert_eq!(error, ErrorCode::InvalidArgument);
     let bots = command(&mut socket, CommandCall::BotList).await;
-    assert_eq!(bots.as_array().unwrap().len(), 1);
+    assert!(
+        bots.as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "Scout" && row["computer"] == json!(computer))
+    );
 
     running.shutdown().await;
 }
@@ -2376,7 +2385,8 @@ async fn admin_inventory_lists_every_managed_computer() {
 
     let inventory = command(&mut socket, CommandCall::ComputerAdminInventory).await;
     let rows = inventory["computers"].as_array().unwrap();
-    assert_eq!(rows.len(), 3);
+    // Ada's Space Computer, Eve's Space Computer, Ada Box, and Eve Box (local Computer excluded).
+    assert_eq!(rows.len(), 4);
     let row = |name: &str| {
         rows.iter()
             .find(|row| row["name"] == name)
@@ -2388,10 +2398,16 @@ async fn admin_inventory_lists_every_managed_computer() {
     assert!(ada_box.get("workspace").is_none());
     let space_row = rows
         .iter()
-        .find(|row| row["space"] == true)
+        .find(|row| row["space"] == true && row["owner_name"] == "Ada")
         .expect("the owner's Space Computer is listed");
     assert_eq!(space_row["owner_name"], "Ada");
-    assert_eq!(space_row["bots"], json!([{"id": home, "name": "Ada Home"}]));
+    assert!(
+        space_row["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["id"] == json!(home) && bot["name"] == "Ada Home")
+    );
     let eve_box = row("Eve Box");
     assert_eq!(eve_box["owner_name"], "Eve");
     assert_eq!(eve_box["bots"], json!([{"id": quill, "name": "Quill"}]));

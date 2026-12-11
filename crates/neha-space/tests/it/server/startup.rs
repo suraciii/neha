@@ -858,9 +858,11 @@ async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
         .events;
     let created: Vec<_> = events
         .iter()
-        .filter(|event| event.kind == EventKind::ComputerCreated)
+        .filter(|event| {
+            event.kind == EventKind::ComputerCreated && event.data["kind"] == json!("local")
+        })
         .collect();
-    assert_eq!(created.len(), 1, "one pairing records one Computer");
+    assert_eq!(created.len(), 1, "one pairing records one local Computer");
     assert_eq!(
         created[0].data,
         json!({"computer": computer, "owner": owner, "kind": "local", "workspace": ""})
@@ -871,7 +873,13 @@ async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
     let mut device = connect_computer(&running, &credential, computer).await;
     wait_online(&mut admin, computer).await;
     let views = command(&mut admin, Id::new(), CommandCall::ComputerList).await;
-    assert_eq!(views[0]["kind"], "local");
+    let paired_view = views
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(computer))
+        .expect("the paired Computer is listed");
+    assert_eq!(paired_view["kind"], "local");
 
     let again = reqwest::Client::new()
         .post(format!("{}/api/computer/pair", running.url()))

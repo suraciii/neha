@@ -15,6 +15,7 @@ import type {
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, escapeControls, plainPreview, timeOfDay } from "@/shared/lib/format";
+import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { actionLabel, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -38,6 +39,7 @@ import GroupApprovalCard from "../GroupApprovalCard";
 import PageCard from "../PageCard";
 import QuestionCard from "../QuestionCard";
 import TakeoverCard from "../TakeoverCard";
+import ChatModelOnboarding from "./ChatModelOnboarding";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
@@ -81,11 +83,27 @@ type MessageTimelineProps = Pick<
   | "onOpenRun"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
+  | "vendors"
+  | "providerBusy"
+  | "error"
+  | "readFailed"
+  | "onRetryWorkspace"
+  | "onConnectVendor"
+  | "onConnectProvider"
+  | "onPreviewCatalog"
+  | "onPreviewProvider"
+  | "onTestProvider"
   | "conversationId"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
   timeline: MessageTimelineController;
+  modelReadiness?: BotModelReadiness;
+  justConnected?: boolean;
+  privateOwnBot?: boolean;
+  allowPersonalProviders?: boolean;
+  canSwitchModel?: boolean;
+  onSwitchModel?: () => void;
   onOpenPage: (page: string) => void;
   onReply: (message: Message) => void;
   onOpenThread?: (thread: string) => void;
@@ -379,62 +397,102 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           status.takeover() !== null
         }
         fallback={
-          <div class="chat__empty">
-            <Show
-              when={props.group}
-              fallback={
-                <Show when={props.bot || unavailable()}>
-                  <div class="chat__empty-avatar">
-                    <BotAvatar
-                      name={status.title()}
-                      size="lg"
-                      shape={props.bot?.picture?.shape ?? props.chat?.bot_picture?.shape}
-                      colour={props.bot?.picture?.colour ?? props.chat?.bot_picture?.colour}
-                      value={
-                        props.bot?.picture?.value ?? props.chat?.bot_picture?.value ?? undefined
-                      }
-                    />
+          <Show
+            when={
+              props.conversationLoaded &&
+              !props.group &&
+              !unavailable() &&
+              props.bot &&
+              props.modelReadiness !== undefined &&
+              props.modelReadiness !== "ready"
+                ? { bot: props.bot, readiness: props.modelReadiness }
+                : null
+            }
+            fallback={
+              <div class="chat__empty">
+                <Show
+                  when={props.group}
+                  fallback={
+                    <Show when={props.bot || unavailable()}>
+                      <div class="chat__empty-avatar">
+                        <BotAvatar
+                          name={status.title()}
+                          size="lg"
+                          shape={props.bot?.picture?.shape ?? props.chat?.bot_picture?.shape}
+                          colour={props.bot?.picture?.colour ?? props.chat?.bot_picture?.colour}
+                          value={
+                            props.bot?.picture?.value ?? props.chat?.bot_picture?.value ?? undefined
+                          }
+                        />
+                      </div>
+                    </Show>
+                  }
+                >
+                  {(group) => (
+                    <div class="chat__empty-avatar">
+                      <MemberPictures group={group()} bots={props.bots ?? []} users={props.users} />
+                    </div>
+                  )}
+                </Show>
+                {/* A Chat whose Bot left the Space keeps its pictures and the
+                    notice under the stream; a "Say hello" prompt would invite a
+                    Message the Chat cannot send. */}
+                <Show when={!unavailable()}>
+                  <h2>
+                    {props.group
+                      ? t("group.empty.conversation", { name: props.group.name })
+                      : props.justConnected
+                        ? t("chat.onboarding.ready")
+                        : props.bot
+                          ? t("chat.new.title", { name: status.title() })
+                          : t("chat.opening")}
+                  </h2>
+                </Show>
+                <Show when={!props.group && !unavailable()}>
+                  <div class="chips">
+                    <For each={suggestions}>
+                      {(suggestion) => {
+                        const text = () => t(suggestion);
+                        return (
+                          <button
+                            class="chip chip--button"
+                            type="button"
+                            onClick={() => props.onEdit(text())}
+                          >
+                            {text()}
+                          </button>
+                        );
+                      }}
+                    </For>
                   </div>
                 </Show>
-              }
-            >
-              {(group) => (
-                <div class="chat__empty-avatar">
-                  <MemberPictures group={group()} bots={props.bots ?? []} users={props.users} />
-                </div>
-              )}
-            </Show>
-            {/* A Chat whose Bot left the Space keeps its pictures and the
-                notice under the stream; a "Say hello" prompt would invite a
-                Message the Chat cannot send. */}
-            <Show when={!unavailable()}>
-              <h2>
-                {props.group
-                  ? t("group.empty.conversation", { name: props.group.name })
-                  : props.bot
-                    ? t("chat.new.title", { name: status.title() })
-                    : t("chat.opening")}
-              </h2>
-            </Show>
-            <Show when={!props.group && !unavailable()}>
-              <div class="chips">
-                <For each={suggestions}>
-                  {(suggestion) => {
-                    const text = () => t(suggestion);
-                    return (
-                      <button
-                        class="chip chip--button"
-                        type="button"
-                        onClick={() => props.onEdit(text())}
-                      >
-                        {text()}
-                      </button>
-                    );
-                  }}
-                </For>
               </div>
-            </Show>
-          </div>
+            }
+          >
+            {(blocked) => (
+              <ChatModelOnboarding
+                bot={blocked().bot}
+                readiness={blocked().readiness}
+                account={props.account}
+                privateOwnBot={props.privateOwnBot === true}
+                allowPersonalProviders={props.allowPersonalProviders === true}
+                canSwitchModel={props.canSwitchModel === true}
+                hasMessages={false}
+                vendors={props.vendors ?? []}
+                providerBusy={props.providerBusy === true}
+                providerError={props.error}
+                readFailed={props.readFailed}
+                onRetryWorkspace={props.onRetryWorkspace}
+                onConnectVendor={props.onConnectVendor}
+                onProvider={props.onConnectProvider}
+                onPreviewCatalog={props.onPreviewCatalog}
+                onPreviewProvider={props.onPreviewProvider}
+                onTestProvider={props.onTestProvider}
+                onOpenModelsSettings={props.onOpenModelsSettings}
+                onSwitchModel={props.onSwitchModel}
+              />
+            )}
+          </Show>
         }
       >
         <For each={timeline.rows()}>
@@ -947,6 +1005,48 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               );
             }}
           </For>
+        </Show>
+
+        <Show
+          when={
+            !props.group &&
+            !unavailable() &&
+            props.bot &&
+            props.modelReadiness !== undefined &&
+            props.modelReadiness !== "ready"
+              ? { bot: props.bot, readiness: props.modelReadiness }
+              : null
+          }
+        >
+          {(blocked) => (
+            <ChatModelOnboarding
+              bot={blocked().bot}
+              readiness={blocked().readiness}
+              account={props.account}
+              privateOwnBot={props.privateOwnBot === true}
+              allowPersonalProviders={props.allowPersonalProviders === true}
+              canSwitchModel={props.canSwitchModel === true}
+              hasMessages={true}
+              vendors={props.vendors ?? []}
+              providerBusy={props.providerBusy === true}
+              providerError={props.error}
+              readFailed={props.readFailed}
+              onRetryWorkspace={props.onRetryWorkspace}
+              onConnectVendor={props.onConnectVendor}
+              onProvider={props.onConnectProvider}
+              onPreviewCatalog={props.onPreviewCatalog}
+              onPreviewProvider={props.onPreviewProvider}
+              onTestProvider={props.onTestProvider}
+              onOpenModelsSettings={props.onOpenModelsSettings}
+              onSwitchModel={props.onSwitchModel}
+            />
+          )}
+        </Show>
+
+        <Show when={!props.group && !unavailable() && props.justConnected}>
+          <p class="chat-onboarding__ready-note" role="status">
+            {t("chat.onboarding.readyContinue")}
+          </p>
         </Show>
       </Show>
     </div>

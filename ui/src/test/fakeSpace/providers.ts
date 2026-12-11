@@ -531,12 +531,14 @@ export function providerCommand(
         vendor: string;
         api_key: string;
         discover?: boolean;
+        personal?: boolean;
         enabled_models?: string[];
         default_model?: string | null;
       };
       state.connects.push(asked);
       const vendor = state.vendors.find((known) => known.id === asked.vendor);
       const useDiscovered = asked.discover === true && state.discoveredModels.length > 0;
+      const scope = asked.personal ? "personal" : "space";
       const provider: Provider = {
         id: `v${state.providers.length + 1}`,
         protocol:
@@ -545,6 +547,7 @@ export function providerCommand(
         vendor: asked.vendor,
         metadata_vendor: useDiscovered ? asked.vendor : null,
         discovery_mode: useDiscovered ? "discover" : "catalog",
+        scope,
       };
       const previews = useDiscovered
         ? state.discoveredModels.map((entry) => {
@@ -560,6 +563,7 @@ export function providerCommand(
       state.providers = [...state.providers, provider];
       const models = previews.map((preview, index) => {
         const stored = storedModel(preview, `m-${provider.id}-${index}`, provider.id, false);
+        stored.scope = scope;
         if (
           asked.enabled_models &&
           asked.enabled_models.length > 0 &&
@@ -572,19 +576,26 @@ export function providerCommand(
       const enabledModels = models.filter((entry) => entry.overrides?.enabled !== false);
       const catalogDefault = catalogPreview(state, asked.vendor).default_model;
       const defaultName =
-        asked.default_model ??
-        (catalogDefault && enabledModels.some((entry) => entry.name === catalogDefault)
-          ? catalogDefault
-          : undefined) ??
-        enabledModels.find((entry) => entry.tools && entry.status !== "deprecated")?.name ??
-        enabledModels.find((entry) => entry.tools)?.name;
-      for (const entry of models) entry.is_default = entry.name === defaultName;
-      state.models = [
-        ...state.models.map((known) =>
-          known.is_default ? { ...known, is_default: false } : known,
-        ),
-        ...models,
-      ];
+        scope === "personal"
+          ? null
+          : (asked.default_model ??
+            (catalogDefault && enabledModels.some((entry) => entry.name === catalogDefault)
+              ? catalogDefault
+              : undefined) ??
+            enabledModels.find((entry) => entry.tools && entry.status !== "deprecated")?.name ??
+            enabledModels.find((entry) => entry.tools)?.name ??
+            null);
+      for (const entry of models)
+        entry.is_default = defaultName !== null && entry.name === defaultName;
+      state.models =
+        scope === "personal"
+          ? [...state.models, ...models]
+          : [
+              ...state.models.map((known) =>
+                known.is_default ? { ...known, is_default: false } : known,
+              ),
+              ...models,
+            ];
       emit("neha.provider.added", { provider: provider.id });
       ensureInitialBot();
       return {

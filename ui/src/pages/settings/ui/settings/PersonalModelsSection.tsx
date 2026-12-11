@@ -206,6 +206,7 @@ export default function PersonalModelsSection(props: {
               vendors={props.vendors}
               busy={props.busy}
               cancelInCustom
+              personal
               failure={props.failure}
               onConnect={async (input) => {
                 setNote(null);

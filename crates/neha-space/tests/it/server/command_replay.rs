@@ -438,7 +438,15 @@ async fn a_recorded_bot_create_answers_only_its_creator() {
         "another account cannot read a recorded Bot create: {refused:?}"
     );
     let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    assert_eq!(bots.as_array().unwrap().len(), 1, "one Bot was created");
+    assert_eq!(
+        bots.as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["name"] == "Scout")
+            .count(),
+        1,
+        "one Scout Bot was created"
+    );
 
     grace_socket.close(None).await.unwrap();
     socket.close(None).await.unwrap();
@@ -466,9 +474,14 @@ async fn a_recorded_computer_add_answers_only_its_pairer() {
     assert_eq!(again, added, "the owner gets its recorded answer");
     let computers = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     assert_eq!(
-        computers.as_array().unwrap().len(),
+        computers
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["kind"] == "local")
+            .count(),
         1,
-        "one Computer exists"
+        "one local Computer exists"
     );
 
     grace_socket.close(None).await.unwrap();

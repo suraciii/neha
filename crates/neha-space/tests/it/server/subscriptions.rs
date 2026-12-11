@@ -85,7 +85,10 @@ async fn a_subscription_returns_the_record() {
 
     match frame {
         ServerFrame::Snapshot { events, .. } => {
-            assert_eq!(events.len(), 1);
+            // Joining records UserJoined plus the initial Primary Bot (Space
+            // Computer, BotCreated, ChatCreated; UserPrimaryBotSet is gated on
+            // the primary-bot capability not advertised by this raw socket).
+            assert_eq!(events.len(), 4);
             assert_eq!(events[0].kind, neha::record::EventKind::UserJoined);
         }
         other => panic!("expected a snapshot, got {other:?}"),
@@ -488,16 +491,20 @@ async fn a_cursor_skips_the_events_it_already_holds() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut socket).await else {
+    let ServerFrame::Snapshot {
+        cursor: first_cursor,
+        events,
+    } = next_frame(&mut socket).await
+    else {
         panic!("expected a snapshot");
     };
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 6);
 
     socket
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
-                cursor: Some(cursor),
+                cursor: Some(first_cursor),
                 tail: false,
                 limit: Some(100),
             })
@@ -510,7 +517,7 @@ async fn a_cursor_skips_the_events_it_already_holds() {
         panic!("expected a snapshot");
     };
     assert!(events.is_empty());
-    assert_eq!(cursor, neha::seq::Seq::from_i64(4).unwrap());
+    assert_eq!(cursor, first_cursor);
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -866,14 +873,15 @@ async fn a_long_history_streams_in_pages_without_gaps() {
     let expected: Vec<i64> = recorded
         .iter()
         .filter(|event| {
-            matches!(event.author, Author::User(author) if author == admin)
-                || event.acting == Some(admin)
-                || matches!(
-                    event.kind,
-                    EventKind::UserJoined
-                        | EventKind::ProviderAdded
-                        | EventKind::ProviderModelsUpdated
-                )
+            event.kind != EventKind::UserPrimaryBotSet
+                && (matches!(event.author, Author::User(author) if author == admin)
+                    || event.acting == Some(admin)
+                    || matches!(
+                        event.kind,
+                        EventKind::UserJoined
+                            | EventKind::ProviderAdded
+                            | EventKind::ProviderModelsUpdated
+                    ))
         })
         .map(|event| event.seq.as_i64())
         .collect();

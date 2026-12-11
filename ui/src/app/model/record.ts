@@ -304,16 +304,21 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         : undefined;
       // A refresh reads the Chat that is open again. A wide window then follows
       // a link, opens the Primary Bot's Chat, or falls back to the first Chat.
-      // What a phone reloads into is its history entry's screen, which enter()
-      // restores once the workspace is read.
+      // On a phone's very first entry with no default Model yet and no restored
+      // screen in history, open the Primary Bot's Chat directly so onboarding
+      // happens in-chat; Back returns cleanly to the roster.
+      const hasDefaultModel = models.some((model) => model.is_default);
+      const mobileFirstRunOnboarding =
+        isMobile() && firstSuccess && !hasDefaultModel && !requested && history.state == null;
       const target =
         active ??
         (requested ? [...chats, ...groups].find((chat) => chat.id === requested) : undefined) ??
-        (!isMobile() ? (defaultChat ?? orderedChats[0]) : undefined);
-      // The Chat a link names is a step of its own the way choosing one is, so
-      // the entry it landed on records it before it opens: the restore that
-      // follows reads it there rather than closing the Chat the link opened.
-      if (requested && target) {
+        (!isMobile() || mobileFirstRunOnboarding ? (defaultChat ?? orderedChats[0]) : undefined);
+      // The Chat a link or mobile first-run onboarding names is a step of its
+      // own the way choosing one is, so the entry it landed on records it
+      // before it opens: the restore that follows reads it there rather than
+      // closing the Chat.
+      if ((requested || mobileFirstRunOnboarding) && target) {
         remember({
           chat: target.id,
           view: "chats",

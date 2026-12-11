@@ -817,12 +817,17 @@ export default function App() {
   );
 
   // First run needs the catalog even when the Space already has a Provider
-  // but no default Model: the session's first read only asks for it when the
-  // Provider list is empty. This effect also covers a later entry into setup.
+  // without a default Model, or when the Primary Bot exists in-chat before any
+  // Provider is connected (Admins connect Space Providers; Members may connect
+  // a Personal Provider).
   createEffect(
-    () => [needsSetup(), shellState.account?.is_admin === true] as const,
-    ([setup, admin]) => {
-      if (setup && admin) void chatRuntime.loadVendors();
+    () =>
+      [
+        shellState.workspace === "ready" && !shellState.models.some((model) => model.is_default),
+        shellState.account !== null,
+      ] as const,
+    ([needsModel, signedIn]) => {
+      if (needsModel && signedIn) void chatRuntime.loadVendors();
     },
   );
 
@@ -1384,6 +1389,8 @@ export default function App() {
                           allTasksOpen={view() === "all-tasks"}
                           automationsOpen={view() === "automations"}
                           computers={chatState.computers}
+                          models={shellState.workspace === "ready" ? shellState.models : undefined}
+                          providers={shellState.providers}
                           canCreateBot={canCreateBot()}
                           mobile={isMobile()}
                           onCreateBot={(name, computer, picture, instructions) =>
@@ -1668,6 +1675,14 @@ export default function App() {
                               onOpenRun={runDetails.open}
                               onOpenPlugins={() => openPluginsTab("added")}
                               onOpenModelsSettings={openModelsSettings}
+                              providerBusy={chatRuntime.providerWriting() || shellState.busy}
+                              onConnectVendor={(input, options) => connectVendor(input, options)}
+                              onConnectProvider={(input, options) =>
+                                connectProvider(input, options)
+                              }
+                              onPreviewCatalog={previewCatalog}
+                              onPreviewProvider={previewProvider}
+                              onTestProvider={testProviderDraft}
                             />
                             <Show when={runDetailsEnabled() && runDetails.run()} keyed>
                               {(run) => (

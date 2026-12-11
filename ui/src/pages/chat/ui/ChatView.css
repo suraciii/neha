@@ -2784,4 +2784,105 @@
   .chat__quota-dismiss {
     flex: none;
   }
+
+  /* In-chat model onboarding turn: calm Bot bubble aligned with the reading
+     column, sitting in the lower half of an empty Chat or inline at the foot
+     of an existing stream. */
+
+  .chat-onboarding {
+    width: min(100%, var(--chat-read));
+    margin-inline: auto;
+  }
+
+  .chat-onboarding--empty {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: var(--sp-6) 0 var(--sp-5);
+  }
+
+  .chat-onboarding--inline {
+    margin-top: var(--sp-4);
+    padding-bottom: var(--sp-2);
+  }
+
+  .chat-onboarding__turn {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 12px;
+  }
+
+  .chat-onboarding__avatar {
+    margin-top: 4px;
+  }
+
+  .chat-onboarding__body {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .chat-onboarding__bubble {
+    width: fit-content;
+    max-width: 100%;
+    padding: 12px 16px;
+    border-radius: var(--r-xl);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .chat-onboarding__greeting {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 400;
+    line-height: 1.55;
+    color: var(--ink);
+  }
+
+  .chat-onboarding__note {
+    margin: var(--sp-1) 0 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .chat-onboarding__flow {
+    min-width: 0;
+  }
+
+  .chat-onboarding__flow .provider-connect {
+    max-width: none;
+  }
+
+  .chat-onboarding__personal-hint {
+    margin: 0 0 var(--sp-2);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .chat-onboarding__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .chat-onboarding__ready-note {
+    width: min(100%, var(--chat-read));
+    margin: var(--sp-3) auto 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: center;
+  }
+
+  .composer--blocked .composer__pill {
+    background: var(--sunken);
+    border-color: var(--line);
+  }
+
+  .composer--blocked .composer__input::placeholder {
+    color: var(--ink-3);
+  }
 }

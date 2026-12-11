@@ -30,8 +30,14 @@ async fn a_created_bot_keeps_the_chosen_picture() {
         serde_json::json!({"shape": "sparkle", "colour": "violet", "value": 20})
     );
     let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    let scout = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "Scout")
+        .expect("Scout is listed");
     assert_eq!(
-        listed[0]["picture"],
+        scout["picture"],
         serde_json::json!({"shape": "sparkle", "colour": "violet", "value": 20})
     );
     socket.close(None).await.unwrap();

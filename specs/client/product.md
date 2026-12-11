@@ -476,25 +476,33 @@ A new build of the client takes effect the next time the client opens. A page st
 
 A single-Space Deployment's setup creates the first Account and default Space in one step and opens first run. A multi-Space Deployment's Operator creates a Space from Your Spaces before its Owner opens first run.
 
-A new Space has no Provider and no default Model. The main area then shows Provider setup. Setup is the Provider step alone: it never asks the User to name the first Bot.
+A new Space has no Provider and no default Model. When First Bot is on, the Space offers Neha as the User's Primary Bot on join or first connection.
+
+The client opens Neha's real Chat directly and runs Provider onboarding inline while the real composer stays locked in place. On a phone with no restored history, first entry opens Neha's Chat the same way.
+
+When First Bot is off or the User deleted Neha leaving no Chats or Groups, the main area falls back to standalone Provider setup. Setup is the Provider step alone and never asks the User to name the first Bot.
 
 A Space with a default Model is not first run, even when it has no Chat yet: the client shows the roster and the no-selection state, not setup.
 
-A User who joins such a Space receives Neha when First Bot is on, and the client opens its Chat on a wide viewport.
+A User who joins a Space receives Neha when First Bot is on, and the client opens its Chat directly.
 
-When First Bot is off or no Bot appears, the User can create a Bot from the roster; the client never returns to setup for a missing Bot.
+When First Bot is off or no Bot appears, the User can create a Bot from the roster once a default Model exists; the client never returns to setup for a missing Bot.
 
-The client shows setup only after it read the workspace's Providers, Models, Bots, Chats, Groups, and Users successfully. A failed read is a read failure with Retry; it never looks like a new Space.
+The client shows setup or in-chat model onboarding only after it read the workspace's Providers, Models, Bots, Chats, Groups, and Users successfully. A failed read is a read failure with Retry; it never looks like a new Space.
 
 The Bot list says the read failed rather than that the Space has no Bots. A failed reread keeps the last successful lists and offers Retry where the User is.
 
-The shell remains during first run. On a viewport 900 CSS pixels or narrower, the Provider step fills the main area.
+The shell remains during first run. On a viewport 900 CSS pixels or narrower, Neha's Chat (or the fallback Provider setup when no Chat exists) fills the main area, and Back returns to the roster.
 
-An Admin connects a Provider through the same catalog/custom card as [Settings → Space → Models](#models). The write is the first-run trigger: when it establishes a default Model, the client reads the workspace again and opens Neha's Chat on a wide viewport when First Bot created one. A phone keeps its roster.
+An Admin connects a Provider through the same catalog/custom card as [Settings → Space → Models](#models). Connecting inside Neha's Chat refreshes the workspace in place without leaving the Chat.
 
-When First Bot is on and the Space has a default Model, the Space creates Neha for a User who has none. The client opens Neha's Chat on a wide viewport. The User does not create the first Bot by hand.
+The non-persisted onboarding prompt then clears to a brief ready confirmation, and the real composer unlocks and focuses immediately. From the fallback setup page, establishing a default Model reloads the workspace and opens Neha's Chat on a wide viewport when First Bot created one.
 
-A User who is not an Admin sees that an Admin MUST connect the Provider. The client creates no Bot before the Space has a default Model. The Provider form's field help lives in the page's help control; first run shows one Connect action and no visible hint copy under its fields.
+A Member sees in Neha's Chat that an Admin MUST connect a Provider before Space-wide Bots can work. When Personal Providers are enabled and the Chat's Bot is strictly private to that User, the prompt also offers connecting a Personal Provider.
+
+Connecting that Personal Provider automatically binds its default Model to that Bot so it unlocks in place. The client creates no new Bot from the roster before the Space has a default Model.
+
+When an existing Chat's configured Model becomes unavailable (removed, disabled, or its Provider paused), its Message history stays readable while the composer stays locked. A non-persisted inline prompt offers switching Models for the Bot's owner when another enabled Model exists, and opening Settings → Models for an Admin.
 
 When a User creates a Bot by hand, the client opens the new Chat on every viewport.
 
@@ -555,7 +563,7 @@ Reloading a Space page MUST NOT cancel a shell download or installation. A shell
 
 The Chat list is the roster of Bots: one row for each Bot the User owns or can use. The User's Primary Bot is first and carries a **Primary** mark. The other Bots follow by Bot id.
 
-On a wide viewport, the client opens the Primary Bot's Chat when no Chat is selected and no link names one. Without a Primary Bot Chat, it opens the first Chat. A phone restores its history instead.
+On a wide viewport, the client opens the Primary Bot's Chat when no Chat is selected and no link names one. Without a Primary Bot Chat, it opens the first Chat. A phone restores its history instead, except on a first entry with no restored history and no default Model, where it opens the Primary Bot's Chat for in-chat onboarding.
 
 The owner sets the Primary Bot from the Bot row's menu as well as from Info; [Primary Bot](../bot/product.md#primary-bot) owns the slot.
 
@@ -576,7 +584,7 @@ The menu draws Delete last, apart from the other items.
 
 A row shows the Bot's picture and name, the time of the latest Message, and one line under the name. That line is the Chat's state when one applies, and otherwise the latest Message's preview.
 
-The row states the state in words; a corner dot marks a wait, an unread answer, or a block. The picture itself is the still chosen for the Bot, not a state animation. A row never stacks a state line and a preview line, so it keeps two lines.
+The row states the state in words; a corner dot marks a wait, an unread answer, a block, or a Bot without a usable Model (`Needs a model` or `Model unavailable`). The picture stays still, and a row never stacks a state line with a preview line.
 
 The row of the Chat on screen is a filled pill. The roster draws no rule between rows.
 

@@ -4210,14 +4210,38 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  // A Provider write can add Neha and its Chat. Read the whole workspace, not
-  // only the Provider and Model lists, so the shell leaves setup and opens the
-  // first Chat instead of treating the write as a half-finished first run.
+  // Picks the default tool-capable enabled Model from a newly created Personal
+  // Provider so a Member's private Primary Bot can be bound to it immediately.
+  function pickPersonalDefaultModel(
+    models: readonly {
+      id: string;
+      name: string;
+      tools: boolean;
+      status?: string | null;
+      overrides?: { enabled?: boolean | null } | null;
+    }[],
+    preferredName?: string | null,
+  ) {
+    const usable = models.filter((model) => model.tools && model.overrides?.enabled !== false);
+    if (preferredName) {
+      const named = usable.find((model) => model.name === preferredName);
+      if (named) return named;
+    }
+    return usable.find((model) => model.status !== "deprecated") ?? usable[0];
+  }
+
+  // After a Provider write, refresh the workspace lists. When the reader is
+  // already inside a Chat (in-chat onboarding), update lists and activeBot in
+  // place without reloading or flashing the mounted Conversation. Only select
+  // a first Chat when no Conversation is open yet (fallback SetupPage).
   async function refreshWorkspaceAfterProviderWrite(): Promise<void> {
-    // A wide window opens the Primary Chat once it exists. A phone keeps its
-    // roster, so the Provider step hands the User the Bot rather than a Chat
-    // the phone never chose.
-    await record().loadWorkspace(!isMobile());
+    const alreadyOpen = chatState.activeChat !== null || chatState.activeGroup !== null;
+    await record().loadWorkspace(!alreadyOpen && !isMobile());
+    const currentBot = chatState.activeBot;
+    if (currentBot !== null) {
+      const updated = chatState.bots.find((known) => known.id === currentBot.id);
+      if (updated) updateChat({ activeBot: updated });
+    }
   }
 
   // Reads the directory only when first run needs it. An unavailable catalog
@@ -4232,11 +4256,27 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  async function connectVendor(input: ProviderConnectInput): Promise<boolean> {
+  async function connectVendor(
+    input: ProviderConnectInput,
+    options?: { assignBot?: string },
+  ): Promise<boolean> {
     setProviderWriting(true);
     updateShell({ error: null });
     try {
-      await commands.command("provider_connect", vendorConnectArguments(input));
+      const result = await commands.command("provider_connect", vendorConnectArguments(input));
+      if (options?.assignBot && input.personal) {
+        const chosen = pickPersonalDefaultModel(
+          result.models,
+          input.defaultModel ?? result.default_model,
+        );
+        if (chosen) {
+          await commands
+            .command("bot_update", { bot: options.assignBot, model: chosen.id })
+            .catch(() => {
+              // Keep the newly created Personal Provider even if binding fails.
+            });
+        }
+      }
       await refreshWorkspaceAfterProviderWrite();
       return true;
     } catch (reason) {
@@ -4247,11 +4287,27 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  async function connectProvider(input: CustomProviderInput): Promise<boolean> {
+  async function connectProvider(
+    input: CustomProviderInput,
+    options?: { assignBot?: string },
+  ): Promise<boolean> {
     setProviderWriting(true);
     updateShell({ error: null });
     try {
-      await commands.command("provider_add", customProviderArguments(input));
+      const result = await commands.command("provider_add", customProviderArguments(input));
+      if (options?.assignBot && input.personal) {
+        const chosen = pickPersonalDefaultModel(
+          result.models,
+          input.defaultModel ?? result.default_model ?? input.model,
+        );
+        if (chosen) {
+          await commands
+            .command("bot_update", { bot: options.assignBot, model: chosen.id })
+            .catch(() => {
+              // Keep the newly created Personal Provider even if binding fails.
+            });
+        }
+      }
       await refreshWorkspaceAfterProviderWrite();
       return true;
     } catch (reason) {

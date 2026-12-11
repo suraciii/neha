@@ -350,6 +350,8 @@ const core = {
   "locale.switch.to.zh": "Switch to Chinese",
   "model.deprecated": "deprecated",
   "model.metadataUnavailable": "metadata unavailable",
+  "roster.modelUnavailable": "Model unavailable",
+  "roster.needsModel": "Needs a model",
   "roster.unread": "Unread activity",
   "roster.waiting": "Waiting on you",
   "roster.waiting.reason": "Waiting on you: {reason}",

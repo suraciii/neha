@@ -32,24 +32,17 @@ async fn bots(socket: &mut Socket) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_default_model_offers_the_owner_neha_as_primary() {
+async fn a_new_space_offers_the_owner_neha_as_primary_before_any_provider() {
     let (_dir, running, invite) = running().await;
     let (mut owner, token) = admin(&running, &invite).await;
 
-    // The Owner's socket opened before the Space could run a Bot, so the
-    // Provider write is what makes the offer.
-    assert!(bots(&mut owner).await.is_empty());
-    command(
-        &mut owner,
-        Id::new(),
-        provider_add("http://127.0.0.1:9/v1".to_owned()),
-    )
-    .await;
-
+    // Neha exists as the Primary Bot before any Provider is connected so the
+    // owner can be guided inside Neha's own Chat.
     let known = bots(&mut owner).await;
     assert_eq!(known.len(), 1);
     assert_eq!(known[0]["name"], "Neha");
     assert_eq!(known[0]["primary"], true);
+    assert!(known[0]["model"].is_null());
     let bot: Id = serde_json::from_value(known[0]["id"].clone()).unwrap();
     assert!(
         record_kinds(&running)
@@ -57,6 +50,18 @@ async fn a_default_model_offers_the_owner_neha_as_primary() {
             .contains(&EventKind::UserPrimaryBotSet),
         "the offer records the pointer"
     );
+
+    // Connecting a Provider unlocks Neha without creating a second Bot.
+    command(
+        &mut owner,
+        Id::new(),
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await;
+    let after = bots(&mut owner).await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0]["id"], json!(bot));
+    assert_eq!(after[0]["primary"], true);
 
     // A second connection is offered nothing: the command is already recorded.
     let mut again = open_socket(&running, &token).await;
@@ -74,7 +79,12 @@ async fn a_default_model_offers_the_owner_neha_as_primary() {
 async fn a_legacy_clear_before_a_default_model_does_not_suppress_the_offer() {
     let (_dir, running, invite) = running().await;
     let (mut owner, token) = admin(&running, &invite).await;
-    assert!(bots(&mut owner).await.is_empty());
+    // Neha already exists as Primary before a Provider is added; clearing the
+    // pointer falls back to the owned Bot and never triggers a second offer.
+    let initial = bots(&mut owner).await;
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0]["name"], "Neha");
+    assert_eq!(initial[0]["primary"], true);
 
     command(
         &mut owner,
@@ -90,7 +100,11 @@ async fn a_legacy_clear_before_a_default_model_does_not_suppress_the_offer() {
     .await;
 
     let known = bots(&mut owner).await;
-    assert_eq!(known.len(), 1, "the legacy clear does not spend the offer");
+    assert_eq!(
+        known.len(),
+        1,
+        "the legacy clear never triggers a second offer"
+    );
     assert_eq!(known[0]["name"], "Neha");
     assert_eq!(known[0]["primary"], true);
 
@@ -310,7 +324,9 @@ async fn turning_first_bot_off_offers_nothing() {
         provider_add("http://127.0.0.1:9/v1".to_owned()),
     )
     .await;
-    assert!(bots(&mut owner).await.is_empty());
+    // The Owner already received Neha when joining while First Bot was on;
+    // turning First Bot off prevents new Members from receiving an initial Bot.
+    assert_eq!(bots(&mut owner).await.len(), 1);
 
     let session = join(&running, "", "Eve", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
@@ -367,6 +383,12 @@ async fn a_provider_write_reports_its_own_committed_cursor() {
 async fn a_sign_in_offers_the_initial_bot_without_a_socket() {
     let (_dir, running, invite) = running().await;
     let mut owner = admin_socket(&running, &invite).await;
+    // Refuse the join-time offer so only the later password sign-in below can
+    // make it without opening a command socket.
+    running
+        .test_fields()
+        .store
+        .refuse_next_append_matching_for_test("primary_bot_init:");
     let session = join(&running, "", "Eve", "correct horse battery").await;
     let member: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     assert!(
@@ -378,17 +400,9 @@ async fn a_sign_in_offers_the_initial_bot_without_a_socket() {
             .bots
             .values()
             .any(|bot| bot.owner == member),
-        "the Space could not run a Bot at the join"
+        "the join-time offer was refused"
     );
 
-    // The Provider write makes the Space able to run one; the Owner's offer
-    // must not hide the Member's.
-    command(
-        &mut owner,
-        Id::new(),
-        provider_add("http://127.0.0.1:9/v1".to_owned()),
-    )
-    .await;
     let signed_in = login_client(&running, "Eve", "cli", "no-socket").await;
     assert!(
         signed_in["token"].is_string(),
@@ -515,17 +529,14 @@ async fn the_slot_names_only_a_bot_the_caller_owns() {
 async fn a_frozen_space_skips_the_initial_bot_offer_and_keeps_the_socket() {
     let (_dir, running, invite) = running().await;
     let (mut owner, _token) = admin(&running, &invite).await;
-    // The Member joins before the Space can run a Bot, so only the Hello below
-    // would make the offer.
+    // Refuse the join-time offer so only the Hello below would make the offer.
+    running
+        .test_fields()
+        .store
+        .refuse_next_append_matching_for_test("primary_bot_init:");
     let session = join(&running, "", "Eve", "correct horse battery").await;
     let token = session["token"].as_str().unwrap().to_owned();
     let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
-    command(
-        &mut owner,
-        Id::new(),
-        provider_add("http://127.0.0.1:9/v1".to_owned()),
-    )
-    .await;
 
     running.test_fields().secrets.mark_legacy_import_pending();
     let mut member = open_socket(&running, &token).await;
