@@ -35,6 +35,9 @@ use crate::picture::Picture;
 pub(crate) mod darwin_process;
 mod fs;
 mod process;
+mod process_sessions;
+#[cfg(unix)]
+mod pty;
 mod read_isolation;
 #[cfg(target_os = "macos")]
 mod seatbelt;
@@ -44,6 +47,12 @@ mod windows_fs;
 #[cfg(windows)]
 mod windows_sandbox;
 
+pub use process_sessions::{
+    Cursors as ProcessCursors, MAX_INPUT_BYTES as MAX_PROCESS_INPUT_BYTES,
+    MAX_READ_BYTES as MAX_PROCESS_READ_BYTES, MAX_SESSIONS_PER_BOT, MAX_WAIT as MAX_PROCESS_WAIT,
+    Owner as ProcessOwner, ProcessCall, ProcessInfo, ProcessListReply, ProcessManager,
+    ProcessReply, StartRequest as ProcessStartRequest,
+};
 pub use read_isolation::{ReadIsolation, machine_home, protected_paths, toolchain_read_roots};
 
 #[cfg(windows)]
@@ -183,6 +192,10 @@ pub struct LocalRuntime {
     cli_dir: Option<PathBuf>,
     /// The picture the last action returned, until the loop takes it.
     picture: std::sync::Mutex<Option<Picture>>,
+    /// The sessions this runtime serves, when the Space runs a Computer inside
+    /// its own process. A daemon over a channel keeps its sessions in the
+    /// channel's own manager instead.
+    process_manager: Option<Arc<ProcessManager>>,
 }
 
 /// Which kind of machine a runtime drives.
@@ -323,6 +336,7 @@ impl LocalRuntime {
             secret_files: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
             picture: std::sync::Mutex::new(None),
+            process_manager: None,
         })
     }
 
@@ -430,6 +444,7 @@ impl LocalRuntime {
             secret_files: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
             picture: std::sync::Mutex::new(None),
+            process_manager: None,
         })
     }
 
@@ -471,6 +486,7 @@ impl LocalRuntime {
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
             picture: std::sync::Mutex::new(None),
+            process_manager: None,
         })
     }
 
@@ -748,6 +764,7 @@ impl LocalRuntime {
             secret_files: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
             picture: std::sync::Mutex::new(None),
+            process_manager: None,
         })
     }
 
@@ -824,6 +841,7 @@ impl LocalRuntime {
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
             picture: std::sync::Mutex::new(None),
+            process_manager: None,
         })
     }
 
@@ -915,6 +933,102 @@ impl LocalRuntime {
         }
     }
 
+    /// Serves managed process sessions through one session manager.
+    ///
+    /// A Computer the Space runs inside its own process owns the manager; a
+    /// daemon over a channel passes the frame's own credentials to
+    /// [`ProcessManager::start`] instead and never sets this.
+    #[must_use]
+    pub fn with_process_manager(mut self, manager: Arc<ProcessManager>) -> Self {
+        self.process_manager = Some(manager);
+        self
+    }
+
+    /// Serves one managed process call in this Computer's own process.
+    ///
+    /// The runtime serves no sessions without a manager, which is the state of
+    /// a runtime a channel drives: its sessions belong to the channel.
+    pub async fn process(
+        &self,
+        bot: neha::id::Id,
+        run: neha::id::Id,
+        call: ProcessCall,
+    ) -> ActionResult {
+        let Some(manager) = self.process_manager.clone() else {
+            return ActionResult::failed(
+                "this Computer serves no managed process sessions in this process",
+            );
+        };
+        let bot = bot.to_string();
+        let run = run.to_string();
+        let owner = ProcessOwner {
+            bot: &bot,
+            run: &run,
+        };
+        match call {
+            ProcessCall::Start {
+                command,
+                pty,
+                wait_ms,
+            } => {
+                let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();
+                let secret_files = self
+                    .secret_files
+                    .lock()
+                    .map(|files| files.clone())
+                    .unwrap_or_default();
+                process_reply(
+                    manager
+                        .start(
+                            self,
+                            ProcessStartRequest {
+                                bot: owner.bot,
+                                run: owner.run,
+                                command: &command,
+                                pty,
+                                wait: Duration::from_millis(wait_ms),
+                                env: &env,
+                                secret_files: &secret_files,
+                            },
+                        )
+                        .await,
+                )
+            }
+            ProcessCall::Read {
+                session,
+                stdout_cursor,
+                stderr_cursor,
+                wait_ms,
+            } => process_reply(
+                manager
+                    .read(
+                        owner,
+                        &session,
+                        ProcessCursors {
+                            stdout: stdout_cursor,
+                            stderr: stderr_cursor,
+                        },
+                        Duration::from_millis(wait_ms),
+                    )
+                    .await,
+            ),
+            ProcessCall::Write {
+                session,
+                input,
+                signal,
+            } => process_reply(
+                manager
+                    .write(owner, &session, input.as_deref(), signal)
+                    .await,
+            ),
+            ProcessCall::Stop { session } => process_reply(
+                manager
+                    .stop(owner, &session, ProcessCursors::default())
+                    .await,
+            ),
+            ProcessCall::List => process_list_reply(manager.list(owner).await),
+        }
+    }
     /// Applies the owner's access choice and this run's directory.
     ///
     /// Returns a runtime over this machine and Bot folder with one request's
@@ -1011,6 +1125,7 @@ impl LocalRuntime {
             secret_files: Arc::new(std::sync::Mutex::new(secret_files)),
             cli_dir: self.cli_dir.clone(),
             picture: std::sync::Mutex::new(None),
+            process_manager: None,
         })
     }
 
@@ -1307,6 +1422,29 @@ impl LocalRuntime {
     }
 }
 
+/// Turns one session answer into the tool result the loop records.
+fn process_reply(result: Result<ProcessReply, String>) -> ActionResult {
+    match result {
+        Ok(reply) => match serde_json::to_string(&reply) {
+            Ok(text) => ActionResult::succeeded(crate::ToolOutput::full(text)),
+            Err(error) => {
+                ActionResult::failed(format!("cannot serialize the session's answer: {error}"))
+            }
+        },
+        Err(message) => ActionResult::failed(message),
+    }
+}
+
+/// Turns one session listing into the tool result the loop records.
+fn process_list_reply(reply: ProcessListReply) -> ActionResult {
+    match serde_json::to_string(&reply) {
+        Ok(text) => ActionResult::succeeded(crate::ToolOutput::full(text)),
+        Err(error) => {
+            ActionResult::failed(format!("cannot serialize the session listing: {error}"))
+        }
+    }
+}
+
 impl ComputerRuntime for LocalRuntime {
     // The trait promises a `Send` future; `async fn` would not state that.
     #[allow(clippy::manual_async_fn)]
@@ -1494,6 +1632,7 @@ pub mod test_support {
             secret_files: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: None,
             picture: std::sync::Mutex::new(None),
+            process_manager: None,
         }
     }
 
@@ -1570,6 +1709,7 @@ pub mod test_support {
             write_roots,
             read_roots,
             cli_dir: None,
+            pty: false,
         })
         .expect("the test's resolver layout is mountable")
     }

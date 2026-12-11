@@ -336,6 +336,13 @@ pub enum HostFrame {
         run: String,
         /// The session to stop.
         session: String,
+        /// The first stdout byte the caller has not seen, so the stop can
+        /// answer the output the session still held.
+        #[serde(default)]
+        stdout_cursor: u64,
+        /// The first stderr byte the caller has not seen.
+        #[serde(default)]
+        stderr_cursor: u64,
     },
     /// Lists the sessions one Run owns on this Computer.
     ProcessList {
@@ -1324,6 +1331,8 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     run: "run-1".to_owned(),
                     session: "session-1".to_owned(),
+                    stdout_cursor: 40,
+                    stderr_cursor: 0,
                 },
                 json!({
                     "type": "process_stop",
@@ -1331,6 +1340,8 @@ mod tests {
                     "bot": "bot-1",
                     "run": "run-1",
                     "session": "session-1",
+                    "stdout_cursor": 40,
+                    "stderr_cursor": 0,
                 }),
             ),
             (

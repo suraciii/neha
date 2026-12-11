@@ -2243,6 +2243,24 @@ pub struct PreparedSandboxProcess {
     thread: Option<usize>,
     stdout: Option<usize>,
     stderr: Option<usize>,
+    /// The parent's write end of the child's standard input.
+    ///
+    /// An action closes it at once, because no one writes to an action. A
+    /// managed session keeps it so `process_write` can deliver its input.
+    stdin: Option<usize>,
+}
+
+/// One resumed Windows sandbox session: its streams, its input writer, its
+/// exit future, and the Job that owns its whole process tree.
+pub struct RunningSession {
+    pub pid: u32,
+    /// The parent's write end of the session's standard input.
+    pub stdin: Option<std::fs::File>,
+    pub stdout: Option<super::process::BoxedRead>,
+    pub stderr: Option<super::process::BoxedRead>,
+    pub wait: super::process::BoxedWait,
+    /// The Job that ends the session's tree when it is dropped.
+    pub job: JobObject,
 }
 
 impl PreparedSandboxProcess {
@@ -2355,19 +2373,21 @@ impl PreparedSandboxProcess {
         } else {
             ERROR_SUCCESS
         };
-        // The parent never speaks through stdin and must not keep the child's
-        // stdout/stderr writers open after the spawn.
-        // SAFETY: these are the parent copies of the six pipe ends; the child
+        // An action's parent never speaks through stdin, and the parent must
+        // not keep the child's stdout/stderr writers open after the spawn. The
+        // stdin writer stays in this value: a managed session writes through
+        // it, and every other caller drops it with this value.
+        // SAFETY: these are the parent copies of the pipe ends; the child
         // inherited the three ends marked above.
         unsafe {
             CloseHandle(stdin_read);
-            CloseHandle(stdin_write);
             CloseHandle(stdout_write);
             CloseHandle(stderr_write);
         }
         if created == 0 {
             // SAFETY: the two remaining read handles are owned by this call.
             unsafe {
+                CloseHandle(stdin_write);
                 CloseHandle(stdout_read);
                 CloseHandle(stderr_read);
             }
@@ -2390,6 +2410,7 @@ impl PreparedSandboxProcess {
                 }
                 CloseHandle(stdout_read);
                 CloseHandle(stderr_read);
+                CloseHandle(stdin_write);
             }
             return Err(Win32Error::new(
                 "CreateProcessAsUserW",
@@ -2404,6 +2425,7 @@ impl PreparedSandboxProcess {
             thread: (!information.hThread.is_null()).then_some(information.hThread as usize),
             stdout: (!stdout_read.is_null()).then_some(stdout_read as usize),
             stderr: (!stderr_read.is_null()).then_some(stderr_read as usize),
+            stdin: (!stdin_write.is_null()).then_some(stdin_write as usize),
         })
     }
 
@@ -2508,6 +2530,38 @@ impl PreparedSandboxProcess {
             waited: false,
         }
     }
+
+    /// Converts the resumed child into a managed session: its output reads,
+    /// its input writer, its exit future, and the Job that owns its tree.
+    pub fn into_session_running(mut self) -> RunningSession {
+        let stdout = take_file(&mut self.stdout);
+        let stderr = take_file(&mut self.stderr);
+        let stdin = take_std_file(&mut self.stdin);
+        let job = self.job.clone();
+        let process = self
+            .process
+            .take()
+            .expect("a prepared child has a process handle");
+        let wait = tokio::task::spawn_blocking(move || {
+            let result = wait_for_exit_code(process);
+            // SAFETY: this blocking closure is the sole owner of the process
+            // handle after the session takes it here.
+            unsafe { CloseHandle(process as HANDLE) };
+            result.map(ExitStatus::from_raw)
+        });
+        let wait = Box::pin(async move {
+            wait.await
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+        });
+        RunningSession {
+            pid: self.pid,
+            stdin,
+            stdout,
+            stderr,
+            wait,
+            job,
+        }
+    }
 }
 
 impl Drop for PreparedSandboxProcess {
@@ -2524,6 +2578,7 @@ impl Drop for PreparedSandboxProcess {
             self.thread.take(),
             self.stdout.take(),
             self.stderr.take(),
+            self.stdin.take(),
         ]
         .into_iter()
         .flatten()
