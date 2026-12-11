@@ -2271,66 +2271,10 @@ fn log_run_finish(
     });
 }
 
-/// Watches the events a successful record append wrote and counts a run when
-/// its `RunFinished` first lands. The start time comes from the observed
-/// `RunStarted`, so a run that waited for an approval keeps the whole duration.
-pub(crate) fn observe_recorded_events(events: &[neha::record::Event]) {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-
-    static STARTS: OnceLock<Mutex<HashMap<Id, std::time::Instant>>> = OnceLock::new();
-    let starts = STARTS.get_or_init(|| Mutex::new(HashMap::new()));
-
-    for event in events {
-        let Some(run) = event
-            .data
-            .get("run")
-            .and_then(|run| serde_json::from_value::<Id>(run.clone()).ok())
-        else {
-            continue;
-        };
-        match event.kind {
-            neha::record::EventKind::RunStarted => {
-                starts
-                    .lock()
-                    .expect("run start map")
-                    .insert(run, std::time::Instant::now());
-            }
-            neha::record::EventKind::RunFinished => {
-                let status = event
-                    .data
-                    .get("status")
-                    .and_then(|status| serde_json::from_value::<RunStatus>(status.clone()).ok());
-                let Some(status) = status.and_then(terminal_status) else {
-                    continue;
-                };
-                let started = starts.lock().expect("run start map").remove(&run);
-                match started {
-                    Some(started) => crate::metrics::install()
-                        .run_finished(status, started.elapsed().as_secs_f64()),
-                    None => crate::metrics::install().run_finished_without_duration(status),
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The metric label for a persisted terminal run status.
-///
-/// A queued, running, or waiting run is not finished: counting it here would
-/// count a run twice after it resumes and skew the failure rate.
-fn terminal_status(status: RunStatus) -> Option<&'static str> {
-    if !status.is_terminal() {
-        return None;
-    }
-    match status {
-        RunStatus::Succeeded => Some("succeeded"),
-        RunStatus::Failed => Some("failed"),
-        RunStatus::Cancelled => Some("cancelled"),
-        _ => None,
-    }
-}
+#[cfg(test)]
+use crate::metrics::observe_recorded_events;
+#[cfg(test)]
+use crate::metrics::terminal_run_status as terminal_status;
 
 /// The work one turn of a pump does.
 enum Work {

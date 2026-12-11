@@ -15,7 +15,8 @@
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::usage::Usage;
+
+pub use crate::seam::{ComputeUsageDebit, UsageDebit};
 
 use super::store::{HostModelRecord, HostProviderRecord, SessionRevocation};
 use super::{HostAccount, HostSession, HostSpace, HostingError};
@@ -48,60 +49,6 @@ pub(crate) struct ResolvedDeploymentModel {
     pub model: HostModelRecord,
     /// Unsealed upstream API key, held only in memory for one Run.
     pub api_key: String,
-}
-
-/// One idempotent Deployment credit debit as the Control Plane records it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UsageDebit {
-    /// Globally unique idempotency key (`{space_id}:{run_id}:{kind}:{seq}`).
-    pub idempotency_key: String,
-    /// Space whose Deployment credit balance is debited.
-    pub space_id: Id,
-    /// Control Plane Deployment Provider identifier.
-    pub provider_id: Id,
-    /// Control Plane Deployment Model identifier, when known.
-    pub model_id: Option<Id>,
-    /// Snapshot of the Model API name.
-    pub model_name: String,
-    /// Normalized token usage.
-    pub usage: Usage,
-    /// Authoritative charge in micro-USD.
-    pub cost_micro_usd: u64,
-    /// Estimated prompt cache savings in micro-USD.
-    pub cache_savings_micro_usd: u64,
-    /// UTC timestamp in microseconds since Unix epoch.
-    pub created_at: i64,
-    /// UTC month key (`YYYY-MM`).
-    pub month_key: String,
-    /// UTC day key (`YYYY-MM-DD`).
-    pub day_key: String,
-}
-
-/// One idempotent Hosted Compute debit as the Control Plane records it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ComputeUsageDebit {
-    /// Globally unique idempotency key (`compute:{space_id}:{session_id}:{slice_index}`).
-    pub idempotency_key: String,
-    /// Space whose Deployment credit balance is debited.
-    pub space_id: Id,
-    /// Hosted Computer that ran.
-    pub computer_id: Id,
-    /// One live Worker control-channel session.
-    pub session_id: String,
-    /// Zero-based slice index inside the session.
-    pub slice_index: u64,
-    /// Billed seconds in this slice.
-    pub duration_seconds: u64,
-    /// Hourly rate the slice was billed at in micro-USD.
-    pub rate_micro_usd_per_hour: u64,
-    /// Authoritative charge in micro-USD.
-    pub cost_micro_usd: u64,
-    /// UTC timestamp in microseconds since Unix epoch.
-    pub created_at: i64,
-    /// UTC month key (`YYYY-MM`).
-    pub month_key: String,
-    /// UTC day key (`YYYY-MM-DD`).
-    pub day_key: String,
 }
 
 /// The live-Space operations the Control Plane asks of a running Deployment.

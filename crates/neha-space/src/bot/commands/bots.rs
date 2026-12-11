@@ -912,14 +912,10 @@ pub(crate) async fn bot_move(
     // control and that resume are recorded together, so a restart reads the
     // same state, and the record names the move as what ended it.
     let resumed = match &ended.control {
-        Some(control) => crate::screens::control_resume_drafts(
-            context.store,
-            context.state,
-            control.computer,
-            bot,
-        )
-        .await
-        .map_err(store_error)?,
+        Some(control) => {
+            crate::screens::control_resume_drafts(context.state, control.computer, bot)
+                .map_err(store_error)?
+        }
         None => Vec::new(),
     };
     let mut queued = crate::screens::control::resumed_bots(&resumed);
@@ -1097,7 +1093,7 @@ pub(crate) async fn bot_delete_inner(
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
     for run in runs {
-        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
+        let (mut ended, confirmation) = stop_end_events(context, &run)?;
         confirmations.extend(crate::commands::maybe_settle_legacy_command(
             run.settles_command,
             run.command,
@@ -1139,14 +1135,10 @@ pub(crate) async fn bot_delete_inner(
     #[cfg(any(test, feature = "test-support"))]
     context.screens.pause_move(bot).await;
     let mut resumed = match &ended.control {
-        Some(control) => crate::screens::control_resume_drafts(
-            context.store,
-            context.state,
-            control.computer,
-            bot,
-        )
-        .await
-        .map_err(store_error)?,
+        Some(control) => {
+            crate::screens::control_resume_drafts(context.state, control.computer, bot)
+                .map_err(store_error)?
+        }
         None => Vec::new(),
     };
     resumed.retain(|draft| !matches!(draft.author, Author::Bot(owner) if owner == bot));

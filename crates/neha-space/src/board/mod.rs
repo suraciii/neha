@@ -1,12 +1,21 @@
-//! Board access rules.
+//! Board access rules and commit-time Task lifecycle derivation.
 //!
 //! The Board record and its events are not the only place a Board's readers
 //! are decided: the live projection, a full-State catch-up, and the command
-//! path all ask the same question. This module owns that question once.
+//! path all ask the same question. This module owns that question once, along
+//! with the single commit-time policy reactor that derives `TaskStateChanged`
+//! events from Run lifecycle events without Bot, Vault, or Screen modules
+//! depending on Board.
+
+mod reactor;
 
 use neha::id::Id;
 
 use crate::state::{BoardView, State};
+
+pub(crate) use reactor::commit_reactor;
+#[cfg(test)]
+pub(crate) use reactor::derive_task_transitions;
 
 /// Returns whether `account` may read `board`.
 ///

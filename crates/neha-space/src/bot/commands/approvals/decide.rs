@@ -226,21 +226,6 @@ pub(crate) async fn approval_decide(
             .map_err(|_| ApiError::internal("state lock"))?;
         state.runs.get(&view.run).cloned()
     };
-    // An answer resumes the Run whether it allowed or denied the action, so a
-    // Board Task it blocked goes back to the working state. Only a quiet
-    // Watcher check has no Task and no work to resume.
-    if let Some(run) = run.as_ref()
-        && !run.quiet
-        && let Some(task) = crate::commands::task_transition_for_run(
-            context.store,
-            context.state,
-            run,
-            neha::record::TaskState::Claimed,
-        )
-        .await?
-    {
-        drafts.insert(0, task);
-    }
     if !allow && run.as_ref().is_some_and(|run| run.quiet) {
         // A quiet Watcher check has no Model loop to resume after a denial, so
         // the answer cancels it here: no Chat Message, and the Automation keeps

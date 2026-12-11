@@ -569,7 +569,7 @@ impl SpaceServer {
             ),
             None => CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security),
         });
-        crate::diagnostics::install_mcp_telemetry();
+        crate::metrics::install_mcp_telemetry();
         let local_hosted = local_hosted.then(|| LocalSandboxRoot::from_home(&home));
         let local_plugins = local_plugins.then(|| {
             crate::local::local_plugin_root(&home)
@@ -658,6 +658,7 @@ impl SpaceServer {
         let worker_config =
             worker_config.map(|config| config.with_registration_space(space_id.clone()));
         let runtime = SharedRuntime::default();
+        store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&runtime);
             Arc::new(move |events| {
@@ -2213,22 +2214,7 @@ async fn recover_interrupted(
         match plan {
             Ok(plan) => {
                 if let Some((reason, instruction)) = resume {
-                    let mut drafts = Vec::new();
-                    if let Some(task) = crate::commands::task_state_draft_for_run(
-                        store,
-                        state,
-                        crate::commands::BoardRun {
-                            bot: run.bot,
-                            run: run.id,
-                            acting: run.acting,
-                        },
-                        neha::record::TaskState::Claimed,
-                    )
-                    .await?
-                    {
-                        drafts.push(task);
-                    }
-                    drafts.push(crate::screens::run_resumed_draft(&run, reason, instruction));
+                    let drafts = vec![crate::screens::run_resumed_draft(&run, reason, instruction)];
                     record_startup_events(store, state, format!("run.resume:{}", run.id), drafts)
                         .await?;
                 }
@@ -2279,35 +2265,20 @@ async fn fail_interrupted(
     let error = format!("the Space stopped before the run finished: {reason}");
     let usage = known_usage(state, run.id);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
-    let mut drafts = vec![
+    let drafts = vec![
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
             .automation(automation)
             .into_draft(),
-    ];
-    drafts.extend(
-        crate::commands::task_drafts_on_run_finished(
-            store,
-            state,
-            crate::commands::BoardRun {
-                bot: run.bot,
-                run: run.id,
-                acting: run.acting,
-            },
+        crate::bot::run::finish_run(
+            run.bot,
+            run.acting,
+            run.id,
             crate::state::RunStatus::Failed,
-            crate::commands::TaskTransition::Include,
-        )
-        .await
-        .map_err(|error| crate::store::StoreError::Corrupt(error.to_string()))?,
-    );
-    drafts.push(crate::bot::run::finish_run(
-        run.bot,
-        run.acting,
-        run.id,
-        crate::state::RunStatus::Failed,
-        Some(message),
-        usage,
-        Some(error.clone()),
-    ));
+            Some(message),
+            usage,
+            Some(error.clone()),
+        ),
+    ];
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     if let Some((command, confirmation)) = crate::commands::maybe_settle_legacy_command(
         run.settles_command,

@@ -25,8 +25,7 @@ pub(super) use crate::vault::vault_entry_readable;
 pub(super) use crate::vault::{vault_list_json, vault_listing};
 
 use super::{
-    CommandContext, Outcome, append, append_with_vault, known_usage, recorded_outcome,
-    replay_owned, store_error,
+    CommandContext, Outcome, append, append_with_vault, known_usage, recorded_outcome, replay_owned,
 };
 
 /// Returns the refusal a Vault rule gives, in words a caller reads.
@@ -548,23 +547,7 @@ pub(super) async fn vault_submit(
     if let Some(replaced) = request.replace {
         writes.push(VaultValueWrite::Delete { entry: replaced });
     }
-    let mut drafts = Vec::new();
-    if let Some(task) = crate::commands::task_state_draft_for_run(
-        context.store,
-        context.state,
-        crate::commands::BoardRun {
-            bot: request.bot,
-            run: request.run,
-            acting: request.acting,
-        },
-        neha::record::TaskState::Claimed,
-    )
-    .await
-    .map_err(store_error)?
-    {
-        drafts.push(task);
-    }
-    drafts.push(draft);
+    let drafts = vec![draft];
     let appended = append_with_vault(
         context.store,
         command_id,
@@ -708,7 +691,7 @@ pub(super) async fn vault_decline(
         .read()
         .ok()
         .and_then(|state| state.automation_of(&run));
-    let mut drafts = vec![
+    let drafts = vec![
         EventDraft::new(
             EventKind::VaultDeclined,
             Author::User(account.id),
@@ -719,18 +702,6 @@ pub(super) async fn vault_decline(
             }),
         )
         .acting(account.id),
-    ];
-    if let Some(task) = crate::commands::task_transition_for_run(
-        context.store,
-        context.state,
-        &run,
-        neha::record::TaskState::Failed,
-    )
-    .await?
-    {
-        drafts.push(task);
-    }
-    drafts.push(
         MessageDraft::bot_reply(
             request.bot,
             account.id,
@@ -741,16 +712,16 @@ pub(super) async fn vault_decline(
         )
         .automation(automation)
         .into_draft(),
-    );
-    drafts.push(crate::bot::run::finish_run(
-        request.bot,
-        account.id,
-        run.id,
-        RunStatus::Failed,
-        Some(reply),
-        usage,
-        Some(text.to_owned()),
-    ));
+        crate::bot::run::finish_run(
+            request.bot,
+            account.id,
+            run.id,
+            RunStatus::Failed,
+            Some(reply),
+            usage,
+            Some(text.to_owned()),
+        ),
+    ];
     let result = json!({
         "request": request.request,
         "run": run.id,

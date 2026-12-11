@@ -9,7 +9,7 @@ use neha::id::Id;
 use neha::record::{Event, EventDraft};
 use serde_json::Value;
 
-use crate::server::ApiError;
+use crate::error::ApiError;
 use crate::store::{
     AppendRequest, AppendResult, ProjectedStore, Projection, SecretWrite, VaultValueWrite,
 };

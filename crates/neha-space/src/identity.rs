@@ -27,7 +27,7 @@ pub(crate) mod postgres;
 pub(crate) mod sqlite;
 pub(crate) mod ticket;
 
-pub use crate::server::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
+pub use crate::seam::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
 pub use sqlite::account::{
     Account, MAX_DISPLAY_NAME_CHARS, MAX_PASSKEY_NAME_CHARS, MAX_PASSKEYS, MIN_PASSWORD_BYTES,
     normalize_passkey_name,
