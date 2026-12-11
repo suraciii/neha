@@ -92,9 +92,6 @@ export interface ChatPageProps {
   // The setup surface the shell composes while no Chat is open and the Space
   // needs a Provider or a Bot; the page renders it where the Chat would be.
   setup: JSX.Element;
-  // A shell-owned note shown above the empty home surface, such as the
-  // home-screen hint a phone gets after its first browser connect.
-  homeBanner?: JSX.Element;
   // The mounted ChatViews and the values a leaving view keeps.
   panes: Accessor<ChatPane[]>;
   leavingChat: Accessor<{ id: string; frozen: FrozenChat } | null>;
@@ -755,7 +752,6 @@ export default function ChatPage(props: ChatPageProps) {
               when={needsSetup()}
               fallback={
                 <div class="select-chat">
-                  {props.homeBanner}
                   <h2>{t("select.title")}</h2>
                 </div>
               }

@@ -2426,6 +2426,21 @@ pub(crate) struct HostRefusal {
 }
 
 impl HostRefusal {
+    /// One refusal for a classification test.
+    #[cfg(test)]
+    pub(crate) fn for_test(status: reqwest::StatusCode) -> Self {
+        Self {
+            status,
+            code: String::new(),
+            message: String::new(),
+        }
+    }
+
+    /// The HTTP status the deployment answered with.
+    pub(crate) fn status(&self) -> reqwest::StatusCode {
+        self.status
+    }
+
     /// Whether the deployment rejected the saved Session itself.
     pub(crate) fn is_unauthorized(&self) -> bool {
         self.status == reqwest::StatusCode::UNAUTHORIZED

@@ -304,7 +304,7 @@ The trusted launcher and the menu own Remote access settings. The Space page's b
 
 While enabled, the shell MUST start the bundled Space with `--port <port>` and the external origin, and it MUST set `NEHA_TRUSTED_PROXIES`. While disabled, it MUST start with `--port 0` and set neither variable. A bind failure MUST open a native dialog that names the port and offers the Remote Access settings; the shell MUST NOT choose another port.
 
-`testRemoteAccess` MUST send an HTTPS `GET` to `<origin>/healthz` from the main process with a five-second timeout. It MUST map a certificate failure to `tls`, a `403` or `404` to `host`, a timeout to `timeout`, and a DNS, refused, or unreachable answer to `unreachable`.
+`testRemoteAccess` MUST send an HTTPS `GET` to `<origin>/healthz` from the main process with a five-second timeout. It MUST map a certificate failure to `tls`, a `3xx`, `403`, or `404` to `host`, a timeout to `timeout`, and a DNS, refused, or unreachable answer to `unreachable`.
 
 The shell MAY keep the computer awake with Electron's `prevent-app-suspension` only while `enabled`, `preventSleep`, and a running Local Space all hold. It MUST release the blocker when any stops holding or the app quits.
 
@@ -343,6 +343,16 @@ The status intent MUST name the app package explicitly, and its receiver MUST be
 
 The shell MUST NOT expose an APK through `FileProvider` or `ACTION_VIEW`. The Space and authentication WebViews MUST have no updater JavaScript interface or Capacitor bridge; only the app-owned chooser MAY reach native update controls.
 
+## Android scanning
+
+The chooser shell, and only it, can scan a QR code. The Space WebView MUST keep receiving no native interface.
+
+The scanner MUST use an on-device CameraX preview with the ZXing core library and decode `QR_CODE` only. It MUST request the camera when the User taps the scan action and MUST leave typed entry unchanged when the permission is refused.
+
+A scanned string MUST pass `SpaceAddress.parse` before it reaches the Space WebView. That rule MUST keep a `/connect?pair=…` path and query, or an invitation path and fragment, and MUST extract the origin exactly as typed entry does.
+
+The Android app MUST NOT depend on Google Play Services.
+
 ## Settings discovery
 
 Every client reads `GET /api/host/config` for Deployment capabilities. The client MUST NOT infer them from the hostname, Space count, or a `hosted` field in `space_settings`.
@@ -359,7 +369,7 @@ Every client reads `GET /api/host/config` for Deployment capabilities. The clien
 | `default_space_id` | The default Space identifier, or `null` when none exists |
 | `space_name` | The default Space's readable name, when one exists |
 | `root_origin` | The Control Plane's authentication origin |
-| `external_origin` | The canonical external HTTPS origin; absent when remote access is off |
+| `external_origin` | The canonical external HTTPS origin; absent when remote access is off, and never present on a Hosted Deployment |
 | `deployment_mode` | `local`, `standalone`, or `cluster`; absent means a Hosted Deployment |
 | `connect_enabled` | Whether the Deployment can name a stable `/connect` origin; absent means no |
 
@@ -370,16 +380,6 @@ The client selects navigation and Account security placement from `ux_mode` and 
 The client shows **Connect phone** only while `connect_enabled` is `true`. The answer and every remote-facing answer MUST NOT reveal `NEHA_TRUSTED_PROXIES`, a listener port, a host path, or tunnel details.
 
 Every signed-in User reads `space_settings` for Space settings and the Space's directory name. A refused name read yields `null` without failing the Settings policies, and the client falls back to the host.
-
-### Android scanning
-
-The chooser shell, and only it, can scan a QR code. The Space WebView MUST keep receiving no native interface.
-
-The scanner MUST use an on-device CameraX preview with the ZXing core library and decode `QR_CODE` only. It MUST request the camera when the User taps the scan action and MUST leave typed entry unchanged when the permission is refused.
-
-A scanned string MUST pass `SpaceAddress.parse` before it reaches the Space WebView. That rule MUST keep a `/connect?pair=…` path and query, or an invitation path and fragment, and MUST extract the origin exactly as typed entry does.
-
-The Android app MUST NOT depend on Google Play Services.
 
 ## Navigating between a Space and its Deployment
 

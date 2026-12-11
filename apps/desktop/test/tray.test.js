@@ -255,3 +255,16 @@ test("Windows keeps the status item, its Remote Access actions, and a click that
   tray.destroy();
   assert.equal(native.destroyCalls, 1);
 });
+
+test("the tray disables Connect phone without a saved Local Space", () => {
+  const { options, instances } = fixture({
+    remoteAccess: { enabled: true, port: 7337, hasLocalSpace: false },
+  });
+  createTray(options);
+  const native = instances[0];
+  const labels = native.menu.map((item) => item.label ?? item.type);
+  const start = labels.findIndex((label) => label.startsWith("Remote access:"));
+  assert.equal(native.menu[start].label, "Remote access: On (127.0.0.1:7337)");
+  assert.equal(native.menu[start + 2].enabled, false, "no Local Space entry to open");
+  assert.equal(native.menu[start + 3].enabled, true, "turning off still works");
+});

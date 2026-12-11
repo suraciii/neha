@@ -50,7 +50,23 @@ test("the menu labels Remote Access from the saved settings", (t) => {
     ],
   );
 
+  // Remote Access may be saved before a Local Space exists; Connect phone has
+  // no Space to open yet and stays disabled.
   setModel(main, withRemoteAccess(emptyModel(), ENABLED));
+  assert.deepEqual(
+    remoteAccessMenu(main).submenu.map((item) => [item.label, item.enabled]),
+    [
+      ["Remote access: On (127.0.0.1:7443)", false],
+      ["Remote access settings…", undefined],
+      ["Connect phone…", false],
+      ["Turn off Remote Access", true],
+    ],
+  );
+
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED),
+  );
   assert.deepEqual(
     remoteAccessMenu(main).submenu.map((item) => [item.label, item.enabled]),
     [
@@ -88,7 +104,7 @@ test("the menu's Turn off Remote Access persists, restarts, and updates the menu
 
 test("Connect phone asks an open page and loads the fragment on a first load", async (t) => {
   const main = loadMain(t);
-  setModel(main, withRemoteAccess(emptyModel(), ENABLED));
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED));
   const sent = [];
   const opened = [];
   main.context.__sent = sent;
@@ -432,7 +448,7 @@ test("the Windows status item uses the development .ico and mirrors Remote Acces
     shown += 1;
   };
   try {
-    setModel(main, withRemoteAccess(emptyModel(), ENABLED));
+    setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED));
     vm.runInContext("showMainWindow = () => __shown(); installTray(); installMenu();", main.context);
   } finally {
     main.context.process.platform = platform;
@@ -453,7 +469,7 @@ test("the Windows status item uses the development .ico and mirrors Remote Acces
 
 test("Connect phone works after first-run setup finishes in the same process", async (t) => {
   const main = loadMain(t);
-  setModel(main, withRemoteAccess(emptyModel(), ENABLED));
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED));
   const sent = [];
   main.context.__sent = sent;
   // The cached startup URL keeps the one-time /setup fragment; the live page
@@ -495,4 +511,309 @@ test("Connect phone works after first-run setup finishes in the same process", a
   main.context.__liveUrl = "http://neha-abc.localhost:7443/setup#secret";
   await vm.runInContext("connectPhoneFromMenu()", main.context);
   assert.equal(JSON.parse(JSON.stringify(sent)).length, 1);
+});
+
+test("a failed rebind is recovered by saving a free port", async (t) => {
+  const main = loadMain(t);
+  setModel(main, withLocal(emptyModel(), { localComputer: false }));
+  let attempts = 0;
+  main.context.__attempts = () => attempts;
+  vm.runInContext(
+    `
+      computerControllers = new Map();
+      spaces = new Map();
+      server = { pid: 1 };
+      activeKey = null;
+      localComputerWanted = () => false;
+      stopSpace = async () => { server = undefined; };
+      startSpace = async () => {
+        const attempt = __attempts();
+        if (attempt === 1) {
+          const error = new Error("bind failed");
+          error.portConflict = true;
+          throw error;
+        }
+        server = { pid: 2 };
+        return { child: server, listening: "http://127.0.0.1:7555", setup: null, browser: null };
+      };
+      discoverOrigin = async () => "http://neha-abc.localhost:7555";
+    `,
+    main.context,
+  );
+  main.context.__attempts = () => {
+    attempts += 1;
+    return attempts;
+  };
+  main.context.__enabled = { ...ENABLED, port: 7443 };
+  const failed = JSON.parse(
+    JSON.stringify(await vm.runInContext("setRemoteAccess(__enabled)", main.context)),
+  );
+  assert.equal(failed.ok, true);
+  assert.match(failed.warning, /7443|already in use/);
+  assert.equal(vm.runInContext("server", main.context), undefined);
+  assert.equal(vm.runInContext("localSpaceNeedsStart", main.context), true);
+
+  // A different, free port is not a retry of the same draft, but the shell
+  // still owes the User the Local Space it stopped.
+  main.context.__enabled = { ...ENABLED, port: 7555 };
+  const saved = JSON.parse(
+    JSON.stringify(await vm.runInContext("setRemoteAccess(__enabled)", main.context)),
+  );
+  assert.equal(saved.ok, true);
+  assert.equal(saved.warning, undefined);
+  assert.equal(saved.view.running, true);
+  assert.equal(saved.view.port, 7555);
+  assert.equal(saved.view.localOrigin, "http://neha-abc.localhost:7555");
+  assert.equal(vm.runInContext("localSpaceNeedsStart", main.context), false);
+  assert.equal(vm.runInContext("server.pid", main.context), 2);
+});
+
+test("a failed rebind is recovered by turning Remote Access off", async (t) => {
+  const main = loadMain(t);
+  setModel(main, withLocal(emptyModel(), { localComputer: false }));
+  let attempts = 0;
+  main.context.__attempts = () => {
+    attempts += 1;
+    return attempts;
+  };
+  vm.runInContext(
+    `
+      computerControllers = new Map();
+      spaces = new Map();
+      server = { pid: 1 };
+      activeKey = null;
+      localComputerWanted = () => false;
+      stopSpace = async () => { server = undefined; };
+      startSpace = async () => {
+        const attempt = __attempts();
+        if (attempt === 1) {
+          const error = new Error("bind failed");
+          error.portConflict = true;
+          throw error;
+        }
+        server = { pid: 2 };
+        return { child: server, listening: "http://127.0.0.1:7337", setup: null, browser: null };
+      };
+      discoverOrigin = async () => "http://neha-abc.localhost:7337";
+    `,
+    main.context,
+  );
+  main.context.__enabled = { ...ENABLED, port: 7443 };
+  await vm.runInContext("setRemoteAccess(__enabled)", main.context);
+  assert.equal(vm.runInContext("localSpaceNeedsStart", main.context), true);
+  assert.equal(vm.runInContext("server", main.context), undefined);
+
+  main.context.__enabled = { ...ENABLED, enabled: false, port: 7443 };
+  const off = JSON.parse(
+    JSON.stringify(await vm.runInContext("setRemoteAccess(__enabled)", main.context)),
+  );
+  assert.equal(off.ok, true);
+  assert.equal(off.view.enabled, false);
+  assert.equal(off.view.running, true, "turning Remote Access off recovers the Local Space");
+  assert.equal(vm.runInContext("localSpaceNeedsStart", main.context), false);
+  assert.equal(vm.runInContext("server.pid", main.context), 2);
+});
+
+test("only launch-changing edits restart a running Local Space", async (t) => {
+  const main = loadMain(t);
+  const local = { localComputer: false };
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), local), ENABLED));
+  let restarts = 0;
+  main.context.__restarts = () => {
+    restarts += 1;
+  };
+  vm.runInContext(
+    `
+      computerControllers = new Map();
+      spaces = new Map();
+      server = { pid: 1 };
+      activeKey = null;
+      restartLocalSpace = async () => { __restarts(); return true; };
+    `,
+    main.context,
+  );
+  main.context.__enabled = ENABLED;
+  const save = () => vm.runInContext("setRemoteAccess(__enabled)", main.context);
+
+  // The sleep switch never restarts a running child.
+  main.context.__enabled = { ...ENABLED, preventSleep: false };
+  const sleepOnly = JSON.parse(JSON.stringify(await save()));
+  assert.equal(sleepOnly.view.preventSleep, false);
+  assert.equal(restarts, 0);
+
+  // Drafts saved while Remote Access is off also never restart.
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), local), { ...ENABLED, enabled: false }));
+  vm.runInContext("server = { pid: 1 };", main.context);
+  main.context.__enabled = { ...ENABLED, enabled: false, port: 7555 };
+  const draft = JSON.parse(JSON.stringify(await save()));
+  assert.equal(draft.view.port, 7555);
+  assert.equal(restarts, 0);
+
+  // A launch-facing change while on restarts once per save.
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), local), { ...ENABLED, port: 7555 }));
+  vm.runInContext("server = { pid: 1 };", main.context);
+  for (const changed of [
+    { ...ENABLED, port: 7566 },
+    { ...ENABLED, port: 7566, externalOrigin: "https://other.tailnet.ts.net" },
+    { ...ENABLED, port: 7566, externalOrigin: "https://other.tailnet.ts.net", trustedProxies: "" },
+  ]) {
+    main.context.__enabled = changed;
+    await save();
+  }
+  assert.equal(restarts, 3);
+});
+
+test("without a saved Local Space, saves and Connect phone never start one", async (t) => {
+  const main = loadMain(t);
+  setModel(main, withRemoteAccess(emptyModel(), ENABLED));
+  let starts = 0;
+  main.context.__starts = () => {
+    starts += 1;
+  };
+  main.context.__launcher = 0;
+  main.context.__spaces = 0;
+  main.context.__enabled = ENABLED;
+  vm.runInContext(
+    `
+      server = undefined;
+      spaces = new Map();
+      startSpace = async () => { __starts(); throw new Error("must not start"); };
+      showMainWindow = () => {};
+      showSpace = async () => { __spaces(); };
+      showLauncher = () => { __launcher += 1; };
+    `,
+    main.context,
+  );
+
+  // A save while no Local Space entry exists only records the settings.
+  const saved = JSON.parse(
+    JSON.stringify(await vm.runInContext("setRemoteAccess(__enabled)", main.context)),
+  );
+  assert.equal(saved.ok, true);
+  assert.equal(saved.view.running, false);
+  assert.equal(starts, 0);
+
+  // The same save again is not a retry of an unlisted Space either.
+  await vm.runInContext("setRemoteAccess(__enabled)", main.context);
+  assert.equal(starts, 0);
+
+  // Connect phone guides the User to start This computer instead of starting
+  // an unlisted Space behind the list.
+  await vm.runInContext("connectPhoneFromMenu()", main.context);
+  assert.equal(starts, 0);
+  assert.equal(main.context.__launcher, 1, "the launcher is the guided path");
+  assert.equal(main.context.__spaces, 0);
+});
+
+test("a menu turn-off tells the open trusted launcher and never a Space", async (t) => {
+  const main = loadMain(t);
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED),
+  );
+  const launcherSent = [];
+  const spaceSent = [];
+  main.context.__launcherSent = launcherSent;
+  main.context.__spaceSent = spaceSent;
+  vm.runInContext(
+    `
+      launcherView = {
+        webContents: {
+          isDestroyed: () => false,
+          send: (...args) => __launcherSent.push(args),
+        },
+      };
+      spaces.set("local", {
+        key: "local",
+        url: "http://neha-abc.localhost:7443/",
+        origin: "http://neha-abc.localhost:7443",
+        online: true,
+        waiting: 0,
+        lastUsed: 0,
+        view: {
+          webContents: {
+            isDestroyed: () => false,
+            send: (...args) => __spaceSent.push(args),
+            getURL: () => "http://neha-abc.localhost:7443/",
+            loadURL: async () => {},
+          },
+        },
+      });
+      server = {};
+      restartLocalSpace = async () => true;
+    `,
+    main.context,
+  );
+
+  const result = JSON.parse(
+    JSON.stringify(await vm.runInContext("turnOffRemoteAccess()", main.context)),
+  );
+  assert.equal(result.ok, true);
+  assert.equal(launcherSent.length, 1, "the open launcher hears about the change");
+  assert.equal(launcherSent[0][0], CHANNELS.remoteAccessChanged);
+  assert.equal(launcherSent[0][1].enabled, false);
+  assert.deepEqual(spaceSent, [], "a Space page never receives Remote Access state");
+});
+
+test("the Quit when window closes menu item refreshes the trusted launcher both ways", (t) => {
+  const main = loadMain(t);
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED),
+  );
+  const launcherSent = [];
+  const spaceSent = [];
+  main.context.__launcherSent = launcherSent;
+  main.context.__spaceSent = spaceSent;
+  const platform = main.context.process.platform;
+  main.context.process.platform = "darwin";
+  try {
+    vm.runInContext(
+      `
+        launcherView = {
+          webContents: {
+            isDestroyed: () => false,
+            send: (...args) => __launcherSent.push(args),
+          },
+        };
+        spaces.set("local", {
+          key: "local",
+          url: "http://neha-abc.localhost:7443/",
+          origin: "http://neha-abc.localhost:7443",
+          online: true,
+          waiting: 0,
+          lastUsed: 0,
+          view: {
+            webContents: {
+              isDestroyed: () => false,
+              send: (...args) => __spaceSent.push(args),
+              getURL: () => "http://neha-abc.localhost:7443/",
+            },
+          },
+        });
+        installMenu();
+      `,
+      main.context,
+    );
+    const toggle = () =>
+      main.menu()[0].submenu.find((item) => item.label === "Quit when window closes");
+    assert.ok(toggle(), "the macOS menu offers the preference");
+
+    // Turning the preference on means closing the window really quits.
+    toggle().click({ checked: true });
+    assert.equal(launcherSent.length, 1, "the launcher hears about the change");
+    assert.equal(launcherSent[0][0], CHANNELS.remoteAccessChanged);
+    assert.equal(launcherSent[0][1].quitOnClose, true);
+    assert.equal(toggle().checked, true, "the rebuilt menu shows the new state");
+    assert.equal(vm.runInContext("model.quitOnClose", main.context), true);
+
+    // Turning it off restores the hide-on-close behavior.
+    toggle().click({ checked: false });
+    assert.equal(launcherSent.length, 2);
+    assert.equal(launcherSent[1][1].quitOnClose, false);
+    assert.equal(vm.runInContext("model.quitOnClose", main.context), false);
+    assert.deepEqual(spaceSent, [], "a Space page never receives Remote Access state");
+  } finally {
+    main.context.process.platform = platform;
+  }
 });

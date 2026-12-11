@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use qrcodegen::{QrCode, QrCodeEcc};
+use reqwest::StatusCode;
 
 use crate::host::{self, HostCredential};
 
@@ -68,19 +69,35 @@ async fn watch(credential: HostCredential) -> Result<()> {
     println!("Scan this code with your phone, or open it there:");
     println!("  {}", pair.connect_url);
     println!("Waiting for a phone... (Ctrl-C to stop)");
-    let mut remaining = pair.expires_in;
+    // A monotonic deadline keeps retries from extending the pairing's own
+    // lifetime.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(pair.expires_in);
     loop {
-        if remaining == 0 {
+        if tokio::time::Instant::now() >= deadline {
             bail!("the QR code expired; run the command again");
         }
         tokio::time::sleep(WATCH_INTERVAL).await;
-        remaining = remaining.saturating_sub(WATCH_INTERVAL.as_secs());
+        if tokio::time::Instant::now() >= deadline {
+            bail!("the QR code expired; run the command again");
+        }
         let state = match host::connect_pair_state(&credential, &pair.nonce).await {
             Ok(state) => state,
-            Err(error) => {
-                eprintln!("the Space could not be reached; retrying: {error}");
-                continue;
-            }
+            Err(error) => match classify_poll_failure(&error) {
+                PollFailure::SignedOut => {
+                    return Err(error.context(
+                        "the saved deployment session is no longer valid; run `neha login` \
+                             again",
+                    ));
+                }
+                PollFailure::PairExpired => {
+                    return Err(error.context("the pairing expired; run the command again"));
+                }
+                PollFailure::Transient => {
+                    eprintln!("the Space could not be reached; retrying: {error}");
+                    continue;
+                }
+                PollFailure::Refused => return Err(error),
+            },
         };
         match state.state.as_str() {
             "waiting" => {
@@ -127,6 +144,43 @@ async fn watch(credential: HostCredential) -> Result<()> {
     }
 }
 
+/// What one failed pairing poll means for a watching terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PollFailure {
+    /// The saved sign-in is no longer accepted; stop at once.
+    SignedOut,
+    /// The pairing nonce is unknown or expired; stop at once.
+    PairExpired,
+    /// Another refusal that retrying cannot clear.
+    Refused,
+    /// The network or the deployment may recover.
+    Transient,
+}
+
+/// Classifies one failed poll so only a transient failure is retried.
+fn classify_poll_failure(error: &anyhow::Error) -> PollFailure {
+    if let Some(refusal) = error.downcast_ref::<host::HostRefusal>() {
+        return match refusal.status() {
+            StatusCode::UNAUTHORIZED => PollFailure::SignedOut,
+            StatusCode::NOT_FOUND => PollFailure::PairExpired,
+            status if status.is_server_error() => PollFailure::Transient,
+            _ => PollFailure::Refused,
+        };
+    }
+    // A transport failure may recover. A malformed answer (a decode or body
+    // shape error) and every other protocol failure will not.
+    let transport = error.chain().any(|cause| {
+        cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|error| !error.is_decode() && !error.is_builder())
+    });
+    if transport {
+        PollFailure::Transient
+    } else {
+        PollFailure::Refused
+    }
+}
+
 /// Prints one QR code as two-space modules with explicit black and white.
 ///
 /// The explicit colors keep the code scannable on any terminal theme; a
@@ -149,4 +203,89 @@ fn print_qr(text: &str) -> Result<()> {
     }
     print!("{out}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PollFailure, classify_poll_failure};
+    use crate::host::HostRefusal;
+    use reqwest::StatusCode;
+
+    fn refusal(status: StatusCode) -> anyhow::Error {
+        anyhow::Error::new(HostRefusal::for_test(status))
+    }
+
+    #[test]
+    fn a_watch_stops_on_a_refused_sign_in_or_a_spent_pairing() {
+        assert_eq!(
+            classify_poll_failure(&refusal(StatusCode::UNAUTHORIZED)),
+            PollFailure::SignedOut
+        );
+        assert_eq!(
+            classify_poll_failure(&refusal(StatusCode::NOT_FOUND)),
+            PollFailure::PairExpired
+        );
+    }
+
+    #[test]
+    fn a_watch_retries_a_server_error_but_not_another_refusal() {
+        assert_eq!(
+            classify_poll_failure(&refusal(StatusCode::BAD_GATEWAY)),
+            PollFailure::Transient
+        );
+        assert_eq!(
+            classify_poll_failure(&refusal(StatusCode::SERVICE_UNAVAILABLE)),
+            PollFailure::Transient
+        );
+        assert_eq!(
+            classify_poll_failure(&refusal(StatusCode::FORBIDDEN)),
+            PollFailure::Refused
+        );
+        assert_eq!(
+            classify_poll_failure(&refusal(StatusCode::TOO_MANY_REQUESTS)),
+            PollFailure::Refused
+        );
+    }
+
+    #[test]
+    fn a_watch_does_not_retry_a_malformed_answer() {
+        let malformed = serde_json::from_str::<serde_json::Value>("{").expect_err("malformed JSON");
+        let error =
+            anyhow::Error::new(malformed).context("the deployment did not answer with JSON");
+        assert_eq!(classify_poll_failure(&error), PollFailure::Refused);
+    }
+
+    #[tokio::test]
+    async fn a_watch_retries_a_transport_failure() {
+        let error = reqwest::Client::new()
+            .get("http://127.0.0.1:0/")
+            .send()
+            .await
+            .expect_err("port zero cannot be connected");
+        let error = anyhow::Error::new(error).context("the deployment could not be reached");
+        assert_eq!(classify_poll_failure(&error), PollFailure::Transient);
+    }
+
+    #[tokio::test]
+    async fn a_watch_does_not_retry_a_malformed_success_answer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let server = tokio::spawn(async move {
+            let app = axum::Router::new().route("/", axum::routing::get(|| async { "not json" }));
+            let _ = axum::serve(listener, app).await;
+        });
+        let error = reqwest::Client::new()
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .expect("a response")
+            .json::<serde_json::Value>()
+            .await
+            .expect_err("the body is not JSON");
+        server.abort();
+        let error = anyhow::Error::new(error).context("the deployment did not answer with JSON");
+        assert_eq!(classify_poll_failure(&error), PollFailure::Refused);
+    }
 }

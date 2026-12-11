@@ -997,6 +997,12 @@ async fn config(
         .request_origin(&headers)
         .map(|origin| origin.origin)
         .unwrap_or_else(|| hosting.public_origin());
+    // The base domain answers for the origin this request reached: an
+    // external client must not learn this machine's loopback hostname.
+    let domain = reqwest::Url::parse(&request_origin)
+        .ok()
+        .and_then(|origin| origin.host_str().map(str::to_owned))
+        .unwrap_or_else(|| hosting.domain().to_owned());
     let billing = hosting.store().deployment_config().await?;
     Ok(Json(DeploymentConfig {
         initialized,
@@ -1015,7 +1021,7 @@ async fn config(
         default_space_id,
         space_name,
         root_origin: request_origin.clone(),
-        domain: hosting.domain().to_owned(),
+        domain,
         origin: request_origin,
         external_origin: hosting.external_origin().map(str::to_owned),
         deployment_mode: Some(
@@ -1313,6 +1319,13 @@ async fn start_device_login(
     let started = hosting
         .start_device_login(source, client, &token_hash, &poll_hash)
         .await?;
+    // A remote command line must receive a link another device can open. The
+    // request's own origin names that device's route; only the fallback (a
+    // request without a Host) uses the sharing origin.
+    let verification_origin = hosting
+        .request_origin(&headers)
+        .map(|origin| origin.origin)
+        .unwrap_or_else(|| hosting.sharing_origin());
     Ok(Json(json!({
         "device": started.device,
         "code": started.code,
@@ -1320,7 +1333,7 @@ async fn start_device_login(
         "interval": neha_space::identity::PAIRING_POLL_SECS,
         "verification_url": format!(
             "{}/device?code={}",
-            hosting.public_origin(),
+            verification_origin.trim_end_matches('/'),
             neha_space::identity::display_code(&started.code)
         ),
     })))
@@ -1527,10 +1540,24 @@ async fn poll_browser_connect(
         return Err(HostApiError::not_found("no such connect request"));
     }
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
-    let mut response = match hosting
-        .poll_browser_connect(source, &device, secret)
-        .await?
-    {
+    let polled = match hosting.poll_browser_connect(source, &device, secret).await {
+        Ok(polled) => polled,
+        Err(error) => {
+            // A decided or unknown request can never poll again; drop the
+            // binding with the refusal. Transient failures keep it for a
+            // retry after the phone has its answer.
+            let terminal = matches!(
+                error,
+                HostingError::NotFound(_) | HostingError::Forbidden(_)
+            );
+            let mut response = HostApiError::from(error).into_response();
+            if terminal {
+                set_cookie(&mut response, connect_cookie_cleared(secure));
+            }
+            return Ok(response);
+        }
+    };
+    let mut response = match polled {
         super::connect::ConnectPoll::Pending => Json(BrowserConnectPolled {
             status: "pending".to_owned(),
             account: None,

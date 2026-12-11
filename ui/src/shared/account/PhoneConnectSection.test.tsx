@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type DeploymentConfig, type HostAccount } from "@/shared/api";
+import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import PhoneConnectSection from "./PhoneConnectSection";
 
@@ -205,6 +205,10 @@ describe("PhoneConnectSection", () => {
 
     expect(approve).toHaveBeenCalledWith("ABCD1234");
     expect(screen.getByText("Phone connected")).toBeTruthy();
+    // The approval points at the Sessions list the reader can manage below.
+    expect(
+      screen.getByText("The phone is signed in. It is listed in the Sessions list below."),
+    ).toBeTruthy();
   });
 
   it("keeps the typed-code path available while a scanned request waits", async () => {
@@ -246,6 +250,64 @@ describe("PhoneConnectSection", () => {
 
     expect(approve).toHaveBeenCalledWith("LMNO5678");
     expect(screen.getByText("Phone connected")).toBeTruthy();
+  });
+
+  it("keeps a waiting QR alive when a typed code expires after its preview", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "connectPair").mockResolvedValue(paired);
+    const state = vi.spyOn(api, "connectPairState").mockResolvedValue({
+      state: "waiting",
+      code: "wxyz1234",
+      client: "Phone",
+      expires_in: 280,
+    });
+    vi.spyOn(api, "devicePreview").mockResolvedValue({ client: "Tablet", expires_in: 200 });
+    const approve = vi
+      .spyOn(api, "deviceApprove")
+      .mockRejectedValueOnce(new ApiError(404, "not_found", "the typed code is gone"))
+      .mockResolvedValue(approval);
+    const view = render(() => <PhoneConnectSection deployment={local} />);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2_000);
+    flush();
+    expect(screen.getByText("Approve the request from Phone.")).toBeTruthy();
+    expect(state).toHaveBeenCalledTimes(1);
+
+    flush(() =>
+      fireEvent.input(screen.getByLabelText("Or type the code from the phone"), {
+        target: { value: "lmno5678" },
+      }),
+    );
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Check code" })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Approve code" })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    // The typed code failed alone: the scanned request still waits and polls,
+    // and its pane never turns into the QR's expired state.
+    expect(screen.getByText("That code is not valid or has expired.")).toBeTruthy();
+    expect(screen.getByText("Approve the request from Phone.")).toBeTruthy();
+    expect(screen.queryByText("This QR code expired")).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_000);
+    flush();
+    expect(state).toHaveBeenCalledTimes(2);
+
+    // A later successful manual approval still ends the dialog and its timer.
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Check code" })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Approve code" })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Phone connected")).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(state).toHaveBeenCalledTimes(2);
   });
 
   it("shows the expired state with a new code", async () => {

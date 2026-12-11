@@ -1,6 +1,8 @@
 // The chooser must follow native update state through the push event alone: the
 // user can cancel a download in the native dialog without any page visibility
 // change, and the footer has to leave "Downloading…" and enable Update/Install.
+// A pending QR scan owns the form: submit, cancel, input, and Back must not race
+// the scanner, and the lock must be released however the scan settles.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -29,8 +31,8 @@ function element(tag = "div") {
       entries.push(listener);
       listeners.set(type, entries);
     },
-    fire(type) {
-      for (const listener of listeners.get(type) || []) listener();
+    fire(type, event) {
+      for (const listener of listeners.get(type) || []) listener(event);
     },
     append(...nodes) {
       this.children.push(...nodes);
@@ -58,6 +60,7 @@ function element(tag = "div") {
 function openChooser(initialUpdate, options = {}) {
   let update = initialUpdate;
   let scan = options.scan || (async () => ({ cancelled: true }));
+  const state = options.state || { origin: null, spaces: [], active: null, limit: 20 };
   const betaCalls = [];
   const connectCalls = [];
   const elements = new Map();
@@ -76,7 +79,7 @@ function openChooser(initialUpdate, options = {}) {
     addEventListener() {},
   };
   const plugin = {
-    state: async () => ({ origin: null, spaces: [], active: null, limit: 20 }),
+    state: async () => state,
     connect: async ({ address }) => {
       connectCalls.push(address);
       if (options.connectError) throw options.connectError;
@@ -130,6 +133,9 @@ function openChooser(initialUpdate, options = {}) {
     connectCalls,
     scan(handler) {
       scan = handler;
+    },
+    back() {
+      return sandbox.nehaChooserBack();
     },
   };
 }
@@ -273,4 +279,108 @@ test("a refused scanned address stays editable and shows the native message", as
   assert.equal(address.value, "http://pc.ts.net/connect?pair=abc");
   assert.equal(chooser.element("error").hidden, false);
   assert.match(chooser.element("error").textContent, /must use https/);
+});
+
+test("a pending scan locks the form and consumes Back", async () => {
+  const chooser = openChooser(undefined, {
+    state: {
+      origin: "https://saved.example.com",
+      spaces: [{ origin: "https://saved.example.com", label: "saved.example.com", active: true }],
+      active: "https://saved.example.com",
+      limit: 20,
+    },
+  });
+  await settle();
+  chooser.element("add").fire("click");
+  const scan = chooser.element("scan");
+  const submit = chooser.element("submit");
+  const cancel = chooser.element("cancel");
+  const address = chooser.element("address");
+  const form = chooser.element("form");
+
+  let finishScan;
+  chooser.scan(
+    () =>
+      new Promise((resolve) => {
+        finishScan = resolve;
+      })
+  );
+  scan.fire("click");
+  await settle();
+
+  assert.equal(form.hidden, false);
+  assert.equal(scan.disabled, true);
+  assert.equal(submit.disabled, true);
+  assert.equal(cancel.disabled, true);
+  assert.equal(address.disabled, true);
+
+  // Back/Escape is consumed without closing the Add another form, and a stray
+  // submit or cancel event cannot race the pending scanner.
+  assert.equal(chooser.back(), true);
+  form.fire("submit", { preventDefault() {} });
+  cancel.fire("click");
+  await settle();
+  assert.equal(form.hidden, false);
+  assert.deepEqual(chooser.connectCalls, []);
+
+  finishScan({ cancelled: true });
+  await settle();
+
+  assert.equal(form.hidden, false);
+  assert.equal(scan.disabled, false);
+  assert.equal(submit.disabled, false);
+  assert.equal(cancel.disabled, false);
+  assert.equal(address.disabled, false);
+  assert.equal(chooser.element("note").hidden, false);
+  assert.match(chooser.element("note").textContent, /still type the address/);
+
+  // With the lock released, Back closes the Add another form again.
+  assert.equal(chooser.back(), true);
+  assert.equal(form.hidden, true);
+});
+
+test("a synchronous scan failure releases the form lock", async () => {
+  const chooser = openChooser(undefined);
+  await settle();
+
+  chooser.scan(() => {
+    throw new Error("The scanner is unavailable.");
+  });
+  chooser.element("scan").fire("click");
+  await settle();
+
+  assert.equal(chooser.element("scan").disabled, false);
+  assert.equal(chooser.element("submit").disabled, false);
+  assert.equal(chooser.element("cancel").disabled, false);
+  assert.equal(chooser.element("address").disabled, false);
+  assert.equal(chooser.element("error").hidden, false);
+  assert.match(chooser.element("error").textContent, /scanner is unavailable/);
+});
+
+test("a pending successful scan unlocks the form and still connects", async () => {
+  const chooser = openChooser(undefined);
+  await settle();
+  let finishScan;
+  chooser.scan(
+    () =>
+      new Promise((resolve) => {
+        finishScan = resolve;
+      })
+  );
+  chooser.element("scan").fire("click");
+  await settle();
+
+  assert.equal(chooser.element("submit").disabled, true);
+  assert.equal(chooser.element("scan").disabled, true);
+
+  finishScan({ value: "https://pc.ts.net/connect?pair=abc" });
+  await settle();
+
+  // The connect flow still runs after the lock is released.
+  assert.deepEqual(chooser.connectCalls, ["https://pc.ts.net/connect?pair=abc"]);
+  assert.equal(chooser.element("address").value, "https://pc.ts.net/connect?pair=abc");
+  assert.equal(chooser.element("scan").disabled, false);
+  assert.equal(chooser.element("submit").disabled, false);
+  assert.equal(chooser.element("address").disabled, false);
+  assert.equal(chooser.element("cancel").disabled, false);
 });

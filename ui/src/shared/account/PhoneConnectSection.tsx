@@ -17,12 +17,13 @@ function codeReady(value: string): boolean {
   return normalizeDeviceCode(value).replace(/-/g, "").length === CODE_LENGTH;
 }
 
-// Settings -> Personal -> Account: the desktop's half of a Browser connect.
+// Settings -> Personal -> Account: the computer's half of a Browser connect.
 //
-// Only a Local Space serves remote access, so a hosted deployment renders
-// nothing here. A Local Space without an external origin says how to turn it
-// on; one with an origin opens a dialog whose QR link carries a one-time nonce
-// to the phone. The nonce lives only in this dialog's memory.
+// The server says which Deployments can name a connect origin: a Local Space
+// with an external origin, or a Hosted single-Space Deployment. The section is
+// hidden otherwise; a Local Space without an origin says how to turn it on. A
+// dialog's QR link carries a one-time nonce to the phone, and that nonce lives
+// only in the dialog's memory.
 export default function PhoneConnectSection(props: {
   deployment: DeploymentConfig | null;
   // The shell's "Connect phone…" request: open the dialog directly, whether the
@@ -240,11 +241,35 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
   async function approveManual(): Promise<void> {
     const preview = manualPreview();
     if (preview === null || busy()) return;
-    await decide(true, preview.code);
-    if (!disposed && state() === "approved") {
+    const normalized = normalizeDeviceCode(preview.code);
+    if (!codeReady(normalized)) return;
+    setBusy(true);
+    setManualError(null);
+    try {
+      await api.deviceApprove(normalized);
+      if (disposed) return;
+      // The manual approval is the one deed that ends this dialog's wait: the
+      // scanned request, if any, is moot now.
+      clearTimer();
+      generation += 1;
+      setState("approved");
       setManual("");
       setManualPreview(null);
-      setManualError(null);
+    } catch (reason) {
+      if (disposed) return;
+      // A typed code can expire after its preview while a scanned request is
+      // still waiting. This failure speaks for the typed code alone: the QR's
+      // state and its poll timer stay untouched.
+      setManualPreview(null);
+      setManualError(
+        connectRequestGone(reason)
+          ? t("settings.account.phone.invalid")
+          : connectRateLimited(reason)
+            ? t("connect.tooMany")
+            : t("settings.account.phone.failed"),
+      );
+    } finally {
+      setBusy(false);
     }
   }
 
