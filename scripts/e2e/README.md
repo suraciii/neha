@@ -35,9 +35,10 @@ the managed download is unavailable.
 
 Pull-request CI (`ci.yml`) does not install Playwright or build the release
 binary; the unit and static gates cover the same code there. The release
-workflow's `linux` job builds the release binary and UI, then runs this smoke
-before `publish`, so a tag or a `workflow_dispatch` rehearsal on a temporary
-tag covers the browser path end to end.
+workflow's `linux` job packages the Linux tarball, unpacks that artifact, and
+runs this smoke against the unpacked `neha` and `ui/` before `publish`, so a
+tag or a `workflow_dispatch` rehearsal on a temporary tag covers the browser
+path end to end.
 
 The smoke depends on the Provider connection diagnostics and the folded Run
 summary landing in their own pull requests; the assertions are written for

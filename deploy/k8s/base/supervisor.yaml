@@ -32,7 +32,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: supervisor
-          image: neha-supervisor-k8s:0.1.0
+          image: neha-supervisor-k8s:dev
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
@@ -49,7 +49,7 @@ spec:
             - name: NEHA_K8S_WORKER_NAMESPACE
               value: neha-workers
             - name: NEHA_WORKER_IMAGE
-              value: neha-worker:0.1.0
+              value: neha-worker:dev
             - name: NEHA_WORKER_STORAGE_CLASS
               value: neha-rwo
             - name: NEHA_WORKER_RUNTIME_CLASS
@@ -59,7 +59,7 @@ spec:
             - name: NEHA_PUBLIC_HOST
               value: neha.example.com
             - name: NEHA_CLEANUP_IMAGE
-              value: neha-worker:0.1.0
+              value: neha-worker:dev
             - name: NEHA_SUPERVISOR_MAX_INFLIGHT
               value: "64"
             - name: NEHA_SUPERVISOR_INTENT_WINDOW_SECONDS

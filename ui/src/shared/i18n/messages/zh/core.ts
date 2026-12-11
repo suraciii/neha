@@ -159,7 +159,7 @@ const core: Record<CoreKey, string> = {
   "desktop.localComputer.hostedNote":
     "这台计算机上的本地 Space 没有内置的托管计算机。开启本地计算机后，Bot 可以在这里执行命令并使用文件；也可以开启隔离托管计算机，让 Bot 在容器中运行。",
   "desktop.localComputer.text":
-    "命令在这个平台的本地计算机围栏中运行。Bot 可以读取你的账号可读的文件；文件工具可以写入授权的文件夹。",
+    "命令在这个平台的本地计算机围栏中运行。Bot 只能读取自己的工作区目录、你授权的文件夹、选定的工具链和系统运行时；你的用户主目录保持不可读，文件工具只能写入授权的文件夹。",
   "desktop.localComputer.title": "同时使用这台计算机的本地计算机",
   "desktop.or": "或",
   "desktop.remote.hint": "使用 Space 管理员给你的地址。",

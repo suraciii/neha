@@ -343,7 +343,9 @@
     if (!bridge) return;
     const enabled = updateBeta.checked === true;
     updateBusy = true;
-    renderUpdate();
+    // Do not repaint from the stale `update` object before the native call
+    // returns: it would snap the checkbox back to its old value and flicker.
+    updateBeta.disabled = true;
     try {
       update = await bridge.setReceiveBeta({ enabled });
     } catch {

@@ -20,13 +20,17 @@ final class UpdateManifest {
     private static final Pattern VERSION = Pattern.compile("^" + VERSION_BODY + "$");
     private static final Pattern APK = Pattern.compile("^Neha-(" + VERSION_BODY + ")-release\\.apk$");
     private static final Pattern SHA256 = Pattern.compile("^[0-9a-f]{64}$");
-    // The releases feed names each release's tag in its link and id; its title
-    // is the release name ("Neha 2026.12.0-beta.1"), not a version.
+    // The releases feed names each release's tag in its official alternate
+    // link. Read only that element's href, with the closing quote as its end
+    // boundary: a title is editable, the entry id is not the distribution
+    // link, and an entry's HTML content may quote any third-party URL.
     private static final Pattern FEED_TAG_LINK = Pattern.compile(
-        "releases/tag/(v[0-9]+\\.[0-9]+\\.[0-9]+(?:-beta\\.[0-9]+)?)"
+        "<link\\b[^>]*\\bhref=\"https://github\\.com/suraciii/neha/releases/tag/"
+            + "(v[0-9]+\\.[0-9]+\\.[0-9]+(?:-beta\\.[0-9]+)?)\""
     );
-    private static final Pattern FEED_ID_TAG = Pattern.compile(
-        ":Repository/[0-9]+/(v[0-9]+\\.[0-9]+\\.[0-9]+(?:-beta\\.[0-9]+)?)</id>"
+    private static final Pattern FEED_CONTENT = Pattern.compile(
+        "<content\\b[^>]*>.*?</content>",
+        Pattern.DOTALL
     );
     private static final String RELEASES = "https://github.com/suraciii/neha/releases";
     private static final int MIN_YEAR = 2026;
@@ -229,20 +233,19 @@ final class UpdateManifest {
     /**
      * The greatest release version the GitHub releases feed names.
      *
-     * <p>GitHub writes each entry's release tag in its alternate link (and,
-     * for safety, its id). The title is an editable release name, so it is
-     * never read here. Unreadable entries are skipped.
+     * <p>GitHub writes each entry's release tag in its official alternate
+     * link. The title is an editable release name and an entry's content may
+     * quote arbitrary HTML, so neither is ever read. Unreadable entries are
+     * skipped.
      */
     static String newestVersion(String feed) {
         if (feed == null) return null;
         String newest = null;
         for (String entry : feed.split("<entry>")) {
-            Matcher link = FEED_TAG_LINK.matcher(entry);
-            Matcher id = FEED_ID_TAG.matcher(entry);
-            String tag;
-            if (link.find()) tag = link.group(1);
-            else if (id.find()) tag = id.group(1);
-            else continue;
+            String linkElement = FEED_CONTENT.matcher(entry).replaceAll("");
+            Matcher link = FEED_TAG_LINK.matcher(linkElement);
+            if (!link.find()) continue;
+            String tag = link.group(1);
             String candidate = tag.substring(1);
             if (!isValidVersion(candidate)) continue;
             if (newest == null || compareVersions(candidate, newest) > 0) newest = candidate;

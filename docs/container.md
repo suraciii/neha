@@ -39,6 +39,9 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 | `beta` | Public preview |
 | `2026.12.0` or `2026.12.0-beta.1` | One exact release |
 
+The first public preview has no `:latest` release yet, so use `beta` or one
+exact Beta version until the first Stable release exists.
+
 ```bash
 cd deploy
 docker compose pull
@@ -53,17 +56,21 @@ version when a deployment must not change until an Operator upgrades it.
 
 The release publishes four images: `neha-space`, `neha-supervisor`,
 `neha-worker`, and `neha-supervisor-k8s` for the Kubernetes Supervisor. This
-Compose stack uses the first three.
+Compose stack runs the Space and the Supervisor as services. The Supervisor
+pulls `neha-worker` on demand when a Hosted Computer first wakes, so
+`docker compose pull` does not fetch the Worker image. The base stack sets
+`NEHA_WORKER_PULL_MISSING=true` for that pull.
 
 ## Build the images
 
 Source builds are for development and release trials. From the repository root:
 
 ```bash
-REGISTRY= TAG=dev docker buildx bake -f deploy/docker-bake.hcl
+REGISTRY= TAG=dev PLATFORMS="linux/$(uname -m)" \
+  docker buildx bake -f deploy/docker-bake.hcl --load
 ```
 
-The bake file builds each image's own Rust binary in `release-fast` mode over shared BuildKit Cargo caches and tags `neha-space:dev`, `neha-supervisor:dev`, and `neha-worker:dev` in parallel. `REGISTRY` defaults to `ghcr.io/suraciii`; set it empty for those local names, which `deploy/compose.dev.yml` uses. `TAG` selects the immutable version tag, `EXTRA_TAGS` adds comma-separated channel tags such as `beta` or `latest`, and `PLATFORMS` defaults to `linux/amd64,linux/arm64`. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
+The bake file builds each image's own Rust binary in `release-fast` mode over shared BuildKit Cargo caches and tags `neha-space:dev`, `neha-supervisor:dev`, and `neha-worker:dev` in parallel. `REGISTRY` defaults to `ghcr.io/suraciii`; set it empty for those local names, which `deploy/compose.dev.yml` uses. `TAG` selects the immutable version tag, `EXTRA_TAGS` adds comma-separated channel tags such as `beta` or `latest`, and `PLATFORMS` defaults to `linux/amd64,linux/arm64`. `PLATFORMS="linux/$(uname -m)"` with `--load` builds one image for this machine and loads it into the local Docker daemon; a multi-platform bake without `--load` only reports a manifest list that the local Compose stack cannot run. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
 
 ```bash
 docker build -f deploy/space.Dockerfile -t neha-space:dev .
@@ -73,7 +80,7 @@ docker build -f deploy/space.Dockerfile --target supervisor -t neha-supervisor:d
 
 The Space and worker images run as UID 10001. The `supervisor`, `worker`, and default `space` targets of `deploy/space.Dockerfile` each compile only their own binary (`neha-supervisor-docker`, `neha-worker`, and `neha`) in a target stage backed by the same BuildKit Cargo cache mounts. Direct `docker build` defaults to `CARGO_PROFILE=release`.
 
-The `supervisor` target skips the browser client build and runs `neha supervisor --mode standalone` as `root` for Docker socket and Workspace management. The build needs network access for the Rust and browser dependencies. The first build takes a few minutes; later builds reuse the BuildKit layer and Cargo caches.
+The `supervisor` target skips the browser client build and runs `neha-supervisor-docker --mode standalone` as `root` for Docker socket and Workspace management. The build needs network access for the Rust and browser dependencies. The first build takes a few minutes; later builds reuse the BuildKit layer and Cargo caches.
 
 Every target builds for `linux/amd64` and `linux/arm64`; the bake file requests both by default and the release workflow pushes them under one manifest. `docker build` on an Apple Silicon Mac produces an arm64 image. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
 
@@ -101,11 +108,12 @@ Edit `.env`:
 | --- | --- |
 | `NEHA_DOMAIN` | The public DNS name, such as `neha.example.com`, with no scheme or path |
 | `NEHA_DEPLOYMENT_MODE` | `standalone` by default in Compose; Standalone keeps the model catalog cache in memory |
-| `NEHA_HOST_DATA_DIR` | The absolute path to `deploy/data` on the Docker host, such as `/srv/neha/data`; required for Linux bind mounts, not used by the macOS named-volume stack |
+| `NEHA_HOST_DATA_DIR` | The absolute path to this `deploy/data` directory on the Docker host, for example `$(pwd)/data` while you are in `deploy/`; required for Linux bind mounts, not used by the macOS named-volume stack. A different tree silently makes Docker create an empty directory |
 | `NEHA_SUPERVISOR_TOKEN` | A long random secret shared by the Space and Supervisor |
 | `NEHA_IMAGE_REGISTRY` | The image registry, `ghcr.io/suraciii` by default; change it only for a mirror |
 | `NEHA_IMAGE_TAG` | `latest` for Stable, `beta` for the preview channel, or one exact release version |
 | `NEHA_WORKER_IMAGE` | Optional worker image override; it defaults to the registry, tag, and `neha-worker`, or `neha-worker:dev` in the dev override |
+| `NEHA_WORKER_PULL_MISSING` | `true` by default in `compose.yml`: the Supervisor pulls a missing Worker image when a Hosted Computer wakes. Set `false` only when every Worker image is pre-pulled |
 | `NEHA_DESKTOPS_PER_USER` | Default Hosted Computers per User, `3`; an Admin may override it |
 | `NEHA_DESKTOPS_PER_SPACE` | Default Hosted Computers per Space, `10`; an Admin may override it |
 | `NEHA_SINGLE_ORIGIN` | `1` when the bare `NEHA_DOMAIN` serves a single Space; `0` for a multi-Space subdomain deployment |
@@ -436,8 +444,6 @@ neha computer pair --space https://neha.local --pairing-code
 
 `--pairing-code` forces the Pairing code flow for a loopback or local name. A containerized Space sees the request arrive through Caddy and the Docker bridge, never from the host's loopback address, so the Local ticket flow answers `403`.
 
-> `--pairing-code` and the `--space` selector on `neha computer run` arrive with the multi-Space Local Computer CLI (PR-A). A release without them can still pair a public HTTPS origin through the normal Pairing code flow, but it cannot force that flow for a loopback or local name.
-
 Approve the code in the browser: sign in to the Space as the Owner, open **Settings → Personal → Personal Computers**, and add the computer with the code the CLI prints. A Local Computer belongs to the User who paired it; other members, including Admins, cannot list, wake, or schedule it.
 
 Start the channel in the foreground, or under your process supervisor:
@@ -561,8 +567,15 @@ Pull the release the deployment should run, then recreate the services:
 ```bash
 cd deploy
 docker compose pull
+docker pull "${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG}"
 docker compose up -d
 ```
+
+`docker compose pull` fetches the Space, Supervisor, and Caddy images but not
+`neha-worker`, which is not a Compose service. Pull the Worker image explicitly
+as above so an upgrade does not depend on the Supervisor's on-demand pull, and
+remove the old Worker containers described under [Every upgrade](#every-upgrade)
+so the next wake starts from the new image.
 
 Set `NEHA_IMAGE_TAG` before pulling when the deployment follows a channel
 (`latest` or `beta`) or when it must stay on one exact version. A stack on
@@ -573,7 +586,8 @@ For a source-built stack, rebuild with the dev override instead. From the
 repository root:
 
 ```bash
-REGISTRY= TAG=dev docker buildx bake -f deploy/docker-bake.hcl
+REGISTRY= TAG=dev PLATFORMS="linux/$(uname -m)" \
+  docker buildx bake -f deploy/docker-bake.hcl --load
 cd deploy
 docker compose -f compose.yml -f compose.dev.yml up -d
 ```
@@ -614,7 +628,7 @@ Workers are not Compose services, so `up` does not replace them. Remove the work
 docker ps -aq --filter label=neha.worker=1 --filter name=neha-worker- | xargs -r docker rm -f
 ```
 
-A worker running an old channel version refuses to serve, so a mixed-version stack does not answer as if it worked. A worker that is still running keeps its old container even when it is idle; remove it so the next start uses the new image.
+A Worker image may be one Computer channel version behind the Space, exactly like a Local Computer daemon; a Worker older than that refuses to serve. A worker that is still running keeps its old container even when it is idle; remove it so the next start uses the new image, and pull the new image if the stack relies on an earlier pull.
 
 Back up the data directory before an upgrade. The schema migration runs when the Space starts; [Upgrade a Space](upgrading.md) covers the version check and rollback expectations.
 
@@ -630,7 +644,7 @@ Back up the data directory before an upgrade. The schema migration runs when the
 | The Supervisor answers `502` and names a missing egress-guard label | The `NEHA_WORKER_IMAGE` is older than the Supervisor. Rebuild or pull the Worker image from the same version as the Space and Supervisor; `auto` refuses an image without `org.neha.egress-guard=1`. |
 | macOS SQLite lock or `attempt to write a readonly database` errors | The bind-mounted `deploy/data` was used instead of the named volumes. Start with both `-f compose.yml -f compose.macos.yml` and confirm the merged `config` shows a volume for `/data`. |
 | An MCP server URL is refused or TLS fails | The URL must be `https://` and the Space must trust the CA in `SSL_CERT_FILE`; check the bundle contains the public roots and Caddy's root, and that Caddy's internal network alias resolves. |
-| `neha computer pair` answers 403 on a local name | Use `--pairing-code` (from the PR-A CLI release): the containerized Space cannot accept the Local ticket flow through Caddy. |
+| `neha computer pair` answers 403 on a local name | Use `--pairing-code`: the containerized Space cannot accept the Local ticket flow through Caddy. |
 | A Bot cannot install a system package | The worker root filesystem is read-only. The Workspace is writable; the operating system is not. |
 | A Bot needs internet but `restricted` is set | Use `auto` (the default), which reaches the internet but refuses the LAN and metadata addresses. Use `open` only if the Bot must reach the LAN. |
 

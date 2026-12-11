@@ -137,7 +137,7 @@ spec:
 
    ```bash
    docker build -f deploy/space.Dockerfile \
-     -t registry.example.com/neha/neha-space:0.1.0 .
+     -t registry.example.com/neha/neha-space:dev .
    ```
 
 2. Apply the namespaces and create the Secrets.

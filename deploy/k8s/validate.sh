@@ -105,7 +105,7 @@ for name, documents in (
 ):
     job = one(documents, "Job", name, "neha-system")
     assert job["spec"]["template"]["spec"]["containers"][0]["image"] == (
-        "registry.example.com/neha/neha-space:0.1.0"
+        "registry.example.com/neha/neha-space:dev"
     )
 
 for documents in (kind, production):

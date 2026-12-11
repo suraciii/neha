@@ -101,7 +101,7 @@ apply.
    Ingress Controller IPs and CIDRs, not hostnames.
 2. Install cert-manager and create `neha-route53-credentials` with
    `access-key-id` and `secret-access-key`, or configure the solver for IRSA.
-4. Create the shared Supervisor token after the namespaces exist:
+3. Create the shared Supervisor token after the namespaces exist:
 
    ```bash
    kubectl apply -f base/namespaces.yaml
@@ -109,13 +109,13 @@ apply.
      --from-literal=token="$(openssl rand -hex 32)"
    ```
 
-5. Build and publish the Space, Worker, and Supervisor images from one checkout.
+4. Build and publish the Space, Worker, and Supervisor images from one checkout.
    Reset Jobs reuse the Worker image, which provides `/bin/sh` and GNU `find`.
    Every node must be able to pull the Worker image.
-6. Apply the generated overlay and wait:
+5. Apply the generated overlay and wait:
 
    ```bash
-    kubectl apply -k /tmp/neha-k8s-production/overlays/production
+   kubectl apply -k /tmp/neha-k8s-production/overlays/production
    kubectl -n neha-system rollout status deployment/neha-supervisor
    kubectl -n neha-system rollout status deployment/neha-space
    ```

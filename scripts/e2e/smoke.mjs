@@ -17,9 +17,9 @@
 // fallback for an environment without a browser.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -135,8 +135,15 @@ class MockModel {
           ? null
           : "The release smoke model is connected.";
       const finish = toolCall ? "tool_calls" : "stop";
+      const usage = { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 };
       if (parsed.stream === true) {
-        this.stream(response, { name: parsed.model ?? "smoke-model", content, toolCall, finish });
+        this.stream(response, {
+          name: parsed.model ?? "smoke-model",
+          content,
+          toolCall,
+          finish,
+          usage,
+        });
       } else {
         this.json(response, 200, {
           id: `chatcmpl_${this.requests.length}`,
@@ -154,22 +161,23 @@ class MockModel {
               finish_reason: finish,
             },
           ],
-          usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
+          usage,
         });
       }
     });
   }
 
-  stream(response, { name, content, toolCall, finish }) {
+  stream(response, { name, content, toolCall, finish, usage }) {
     response.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-cache",
       connection: "keep-alive",
     });
     const base = { id: "chatcmpl_smoke", object: "chat.completion.chunk", created: 0, model: name };
-    const chunk = (delta, reason = null) => ({
+    const chunk = (delta, reason = null, extra = null) => ({
       ...base,
       choices: [{ index: 0, delta, finish_reason: reason }],
+      ...(extra ?? {}),
     });
     if (toolCall) {
       response.write(`data: ${JSON.stringify(chunk({
@@ -179,13 +187,9 @@ class MockModel {
     } else if (content) {
       response.write(`data: ${JSON.stringify(chunk({ role: "assistant", content }))}\n\n`);
     }
-    response.write(
-      `data: ${JSON.stringify(chunk({}, finish, {
-        prompt_tokens: 8,
-        completion_tokens: 4,
-        total_tokens: 12,
-      }))}\n\n`,
-    );
+    // A streamed response carries its token usage on the final delta chunk,
+    // the same shape the non-streamed choice above returns.
+    response.write(`data: ${JSON.stringify(chunk({}, finish, { usage }))}\n\n`);
     response.end("data: [DONE]\n\n");
   }
 
@@ -227,7 +231,10 @@ class Serve {
     this.child.stderr.on("data", (chunk) => {
       this.stderr += chunk;
     });
-    await this.waitFor(() => this.setupUrl !== null || this.origin !== null, 60_000, "serve did not report an address");
+    // Wait for the address the browser uses. stdout arrives in fragments, and
+    // resolving on the earlier Setup line would let a caller read a null
+    // origin before "Open in a browser:" has been parsed.
+    await this.waitFor(() => this.origin !== null, 60_000, "serve did not report an address");
     return this;
   }
 
@@ -341,6 +348,43 @@ async function backupVerifyRestore(binary, home, backup) {
   await run(binary, ["deployment", "backup", "--data", home, "--to", backup]);
   await run(binary, ["deployment", "verify", "--from", backup]);
   await run(binary, ["deployment", "restore", "--from", backup, "--data", home, "--force"]);
+}
+
+/**
+ * Finds one file under the deployment home. The Bot's `write_file` lands on
+ * the deployment's own filesystem, so reading it back is the direct proof the
+ * tool call succeeded instead of only the model claiming it did.
+ */
+function findDeploymentFile(root, name) {
+  const pending = [root];
+  while (pending.length > 0) {
+    const directory = pending.pop();
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const target = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "cache" && entry.name !== "logs") pending.push(target);
+      } else if (entry.name === name) {
+        return target;
+      }
+    }
+  }
+  return null;
+}
+
+function assertSmokeFile(root, when) {
+  const path = findDeploymentFile(root, "smoke.txt");
+  if (path === null) fail(`the model's write_file did not land in the deployment ${when}`);
+  const body = readFileSync(path, "utf8");
+  if (body !== "Neha release smoke file.\n") {
+    fail(`the Bot's smoke.txt has unexpected contents ${when}: ${JSON.stringify(body)}`);
+  }
+  log(`the Bot's write_file landed in the deployment ${when}`);
 }
 
 async function withBrowser(options, mock, home, username, password) {
@@ -464,6 +508,7 @@ async function withBrowser(options, mock, home, username, password) {
     if (!(await reply.count())) {
       fail("the Chat did not show the file the model wrote");
     }
+    assertSmokeFile(home, "before the restart");
     log(`folded Run summary visible: ${summaryText}`);
     await page.waitForTimeout(500);
     const chatUrl = page.url();
@@ -497,6 +542,7 @@ async function withBrowser(options, mock, home, username, password) {
     await page.locator('input[name="password"]').fill(password);
     await page.locator('button[type="submit"]').first().click();
     await page.getByText(/I wrote smoke\.txt in the workspace/i).first().waitFor({ timeout: 60_000 });
+    assertSmokeFile(home, "after the restore");
     log("the restored deployment kept the Chat");
     await restored.stop();
     if (consoleErrors.length > 0) fail(`the page reported errors: ${consoleErrors.join("; ")}`);
@@ -565,8 +611,31 @@ async function main() {
     log("ok: the public-preview release smoke passed");
   } finally {
     await mock.stop();
-    if (!options.keep) rmSync(home, { recursive: true, force: true });
-    else log(`kept ${home}`);
+    if (!options.keep) {
+      // The backup and the restore's safety copy are siblings of the
+      // deployment home, so removing only the home leaves both behind.
+      rmSync(home, { recursive: true, force: true });
+      rmSync(`${home}-snapshot`, { recursive: true, force: true });
+      cleanRestoreLeftovers(home);
+    } else {
+      log(`kept ${home}`);
+    }
+  }
+}
+
+function cleanRestoreLeftovers(home) {
+  const parent = dirname(home);
+  const prefix = `${basename(home)}.before-restore-`;
+  let entries;
+  try {
+    entries = readdirSync(parent);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.startsWith(prefix)) {
+      rmSync(join(parent, entry), { recursive: true, force: true });
+    }
   }
 }
 

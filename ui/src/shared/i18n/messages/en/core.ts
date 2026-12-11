@@ -163,7 +163,7 @@ const core = {
   "desktop.localComputer.hostedNote":
     "A Local Space on this computer has no built-in Hosted Computer. Turn on Local Computer so its Bots can run commands and use files here, or turn on isolated Hosted Computers to run them in containers.",
   "desktop.localComputer.text":
-    "Commands run under this platform's Local Computer fence. A Bot can read files your account can read; file tools can write granted folders.",
+    "Commands run under this platform's Local Computer fence. A Bot reads only its own Workspace directory, the folders you grant, the selected toolchain, and the system runtime; your home directory stays unreadable, and file tools write only granted folders.",
   "desktop.localComputer.title": "Also use this computer's Local Computer",
   "desktop.or": "or",
   "desktop.remote.hint": "Use the address your Space Admin gave you.",

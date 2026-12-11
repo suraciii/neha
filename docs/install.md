@@ -32,7 +32,7 @@ The first preview has no Stable release. Until one is published, set `NEHA_IMAGE
 Use this path on a Linux server with Docker Engine and Compose v2, a public DNS name, and ports 80 and 443 free. The base `compose.yml` pulls the published `ghcr.io/suraciii/neha-*` images; `compose.dev.yml` builds the same stack from source when you prefer that.
 
 1. Get the release's `deploy/` directory: download the source archive from the release page, or clone the repository and check out the release tag.
-2. Copy `deploy/.env.example` to `deploy/.env`, then set at least `NEHA_DOMAIN` and `NEHA_SUPERVISOR_TOKEN`. Set `NEHA_IMAGE_TAG` to `beta` for the preview channel, `latest` for Stable, or one exact release such as `2026.12.0` or `2026.12.0-beta.1`. The first preview has no `:latest`, so set `beta` or the exact version until a Stable release exists. `NEHA_IMAGE_REGISTRY` defaults to `ghcr.io/suraciii`; change it only for a mirror.
+2. Copy `deploy/.env.example` to `deploy/.env`, then set `NEHA_DOMAIN`, `NEHA_SUPERVISOR_TOKEN`, and `NEHA_HOST_DATA_DIR`. `NEHA_HOST_DATA_DIR` must be the absolute path of this `deploy/data` directory on the Docker host, for example `$(pwd)/data` while you are in `deploy/`; a different path (such as `/srv/neha/data` on a checkout under `/srv/neha`) makes Docker create an empty directory and breaks Worker Workspace mounts. Set `NEHA_IMAGE_TAG` to `beta` for the preview channel, `latest` for Stable, or one exact release such as `2026.12.0` or `2026.12.0-beta.1`. The first preview has no `:latest`, so keep `beta` or the exact version until a Stable release exists. `NEHA_IMAGE_REGISTRY` defaults to `ghcr.io/suraciii`; change it only for a mirror.
 3. Pull the images and start the stack from `deploy/`:
 
    ```bash
@@ -46,15 +46,18 @@ Use this path on a Linux server with Docker Engine and Compose v2, a public DNS 
 
 The Compose stack runs a Supervisor as root because it manages the Docker socket and the Workspace trees. Keep port 8787 private; [SECURITY.md](../SECURITY.md#harden-a-deployment-on-the-internet) covers the exposure checklist.
 
-The release publishes four images: `neha-space`, `neha-supervisor`, `neha-worker`, and `neha-supervisor-k8s` for the Kubernetes Supervisor. This Compose stack uses the first three. Each release tags its own version. A Stable release moves `:latest` when it is the newest Stable. The release that is newest overall, Beta or Stable, also moves `:beta`; a Beta never moves `:latest`, and a rebuilt older release does not move a channel tag back. Pin `:<version>` when a deployment must not change until an Operator upgrades it.
+The release publishes four images: `neha-space`, `neha-supervisor`, `neha-worker`, and `neha-supervisor-k8s` for the Kubernetes Supervisor. This Compose stack runs the first two as services; the Supervisor pulls `neha-worker` on demand when a Hosted Computer first wakes, so `docker compose pull` does not fetch it. The Compose stack sets `NEHA_WORKER_PULL_MISSING=true` for that pull. On an upgrade, pull the Worker image explicitly as well: `docker pull "${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG}"`. Each release tags its own version. A Stable release moves `:latest` when it is the newest Stable. The release that is newest overall, Beta or Stable, also moves `:beta`; a Beta never moves `:latest`, and a rebuilt older release does not move a channel tag back. Pin `:<version>` when a deployment must not change until an Operator upgrades it.
 
 For a source-built stack, build the images with local tags and use the dev override:
 
 ```bash
-REGISTRY= TAG=dev docker buildx bake -f deploy/docker-bake.hcl
+REGISTRY= TAG=dev PLATFORMS="linux/$(uname -m)" \
+  docker buildx bake -f deploy/docker-bake.hcl --load
 cd deploy
 docker compose -f compose.yml -f compose.dev.yml up -d
 ```
+
+`PLATFORMS="linux/$(uname -m)"` and `--load` produce an image for this machine that the local Docker daemon can run; the bake file's default of both architectures is for the release workflow, which builds each on a native runner.
 
 ## Linux archive
 
@@ -67,11 +70,14 @@ The release publishes `neha-v<version>-linux-x86_64.tar.gz` and `neha-v<version>
    tar -xzf neha-v2026.12.0-beta.1-linux-x86_64.tar.gz
    ```
 
-2. The archive extracts to `neha-<version>-linux-x86_64/` and holds the release binary and the built browser client. From that directory, start the Space with a data directory you choose and the client directory from the archive:
+2. The archive extracts to `neha-<version>-linux-x86_64/` and holds the release binary and the built browser client. Enter that directory and start the Space with a data directory you choose and the client directory from the archive:
 
    ```bash
-   NEHA_HOME=/srv/neha ./neha serve --ui ./ui/dist
+   cd neha-<version>-linux-x86_64
+   NEHA_HOME=/srv/neha ./neha serve --ui ./ui
    ```
+
+   The archive's client lives at `./ui`, not `./ui/dist`; `--ui ./ui/dist` exits at startup because the directory does not exist.
 
    Open the one-time `Setup:` line the process prints.
 
@@ -121,7 +127,7 @@ NEHA_HOME="$HOME/.local/share/neha" target/debug/neha serve --ui ui/dist
 
 ## Upgrade
 
-Stop the deployment, back it up, install the next build, and start it again. Do not install an older build over a record a newer build wrote. [Upgrade a Space](upgrading.md) is the single guide for the backup commands, the version and data policy, the rollback, and the return to Stable.
+Stop the deployment, back it up, install the next build, and start it again. A Compose upgrade pulls the new Space and Supervisor images; also pull the matching Worker image explicitly with `docker pull "${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG}"`, because the Supervisor fetches a Worker image only when one is missing and an existing Worker container keeps its old image. Do not install an older build over a record a newer build wrote. [Upgrade a Space](upgrading.md) is the single guide for the backup commands, the version and data policy, the rollback, and the return to Stable.
 
 ## Privacy
 
