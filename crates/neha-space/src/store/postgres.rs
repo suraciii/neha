@@ -61,14 +61,19 @@ use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
     MemberQuotaWrite, PageRouting, PlannedAppend, Projection, QuotaPolicyWrite, RawEvent,
     RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary, RecordBackend, Routing, RoutingIds,
-    RunRouting, SecretWrite, StoreError, StoredPushSubscription, StoredReasoning,
-    StoredRunMetadata, StoredSecret, StoredVaultValue, TaskRouting, VaultValueWrite,
-    thinking_level_from_text, thinking_level_to_text,
+    RunRouting, SecretWrite, StoreError, StoredChannelConnection, StoredPushSubscription,
+    StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue, TaskRouting,
+    VaultValueWrite, thinking_level_from_text, thinking_level_to_text,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
                          FROM events";
 const PAGE_SIZE: usize = 256;
+/// The portable column list of `channel_connections`.
+pub(crate) const CONNECTION_COLUMNS: &str = "id, user_id, channel_kind, target_bot_id, external_bot_id, \
+     external_user_id, base_url, sync_cursor, last_context_token, last_inbound_at, sync_mode, \
+     status, token_generation, paused_until, last_error, poller_pod_id, poller_lease_until, \
+     created_at, updated_at";
 const PG_MAX_BIND_PARAMETERS: usize = 65_535;
 /// Space, pattern, since, until, and limit remain outside every chat chunk.
 const PG_SEARCH_FIXED_PARAMETERS: usize = 5;
@@ -296,7 +301,6 @@ impl PostgresStore {
     }
 
     /// Stores one sealed auxiliary secret, replacing its previous value.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn put_secret(
         &self,
         name: String,
@@ -465,7 +469,6 @@ impl PostgresStore {
     }
 
     /// Removes one auxiliary secret.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn delete_secret(&self, name: String) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
@@ -596,6 +599,385 @@ impl PostgresStore {
         }
         transaction.commit().await?;
         Ok(())
+    }
+
+    /// Returns every external channel connection of this Space.
+    pub(crate) async fn channel_connections(
+        &self,
+    ) -> Result<Vec<StoredChannelConnection>, StoreError> {
+        let rows = space_query(
+            self.space_id,
+            &format!(
+                "SELECT {CONNECTION_COLUMNS} FROM channel_connections ORDER BY created_at, id"
+            ),
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(channel_connection_from_row).collect()
+    }
+
+    /// Returns one external channel connection.
+    #[allow(dead_code)]
+    // Read by the Store contract tests; runtime paths patch single fields.
+    pub(crate) async fn channel_connection(
+        &self,
+        id: Id,
+    ) -> Result<Option<StoredChannelConnection>, StoreError> {
+        let row = space_query(
+            self.space_id,
+            &format!("SELECT {CONNECTION_COLUMNS} FROM channel_connections WHERE id = ?"),
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(channel_connection_from_row).transpose()
+    }
+
+    /// Inserts or replaces one external channel connection.
+    pub(crate) async fn save_channel_connection(
+        &self,
+        row: StoredChannelConnection,
+    ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        space_query(
+            self.space_id,
+            "INSERT INTO channel_connections (id, user_id, channel_kind, target_bot_id, \
+             external_bot_id, external_user_id, base_url, sync_cursor, last_context_token, \
+             last_inbound_at, sync_mode, status, token_generation, paused_until, last_error, \
+             poller_pod_id, poller_lease_until, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(space_id, id) DO UPDATE SET user_id = excluded.user_id, \
+             channel_kind = excluded.channel_kind, target_bot_id = excluded.target_bot_id, \
+             external_bot_id = excluded.external_bot_id, \
+             external_user_id = excluded.external_user_id, base_url = excluded.base_url, \
+             sync_cursor = excluded.sync_cursor, \
+             last_context_token = excluded.last_context_token, \
+             last_inbound_at = excluded.last_inbound_at, sync_mode = excluded.sync_mode, \
+             status = excluded.status, token_generation = excluded.token_generation, \
+             paused_until = excluded.paused_until, last_error = excluded.last_error, \
+             poller_pod_id = excluded.poller_pod_id, \
+             poller_lease_until = excluded.poller_lease_until, \
+             created_at = excluded.created_at, updated_at = excluded.updated_at",
+        )
+        .bind(row.id.to_string())
+        .bind(row.user_id.to_string())
+        .bind(row.channel_kind)
+        .bind(row.target_bot_id.map(|id| id.to_string()))
+        .bind(row.external_bot_id)
+        .bind(row.external_user_id)
+        .bind(row.base_url)
+        .bind(row.sync_cursor)
+        .bind(row.last_context_token)
+        .bind(row.last_inbound_at)
+        .bind(row.sync_mode)
+        .bind(row.status)
+        .bind(row.token_generation)
+        .bind(row.paused_until)
+        .bind(row.last_error)
+        .bind(row.poller_pod_id)
+        .bind(row.poller_lease_until)
+        .bind(row.created_at)
+        .bind(row.updated_at)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Removes one connection and every Run origin that points at it.
+    pub(crate) async fn delete_channel_connection(&self, id: Id) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        space_query(
+            self.space_id,
+            "DELETE FROM channel_run_origins WHERE connection_id = ?",
+        )
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+        space_query(
+            self.space_id,
+            "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
+        )
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+        space_query(
+            self.space_id,
+            "DELETE FROM channel_connections WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Claims the poller lease for one active connection.
+    ///
+    /// One statement decides the claim with the database clock, so Pods on
+    /// different hosts cannot race the lease through clock skew.
+    pub(crate) async fn claim_channel_connection(
+        &self,
+        id: Id,
+        pod_id: &str,
+        lease_us: i64,
+    ) -> Result<bool, StoreError> {
+        let _write = self.write_lock.lock().await;
+        let result = space_raw_query(
+            self.space_id,
+            "UPDATE channel_connections \
+                SET poller_pod_id = $2, \
+                    poller_lease_until = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT + $3, \
+                    updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+              WHERE id = $1 AND status = 'active' \
+                AND (poller_pod_id IS NULL OR poller_pod_id = $2 \
+                     OR poller_lease_until IS NULL \
+                     OR poller_lease_until < (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT)",
+        )
+        .bind(id.to_string())
+        .bind(pod_id)
+        .bind(lease_us)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Reports whether one external message was already routed.
+    pub(crate) async fn channel_inbound_seen(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> Result<bool, StoreError> {
+        let seen: i64 = space_query_scalar(
+            self.space_id,
+            "SELECT COUNT(*) FROM channel_inbound_messages \
+             WHERE connection_id = ? AND message_id = ?",
+        )
+        .bind(connection.to_string())
+        .bind(message_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(seen > 0)
+    }
+
+    /// Records that one external message was routed.
+    pub(crate) async fn mark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        action: String,
+        created_at: i64,
+    ) -> Result<(), StoreError> {
+        space_query(
+            self.space_id,
+            "INSERT INTO channel_inbound_messages \
+             (connection_id, message_id, action, created_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT(space_id, connection_id, message_id) DO NOTHING",
+        )
+        .bind(connection.to_string())
+        .bind(message_id)
+        .bind(action)
+        .bind(created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Removes the routed-message records of one connection.
+    pub(crate) async fn delete_channel_inbound(&self, connection: Id) -> Result<(), StoreError> {
+        space_query(
+            self.space_id,
+            "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
+        )
+        .bind(connection.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Writes one connection's poll cursor without touching its other fields.
+    pub(crate) async fn update_channel_cursor(
+        &self,
+        id: Id,
+        generation: i64,
+        cursor: String,
+    ) -> Result<bool, StoreError> {
+        let result = space_query(
+            self.space_id,
+            "UPDATE channel_connections SET sync_cursor = ?, \
+             updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+             WHERE id = ? AND token_generation = ?",
+        )
+        .bind(cursor)
+        .bind(id.to_string())
+        .bind(generation)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Writes one connection's status without touching its cursor or identity.
+    pub(crate) async fn update_channel_status(
+        &self,
+        id: Id,
+        generation: i64,
+        status: String,
+        last_error: Option<String>,
+        paused_until: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        let result = space_query(
+            self.space_id,
+            "UPDATE channel_connections SET status = ?, last_error = ?, \
+             paused_until = ?, updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+             WHERE id = ? AND token_generation = ?",
+        )
+        .bind(status)
+        .bind(last_error)
+        .bind(paused_until)
+        .bind(id.to_string())
+        .bind(generation)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Changes one connection's target without touching poll state.
+    pub(crate) async fn update_channel_target(
+        &self,
+        id: Id,
+        target: Option<Id>,
+    ) -> Result<(), StoreError> {
+        space_query(
+            self.space_id,
+            "UPDATE channel_connections SET target_bot_id = ?, \
+             updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT WHERE id = ?",
+        )
+        .bind(target.map(|id| id.to_string()))
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Changes one connection's sync mode without touching poll state.
+    pub(crate) async fn update_channel_sync_mode(
+        &self,
+        id: Id,
+        mode: String,
+    ) -> Result<(), StoreError> {
+        space_query(
+            self.space_id,
+            "UPDATE channel_connections SET sync_mode = ?, \
+             updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT WHERE id = ?",
+        )
+        .bind(mode)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records one inbound message's reply context without touching the cursor.
+    pub(crate) async fn record_channel_inbound(
+        &self,
+        id: Id,
+        context_token: String,
+        last_inbound_at: i64,
+        updated_at: i64,
+    ) -> Result<(), StoreError> {
+        space_query(
+            self.space_id,
+            "UPDATE channel_connections SET last_context_token = ?, \
+             last_inbound_at = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(context_token)
+        .bind(last_inbound_at)
+        .bind(updated_at)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Returns the connection that started one Run, when a channel did.
+    pub(crate) async fn channel_run_origin(&self, run: Id) -> Result<Option<Id>, StoreError> {
+        let text: Option<String> = space_query_scalar(
+            self.space_id,
+            "SELECT connection_id FROM channel_run_origins WHERE run_id = ?",
+        )
+        .bind(run.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        parse_id(text)
+    }
+
+    /// Records the connection that started one Run, idempotently.
+    pub(crate) async fn record_channel_run_origin(
+        &self,
+        run: Id,
+        connection: Id,
+    ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        space_query(
+            self.space_id,
+            "INSERT INTO channel_run_origins (run_id, connection_id, created_at) \
+             VALUES (?, ?, ?) ON CONFLICT(space_id, run_id) DO NOTHING",
+        )
+        .bind(run.to_string())
+        .bind(connection.to_string())
+        .bind(Timestamp::now().as_microseconds())
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Removes every Run origin of one connection.
+    pub(crate) async fn delete_channel_run_origins(
+        &self,
+        connection: Id,
+    ) -> Result<u64, StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        let result = space_query(
+            self.space_id,
+            "DELETE FROM channel_run_origins WHERE connection_id = ?",
+        )
+        .bind(connection.to_string())
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(result.rows_affected())
+    }
+
+    /// Disables every connection of one User and returns their identifiers.
+    pub(crate) async fn disable_channel_connections_for_user(
+        &self,
+        user: Id,
+    ) -> Result<Vec<Id>, StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        let rows = space_query(
+            self.space_id,
+            "UPDATE channel_connections SET status = 'disabled', updated_at = ? \
+             WHERE user_id = ? AND status <> 'disabled' RETURNING id",
+        )
+        .bind(Timestamp::now().as_microseconds())
+        .bind(user.to_string())
+        .fetch_all(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        rows.into_iter()
+            .map(|row| required_id(row.try_get("id")?))
+            .collect()
     }
 
     /// Makes the next Push subscription save fail before commit, once.
@@ -5775,6 +6157,32 @@ fn required_id(text: String) -> Result<Id, StoreError> {
     text.parse().map_err(|_| corrupt("id is not a UUID"))
 }
 
+pub(crate) fn channel_connection_from_row(
+    row: &PgRow,
+) -> Result<StoredChannelConnection, StoreError> {
+    Ok(StoredChannelConnection {
+        id: required_id(row.try_get("id")?)?,
+        user_id: required_id(row.try_get("user_id")?)?,
+        channel_kind: row.try_get("channel_kind")?,
+        target_bot_id: parse_id(row.try_get("target_bot_id")?)?,
+        external_bot_id: row.try_get("external_bot_id")?,
+        external_user_id: row.try_get("external_user_id")?,
+        base_url: row.try_get("base_url")?,
+        sync_cursor: row.try_get("sync_cursor")?,
+        last_context_token: row.try_get("last_context_token")?,
+        last_inbound_at: row.try_get("last_inbound_at")?,
+        sync_mode: row.try_get("sync_mode")?,
+        status: row.try_get("status")?,
+        token_generation: row.try_get("token_generation")?,
+        paused_until: row.try_get("paused_until")?,
+        last_error: row.try_get("last_error")?,
+        poller_pod_id: row.try_get("poller_pod_id")?,
+        poller_lease_until: row.try_get("poller_lease_until")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
 }
@@ -6534,7 +6942,6 @@ impl RecordBackend for PostgresStore {
         Some(self.space_lease())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn put_secret(
         &self,
         name: String,
@@ -6585,7 +6992,6 @@ impl RecordBackend for PostgresStore {
         Box::pin(self.get_or_create_secret(name, ciphertext))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn delete_secret(&self, name: String) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_secret(name))
     }
@@ -6593,6 +6999,122 @@ impl RecordBackend for PostgresStore {
     #[cfg(any(test, feature = "test-support"))]
     fn delete_secrets(&self, prefix: String) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_secrets(prefix))
+    }
+
+    fn channel_connections(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelConnection>, StoreError>> {
+        Box::pin(self.channel_connections())
+    }
+
+    fn channel_connection(
+        &self,
+        id: Id,
+    ) -> BoxFuture<'_, Result<Option<StoredChannelConnection>, StoreError>> {
+        Box::pin(self.channel_connection(id))
+    }
+
+    fn save_channel_connection(
+        &self,
+        connection: StoredChannelConnection,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.save_channel_connection(connection))
+    }
+
+    fn delete_channel_connection(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.delete_channel_connection(id))
+    }
+    fn channel_inbound_seen(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.channel_inbound_seen(connection, message_id))
+    }
+    fn mark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+        action: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.mark_channel_inbound(connection, message_id, action, created_at))
+    }
+    fn delete_channel_inbound(&self, connection: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.delete_channel_inbound(connection))
+    }
+    fn update_channel_cursor(
+        &self,
+        id: Id,
+        generation: i64,
+        cursor: String,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.update_channel_cursor(id, generation, cursor))
+    }
+    fn update_channel_status(
+        &self,
+        id: Id,
+        generation: i64,
+        status: String,
+        last_error: Option<String>,
+        paused_until: Option<i64>,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(self.update_channel_status(id, generation, status, last_error, paused_until))
+    }
+    fn update_channel_target(
+        &self,
+        id: Id,
+        target: Option<Id>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.update_channel_target(id, target))
+    }
+    fn update_channel_sync_mode(
+        &self,
+        id: Id,
+        mode: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.update_channel_sync_mode(id, mode))
+    }
+    fn record_channel_inbound(
+        &self,
+        id: Id,
+        context_token: String,
+        last_inbound_at: i64,
+        updated_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.record_channel_inbound(id, context_token, last_inbound_at, updated_at))
+    }
+
+    fn claim_channel_connection<'a>(
+        &'a self,
+        id: Id,
+        pod_id: &'a str,
+        lease_us: i64,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(self.claim_channel_connection(id, pod_id, lease_us))
+    }
+
+    fn channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
+        Box::pin(self.channel_run_origin(run))
+    }
+
+    fn record_channel_run_origin(
+        &self,
+        run: Id,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.record_channel_run_origin(run, connection))
+    }
+
+    fn delete_channel_run_origins(&self, connection: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(self.delete_channel_run_origins(connection))
+    }
+
+    fn disable_channel_connections_for_user(
+        &self,
+        user: Id,
+    ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>> {
+        Box::pin(self.disable_channel_connections_for_user(user))
     }
 
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>> {

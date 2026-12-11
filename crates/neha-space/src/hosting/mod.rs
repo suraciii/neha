@@ -17,6 +17,7 @@
 //! directory through `SpaceBackend` and never reads its Vault or File bytes.
 
 pub mod address;
+pub(crate) mod channel;
 mod connect;
 mod control;
 mod control_plane;

@@ -15,10 +15,10 @@ use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
     column_exists, configured_runtime_role, enable_space_security, ensure_cluster_schema,
     ensure_event_delete_guard, ensure_host_schema, ensure_migrate_reader, ensure_v37_schema,
-    ensure_v38_schema, ensure_v40_schema, event_guard_finalized, finalize_event_delete_guard,
-    grant_runtime_role, host_v11_schema_present, host_v12_schema_present,
-    preserve_finalized_event_delete_guard, quote_pg_identifier, table_exists, v37_tables_present,
-    v38_tables_present, v40_tables_present,
+    ensure_v38_schema, ensure_v40_schema, ensure_v42_schema, event_guard_finalized,
+    finalize_event_delete_guard, grant_runtime_role, host_v11_schema_present,
+    host_v12_schema_present, preserve_finalized_event_delete_guard, quote_pg_identifier,
+    table_exists, v37_tables_present, v38_tables_present, v40_tables_present, v42_tables_present,
 };
 
 /// The rollout phase to run.
@@ -320,6 +320,7 @@ pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), Postgres
     ensure_v37_schema(connection).await?;
     ensure_v38_schema(connection).await?;
     ensure_v40_schema(connection).await?;
+    ensure_v42_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -333,11 +334,12 @@ async fn verify_contract_objects_present(
     if !v37_tables_present(connection).await?
         || !v38_tables_present(connection).await?
         || !v40_tables_present(connection).await?
+        || !v42_tables_present(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, schema 38, schema 40, and Host schema 11/12 objects; run migrate-schema --expand first"
+            "contract requires schema 37, schema 38, schema 40, schema 41, and Host schema 11/12 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -476,7 +478,7 @@ mod tests {
     use crate::postgres::{
         PostgresError, RETIRED_SPACE_TABLES, SPACE_TABLES, test_admin_pool, test_pool,
     };
-    use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES};
+    use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V42_TABLES};
     use crate::store::postgres::{PostgresStore, purge};
 
     const CREATE_RETIRED_TABLES_SQL: &str = "\
@@ -925,13 +927,22 @@ mod tests {
         let refused = crate::postgres::verify_schema_versions(&runtime)
             .await
             .unwrap_err();
-        assert!(refused.to_string().contains("older than 39"), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("older than {}", SCHEMA_VERSION - 2)),
+            "{refused}"
+        );
         let mut transaction = admin.begin().await.unwrap();
         let refused = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap_err();
         assert!(
-            refused.to_string().contains("Space 39 through 41"),
+            refused.to_string().contains(&format!(
+                "Space {} through {}",
+                SCHEMA_VERSION - 2,
+                SCHEMA_VERSION
+            )),
             "{refused}"
         );
         transaction.rollback().await.unwrap();
@@ -1020,6 +1031,7 @@ mod tests {
             .copied()
             .chain(V38_TABLES)
             .chain(V40_TABLES)
+            .chain(V42_TABLES)
             .chain(["space_worker_cleanups"])
         {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1183,7 +1195,12 @@ mod tests {
             .unwrap();
             assert_eq!(stale_triggers, 0, "{table} kept a stale assignment trigger");
         }
-        for table in V37_TABLES.into_iter().chain(V38_TABLES).chain(V40_TABLES) {
+        for table in V37_TABLES
+            .into_iter()
+            .chain(V38_TABLES)
+            .chain(V40_TABLES)
+            .chain(V42_TABLES)
+        {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
                 .fetch_one(&mut *transaction)

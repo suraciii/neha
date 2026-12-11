@@ -10,6 +10,7 @@ use neha::cluster::GATEWAY_SIGNATURE_HEADER;
 use neha::id::Id;
 use neha::time::Timestamp;
 
+use super::control::Owner;
 use super::seam::{self, SpaceControl};
 use super::*;
 use crate::server::{
@@ -557,6 +558,17 @@ impl DeploymentRuntime {
                 Timestamp::now().as_microseconds(),
             )
             .await?;
+        // A deleted Space keeps no channel credentials: ending the connections
+        // here also keeps a later restore from resuming an old bot token.
+        if let Err(error) = self.disable_space_channels(id).await {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.manager.space_disable_failed",
+                space = %id,
+                error = %error,
+                "a deleted Space's channel connections could not be disabled"
+            );
+        }
         #[cfg(not(feature = "postgres"))]
         let target = control::Owner::Local { epoch: 0 };
         #[cfg(feature = "postgres")]
@@ -1317,6 +1329,7 @@ impl DeploymentRuntime {
                 return Err(error);
             }
             tasks.track(crate::push::spawn(Arc::clone(&server), cursor));
+            tasks.track(crate::channel::outbound::spawn(Arc::clone(&server), cursor));
             // A scan the shutdown catches must not enqueue or wake work on
             // this still-unpublished runtime; the gate reads the live
             // deployment state instead of a value sampled before the awaits.
@@ -2338,6 +2351,17 @@ impl DeploymentRuntime {
                 }
             }
             space.status = "disabled".to_owned();
+            // A disabled Space keeps no channel credentials: the token rows
+            // must not survive a later re-enable or restore.
+            if let Err(error) = self.disable_space_channels(id).await {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.space_disable_failed",
+                    space = %id,
+                    error = %error,
+                    "a disabled Space's channel connections could not be disabled"
+                );
+            }
             if self.cp.proxy.deployment().is_cluster() {
                 if let Err(error) = self
                     .deliver_control_to(
@@ -2423,7 +2447,7 @@ impl DeploymentRuntime {
     }
 
     /// Completes a failed unfreeze as a durable, retryable Freeze.
-    async fn compensate_failed_unfreeze(&self, id: Id) {
+    async fn compensate_failed_unfreeze(self: &Arc<Self>, id: Id) {
         if let Err(error) = self.cp.store.set_space_status(id, "disabled").await {
             tracing::warn!(
                 target: "neha::hosting",
@@ -2431,6 +2455,17 @@ impl DeploymentRuntime {
                 space = %id,
                 error = %error,
                 "the Space could not be marked disabled after a failed unfreeze"
+            );
+        }
+        // The rollback is a Freeze, so it ends the Space's channel
+        // credentials like any other disable.
+        if let Err(error) = self.disable_space_channels(id).await {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.manager.space_disable_failed",
+                space = %id,
+                error = %error,
+                "a rolled-back Space's channel connections could not be disabled"
             );
         }
         #[cfg(not(feature = "postgres"))]
@@ -3388,6 +3423,10 @@ impl DeploymentRuntime {
                 }
             }))
         };
+        // The channel manager polls this deployment's Spaces from one process
+        // task. It holds only a Weak runtime and is deliberately detached: a
+        // released Deployment stops it without one more explicit shutdown.
+        drop(crate::hosting::channel::spawn(Arc::downgrade(&self)));
 
         Ok(RunningHosting {
             addr,
@@ -4178,6 +4217,48 @@ impl DeploymentRuntime {
                     Ok(()) => StatusCode::NO_CONTENT.into_response(),
                     Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,
                     Err(HostingError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
+                    Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                };
+            }
+            // A channel poller delivers to the Space Owner at this route: the
+            // Gateway already signed and addressed the request, and the
+            // owning Pod decides between opening the Space and moving it.
+            if request.method() == axum::http::Method::POST
+                && let Some(id) = request
+                    .uri()
+                    .path()
+                    .strip_prefix("/internal/spaces/")
+                    .and_then(|path| path.strip_suffix("/channel-inbound"))
+            {
+                let Ok(id) = id.parse::<Id>() else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                let bytes = match axum::body::to_bytes(request.into_body(), 256 * 1024).await {
+                    Ok(bytes) => bytes,
+                    Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+                };
+                let Ok(inbound) = serde_json::from_slice::<crate::channel::ChannelInbound>(&bytes)
+                else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                // Only the Space's Owner accepts a forwarded message; a Pod
+                // that lost ownership answers 421 so the sender can retry at
+                // the new Owner instead of forwarding in a loop.
+                #[cfg(feature = "postgres")]
+                if hosting.cp.cluster_pool.is_some() {
+                    match hosting.owner(id).await {
+                        Ok(Owner::Local { .. } | Owner::Cold { .. }) => {}
+                        Ok(Owner::Remote { .. }) => {
+                            return hosting.owner_moved_response(id).await;
+                        }
+                        Ok(Owner::Unavailable) | Err(_) => {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                    }
+                }
+                return match hosting.route_channel_inbound(id, inbound).await {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,
                     Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
             }

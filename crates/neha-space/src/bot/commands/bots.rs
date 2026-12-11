@@ -1191,12 +1191,39 @@ pub(crate) async fn bot_delete_inner(
     }
     drop(guards);
 
+    // A deleted Bot must not stay a channel's target: clearing it here is what
+    // keeps a Channel from silently posting to a Bot the User meant to remove.
+    if let Err(error) = clear_channel_target(context, bot).await {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.target_clear_failed",
+            error = %error,
+            "a deleted Bot's channel target could not be cleared"
+        );
+    }
+
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
         queued,
         events: appended.events,
     })
+}
+
+/// Clears one deleted Bot as every channel connection's target.
+async fn clear_channel_target(
+    context: &CommandContext<'_>,
+    bot: Id,
+) -> Result<(), crate::store::StoreError> {
+    let store = context.store.record();
+    for mut row in store.channel_connections().await? {
+        if row.target_bot_id == Some(bot) {
+            row.target_bot_id = None;
+            row.updated_at = neha::time::Timestamp::now().as_microseconds();
+            store.save_channel_connection(row).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Changes who else may use a Bot.

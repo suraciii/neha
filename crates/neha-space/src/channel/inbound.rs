@@ -1,0 +1,1434 @@
+//! The inbound half of a chat channel: one delivered message, one Command.
+//!
+//! A poller hands the Space what the external account received. The Space
+//! checks that the connection is still live and that the sender is the bound
+//! account, records the reply context, and turns the text into at most one
+//! Command: a control command, an answer to a waiting Approval, Question,
+//! takeover, or credential request, or a normal Message with its Files.
+//!
+//! Every Command id is derived from the protocol's message id and the action,
+//! so a redelivered message never records a second Command.
+
+use std::sync::Arc;
+
+use neha::id::Id;
+use neha::record::{Author, QuestionDecision, RunStatus};
+use neha::surface::{CommandCall, FileSummary, MessageSend, MessageSendResult};
+use neha_channel::{InboundMedia, MediaKind};
+
+use super::outbound;
+use super::{ChannelConnection, ChannelInbound, ChannelStatus};
+use crate::commands::{FileUpload, Outcome};
+use crate::error::ApiError;
+use crate::identity::{Account, Session};
+use crate::server::SpaceServer;
+use crate::state::ChatStatus;
+
+/// The most Files one inbound message may hand to the Space.
+const MAX_FILES: usize = 4;
+
+/// The guidance when the bound account has no target Bot.
+const NO_TARGET_BOT: &str = "尚未选择目标 Bot，请打开 Neha 在设置 → 消息通道中选择一个 Bot。";
+/// The guidance when the chosen Bot can no longer be used by this User.
+const TARGET_BOT_UNAVAILABLE: &str =
+    "当前绑定的 Bot 已不可用，请打开 Neha 在设置 → 消息通道中重新选择目标 Bot。";
+
+/// The short help a User reads when they send `/help`.
+const HELP: &str = "你可以这样回复：
+1 #A<n>：允许该操作
+2 #A<n>：总是允许该操作
+0 #A<n>：拒绝该操作
+全部允许：允许当前所有待批操作
+直接回复编号或文字：回答提问
+/skip：跳过当前提问
+/stop：停止正在运行的任务
+/status：查看 Bot、Chat 与待处理事项
+发送图片、文件或语音：保存到 Chat
+任务完成后 24 小时内，我会把结果推送到这里。";
+
+/// The kind of answer a tagged control text carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagKind {
+    /// Allow this one action.
+    Allow,
+    /// Allow this action and everything its lasting scope covers.
+    Always,
+    /// Deny this action.
+    Deny,
+}
+
+/// What one inbound text means to the Space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ControlText {
+    /// `/stop`
+    Stop,
+    /// `/status`
+    Status,
+    /// `/help`
+    Help,
+    /// An answer to one tagged Approval.
+    Tagged {
+        /// The answer.
+        kind: TagKind,
+        /// The numeric tag, without the `#A` prefix.
+        tag: u32,
+    },
+    /// `全部允许` / `allow all`
+    AllowAll,
+    /// `/skip` / `跳过`
+    Skip,
+    /// A bare number, such as a Question option.
+    Number(u32),
+    /// Anything else: a Question answer or a normal Message.
+    Text,
+}
+
+/// The one waiting request a bare word may answer.
+enum Pending {
+    /// An Approval that waits.
+    Approval { approval: Id },
+    /// A pending Question, which any text answers.
+    Question,
+    /// A takeover request.
+    Takeover { run: Id, request: Id },
+    /// A credential request.
+    Vault { request: Id },
+}
+
+/// How one inbound message's text may be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// The message carries Files, so its text is a caption for them.
+    Caption,
+    /// The text stands alone and may be a command or an answer.
+    Text(ControlText),
+}
+
+/// What one Chat's live state offers the `/status` answer.
+struct ChatAttention {
+    bot_name: String,
+    chat_status: ChatStatus,
+    approvals: Vec<(Id, String)>,
+    questions: Vec<String>,
+    takeovers: Vec<(Id, Option<String>)>,
+    vaults: Vec<String>,
+}
+
+/// Handles one inbound channel message.
+pub(crate) async fn handle(
+    server: &Arc<SpaceServer>,
+    inbound: ChannelInbound,
+) -> Result<(), ApiError> {
+    let Some(mut connection) = server.channels.connection(inbound.connection) else {
+        return Ok(());
+    };
+    if connection.status != ChannelStatus::Active {
+        return Ok(());
+    }
+    if inbound.sender_id != connection.external_user_id {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.sender_mismatch",
+            connection = %connection.id,
+            "an inbound channel message named a sender that is not the bound account"
+        );
+        return Ok(());
+    }
+    server
+        .channels
+        .record_inbound(connection.id, &inbound.context_token, super::now_micros())
+        .await?;
+    // The reply needs the context this message just recorded, so read the
+    // connection state back after the write instead of answering with the
+    // pre-message snapshot.
+    if let Some(updated) = server.channels.connection(connection.id) {
+        connection = updated;
+    }
+    let account = server.plane.acting_account(connection.user_id)?;
+    let now = super::now_micros();
+    let session = Session {
+        id: Id::new(),
+        kind: "channel".to_owned(),
+        name: "WeChat".to_owned(),
+        created_at: now,
+        last_seen: now,
+        credential_source: None,
+    };
+    tracing::debug!(
+        target: "neha::channel",
+        event = "channel.inbound.received",
+        connection = %connection.id,
+        message = %inbound.message_id,
+        files = inbound.files.len(),
+        "a channel message entered the Space"
+    );
+    let Some(bot) = connection.target_bot_id else {
+        reply(server, &connection, NO_TARGET_BOT).await;
+        return Ok(());
+    };
+    let Some(chat) = (match chat_for(server, bot, account.id) {
+        Some(chat) => Some(chat),
+        None => open_chat(server, &connection, &account, &session, &inbound, bot).await,
+    }) else {
+        reply(server, &connection, TARGET_BOT_UNAVAILABLE).await;
+        return Ok(());
+    };
+    dispatch(server, &connection, &account, &session, &inbound, bot, chat).await
+}
+
+/// Parses one inbound text into the action a User asked for.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn classify_text(text: &str) -> ControlText {
+    let text = text.trim();
+    if text.is_empty() {
+        return ControlText::Text;
+    }
+    let lower = text.to_ascii_lowercase();
+    match lower.as_str() {
+        "/stop" => return ControlText::Stop,
+        "/status" => return ControlText::Status,
+        "/help" => return ControlText::Help,
+        "/skip" | "跳过" => return ControlText::Skip,
+        "全部允许" | "allow all" => return ControlText::AllowAll,
+        _ => {}
+    }
+    if let Some((kind, tag)) = parse_tagged(text) {
+        return ControlText::Tagged { kind, tag };
+    }
+    if text.chars().all(|character| character.is_ascii_digit())
+        && let Ok(number) = text.parse::<u32>()
+    {
+        return ControlText::Number(number);
+    }
+    ControlText::Text
+}
+
+/// Reads one inbound message's text.
+///
+/// A message that carries Files is a caption for them: reading its text as a
+/// `/command`, a `#A<n>` tag, or an answer would both misread the User and
+/// drop the attachment, so it always routes as a normal Message.
+pub(crate) fn read_inbound(inbound: &ChannelInbound) -> Reading {
+    if inbound.files.is_empty() {
+        Reading::Text(classify_text(inbound.text.as_deref().unwrap_or_default()))
+    } else {
+        Reading::Caption
+    }
+}
+
+/// Parses `1 #A3`, `允许 #A3`, or `always #A3` into an answer and its tag.
+fn parse_tagged(text: &str) -> Option<(TagKind, u32)> {
+    let mut tokens = text.split_whitespace().collect::<Vec<_>>();
+    let tag_token = tokens.pop()?;
+    if tokens.is_empty() {
+        return None;
+    }
+    let keyword = tokens.join(" ").to_ascii_lowercase();
+    let kind = match keyword.as_str() {
+        "1" | "允许" | "allow" => TagKind::Allow,
+        "2" | "总是允许" | "always" => TagKind::Always,
+        "0" | "拒绝" | "deny" => TagKind::Deny,
+        _ => return None,
+    };
+    let digits = tag_token
+        .strip_prefix("#A")
+        .or_else(|| tag_token.strip_prefix("#a"))?;
+    if digits.is_empty() || !digits.chars().all(|character| character.is_ascii_digit()) {
+        return None;
+    }
+    let tag = digits.parse::<u32>().ok()?;
+    (tag > 0).then_some((kind, tag))
+}
+
+/// Derives the deterministic id of one action on one inbound message.
+fn command_id(inbound: &ChannelInbound, action: &[u8]) -> Id {
+    let connection = inbound.connection.to_string();
+    Id::from_deterministic(
+        inbound.received_at_ms.max(1) as u64,
+        &[
+            b"channel-inbound",
+            connection.as_bytes(),
+            inbound.message_id.as_bytes(),
+            action,
+        ],
+    )
+}
+
+/// Runs one command idempotently for the channel's own Session.
+async fn execute(
+    server: &Arc<SpaceServer>,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    action: &[u8],
+    call: CommandCall,
+) -> Result<Outcome, ApiError> {
+    let context = server.command_context();
+    let outcome = crate::commands::execute(
+        &context,
+        account,
+        session,
+        command_id(inbound, action),
+        call,
+    )
+    .await?;
+    // The command only queued work for the Bots: their pump starts the Run.
+    // The socket and Bot HTTP paths wake it the same way, so dropping `queued`
+    // here would leave a WeChat message's Run waiting for unrelated work.
+    for bot in &outcome.queued {
+        server.runs.enqueue_deps(&server.run_deps(), *bot);
+    }
+    Ok(outcome)
+}
+
+/// Delivers one reply, logging a delivery failure instead of failing the input.
+async fn reply(server: &Arc<SpaceServer>, connection: &ChannelConnection, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    if let Err(error) = outbound::send_text(server, connection, text).await {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.reply_failed",
+            connection = %connection.id,
+            error = %error,
+            "a channel reply could not be delivered"
+        );
+    }
+}
+
+/// Returns the Chat this User holds with the Bot, when both are usable.
+fn chat_for(server: &SpaceServer, bot: Id, user: Id) -> Option<Id> {
+    let state = server.state.read().ok()?;
+    state.can_use_bot(bot, user)?;
+    state.chat_with(bot, user).map(|chat| chat.id)
+}
+
+/// Opens a shared Bot's first chat for this User, then returns it.
+///
+/// A Bot shared by a teammate has no Member chat until the first message, so
+/// the channel opens it with the same `ChatOpen` a client sends instead of
+/// reporting the Bot unavailable.
+async fn open_chat(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    bot: Id,
+) -> Option<Id> {
+    let can_use = server
+        .state
+        .read()
+        .ok()
+        .is_some_and(|state| state.can_use_bot(bot, account.id).is_some());
+    if !can_use {
+        return None;
+    }
+    let call = CommandCall::ChatOpen { bot };
+    if let Err(error) = execute(server, account, session, inbound, b"chat-open", call).await {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.chat_open_failed",
+            connection = %connection.id,
+            error = %error,
+            "a shared Bot's chat could not be opened"
+        );
+        return None;
+    }
+    chat_for(server, bot, account.id)
+}
+
+/// Routes one inbound message that passed the connection checks.
+async fn dispatch(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    bot: Id,
+    chat: Id,
+) -> Result<(), ApiError> {
+    let text = inbound.text.as_deref().unwrap_or_default().trim();
+    let control = match read_inbound(inbound) {
+        Reading::Caption => {
+            // A caption never answers anything: matching its text would both
+            // misread the User and drop the Files it belongs to.
+            return send_message(server, connection, account, session, inbound, chat, text).await;
+        }
+        Reading::Text(control) => control,
+    };
+    match control {
+        ControlText::Stop => {
+            return stop_run(server, connection, account, session, inbound, chat).await;
+        }
+        ControlText::Status => {
+            match status_summary(server, chat, bot) {
+                Ok(summary) => reply(server, connection, &summary).await,
+                Err(error) => reply(server, connection, &format!("状态读取失败：{error}")).await,
+            }
+            return Ok(());
+        }
+        ControlText::Help => {
+            reply(server, connection, HELP).await;
+            return Ok(());
+        }
+        ControlText::Tagged { kind, tag } => {
+            return decide_tagged(
+                server, connection, account, session, inbound, chat, kind, tag,
+            )
+            .await;
+        }
+        ControlText::AllowAll => {
+            return allow_all(server, connection, account, session, inbound, chat).await;
+        }
+        ControlText::Skip | ControlText::Number(_) | ControlText::Text => {}
+    }
+    if !text.is_empty()
+        && let Some((question, options)) = pending_question(server, chat)
+    {
+        return answer_question(
+            server,
+            connection,
+            account,
+            session,
+            inbound,
+            question,
+            options.as_deref(),
+            text,
+            control,
+        )
+        .await;
+    }
+    if !text.is_empty()
+        && let Some(pending) = only_pending(server, chat)
+    {
+        match pending {
+            Pending::Approval { approval, .. } => {
+                if let Some(kind) = exact_approval_word(text) {
+                    return decide_approval(
+                        server, connection, account, session, inbound, approval, kind,
+                    )
+                    .await;
+                }
+            }
+            Pending::Takeover { run, request } => {
+                if declines_takeover(text) {
+                    let call = CommandCall::TakeoverDecide {
+                        run,
+                        request,
+                        take_control: false,
+                    };
+                    return finish(
+                        server,
+                        connection,
+                        account,
+                        session,
+                        inbound,
+                        b"takeover-decline",
+                        call,
+                        "已回复不需要你接管屏幕，任务会继续。",
+                    )
+                    .await;
+                }
+            }
+            Pending::Vault { request } => {
+                if declines_vault(text) {
+                    let call = CommandCall::VaultDecline { request };
+                    return finish(
+                        server,
+                        connection,
+                        account,
+                        session,
+                        inbound,
+                        b"vault-decline",
+                        call,
+                        "已拒绝该凭据请求。",
+                    )
+                    .await;
+                }
+            }
+            Pending::Question => {}
+        }
+    }
+    send_message(server, connection, account, session, inbound, chat, text).await
+}
+
+/// Stops the Chat's active Run, when it has one.
+async fn stop_run(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    chat: Id,
+) -> Result<(), ApiError> {
+    let Some(run) = active_run(server, chat) else {
+        reply(server, connection, "当前没有运行中的任务。").await;
+        return Ok(());
+    };
+    finish(
+        server,
+        connection,
+        account,
+        session,
+        inbound,
+        b"run-stop",
+        CommandCall::RunStop { run },
+        "已停止正在运行的任务。",
+    )
+    .await
+}
+
+/// Runs one command and replies with its confirmation or a short reason.
+#[allow(clippy::too_many_arguments)]
+async fn finish(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    action: &[u8],
+    call: CommandCall,
+    confirmation: &str,
+) -> Result<(), ApiError> {
+    match execute(server, account, session, inbound, action, call).await {
+        Ok(_) => reply(server, connection, confirmation).await,
+        Err(error) => {
+            reply(server, connection, &format!("操作未完成：{error}")).await;
+        }
+    }
+    Ok(())
+}
+
+/// Answers a tagged Approval, showing its tag when it is gone.
+#[allow(clippy::too_many_arguments)]
+async fn decide_tagged(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    chat: Id,
+    kind: TagKind,
+    tag: u32,
+) -> Result<(), ApiError> {
+    let tag_text = format!("#A{tag}");
+    let Some(approval) = server.channels.approval_for_tag(chat, &tag_text) else {
+        reply(
+            server,
+            connection,
+            &format!("没有找到 {tag_text} 对应的待批操作。"),
+        )
+        .await;
+        return Ok(());
+    };
+    if !approval_pending(server, chat, approval) {
+        reply(
+            server,
+            connection,
+            &format!("{tag_text} 对应的操作已处理或已失效。"),
+        )
+        .await;
+        return Ok(());
+    }
+    decide_approval(
+        server, connection, account, session, inbound, approval, kind,
+    )
+    .await
+}
+
+/// Returns whether the Approval still waits in this Chat.
+fn approval_pending(server: &SpaceServer, chat: Id, approval: Id) -> bool {
+    let Ok(state) = server.state.read() else {
+        return false;
+    };
+    state.approvals.iter().any(|view| {
+        view.approval == approval && view.chat == chat && view.decided.is_none() && !view.expired
+    })
+}
+
+/// Returns whether an Approval supports a lasting answer.
+fn approval_supports_lasting(server: &SpaceServer, approval: Id) -> bool {
+    let Ok(state) = server.state.read() else {
+        return false;
+    };
+    state
+        .approvals
+        .iter()
+        .find(|view| view.approval == approval)
+        .is_some_and(|view| view.lasting_scope.is_some())
+}
+
+/// Answers one Approval.
+async fn decide_approval(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    approval: Id,
+    kind: TagKind,
+) -> Result<(), ApiError> {
+    let (allow, lasting, action, confirmation): (bool, bool, &[u8], &str) = match kind {
+        TagKind::Allow => (true, false, b"approval-allow", "已允许该操作。"),
+        TagKind::Always => (true, true, b"approval-allow-lasting", "已总是允许该操作。"),
+        TagKind::Deny => (false, false, b"approval-deny", "已拒绝该操作。"),
+    };
+    if lasting && !approval_supports_lasting(server, approval) {
+        reply(
+            server,
+            connection,
+            "当前操作不支持「总是允许」，请回复 1 允许或 0 拒绝。",
+        )
+        .await;
+        return Ok(());
+    }
+    let call = CommandCall::ApprovalDecide {
+        approval,
+        allow,
+        lasting,
+    };
+    finish(
+        server,
+        connection,
+        account,
+        session,
+        inbound,
+        action,
+        call,
+        confirmation,
+    )
+    .await
+}
+
+/// Returns the one Approval in this Chat, when exactly one waits.
+fn only_pending(server: &SpaceServer, chat: Id) -> Option<Pending> {
+    let state = server.state.read().ok()?;
+    let mut pending = Vec::new();
+    for view in &state.approvals {
+        if view.chat == chat && view.decided.is_none() && !view.expired {
+            pending.push(Pending::Approval {
+                approval: view.approval,
+            });
+        }
+    }
+    for view in state.questions.values() {
+        if view.chat == chat && view.pending() {
+            pending.push(Pending::Question);
+        }
+    }
+    for view in state.vault_requests.values() {
+        if view.chat == chat && !view.saved && !view.declined && !view.expired && !view.answered {
+            pending.push(Pending::Vault {
+                request: view.request,
+            });
+        }
+    }
+    for view in state.runs.values() {
+        if view.chat == chat
+            && let Some(waiting) = &view.waiting
+            && waiting.reason == neha::record::RunWaitReason::Takeover
+            && waiting.answer.is_none()
+            && let Some(request) = waiting.request
+        {
+            pending.push(Pending::Takeover {
+                run: view.id,
+                request,
+            });
+        }
+    }
+    if pending.len() == 1 {
+        pending.pop()
+    } else {
+        None
+    }
+}
+
+/// Maps a bare exact word to an Approval answer.
+fn exact_approval_word(text: &str) -> Option<TagKind> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "1" | "允许" | "allow" => Some(TagKind::Allow),
+        "2" | "总是允许" | "always" => Some(TagKind::Always),
+        "0" | "拒绝" | "deny" => Some(TagKind::Deny),
+        _ => None,
+    }
+}
+
+/// Returns whether one text declines a takeover request.
+fn declines_takeover(text: &str) -> bool {
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "0" | "暂不" | "skip"
+    )
+}
+
+/// Returns whether one text declines a credential request.
+fn declines_vault(text: &str) -> bool {
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "0" | "拒绝" | "decline"
+    )
+}
+
+/// Allows every pending Approval in this Chat, one command each.
+async fn allow_all(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    chat: Id,
+) -> Result<(), ApiError> {
+    let approvals = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .approvals
+            .iter()
+            .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
+            .map(|view| view.approval)
+            .collect::<Vec<_>>()
+    };
+    if approvals.is_empty() {
+        reply(server, connection, "当前没有待批的操作。").await;
+        return Ok(());
+    }
+    let mut allowed = 0_usize;
+    let mut failed = 0_usize;
+    for approval in approvals {
+        let action = format!("approval-allow-all-{approval}");
+        let call = CommandCall::ApprovalDecide {
+            approval,
+            allow: true,
+            lasting: false,
+        };
+        match execute(server, account, session, inbound, action.as_bytes(), call).await {
+            Ok(_) => allowed += 1,
+            Err(error) => {
+                failed += 1;
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.allow_all_failed",
+                    connection = %connection.id,
+                    error = %error,
+                    "one Approval could not be allowed"
+                );
+            }
+        }
+    }
+    if failed == 0 {
+        reply(
+            server,
+            connection,
+            &format!("已允许 {allowed} 个待批操作。"),
+        )
+        .await;
+    } else {
+        reply(
+            server,
+            connection,
+            &format!("已允许 {allowed} 个待批操作，{failed} 个未能完成。"),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+/// Returns the Chat's waiting Question that any text may answer.
+fn pending_question(server: &SpaceServer, chat: Id) -> Option<(Id, Option<Vec<String>>)> {
+    let state = server.state.read().ok()?;
+    state
+        .questions
+        .values()
+        .filter(|view| view.chat == chat && view.pending())
+        .min_by_key(|view| view.seq)
+        .map(|view| (view.question, view.input.options.clone()))
+}
+
+/// Answers or skips the Chat's waiting Question.
+#[allow(clippy::too_many_arguments)]
+async fn answer_question(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    question: Id,
+    options: Option<&[String]>,
+    text: &str,
+    control: ControlText,
+) -> Result<(), ApiError> {
+    let (decision, action, confirmation): (QuestionDecision, &[u8], &str) = match control {
+        ControlText::Skip => (
+            QuestionDecision::Skipped,
+            b"question-skip",
+            "已跳过该问题。",
+        ),
+        ControlText::Number(number)
+            if number >= 1 && options.is_some_and(|options| (number as usize) <= options.len()) =>
+        {
+            let index = number as usize - 1;
+            let text = options
+                .and_then(|options| options.get(index))
+                .cloned()
+                .unwrap_or_default();
+            (
+                QuestionDecision::Answered {
+                    text,
+                    option: Some(index),
+                },
+                b"question-answer",
+                "已提交你的选择。",
+            )
+        }
+        _ => (
+            QuestionDecision::Answered {
+                text: text.to_owned(),
+                option: None,
+            },
+            b"question-answer",
+            "已提交你的回答。",
+        ),
+    };
+    let call = CommandCall::QuestionDecide { question, decision };
+    finish(
+        server,
+        connection,
+        account,
+        session,
+        inbound,
+        action,
+        call,
+        confirmation,
+    )
+    .await
+}
+
+/// Returns the Chat's active Run, when one works or waits.
+fn active_run(server: &SpaceServer, chat: Id) -> Option<Id> {
+    let state = server.state.read().ok()?;
+    if let Some(run) = state.chats.get(&chat).and_then(|chat| chat.active_run) {
+        return Some(run);
+    }
+    state
+        .runs
+        .values()
+        .find(|run| {
+            run.chat == chat
+                && matches!(
+                    run.status,
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                )
+        })
+        .map(|run| run.id)
+}
+
+/// Builds the `/status` answer from live state.
+fn status_summary(server: &SpaceServer, chat: Id, bot: Id) -> Result<String, ApiError> {
+    let attention = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let bot_name = state
+            .bots
+            .get(&bot)
+            .map(|bot| bot.name.clone())
+            .unwrap_or_else(|| "未知 Bot".to_owned());
+        let chat_status = state
+            .chats
+            .get(&chat)
+            .map(|view| view.status)
+            .unwrap_or_default();
+        let approvals = state
+            .approvals
+            .iter()
+            .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
+            .map(|view| (view.approval, short(&view.summary, 60)))
+            .collect();
+        let questions = state
+            .questions
+            .values()
+            .filter(|view| view.chat == chat && view.pending())
+            .map(|view| short(&view.input.text, 60))
+            .collect();
+        let takeovers = state
+            .runs
+            .values()
+            .filter(|view| {
+                view.chat == chat
+                    && view.waiting.as_ref().is_some_and(|waiting| {
+                        waiting.reason == neha::record::RunWaitReason::Takeover
+                            && waiting.answer.is_none()
+                    })
+            })
+            .map(|view| {
+                (
+                    view.id,
+                    view.waiting
+                        .as_ref()
+                        .and_then(|waiting| waiting.text.clone())
+                        .map(|text| short(&text, 60)),
+                )
+            })
+            .collect();
+        let vaults = state
+            .vault_requests
+            .values()
+            .filter(|view| {
+                view.chat == chat
+                    && !view.saved
+                    && !view.declined
+                    && !view.expired
+                    && !view.answered
+            })
+            .map(|view| short(&view.label, 60))
+            .collect();
+        ChatAttention {
+            bot_name,
+            chat_status,
+            approvals,
+            questions,
+            takeovers,
+            vaults,
+        }
+    };
+    let mut lines = Vec::new();
+    lines.push(format!("目标 Bot：{}", attention.bot_name));
+    lines.push(format!(
+        "Chat 状态：{}",
+        chat_status_label(attention.chat_status)
+    ));
+    if attention.approvals.is_empty() {
+        lines.push("待批操作：无".to_owned());
+    } else {
+        lines.push(format!("待批操作：{} 个", attention.approvals.len()));
+        for (approval, summary) in &attention.approvals {
+            let tag = server.channels.tag_for_approval(chat, *approval);
+            lines.push(format!("{tag} {summary}"));
+        }
+    }
+    if attention.questions.is_empty() {
+        lines.push("待回答提问：无".to_owned());
+    } else {
+        lines.push(format!("待回答提问：{} 个", attention.questions.len()));
+        for (index, question) in attention.questions.iter().enumerate() {
+            lines.push(format!("{}. {question}", index + 1));
+        }
+    }
+    if !attention.takeovers.is_empty() {
+        lines.push(format!("等待你接管屏幕：{} 个", attention.takeovers.len()));
+        for (run, text) in &attention.takeovers {
+            match text {
+                Some(text) if !text.is_empty() => lines.push(format!("{run} {text}")),
+                _ => lines.push(format!("{run}")),
+            }
+        }
+    }
+    if !attention.vaults.is_empty() {
+        lines.push(format!("待填写凭据：{} 个", attention.vaults.len()));
+        for vault in &attention.vaults {
+            lines.push(vault.clone());
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
+/// Returns the Chinese label of one Chat state.
+fn chat_status_label(status: ChatStatus) -> &'static str {
+    match status {
+        ChatStatus::Idle => "空闲",
+        ChatStatus::Working => "运行中",
+        ChatStatus::Waiting => "等待你处理",
+        ChatStatus::Failed => "上次运行失败",
+    }
+}
+
+/// Truncates one line of user-facing text.
+fn short(text: &str, limit: usize) -> String {
+    let mut characters = text.chars();
+    let head = characters.by_ref().take(limit).collect::<String>();
+    if characters.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+/// Downloads the inbound Files, records them, and sends them with the text.
+async fn send_message(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    chat: Id,
+    text: &str,
+) -> Result<(), ApiError> {
+    let mut files = Vec::new();
+    if !inbound.files.is_empty() {
+        let context = server.command_context();
+        if let Err(error) =
+            crate::commands::admit_write_gate(&context, account.id, true, true).await
+        {
+            reply(server, connection, &format!("文件接收失败：{error}")).await;
+            return Ok(());
+        }
+        files = download_files(server, connection, account, inbound, chat).await;
+    }
+    let mut body = text.to_owned();
+    if let Some(quoted) = inbound
+        .quoted_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|quoted| !quoted.is_empty())
+    {
+        body = format!("> 引用：{quoted}\n\n{body}");
+    }
+    let mut sent = 0_usize;
+    if !files.is_empty() {
+        let first = files[0];
+        send_one(
+            server,
+            connection,
+            account,
+            session,
+            inbound,
+            chat,
+            body,
+            Some(first),
+            b"send",
+        )
+        .await;
+        sent += 1;
+        for (index, file) in files.iter().skip(1).enumerate() {
+            let action = format!("send-file-{}", index + 2);
+            send_one(
+                server,
+                connection,
+                account,
+                session,
+                inbound,
+                chat,
+                String::new(),
+                Some(*file),
+                action.as_bytes(),
+            )
+            .await;
+            sent += 1;
+        }
+    } else if !body.trim().is_empty() {
+        send_one(
+            server, connection, account, session, inbound, chat, body, None, b"send",
+        )
+        .await;
+        sent += 1;
+    }
+    if sent == 0 {
+        return Ok(());
+    }
+    if inbound
+        .text
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+        && inbound.files.iter().any(|file| file.kind == "voice")
+    {
+        reply(server, connection, "（语音消息，已保存为文件）").await;
+    }
+    Ok(())
+}
+
+/// Downloads and records up to [`MAX_FILES`] inbound Files, in order.
+async fn download_files(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    inbound: &ChannelInbound,
+    chat: Id,
+) -> Vec<Id> {
+    let client = match server.channels.client(connection) {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.client_unavailable",
+                connection = %connection.id,
+                error = %error,
+                "the channel client could not be built for an inbound File"
+            );
+            reply(server, connection, "文件接收失败。").await;
+            return Vec::new();
+        }
+    };
+    let mut files = Vec::new();
+    for (index, file) in inbound.files.iter().take(MAX_FILES).enumerate() {
+        let media = InboundMedia {
+            kind: media_kind(&file.kind),
+            name: file.name.clone(),
+            url: file.url.clone(),
+            aes_key: file.key,
+            encrypted_size: None,
+            plain_size: file.size,
+        };
+        let downloaded = match client.download(&media).await {
+            Ok(downloaded) => downloaded,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.download_failed",
+                    connection = %connection.id,
+                    error = %error,
+                    "an inbound File could not be downloaded"
+                );
+                reply(server, connection, "文件接收失败。").await;
+                continue;
+            }
+        };
+        let name = file
+            .name
+            .clone()
+            .or(downloaded.name.clone())
+            .unwrap_or_else(|| default_file_name(&file.kind, index + 1));
+        let upload = FileUpload {
+            name,
+            media_type: downloaded.media_type.clone(),
+            bytes: downloaded.bytes.into(),
+        };
+        let prepared = match crate::commands::prepare_file(
+            &server.state,
+            &server.blobs,
+            account.id,
+            chat,
+            upload,
+        )
+        .await
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                reply(server, connection, &format!("文件保存失败：{error}")).await;
+                continue;
+            }
+        };
+        let outcome = match crate::commands::record_prepared_file(
+            &server.store,
+            &server.state,
+            account.id,
+            Author::User(account.id),
+            chat,
+            prepared,
+        )
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                reply(server, connection, &format!("文件保存失败：{error}")).await;
+                continue;
+            }
+        };
+        match serde_json::from_value::<FileSummary>(outcome.result) {
+            Ok(file) => files.push(file.id),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.file_result_invalid",
+                    error = %error,
+                    "a recorded File answered in an unexpected shape"
+                );
+            }
+        }
+    }
+    files
+}
+
+/// Executes one Message send for the channel's Session.
+#[allow(clippy::too_many_arguments)]
+async fn send_one(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    chat: Id,
+    text: String,
+    file: Option<Id>,
+    action: &[u8],
+) {
+    let call = CommandCall::MessageSend(MessageSend {
+        chat,
+        text,
+        file,
+        cwd: None,
+        cwd_writable: None,
+        mentions: Vec::new(),
+        all_bots: false,
+        reply_to: None,
+        in_flight_mode: None,
+        app_context: Vec::new(),
+    });
+    match execute(server, account, session, inbound, action, call).await {
+        Ok(outcome) => {
+            tracing::debug!(
+                target: "neha::channel",
+                event = "channel.inbound.sent",
+                connection = %connection.id,
+                message = %inbound.message_id,
+                "a channel message was recorded"
+            );
+            record_origins(server, connection.id, &outcome).await;
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.inbound.send_failed",
+                connection = %connection.id,
+                message = %inbound.message_id,
+                error = %error,
+                "a channel message could not be recorded"
+            );
+            reply(server, connection, &format!("消息发送失败：{error}")).await;
+        }
+    }
+}
+
+/// Records every Run a channel Message started as channel-originated.
+async fn record_origins(server: &SpaceServer, connection: Id, outcome: &Outcome) {
+    let Ok(result) = serde_json::from_value::<MessageSendResult>(outcome.result.clone()) else {
+        return;
+    };
+    for target in &result.targets {
+        if let Err(error) = server
+            .store
+            .record_channel_run_origin(target.run(), connection)
+            .await
+        {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.run_origin_write_failed",
+                connection = %connection,
+                error = %error,
+                "a channel Run origin could not be recorded"
+            );
+        }
+    }
+}
+
+/// Maps one protocol media kind onto the channel-neutral kind.
+fn media_kind(kind: &str) -> MediaKind {
+    match kind {
+        "image" => MediaKind::Image,
+        "voice" => MediaKind::Voice,
+        "video" => MediaKind::Video,
+        _ => MediaKind::File,
+    }
+}
+
+/// Returns the File name used when the protocol carried none.
+fn default_file_name(kind: &str, index: usize) -> String {
+    let extension = match kind {
+        "image" => "jpg",
+        "voice" => "silk",
+        "video" => "mp4",
+        _ => "bin",
+    };
+    format!("{kind}-{index}.{extension}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inbound(message_id: &str) -> ChannelInbound {
+        ChannelInbound {
+            connection: Id::new(),
+            sender_id: "wx-user".to_owned(),
+            message_id: message_id.to_owned(),
+            text: Some("hello".to_owned()),
+            files: Vec::new(),
+            quoted_text: None,
+            context_token: "context".to_owned(),
+            received_at_ms: 1_700_000_000_000,
+        }
+    }
+
+    fn attached_file() -> crate::channel::InboundFile {
+        crate::channel::InboundFile {
+            kind: "image".to_owned(),
+            name: None,
+            url: "https://cdn.example/1".to_owned(),
+            key: None,
+            size: None,
+        }
+    }
+
+    #[test]
+    fn controls_classify() {
+        assert_eq!(classify_text("/stop"), ControlText::Stop);
+        assert_eq!(classify_text(" /STOP "), ControlText::Stop);
+        assert_eq!(classify_text("/status"), ControlText::Status);
+        assert_eq!(classify_text("/help"), ControlText::Help);
+        assert_eq!(classify_text("/skip"), ControlText::Skip);
+        assert_eq!(classify_text("跳过"), ControlText::Skip);
+        assert_eq!(classify_text("全部允许"), ControlText::AllowAll);
+        assert_eq!(classify_text("allow all"), ControlText::AllowAll);
+        assert_eq!(classify_text("ALLOW ALL"), ControlText::AllowAll);
+    }
+
+    #[test]
+    fn tagged_answers_classify() {
+        assert_eq!(
+            classify_text("1 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Allow,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("2 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Always,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("0 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Deny,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("允许 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Allow,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("总是允许 #a3"),
+            ControlText::Tagged {
+                kind: TagKind::Always,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("拒绝 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Deny,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("allow #A12"),
+            ControlText::Tagged {
+                kind: TagKind::Allow,
+                tag: 12
+            }
+        );
+        assert_eq!(
+            classify_text("always #A1"),
+            ControlText::Tagged {
+                kind: TagKind::Always,
+                tag: 1
+            }
+        );
+        assert_eq!(
+            classify_text("deny #A4"),
+            ControlText::Tagged {
+                kind: TagKind::Deny,
+                tag: 4
+            }
+        );
+    }
+
+    #[test]
+    fn plain_text_and_numbers_classify() {
+        assert_eq!(classify_text("3"), ControlText::Number(3));
+        assert_eq!(classify_text(" 0 "), ControlText::Number(0));
+        assert_eq!(classify_text("你好"), ControlText::Text);
+        assert_eq!(classify_text("hello world"), ControlText::Text);
+        assert_eq!(classify_text(""), ControlText::Text);
+        assert_eq!(classify_text("   "), ControlText::Text);
+        // A tag marker without a number is not a tagged answer.
+        assert_eq!(classify_text("#A"), ControlText::Text);
+        assert_eq!(classify_text("1 #A"), ControlText::Text);
+        assert_eq!(classify_text("#A3"), ControlText::Text);
+        assert_eq!(classify_text("3 #A3"), ControlText::Text);
+        assert_eq!(classify_text("allow"), ControlText::Text);
+    }
+
+    #[test]
+    fn yes_and_no_are_plain_text() {
+        // The contract lists no `yes`/`no` answers: they stay ordinary text.
+        assert_eq!(classify_text("yes"), ControlText::Text);
+        assert_eq!(classify_text("YES"), ControlText::Text);
+        assert_eq!(classify_text("no"), ControlText::Text);
+        assert_eq!(classify_text("yes #A1"), ControlText::Text);
+        assert_eq!(classify_text("always allow #A1"), ControlText::Text);
+        assert_eq!(exact_approval_word("yes"), None);
+        assert_eq!(exact_approval_word("no"), None);
+    }
+
+    #[test]
+    fn answer_words_match_the_contract() {
+        assert_eq!(exact_approval_word("1"), Some(TagKind::Allow));
+        assert_eq!(exact_approval_word(" 允许 "), Some(TagKind::Allow));
+        assert_eq!(exact_approval_word("ALLOW"), Some(TagKind::Allow));
+        assert_eq!(exact_approval_word("2"), Some(TagKind::Always));
+        assert_eq!(exact_approval_word("总是允许"), Some(TagKind::Always));
+        assert_eq!(exact_approval_word("Always"), Some(TagKind::Always));
+        assert_eq!(exact_approval_word("0"), Some(TagKind::Deny));
+        assert_eq!(exact_approval_word("拒绝"), Some(TagKind::Deny));
+        assert_eq!(exact_approval_word("DENY"), Some(TagKind::Deny));
+        // A takeover declines only with its own words.
+        assert!(declines_takeover("0"));
+        assert!(declines_takeover("暂不"));
+        assert!(declines_takeover("SKIP"));
+        assert!(!declines_takeover("不接管"));
+        // A credential request declines only with its own words.
+        assert!(declines_vault("0"));
+        assert!(declines_vault("拒绝"));
+        assert!(declines_vault("Decline"));
+        assert!(!declines_vault("deny"));
+    }
+
+    #[test]
+    fn attached_files_keep_their_text_as_a_caption() {
+        // `1 #A1` with a File is a caption, never an Approval answer.
+        let mut message = inbound("msg-attachment");
+        message.text = Some("1 #A1".to_owned());
+        message.files.push(attached_file());
+        assert_eq!(read_inbound(&message), Reading::Caption);
+        // The same text without a File is the tagged Approval answer.
+        message.files.clear();
+        assert_eq!(
+            read_inbound(&message),
+            Reading::Text(ControlText::Tagged {
+                kind: TagKind::Allow,
+                tag: 1
+            })
+        );
+    }
+
+    #[test]
+    fn command_ids_are_stable_and_distinct_per_action() {
+        let message = inbound("msg-1");
+        assert_eq!(command_id(&message, b"send"), command_id(&message, b"send"));
+        assert_ne!(
+            command_id(&message, b"send"),
+            command_id(&message, b"approval-allow")
+        );
+        assert_ne!(
+            command_id(&message, b"approval-allow"),
+            command_id(&message, b"approval-deny")
+        );
+        assert_ne!(
+            command_id(&message, b"send"),
+            command_id(&inbound("msg-2"), b"send")
+        );
+    }
+}

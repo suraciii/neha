@@ -2489,6 +2489,7 @@ dependencies = [
  "neha-computer",
  "neha-gateway",
  "neha-space",
+ "neha-space-api",
  "neha-supervisor-docker",
  "qrcodegen",
  "rand 0.10.4",
@@ -2506,6 +2507,26 @@ dependencies = [
  "tracing",
  "uuid",
  "x11rb",
+]
+
+[[package]]
+name = "neha-channel"
+version = "2026.12.1"
+dependencies = [
+ "aes",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "cipher",
+ "data-encoding",
+ "md-5",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2633,6 +2654,7 @@ dependencies = [
  "hmac",
  "libc",
  "neha",
+ "neha-channel",
  "neha-computer",
  "neha-gateway",
  "neha-host-api",

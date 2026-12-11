@@ -15,6 +15,7 @@ pub mod blobs;
 mod board;
 pub(crate) mod bot;
 pub use neha_mcp::builtin_plugins;
+pub mod channel;
 pub(crate) mod clock;
 pub mod commands;
 mod commit;

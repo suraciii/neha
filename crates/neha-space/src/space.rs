@@ -65,6 +65,10 @@ impl Running {
         // and can notify the runs recovery just failed. `wake_all` runs after this
         // spawn, and the task's catch-up covers the window before its subscription.
         tasks.track(crate::push::spawn(Arc::clone(&server), push_cursor));
+        tasks.track(crate::channel::outbound::spawn(
+            Arc::clone(&server),
+            push_cursor,
+        ));
         let expiry_task = match crate::bot::expiry::spawn(
             Arc::clone(&server.plane),
             server.run_deps(),

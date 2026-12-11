@@ -1,0 +1,1223 @@
+//! The process-level channel manager.
+//!
+//! One task per Deployment reconciles the channel connections of every active
+//! Space and keeps one long-poll task per pollable connection. The manager
+//! holds only a `Weak` runtime: a released Deployment stops it, and each poll
+//! task upgrades the same weak handle only when it needs to route a message.
+//!
+//! The Space's own [`crate::channel::Channels`] state stays the authority for
+//! delivering a message once it reaches the Owner Pod. This module owns the
+//! deployment-wide questions instead: which connection exists, which Pod holds
+//! its poller lease, and where its Space is currently owned.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use neha::cluster::CLUSTER_LEASE_TTL_SECS;
+use neha::id::Id;
+use neha_channel::types::{InboundMessage, MediaKind};
+use neha_channel::weixin::{WeixinClient, WeixinConfig};
+use sha1::{Digest as _, Sha1};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+#[cfg(feature = "postgres")]
+use super::control::Owner;
+use super::{DeploymentRuntime, HostingError, Role};
+use crate::channel::offline::{OfflineBackend, OfflineSpace};
+use crate::channel::{
+    ChannelInbound, InboundFile, POLLER_LEASE_US, RECONCILE_INTERVAL, STATUS_ACTIVE,
+    STATUS_DISABLED, STATUS_PAUSED, STATUS_REAUTH_REQUIRED, enabled_from_env, now_micros,
+    secret_name,
+};
+use crate::home::Home;
+
+/// How often one poll task renews its cross-Pod lease.
+const CLAIM_INTERVAL: Duration = Duration::from_secs(6);
+/// The long-poll timeout to ask for before the server suggests one.
+const DEFAULT_LONGPOLL_MS: u64 = 35_000;
+/// The slack added to the server's suggested long-poll timeout so the client
+/// gives up after the server would, not before.
+const LONGPOLL_SLACK_MS: u64 = 15_000;
+/// How long one connection waits after the channel asks it to slow down.
+const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(60);
+/// The backoff ladder for a transport or protocol failure, in seconds.
+const BACKOFF_SECONDS: [u64; 5] = [2, 5, 15, 30, 60];
+/// How long a connection stays paused after its client could not be built.
+const CLIENT_PAUSE_US: i64 = 60 * 1_000_000;
+
+/// Starts the deployment's channel manager.
+///
+/// The returned handle is deliberately detached by the caller: the task holds
+/// only a `Weak` runtime, so it ends once the Deployment is released. Ending it
+/// any other way would let a stale manager poll for a dropped deployment.
+pub(crate) fn spawn(hosting: Weak<DeploymentRuntime>) -> JoinHandle<()> {
+    // A test binary with hundreds of Space fixtures must not open every
+    // offline database on every five-second pass. The channel integration test
+    // turns the manager on explicitly for its own deployment.
+    #[cfg(any(test, feature = "test-support"))]
+    if !TEST_MANAGER.load(std::sync::atomic::Ordering::SeqCst) {
+        return tokio::spawn(async {});
+    }
+    tokio::spawn(async move {
+        let mut manager = Manager {
+            hosting,
+            tasks: HashMap::new(),
+            offline: HashMap::new(),
+        };
+        loop {
+            let Some(hosting) = manager.hosting.upgrade() else {
+                manager.stop_all();
+                tracing::info!(
+                    target: "neha::channel",
+                    event = "channel.manager.stopped",
+                    "the channel manager stopped with its deployment"
+                );
+                return;
+            };
+            if let Err(error) = manager.reconcile(&hosting).await {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.reconcile_failed",
+                    error = %error,
+                    "the channel reconciliation will be retried"
+                );
+            }
+            drop(hosting);
+            tokio::time::sleep(RECONCILE_INTERVAL).await;
+        }
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static TEST_MANAGER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Enables the manager inside a test binary.
+#[cfg(test)]
+pub(crate) fn enable_manager_for_test() {
+    TEST_MANAGER.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// One connection's running poll task.
+struct PollTask {
+    /// The token generation this task polls; a re-scan replaces the task.
+    generation: i64,
+    /// Makes the task return at its next select point.
+    cancel: watch::Sender<bool>,
+    /// The task itself, aborted when the connection leaves the desired set.
+    task: JoinHandle<()>,
+}
+
+/// What one reconciliation pass wants one connection to do.
+struct DesiredPoll {
+    generation: i64,
+    base_url: String,
+    token: String,
+    cursor: String,
+    offline: Arc<OfflineSpace>,
+}
+
+/// The deployment-wide reconciliation state.
+struct Manager {
+    hosting: Weak<DeploymentRuntime>,
+    tasks: HashMap<(Id, Id), PollTask>,
+    offline: HashMap<Id, Arc<OfflineSpace>>,
+}
+
+impl Manager {
+    /// Reconciles the running poll tasks with the deployment's connections.
+    async fn reconcile(&mut self, hosting: &Arc<DeploymentRuntime>) -> Result<(), HostingError> {
+        if !enabled_from_env() || hosting.role == Role::Host || hosting.cp.is_shutting_down() {
+            self.stop_all();
+            self.offline.clear();
+            return Ok(());
+        }
+        let spaces = hosting
+            .cp
+            .store
+            .all_spaces()
+            .await?
+            .into_iter()
+            .filter(|space| space.status == STATUS_ACTIVE && space.deleted_at.is_none())
+            .collect::<Vec<_>>();
+        let live = spaces.iter().map(|space| space.id).collect::<HashSet<_>>();
+        self.offline.retain(|space, _| live.contains(space));
+        // A task that lost its lease or finished its work must not keep the
+        // key occupied; the next pass decides whether to start a new one.
+        self.tasks.retain(|_, task| !task.task.is_finished());
+        let pod_id = pod_id(hosting);
+        let pods = cluster_pods(hosting).await;
+        let mut desired: HashMap<(Id, Id), DesiredPoll> = HashMap::new();
+        for space in &spaces {
+            let Some(offline) = self.offline_space(hosting, space.id).await else {
+                continue;
+            };
+            let rows = match offline.connections().await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.connections_unreadable",
+                        space = %space.id,
+                        error = %error,
+                        "a Space's channel connections could not be read"
+                    );
+                    continue;
+                }
+            };
+            let now = now_micros();
+            for mut row in rows {
+                if row.status == STATUS_PAUSED && row.paused_until.is_none_or(|until| until <= now)
+                {
+                    // Resume in the store before claiming: the claim only
+                    // accepts an active row.
+                    match offline
+                        .set_status(row.id, row.token_generation, STATUS_ACTIVE, None, None)
+                        .await
+                    {
+                        Ok(true) => row.status = STATUS_ACTIVE.to_owned(),
+                        Ok(false) => continue,
+                        Err(_) => continue,
+                    }
+                }
+                if !pollable(&row.status, row.paused_until, now) {
+                    continue;
+                }
+                if !this_pod_polls(&pod_id, &pods, row.id, &row) {
+                    continue;
+                }
+                match offline.secret(&secret_name(row.id)).await {
+                    Ok(Some(token)) if !token.trim().is_empty() => {
+                        desired.insert(
+                            (space.id, row.id),
+                            DesiredPoll {
+                                generation: row.token_generation,
+                                base_url: row.base_url,
+                                token,
+                                cursor: row.sync_cursor,
+                                offline: Arc::clone(&offline),
+                            },
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.manager.token_unreadable",
+                            space = %space.id,
+                            connection = %row.id,
+                            error_kind = crate::channel::service::secret_error_kind(&error),
+                            "a channel token could not be opened; the connection waits for a re-scan"
+                        );
+                    }
+                }
+            }
+        }
+        let stale = self
+            .tasks
+            .iter()
+            .filter(|(key, task)| {
+                desired
+                    .get(key)
+                    .is_none_or(|next| next.generation != task.generation)
+            })
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>();
+        for key in stale {
+            self.stop_task(&key);
+        }
+        for (key, next) in desired {
+            if self.tasks.contains_key(&key) {
+                continue;
+            }
+            let (cancel, cancel_rx) = watch::channel(false);
+            let spec = PollSpec {
+                space: key.0,
+                connection: key.1,
+                generation: next.generation,
+                base_url: next.base_url,
+                token: next.token,
+                cursor: next.cursor,
+                offline: next.offline,
+                hosting: Weak::clone(&self.hosting),
+                pod_id: pod_id.clone(),
+            };
+            tracing::info!(
+                target: "neha::channel",
+                event = "channel.manager.poll_started",
+                space = %key.0,
+                connection = %key.1,
+                generation = next.generation,
+                "a channel poller started"
+            );
+            let task = tokio::spawn(run_poll(spec, cancel_rx));
+            self.tasks.insert(
+                key,
+                PollTask {
+                    generation: next.generation,
+                    cancel,
+                    task,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Returns one Space's cached offline Record, opening it on first use.
+    async fn offline_space(
+        &mut self,
+        hosting: &Arc<DeploymentRuntime>,
+        space: Id,
+    ) -> Option<Arc<OfflineSpace>> {
+        if let Some(offline) = self.offline.get(&space) {
+            return Some(Arc::clone(offline));
+        }
+        let backend = match hosting.offline_backend(space).await {
+            Ok(backend) => backend,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.space_open_failed",
+                    space = %space,
+                    error = %error,
+                    "a Space's channel state could not be opened"
+                );
+                return None;
+            }
+        };
+        match OfflineSpace::open(backend).await {
+            Ok(offline) => {
+                let offline = Arc::new(offline);
+                self.offline.insert(space, Arc::clone(&offline));
+                Some(offline)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.space_open_failed",
+                    space = %space,
+                    error = %error,
+                    "a Space's channel state could not be opened"
+                );
+                None
+            }
+        }
+    }
+
+    /// Stops one connection's poll task.
+    fn stop_task(&mut self, key: &(Id, Id)) {
+        if let Some(task) = self.tasks.remove(key) {
+            let _ = task.cancel.send(true);
+            task.task.abort();
+            tracing::info!(
+                target: "neha::channel",
+                event = "channel.manager.poll_stopped",
+                space = %key.0,
+                connection = %key.1,
+                "a channel poller stopped"
+            );
+        }
+    }
+
+    /// Stops every poll task, leaving the rows untouched.
+    fn stop_all(&mut self) {
+        for key in self.tasks.keys().copied().collect::<Vec<_>>() {
+            self.stop_task(&key);
+        }
+    }
+}
+
+/// One poll task's fixed inputs.
+struct PollSpec {
+    space: Id,
+    connection: Id,
+    generation: i64,
+    base_url: String,
+    token: String,
+    cursor: String,
+    offline: Arc<OfflineSpace>,
+    hosting: Weak<DeploymentRuntime>,
+    pod_id: String,
+}
+
+/// Long-polls one connection until it disappears or this Pod loses its lease.
+async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
+    let config = WeixinConfig {
+        api_base: Some(spec.base_url.clone()),
+        cdn_base: None,
+        bot_token: Some(spec.token.clone()),
+        channel_version: env!("CARGO_PKG_VERSION").to_owned(),
+        bot_agent: "Neha".to_owned(),
+    };
+    let http = match crate::channel::http::build_http_client() {
+        Ok(http) => http,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.manager.http_unavailable",
+                space = %spec.space,
+                connection = %spec.connection,
+                error = %error,
+                "the channel egress pool could not be built; the connection is paused"
+            );
+            let _ = pause_connection(&spec, "the channel egress pool is unavailable").await;
+            return;
+        }
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    let built = WeixinClient::with_loopback(config, http);
+    #[cfg(not(any(test, feature = "test-support")))]
+    let built = WeixinClient::with_http(config, http);
+    let client = match built {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.manager.client_failed",
+                space = %spec.space,
+                connection = %spec.connection,
+                error_kind = channel_error_kind(&error),
+                "a channel poller could not build its client; the connection is paused"
+            );
+            if let Err(error) =
+                pause_connection(&spec, "the channel client could not be built").await
+            {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.status_write_failed",
+                    space = %spec.space,
+                    connection = %spec.connection,
+                    error = %error,
+                    "a paused channel status could not be saved"
+                );
+            }
+            return;
+        }
+    };
+    // Elect and claim before the first getupdates: a task that never owned the
+    // connection must not fetch a page it cannot acknowledge.
+    match spec
+        .offline
+        .claim(spec.connection, &spec.pod_id, POLLER_LEASE_US)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::info!(
+                target: "neha::channel",
+                event = "channel.manager.lease_held",
+                space = %spec.space,
+                connection = %spec.connection,
+                "another Pod owns this channel poller"
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.manager.lease_failed",
+                space = %spec.space,
+                connection = %spec.connection,
+                error = %error,
+                "a channel poller could not claim its lease"
+            );
+            return;
+        }
+    }
+    let mut timeout_ms = DEFAULT_LONGPOLL_MS + LONGPOLL_SLACK_MS;
+    let mut failures = 0_usize;
+    let mut claim = tokio::time::interval(CLAIM_INTERVAL);
+    claim.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        if spec.hosting.strong_count() == 0 {
+            return;
+        }
+        let cursor = spec.cursor.clone();
+        let poll = client.get_updates(&cursor, std::time::Duration::from_millis(timeout_ms));
+        tokio::pin!(poll);
+        let outcome = loop {
+            tokio::select! {
+                _ = cancel.changed() => return,
+                _ = claim.tick() => {
+                    match spec
+                        .offline
+                        .claim(spec.connection, &spec.pod_id, POLLER_LEASE_US)
+                        .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            tracing::info!(
+                                target: "neha::channel",
+                                event = "channel.manager.lease_lost",
+                                space = %spec.space,
+                                connection = %spec.connection,
+                                "another Pod owns this channel poller"
+                            );
+                            return;
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "neha::channel",
+                                event = "channel.manager.lease_failed",
+                                space = %spec.space,
+                                connection = %spec.connection,
+                                error = %error,
+                                "a channel poller could not renew its lease"
+                            );
+                            return;
+                        }
+                    }
+                }
+                result = &mut poll => break result,
+            }
+        };
+        match outcome {
+            Ok(updates) => {
+                failures = 0;
+                tracing::debug!(
+                    target: "neha::channel",
+                    event = "channel.manager.poll",
+                    space = %spec.space,
+                    connection = %spec.connection,
+                    messages = updates.messages.len(),
+                    cursor_changed = updates.cursor != spec.cursor,
+                    "a channel long poll answered"
+                );
+                let next_cursor = updates.cursor.clone();
+                let suggested = updates
+                    .longpolling_timeout_ms
+                    .unwrap_or(DEFAULT_LONGPOLL_MS);
+                timeout_ms = suggested.max(DEFAULT_LONGPOLL_MS) + LONGPOLL_SLACK_MS;
+                let mut delivered = true;
+                for message in updates.messages {
+                    // A page may take longer than the lease to deliver (media,
+                    // a cold wake); renew before each message so no other Pod
+                    // can claim the connection mid-page.
+                    match spec
+                        .offline
+                        .claim(spec.connection, &spec.pod_id, POLLER_LEASE_US)
+                        .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) | Err(_) => return,
+                    }
+                    let Some(inbound) = inbound_from_message(spec.connection, message) else {
+                        continue;
+                    };
+                    // One external message is routed at most once even when a
+                    // cursor write failed and WeChat returns the same page.
+                    if spec
+                        .offline
+                        .inbound_seen(spec.connection, &inbound.message_id)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    let Some(hosting) = spec.hosting.upgrade() else {
+                        return;
+                    };
+                    if let Err(error) = hosting
+                        .route_channel_inbound(spec.space, inbound.clone())
+                        .await
+                    {
+                        delivered = false;
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.manager.route_failed",
+                            space = %spec.space,
+                            connection = %spec.connection,
+                            error = %error,
+                            "an inbound channel message could not be delivered; the page is retried"
+                        );
+                        break;
+                    }
+                    if let Err(error) = spec
+                        .offline
+                        .mark_inbound(spec.connection, &inbound.message_id, "routed")
+                        .await
+                    {
+                        delivered = false;
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.manager.inbound_mark_failed",
+                            space = %spec.space,
+                            connection = %spec.connection,
+                            error = %error,
+                            "a routed channel message could not be recorded; the page is retried"
+                        );
+                        break;
+                    }
+                }
+                if !delivered {
+                    failures = failures.saturating_add(1);
+                    let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+                    if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                        return;
+                    }
+                    continue;
+                }
+                if !next_cursor.is_empty() && next_cursor != spec.cursor {
+                    match spec
+                        .offline
+                        .set_cursor(spec.connection, spec.generation, &next_cursor)
+                        .await
+                    {
+                        Ok(true) => spec.cursor = next_cursor,
+                        Ok(false) => {
+                            // A re-scan replaced this token generation; this
+                            // task has no claim on the new connection.
+                            return;
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "neha::channel",
+                                event = "channel.manager.cursor_write_failed",
+                                space = %spec.space,
+                                connection = %spec.connection,
+                                error = %error,
+                                "a channel sync cursor could not be saved; the page is retried"
+                            );
+                            failures = failures.saturating_add(1);
+                            let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+                            if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                                return;
+                            }
+                        }
+                    }
+                }
+                failures = 0;
+            }
+            Err(error) => match poll_failure(&error) {
+                PollFailure::Stale => {
+                    if let Err(error) = mark_reauth(&spec).await {
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.manager.status_write_failed",
+                            space = %spec.space,
+                            connection = %spec.connection,
+                            error = %error,
+                            "a reauthorization status could not be saved"
+                        );
+                    }
+                    return;
+                }
+                PollFailure::RateLimited => {
+                    if !wait_with_lease(&mut spec, &mut cancel, RATE_LIMIT_PAUSE).await {
+                        return;
+                    }
+                }
+                PollFailure::Other => {
+                    let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+                    failures = failures.saturating_add(1);
+                    let delay = jitter(seconds);
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.poll_failed",
+                        space = %spec.space,
+                        connection = %spec.connection,
+                        generation = spec.generation,
+                        error_kind = channel_error_kind(&error),
+                        retry_in_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                        "a channel poll failed; retrying"
+                    );
+                    if !wait_with_lease(&mut spec, &mut cancel, delay).await {
+                        return;
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Waits while keeping the poller lease fresh, and reports whether to continue.
+async fn wait_with_lease(
+    spec: &mut PollSpec,
+    cancel: &mut watch::Receiver<bool>,
+    duration: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + duration;
+    loop {
+        if spec.hosting.strong_count() == 0 {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return true;
+        }
+        let step = remaining.min(CLAIM_INTERVAL);
+        tokio::select! {
+            _ = cancel.changed() => return false,
+            _ = tokio::time::sleep(step) => {}
+        }
+        match spec
+            .offline
+            .claim(spec.connection, &spec.pod_id, POLLER_LEASE_US)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.lease_failed",
+                    space = %spec.space,
+                    connection = %spec.connection,
+                    error = %error,
+                    "a channel poller could not renew its lease"
+                );
+                return false;
+            }
+        }
+    }
+}
+
+/// How one poll failure is handled.
+enum PollFailure {
+    /// The token was retired; the User must scan again.
+    Stale,
+    /// The channel asked the caller to slow down.
+    RateLimited,
+    /// Anything else is retried with backoff.
+    Other,
+}
+
+/// Classifies one long-poll failure.
+fn poll_failure(error: &neha_channel::ChannelError) -> PollFailure {
+    match error {
+        neha_channel::ChannelError::StaleToken | neha_channel::ChannelError::Http(401) => {
+            PollFailure::Stale
+        }
+        neha_channel::ChannelError::RateLimited => PollFailure::RateLimited,
+        _ => PollFailure::Other,
+    }
+}
+
+/// Returns a stable label for one channel failure, for logs.
+fn channel_error_kind(error: &neha_channel::ChannelError) -> &'static str {
+    match error {
+        neha_channel::ChannelError::Config(_) => "config",
+        neha_channel::ChannelError::Transport(_) => "transport",
+        neha_channel::ChannelError::Timeout => "timeout",
+        neha_channel::ChannelError::Protocol(_) => "protocol",
+        neha_channel::ChannelError::StaleToken => "stale_token",
+        neha_channel::ChannelError::RateLimited => "rate_limited",
+        neha_channel::ChannelError::Http(_) => "http",
+        neha_channel::ChannelError::TooLarge => "too_large",
+        neha_channel::ChannelError::MediaDecrypt => "media_decrypt",
+    }
+}
+
+/// Adds ±20% jitter to one backoff step.
+fn jitter(seconds: u64) -> Duration {
+    // A cheap, allocation-free spread derived from the clock: the retry
+    // cadence must not synchronize every Pod's reconnect.
+    let spread = (now_micros().unsigned_abs() % 401) as f64 / 1_000.0;
+    let factor = 0.8 + spread;
+    let millis = (seconds as f64 * 1_000.0 * factor).max(0.0);
+    Duration::from_millis(u64::try_from(millis as u128).unwrap_or(u64::MAX))
+}
+
+/// Returns whether one stored connection should be polled now.
+fn pollable(status: &str, paused_until: Option<i64>, now: i64) -> bool {
+    match status {
+        STATUS_ACTIVE => true,
+        STATUS_PAUSED => paused_until.is_none_or(|until| until <= now),
+        _ => false,
+    }
+}
+
+/// Converts one protocol message to the shape the Space routes.
+///
+/// A message without a context token cannot be answered, so it is dropped
+/// instead of being routed into a Chat the Space could never reply to.
+fn inbound_from_message(connection: Id, message: InboundMessage) -> Option<ChannelInbound> {
+    let context_token = message.context_token.filter(|token| !token.is_empty())?;
+    Some(ChannelInbound {
+        connection,
+        sender_id: message.sender_id,
+        message_id: message.external_message_id,
+        text: message.text,
+        files: message.files.into_iter().map(inbound_file).collect(),
+        quoted_text: message.quoted_text,
+        context_token,
+        received_at_ms: i64::try_from(message.received_at_ms).unwrap_or(i64::MAX),
+    })
+}
+
+/// Converts one protocol attachment to the Space's inbound File shape.
+fn inbound_file(media: neha_channel::InboundMedia) -> InboundFile {
+    InboundFile {
+        kind: media_kind_label(media.kind).to_owned(),
+        name: media.name,
+        url: media.url,
+        key: media.aes_key,
+        size: media.plain_size,
+    }
+}
+
+/// Returns the stored label of one media kind.
+fn media_kind_label(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Image => "image",
+        MediaKind::Voice => "voice",
+        MediaKind::File => "file",
+        MediaKind::Video => "video",
+    }
+}
+
+/// Records that the token was retired, unless a newer login replaced it.
+async fn mark_reauth(spec: &PollSpec) -> Result<(), String> {
+    let written = spec
+        .offline
+        .set_status(
+            spec.connection,
+            spec.generation,
+            STATUS_REAUTH_REQUIRED,
+            Some("stale token"),
+            None,
+        )
+        .await?;
+    if !written {
+        return Ok(());
+    }
+    // The open runtime keeps its own readable copy for outbound delivery; the
+    // database write alone would leave it delivering a token WeChat retired.
+    if let Some(hosting) = spec.hosting.upgrade() {
+        let server = hosting
+            .spaces
+            .lock()
+            .await
+            .get(&spec.space)
+            .map(|runtime| std::sync::Arc::clone(&runtime.server));
+        if let Some(server) = server
+            && server
+                .channels
+                .connection(spec.connection)
+                .is_some_and(|connection| connection.token_generation == spec.generation)
+        {
+            server
+                .channels
+                .mark_reauthorization(spec.connection, spec.generation, "stale token")
+                .await;
+        }
+    }
+    Ok(())
+}
+
+/// Pauses one connection that cannot currently deliver.
+async fn pause_connection(spec: &PollSpec, reason: &str) -> Result<(), String> {
+    let until = now_micros().saturating_add(CLIENT_PAUSE_US);
+    let written = spec
+        .offline
+        .set_status(
+            spec.connection,
+            spec.generation,
+            STATUS_PAUSED,
+            Some(reason),
+            Some(until),
+        )
+        .await?;
+    if !written {
+        return Ok(());
+    }
+    if let Some(hosting) = spec.hosting.upgrade() {
+        let server = hosting
+            .spaces
+            .lock()
+            .await
+            .get(&spec.space)
+            .map(|runtime| std::sync::Arc::clone(&runtime.server));
+        if let Some(server) = server {
+            server
+                .channels
+                .mark_paused(spec.connection, spec.generation, reason, until)
+                .await;
+        }
+    }
+    Ok(())
+}
+
+/// Returns the Pod addresses that currently own Cluster Spaces.
+#[cfg(feature = "postgres")]
+async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> Vec<String> {
+    let Some(pool) = hosting.cp.store.control_pool() else {
+        return Vec::new();
+    };
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT pod_addr FROM cluster_nodes \
+          WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
+            AND NOT draining AND pod_addr <> ''"
+    )))
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default()
+}
+
+/// A Local or Standalone deployment has one poller and no election.
+#[cfg(not(feature = "postgres"))]
+async fn cluster_pods(_hosting: &Arc<DeploymentRuntime>) -> Vec<String> {
+    Vec::new()
+}
+
+/// Returns this connection's highest-scoring live Pod.
+fn rendezvous_winner(connection: Id, pods: &[String]) -> Option<&str> {
+    let text = connection.to_string();
+    pods.iter()
+        .max_by_key(|pod| {
+            let mut hasher = Sha1::new();
+            hasher.update(text.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(pod.as_bytes());
+            let digest = hasher.finalize();
+            u64::from_be_bytes(digest[..8].try_into().unwrap_or([0; 8]))
+        })
+        .map(String::as_str)
+}
+
+/// Returns whether this Pod should poll one connection now.
+///
+/// The database lease still arbitrates; the rendezvous only keeps every Pod
+/// from racing for a connection another live Pod should own. An expired lease
+/// admits any Pod, so a live-but-stuck preferred Pod cannot starve a takeover.
+fn this_pod_polls(
+    pod_id: &str,
+    pods: &[String],
+    connection: Id,
+    row: &crate::store::StoredChannelConnection,
+) -> bool {
+    let Some(winner) = rendezvous_winner(connection, pods) else {
+        return true;
+    };
+    if winner == pod_id || row.poller_pod_id.as_deref() == Some(pod_id) {
+        return true;
+    }
+    row.poller_lease_until
+        .is_none_or(|until| until <= now_micros())
+}
+
+/// Returns the poller identity this Pod writes on a claimed connection.
+#[cfg_attr(not(feature = "postgres"), allow(unused_variables))]
+fn pod_id(hosting: &DeploymentRuntime) -> String {
+    #[cfg(feature = "postgres")]
+    if let Some(node) = hosting.cluster_node.as_ref() {
+        return node.pod_id().to_string();
+    }
+    "local".to_owned()
+}
+
+impl DeploymentRuntime {
+    /// Delivers one inbound message to the runtime that owns its Space.
+    ///
+    /// Local and cold Spaces open on this Pod; a remote Owner receives the
+    /// message over the signed internal route instead. The poller never opens
+    /// an arbitrary remote Space: it forwards only to the Owner the deployment
+    /// directory names.
+    pub(crate) async fn route_channel_inbound(
+        self: &Arc<Self>,
+        space: Id,
+        inbound: ChannelInbound,
+    ) -> Result<(), HostingError> {
+        if self.role == Role::Host {
+            return Err(HostingError::OwnerMoved);
+        }
+        #[cfg(feature = "postgres")]
+        if self.cp.cluster_pool.is_some() {
+            return match self.owner(space).await? {
+                Owner::Local { .. } | Owner::Cold { .. } => {
+                    self.deliver_channel_inbound_local(space, inbound).await
+                }
+                Owner::Remote { address } => {
+                    Box::pin(self.forward_channel_inbound(&address, space, &inbound)).await
+                }
+                Owner::Unavailable => Err(HostingError::Unavailable(
+                    "the Space Owner is unavailable".to_owned(),
+                )),
+            };
+        }
+        self.deliver_channel_inbound_local(space, inbound).await
+    }
+
+    /// Resolves one Host Account to its Space-local Account.
+    ///
+    /// Channel rows key on the Space-local User, while freeze and leave name a
+    /// Host Account. An open runtime answers from its identity store; a cold
+    /// Space answers from the Record directory projection.
+    pub(crate) async fn local_space_user(&self, space: Id, host_user: Id) -> Option<Id> {
+        let subject = self.cp.subject(space, host_user);
+        if let Some(runtime) = self
+            .spaces
+            .try_lock()
+            .ok()
+            .and_then(|spaces| spaces.get(&space).cloned())
+            && let Ok(Some(account)) = runtime
+                .server
+                .identity
+                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+                .await
+        {
+            return Some(account.id);
+        }
+        self.cp
+            .space_backend
+            .read_directory(space)
+            .await
+            .ok()
+            .and_then(|directory| directory.accounts.get(&subject).copied())
+    }
+
+    /// Ends every channel connection of one Space and removes its credentials.
+    pub(crate) async fn disable_space_channels(&self, space: Id) -> Result<(), HostingError> {
+        let runtime = self
+            .spaces
+            .try_lock()
+            .ok()
+            .and_then(|spaces| spaces.get(&space).cloned());
+        if let Some(runtime) = runtime {
+            let mut users = runtime
+                .server
+                .channels
+                .connections()
+                .into_iter()
+                .map(|connection| connection.user_id)
+                .collect::<Vec<_>>();
+            users.sort_unstable();
+            users.dedup();
+            for user in users {
+                if let Err(error) = runtime.server.channels.disable_user(user).await {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.space_disable_failed",
+                        space = %space,
+                        user = %user,
+                        error = %error,
+                        "a Space's channel connection could not be disabled"
+                    );
+                }
+            }
+            return Ok(());
+        }
+        let offline = self.offline_space(space).await?;
+        let rows = offline.connections().await.map_err(HostingError::Message)?;
+        for row in rows {
+            let _ = offline.delete_secret(&secret_name(row.id)).await;
+            let _ = offline.delete_origins(row.id).await;
+            let _ = offline.delete_inbound(row.id).await;
+            let _ = offline
+                .set_status(row.id, row.token_generation, STATUS_DISABLED, None, None)
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Ends one User's channel connection in one Space after a freeze or a
+    /// Membership departure, and removes the credentials it held.
+    pub(crate) async fn disable_user_channels(
+        &self,
+        space: Id,
+        host_user: Id,
+    ) -> Result<(), HostingError> {
+        let Some(user) = self.local_space_user(space, host_user).await else {
+            return Ok(());
+        };
+        let runtime = self
+            .spaces
+            .try_lock()
+            .ok()
+            .and_then(|spaces| spaces.get(&space).cloned());
+        if let Some(runtime) = runtime {
+            runtime.server.channels.disable_user(user).await?;
+            return Ok(());
+        }
+        let offline = self.offline_space(space).await?;
+        let ids = offline
+            .disable_user(user)
+            .await
+            .map_err(HostingError::Message)?;
+        for id in ids {
+            if let Err(error) = offline.delete_secret(&secret_name(id)).await {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.secret_delete_failed",
+                    space = %space,
+                    connection = %id,
+                    error_kind = crate::channel::service::secret_error_kind(&error),
+                    "a disabled channel token could not be removed"
+                );
+            }
+            let _ = offline.delete_origins(id).await;
+            let _ = offline.delete_inbound(id).await;
+        }
+        Ok(())
+    }
+
+    /// Delivers one message to a Space runtime on this Pod, opening it first
+    /// when this Pod owns it.
+    async fn deliver_channel_inbound_local(
+        self: &Arc<Self>,
+        space: Id,
+        inbound: ChannelInbound,
+    ) -> Result<(), HostingError> {
+        let mut runtime = self.spaces.lock().await.get(&space).cloned();
+        if runtime.is_none() {
+            match self.wake_space_local(space).await {
+                Ok(()) => {}
+                Err(HostingError::OwnerMoved) => {
+                    #[cfg(feature = "postgres")]
+                    {
+                        if self.cp.cluster_pool.is_some()
+                            && let Owner::Remote { address } = self.owner(space).await?
+                        {
+                            return Box::pin(
+                                self.forward_channel_inbound(&address, space, &inbound),
+                            )
+                            .await;
+                        }
+                    }
+                    return Err(HostingError::OwnerMoved);
+                }
+                Err(error) => return Err(error),
+            }
+            runtime = self.spaces.lock().await.get(&space).cloned();
+        }
+        let Some(runtime) = runtime else {
+            return Err(HostingError::Unavailable(
+                "the Space Owner has no open runtime".to_owned(),
+            ));
+        };
+        crate::channel::inbound::handle(&runtime.server, inbound)
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))
+    }
+
+    /// Forwards one message to the Owner Pod, retrying once after a `421`.
+    #[cfg(feature = "postgres")]
+    async fn forward_channel_inbound(
+        self: &Arc<Self>,
+        address: &str,
+        space: Id,
+        inbound: &ChannelInbound,
+    ) -> Result<(), HostingError> {
+        let mut address = address.to_owned();
+        let mut retried = false;
+        loop {
+            match self.post_channel_inbound(&address, space, inbound).await {
+                Ok(()) => return Ok(()),
+                Err(HostingError::OwnerMoved) if !retried => {
+                    retried = true;
+                    #[cfg(feature = "postgres")]
+                    match self.owner(space).await? {
+                        Owner::Remote { address: next } => {
+                            address = next;
+                            continue;
+                        }
+                        Owner::Local { .. } | Owner::Cold { .. } => {
+                            return Box::pin(
+                                self.deliver_channel_inbound_local(space, inbound.clone()),
+                            )
+                            .await;
+                        }
+                        Owner::Unavailable => {
+                            return Err(HostingError::Unavailable(
+                                "the Space Owner is unavailable".to_owned(),
+                            ));
+                        }
+                    }
+                    #[cfg(not(feature = "postgres"))]
+                    return Err(HostingError::OwnerMoved);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Posts one message to a Space Owner Pod over the signed internal route.
+    #[cfg(feature = "postgres")]
+    async fn post_channel_inbound(
+        self: &Arc<Self>,
+        address: &str,
+        space: Id,
+        inbound: &ChannelInbound,
+    ) -> Result<(), HostingError> {
+        let path = format!("/internal/spaces/{space}/channel-inbound");
+        let url = reqwest::Url::parse(&format!("http://{address}{path}"))
+            .map_err(|error| HostingError::Message(format!("the Owner Pod address: {error}")))?;
+        let host = url
+            .host_str()
+            .map(|host| match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            })
+            .ok_or_else(|| HostingError::Message("the Owner Pod URL has no host".to_owned()))?;
+        let uri = path.parse::<axum::http::Uri>().map_err(|error| {
+            HostingError::Message(format!("the Owner Pod channel path: {error}"))
+        })?;
+        let signature = self
+            .cp
+            .proxy
+            .sign_internal(&axum::http::Method::POST, &uri, &host)
+            .ok_or_else(|| {
+                HostingError::Message("the Gateway secret is not configured".to_owned())
+            })?;
+        let sent = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.cp
+                .mail_http
+                .post(url)
+                .header("host", host)
+                .header(neha::cluster::GATEWAY_SIGNATURE_HEADER, signature)
+                .json(inbound)
+                .timeout(Duration::from_secs(2))
+                .send(),
+        )
+        .await
+        .map_err(|_| {
+            HostingError::Unavailable("the Owner Pod channel request timed out".to_owned())
+        })?;
+        let response = sent.map_err(|error| {
+            HostingError::Unavailable(format!("the Owner Pod channel request failed: {error}"))
+        })?;
+        if response.status().is_success() {
+            Ok(())
+        } else if response.status() == axum::http::StatusCode::MISDIRECTED_REQUEST {
+            Err(HostingError::OwnerMoved)
+        } else {
+            Err(HostingError::Unavailable(format!(
+                "the Owner Pod channel request returned {}",
+                response.status()
+            )))
+        }
+    }
+
+    /// Returns the offline backend for one Space, from the deployment's pools.
+    async fn offline_backend(&self, space: Id) -> Result<OfflineBackend, String> {
+        let path = self.space_path(space);
+        #[cfg(feature = "postgres")]
+        if let Some(pool) = self.cp.cluster_pool.as_ref() {
+            tokio::fs::create_dir_all(&path)
+                .await
+                .map_err(|error| error.to_string())?;
+            let home = Home::resolve(path).map_err(|error| error.to_string())?;
+            return Ok(OfflineBackend::Postgres {
+                home,
+                pool: pool.clone(),
+                space,
+            });
+        }
+        let home = Home::resolve(path).map_err(|error| error.to_string())?;
+        Ok(OfflineBackend::Sqlite { home })
+    }
+
+    /// Opens one Space's Record without a runtime.
+    async fn offline_space(&self, space: Id) -> Result<Arc<OfflineSpace>, HostingError> {
+        let backend = self
+            .offline_backend(space)
+            .await
+            .map_err(HostingError::Message)?;
+        OfflineSpace::open(backend)
+            .await
+            .map(Arc::new)
+            .map_err(HostingError::Message)
+    }
+}

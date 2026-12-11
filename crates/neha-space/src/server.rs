@@ -17,7 +17,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware;
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, patch, post};
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, MAX_PAGE_BYTES};
@@ -203,6 +203,8 @@ pub struct SpaceServer {
     proxy: ProxyConfig,
     /// The installed browser clients' push subscriptions.
     pub(crate) push: std::sync::Arc<crate::push::Push>,
+    /// The Space's external chat channels (WeChat ClawBot).
+    pub(crate) channels: std::sync::Arc<crate::channel::Channels>,
     /// Serializes delegated Membership creation and its join-event repair.
     provisioning: tokio::sync::Mutex<()>,
 }

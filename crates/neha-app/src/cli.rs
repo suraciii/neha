@@ -18,6 +18,7 @@ mod approvals;
 mod attention;
 mod board;
 mod bot;
+mod channel;
 mod chats;
 mod computer;
 mod connect;
@@ -217,6 +218,11 @@ enum Top {
         #[command(subcommand)]
         command: chats::ChatCommand,
     },
+    /// Bind an external chat channel and manage its target Bot and sync mode.
+    Channel {
+        #[command(subcommand)]
+        command: channel::ChannelCommand,
+    },
     /// Create and manage Groups and their members.
     Group {
         #[command(subcommand)]
@@ -389,6 +395,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Computer { command } => computer::run(command).await,
         Top::Supervisor(command) => supervisor::run(*command).await,
         Top::Chat { command } => chats::chat(command).await,
+        Top::Channel { command } => channel::run(command).await,
         Top::Group { command } => chats::group(command).await,
         Top::Task { command } => board::task(command).await,
         Top::Board { command } => board::board(command).await,

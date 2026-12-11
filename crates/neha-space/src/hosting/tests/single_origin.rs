@@ -10,17 +10,17 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::*;
 
-struct SingleFixture {
-    _directory: TempDir,
-    _running: RunningHosting,
-    base: String,
-    authority: String,
-    origin: String,
-    client: reqwest::Client,
+pub(super) struct SingleFixture {
+    pub(super) _directory: TempDir,
+    pub(super) _running: RunningHosting,
+    pub(super) base: String,
+    pub(super) authority: String,
+    pub(super) origin: String,
+    pub(super) client: reqwest::Client,
 }
 
 impl SingleFixture {
-    async fn start(deployment: crate::config::DeploymentMode, hosted: bool) -> Self {
+    pub(super) async fn start(deployment: crate::config::DeploymentMode, hosted: bool) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
         std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
@@ -76,7 +76,7 @@ impl SingleFixture {
         }
     }
 
-    async fn get(&self, path: &str, cookie: Option<&str>) -> reqwest::Response {
+    pub(super) async fn get(&self, path: &str, cookie: Option<&str>) -> reqwest::Response {
         let mut request = self
             .client
             .get(format!("{}{path}", self.base))
@@ -87,7 +87,12 @@ impl SingleFixture {
         request.send().await.expect("a response")
     }
 
-    async fn post(&self, path: &str, cookie: Option<&str>, body: Value) -> reqwest::Response {
+    pub(super) async fn post(
+        &self,
+        path: &str,
+        cookie: Option<&str>,
+        body: Value,
+    ) -> reqwest::Response {
         let mut request = self
             .client
             .post(format!("{}{path}", self.base))
@@ -100,7 +105,7 @@ impl SingleFixture {
         request.send().await.expect("a response")
     }
 
-    async fn patch(&self, path: &str, cookie: &str, body: Value) -> reqwest::Response {
+    pub(super) async fn patch(&self, path: &str, cookie: &str, body: Value) -> reqwest::Response {
         self.client
             .patch(format!("{}{path}", self.base))
             .header(reqwest::header::HOST, &self.authority)
@@ -112,7 +117,7 @@ impl SingleFixture {
             .expect("a response")
     }
 
-    async fn delete(&self, path: &str, cookie: &str) -> reqwest::Response {
+    pub(super) async fn delete(&self, path: &str, cookie: &str) -> reqwest::Response {
         self.client
             .delete(format!("{}{path}", self.base))
             .header(reqwest::header::HOST, &self.authority)
@@ -123,7 +128,7 @@ impl SingleFixture {
             .expect("a response")
     }
 
-    async fn set_up(&self, hosted: bool) -> String {
+    pub(super) async fn set_up(&self, hosted: bool) -> String {
         let setup_url = self._running.setup_url().expect("a one-time setup URL");
         let token = reqwest::Url::parse(setup_url)
             .expect("a setup URL")

@@ -26,6 +26,7 @@ use super::{
 mod admin;
 mod admission;
 mod billing;
+mod channel;
 mod dual_origin;
 mod identity;
 mod invitations;

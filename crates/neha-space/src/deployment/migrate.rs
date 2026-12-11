@@ -38,6 +38,7 @@ use crate::postgres::{self, PostgresError};
 use crate::projection::ProjectionTrust;
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
+    V42_TABLES,
 };
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
@@ -361,6 +362,7 @@ async fn migrate_locked(
                     space.can_copy_projections(),
                     space.can_copy_v38(),
                     space.can_copy_v40(),
+                    space.can_copy_v42(),
                 )
                 .await?;
                 for plan in &space_plans {
@@ -419,6 +421,7 @@ async fn migrate_locked(
                 space.can_copy_projections(),
                 space.can_copy_v38(),
                 space.can_copy_v40(),
+                space.can_copy_v42(),
             )
             .await?;
             for plan in &space_plans {
@@ -601,6 +604,10 @@ impl SourceSpace {
 
     fn can_copy_v40(&self) -> bool {
         self.schema_version >= 40
+    }
+
+    fn can_copy_v42(&self) -> bool {
+        self.schema_version >= 42
     }
 }
 
@@ -802,6 +809,7 @@ impl SourceSpace {
                     || V38_TABLES.contains(&table.as_str())
                     || V38_PROJECTION_TABLES.contains(&table.as_str())
                     || V40_TABLES.contains(&table.as_str())
+                    || V42_TABLES.contains(&table.as_str())
                     || table.starts_with("proj_messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
@@ -860,6 +868,20 @@ impl SourceSpace {
         // Schema 39 sources predate the Hosted Compute ledger; the target
         // treats it as synthetic and starts it empty instead of refusing.
         for table in V40_TABLES {
+            if tables.contains(table) {
+                columns.insert(
+                    table.to_owned(),
+                    table_columns(&mut connection, table).await?,
+                );
+                counts.insert(
+                    table.to_owned(),
+                    count_sqlite(&mut connection, table).await?,
+                );
+            }
+        }
+        // Schema 40 sources predate the external channel tables; the target
+        // treats them as synthetic and starts them empty instead of refusing.
+        for table in V42_TABLES {
             if tables.contains(table) {
                 columns.insert(
                     table.to_owned(),
@@ -1196,6 +1218,8 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "compute_usage_records" => &["id"],
         "space_quota_policy" => &["policy_key"],
         "space_member_quotas" => &["user_id"],
+        "channel_connections" => &["id"],
+        "channel_run_origins" => &["run_id"],
         other => panic!("no primary key for {other}"),
     }
 }
@@ -1574,6 +1598,7 @@ async fn build_space_plans(
     include_projections: bool,
     include_v38: bool,
     include_v40: bool,
+    include_v42: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let mut plans = Vec::new();
     for table in SPACE_SOURCE_TABLES
@@ -1583,6 +1608,7 @@ async fn build_space_plans(
         .chain(V38_TABLES)
         .chain(V38_PROJECTION_TABLES)
         .chain(V40_TABLES)
+        .chain(V42_TABLES)
     {
         let columns = target_columns(connection, table).await?;
         require(
@@ -1618,7 +1644,8 @@ async fn build_space_plans(
                 || (!include_projections && V37_TABLES.contains(&table))
                 || (!include_projections && V38_PROJECTION_TABLES.contains(&table))
                 || (!include_v38 && V38_TABLES.contains(&table))
-                || (!include_v40 && V40_TABLES.contains(&table)),
+                || (!include_v40 && V40_TABLES.contains(&table))
+                || (!include_v42 && V42_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1800,7 +1827,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 40 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 11 and 12 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 40 and 41 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 11 and 12 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -1820,9 +1847,10 @@ async fn verify_target_versions(
     if !postgres::v37_tables_present(connection).await?
         || !postgres::v38_tables_present(connection).await?
         || !postgres::v40_tables_present(connection).await?
+        || !postgres::v42_tables_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {}/{} has no schema 37, 38, or 40 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema: Space {}/{} has no schema 37, 38, 40, or 41 objects; run migrate-schema --expand before migration",
             space_version,
             space_minimum.expect("supported Space minimum")
         )));
@@ -1927,6 +1955,7 @@ async fn target_has_data(
             .chain(V38_TABLES)
             .chain(V38_PROJECTION_TABLES)
             .chain(V40_TABLES)
+            .chain(V42_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
         {
             if table_exists(connection, table).await? {
@@ -2586,6 +2615,7 @@ async fn verify_space_in_transaction(
         let (source_checksum, target_checksum) = if is_rebuilt_projection
             || V38_TABLES.contains(&plan.target.as_str())
             || V40_TABLES.contains(&plan.target.as_str())
+            || V42_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
                 (
@@ -2725,6 +2755,14 @@ fn render_source_only(report: &mut String, source: &SourceLayout) -> Result<(), 
             .ok();
         }
         for table in V40_TABLES {
+            writeln!(
+                report,
+                "  {table}: {} -> -",
+                space.counts.get(table).copied().unwrap_or(0)
+            )
+            .ok();
+        }
+        for table in V42_TABLES {
             writeln!(
                 report,
                 "  {table}: {} -> -",

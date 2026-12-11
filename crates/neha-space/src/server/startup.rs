@@ -712,6 +712,8 @@ impl SpaceServer {
             policy.security,
         )
         .await?;
+        let secrets = Arc::new(secrets);
+        let channels = crate::channel::Channels::open(store.record(), Arc::clone(&secrets)).await;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
         let fanout = Arc::new(crate::server::FanoutRouter::default());
@@ -786,7 +788,7 @@ impl SpaceServer {
                 blobs: Arc::new(blobs),
                 state: state.clone(),
                 runtime: Arc::clone(&runtime),
-                secrets: Arc::new(secrets),
+                secrets: Arc::clone(&secrets),
                 catalog,
                 events,
                 fanout: Arc::clone(&fanout),
@@ -849,6 +851,7 @@ impl SpaceServer {
             browser_authority: Mutex::new(None),
             proxy,
             push,
+            channels,
             provisioning: tokio::sync::Mutex::new(()),
         };
         if shared.is_some() {
@@ -1141,6 +1144,19 @@ impl SpaceServer {
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/logout", post(logout))
             .route("/api/push", get(push_status))
+            .route("/api/channels", get(crate::channel::api::list))
+            .route(
+                "/api/channels/weixin/auth/start",
+                post(crate::channel::api::auth_start),
+            )
+            .route(
+                "/api/channels/weixin/auth/{auth}",
+                get(crate::channel::api::auth_poll),
+            )
+            .route(
+                "/api/channels/{kind}",
+                patch(crate::channel::api::patch).delete(crate::channel::api::disconnect),
+            )
             .route(
                 "/api/push/subscriptions",
                 post(push_subscribe).delete(push_unsubscribe),

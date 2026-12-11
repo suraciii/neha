@@ -343,6 +343,10 @@ _Avoid_: home, DM, 1:1, main chat, private chat
 A Chat or a Group, named together when a rule applies to either: a Run belongs to one, a Message is written into one, and a client follows one at a time. The two remain distinct kinds; a Conversation reference names one and owns only the stream and access boundary they share.
 _Avoid_: thread, channel, room, chat (as the term for both), context window
 
+**Chat channel**:
+A delivery layer that carries one User's Chat to an external messaging account, beside the browser Client, the CLI, and Web Push. It holds no conversation or Record of its own; a Computer channel is a different thing.
+_Avoid_: IM integration, WeChat bridge, connector
+
 **Group**:
 A conversation among Users and Bots in one Space. Group Grants decide who reads and posts; a public Group is visible to every Space User. Tasks, Handoffs, and Approvals happen in it.
 _Avoid_: channel, room, chat (unqualified), thread (as a container)

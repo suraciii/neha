@@ -5,6 +5,7 @@
 //! server, clients, and the TypeScript wire generator (`neha-wire`).
 
 pub mod catalog;
+pub mod channel;
 pub mod directory;
 pub mod identity;
 pub mod plugins;
