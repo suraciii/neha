@@ -5,8 +5,9 @@ use neha::record::{Author, EventDraft, EventKind, PageAccess, PageTransferred, U
 use neha::time::Timestamp;
 use serde_json::json;
 
+use crate::error::{ApiError, identity_error};
 use crate::identity::Account;
-use crate::server::{ApiError, SpaceServer, identity_error};
+use crate::server::SpaceServer;
 
 use super::{
     CommandContext, append, append_confirming, append_with_secrets,
@@ -139,7 +140,7 @@ pub(crate) async fn remove(
 ) -> Result<(), ApiError> {
     let Some(account) = server
         .identity
-        .delegated_account(crate::server::DELEGATED_ISSUER, subject)
+        .delegated_account(crate::seam::DELEGATED_ISSUER, subject)
         .await
         .map_err(identity_error)?
     else {

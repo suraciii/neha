@@ -13,8 +13,8 @@ use neha::error::ErrorCode;
 use neha::record::ComputerSharing;
 
 use crate::computer_link::AccessCapabilities;
+use crate::error::identity_error;
 use crate::identity::PairingRequest;
-use crate::server::identity_error;
 use crate::workers::WorkerPhase;
 
 use super::*;

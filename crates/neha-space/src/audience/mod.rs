@@ -741,7 +741,7 @@ impl Visibility {
 
         for board in boards {
             if let Some(board) = state.boards.get(&board)
-                && crate::board::readable(state, board, account, view.administers)
+                && state.board_readable(board, account, view.administers)
             {
                 view.readable_boards.insert(board.board);
             }

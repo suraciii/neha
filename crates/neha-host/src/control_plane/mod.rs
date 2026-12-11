@@ -1,0 +1,524 @@
+//! The Control Plane: Accounts, Sessions, the offline Space directory,
+//! Deployment Providers and credits, keys, and the root-domain HTTP surface.
+//!
+//! This half of `neha-host` never opens a Space and never names the server
+//! runtime type, a command, a run, or the Space state. Its only contact with a live
+//! Deployment is the narrow [`seam::SpaceControl`] it installs once the
+//! deployment runtime exists; every adapter points Runtime → Control Plane.
+
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use neha::id::Id;
+use neha::seq::Seq;
+use neha::time::Timestamp;
+use neha_space::config::{AddressMode, DeploymentPolicy, Storage};
+use neha_space::identity::{MAX_DISPLAY_NAME_CHARS, SessionClient};
+use neha_space::proxy::ProxyConfig;
+use neha_space::space_backend::{SpaceBackend, SpaceBackendError};
+#[cfg(feature = "postgres")]
+use sqlx::Row as _;
+
+pub mod address;
+pub(crate) mod connect;
+pub(crate) mod credits;
+pub(crate) mod directory;
+pub(crate) mod identity;
+pub(crate) mod key;
+pub(crate) mod mail;
+pub(crate) mod providers;
+pub(crate) mod recovery;
+pub(crate) mod routes;
+pub(crate) mod seam;
+pub(crate) mod security;
+
+pub(crate) use crate::auth::state::{self as auth_state, AuthStateBackend};
+pub(crate) use crate::store::{
+    self, DeviceApproval, DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAccount,
+    HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
+    HostSpaceInvitationSummary, HostStore, SCHEMA_VERSION as HOST_SCHEMA_VERSION,
+};
+pub(crate) use crate::types::*;
+#[allow(unused_imports)]
+pub(in crate::control_plane) use address::validate;
+#[allow(unused_imports)]
+pub(in crate::control_plane) use credits::{
+    AdminBillingConfigPatch, AdminCreditAdjustmentResponse, AdminCreditsOverview,
+    AdminSpaceCreditDetail,
+};
+#[allow(unused_imports)]
+pub(in crate::control_plane) use providers::{
+    AdminAddProviderRequest, AdminPreviewProviderRequest, AdminUpdateModelRequest,
+};
+use seam::SpaceControl;
+#[allow(unused_imports)]
+pub(in crate::control_plane) use security::HostLogin;
+
+#[cfg(test)]
+mod tests;
+
+/// Which deployment origin a Control Plane request addressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostOriginKind {
+    /// The deployment's canonical root or Local browser origin.
+    Local,
+    /// The external HTTPS origin a Local Space additionally serves.
+    External,
+}
+
+/// One Control Plane request's resolved origin and cookie policy.
+#[derive(Clone, Debug)]
+pub(crate) struct HostOrigin {
+    /// Which origin shape the request named.
+    pub kind: HostOriginKind,
+    /// The canonical origin, with no trailing slash.
+    pub origin: String,
+    /// Whether the origin is served over TLS.
+    pub secure: bool,
+    /// The Host Session cookie name this origin uses.
+    pub cookie_name: String,
+}
+
+/// The deployment-wide data and identity state one Control Plane owns.
+pub(crate) struct ControlPlane {
+    /// The deployment root, origin, domain, mailer, and UI location.
+    pub(crate) config: Config,
+    /// The resolved deployment policy.
+    pub(crate) policy: DeploymentPolicy,
+    /// Where Space File bytes live.
+    pub(crate) storage: Storage,
+    /// The deployment database.
+    pub(crate) store: HostStore,
+    /// The schema version this build expects.
+    pub(crate) host_schema_version: i64,
+    /// Offline Space reads for the directory and lifecycle decisions.
+    pub(crate) space_backend: Arc<dyn SpaceBackend>,
+    /// The Deployment key that seals collection tokens and member subjects.
+    pub(crate) key: [u8; 32],
+    /// Sign-in budget, email-code, and WebAuthn state.
+    pub(crate) auth_state: Arc<dyn AuthStateBackend>,
+    /// The deployment's Passkey configuration for its canonical origin.
+    pub(crate) passkeys: Option<crate::auth::passkey::Passkeys>,
+    /// The Passkey configuration for the external HTTPS origin a Local Space
+    /// also serves. Its RP ID is that host, so a credential registered there
+    /// would not verify under the loopback RP ID, and vice versa.
+    pub(crate) external_passkeys: Option<crate::auth::passkey::Passkeys>,
+    /// Authenticator enrollment challenges.
+    pub(crate) authenticators: crate::auth::authenticator::Challenges,
+    /// The proxy policy every Space inherits.
+    pub(crate) proxy: ProxyConfig,
+    /// The bounded password-hashing pool.
+    pub(crate) password_work: Arc<tokio::sync::Semaphore>,
+    /// Serializes Account freeze and resume decisions.
+    pub(crate) account_changes: tokio::sync::Mutex<()>,
+    /// The HTTP client that delivers email.
+    pub(crate) mail_http: reqwest::Client,
+    /// Deployment Model catalog metadata.
+    pub(crate) catalog: neha_space::model::catalog::CatalogStore,
+    /// How open registration is gated.
+    pub(crate) env_registration_mode: crate::RegistrationMode,
+    /// The default Space quota per Account.
+    pub(crate) env_default_space_quota: u32,
+    #[cfg(feature = "postgres")]
+    /// The Cluster business database pool for advisory locks and directory reads.
+    pub(crate) cluster_pool: Option<sqlx::PgPool>,
+    /// The deployment runtime installed behind the seam, once it exists.
+    pub(crate) space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
+    /// Whether this deployment started shutting down its listener and Spaces.
+    ///
+    /// Readiness answers `503` from the first stop request on, so a Service
+    /// removes this Pod before its Spaces release their leases.
+    pub(crate) draining: std::sync::atomic::AtomicBool,
+    /// The listener's graceful-shutdown signal, installed once it starts.
+    pub(crate) shutdown: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+}
+
+impl ControlPlane {
+    /// Installs the listener's graceful-shutdown receiver.
+    ///
+    /// The start path calls this once before the listener accepts requests, so
+    /// the stop can end it without dropping in-flight HTTP connections.
+    pub(crate) fn install_shutdown_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        *self
+            .shutdown
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender);
+        receiver
+    }
+
+    /// Marks this deployment as shutting down.
+    ///
+    /// Idempotent, and deliberately separate from the listener stop: readiness
+    /// must answer `503` for the whole drain, while the listener keeps serving
+    /// the Spaces this Pod still holds until they are released.
+    pub(crate) fn begin_shutdown(&self) {
+        self.draining
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Returns whether this deployment stopped taking new work.
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.draining.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Ends the listener's graceful accept loop.
+    ///
+    /// Called once every Space is released, so the last in-flight HTTP request
+    /// finishes instead of being reset by an abort.
+    pub(crate) fn stop_listener(&self) {
+        let sender = self
+            .shutdown
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(sender) = sender.as_ref() {
+            let _ = sender.send(true);
+        }
+    }
+
+    /// Installs the running Deployment behind the Control Plane seam.
+    pub(crate) fn install_space_control(&self, control: Arc<dyn SpaceControl>) {
+        *self
+            .space_control
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(control);
+    }
+
+    /// Returns the installed deployment runtime seam.
+    ///
+    /// Every caller runs inside a started Deployment except a few state-only
+    /// backend tests, which never reach these paths.
+    pub(crate) fn space_control(&self) -> Result<Arc<dyn SpaceControl>, HostingError> {
+        self.space_control
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                HostingError::Unavailable("the deployment runtime is not available".to_owned())
+            })
+    }
+}
+
+impl ControlPlane {
+    /// Returns the Account that must be the only Operator after reconciling a
+    /// single-Space Owner. Multi-Space Deployments keep Operator authority
+    /// independent of any one Space Owner.
+    pub(crate) fn directory_operator_owner(&self, owner: Id) -> Option<Id> {
+        matches!(
+            self.policy.address_mode,
+            neha_space::config::AddressMode::SingleOrigin { .. }
+        )
+        .then_some(owner)
+    }
+
+    /// Returns the deployment's data root.
+    #[cfg(test)]
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.config.root
+    }
+
+    /// Returns the deployment database.
+    #[must_use]
+    pub fn store(&self) -> &HostStore {
+        &self.store
+    }
+
+    /// Returns the base domain.
+    #[must_use]
+    pub fn domain(&self) -> &str {
+        &self.config.domain
+    }
+
+    /// Returns the built browser client directory.
+    #[must_use]
+    pub fn ui(&self) -> Option<&PathBuf> {
+        self.config.ui.as_ref()
+    }
+
+    /// Returns the root domain's origin.
+    #[must_use]
+    pub fn public_origin(&self) -> String {
+        self.config.origin.clone()
+    }
+
+    /// Returns the external HTTPS origin this deployment also serves.
+    #[must_use]
+    pub fn external_origin(&self) -> Option<&str> {
+        self.config.external_origin.as_deref()
+    }
+
+    /// Returns the origin a link meant to be shared names.
+    ///
+    /// When the deployment serves an external origin, a link another device
+    /// opens must use it; the loopback origin reaches only this machine.
+    #[must_use]
+    pub fn sharing_origin(&self) -> String {
+        self.external_origin()
+            .unwrap_or(&self.config.origin)
+            .trim_end_matches('/')
+            .to_owned()
+    }
+
+    /// Returns the origin a phone's `/connect` link names.
+    ///
+    /// A Local single-Space deployment uses its external origin. A Hosted
+    /// single-Space deployment serves one public origin, and its `/connect`
+    /// page lives there. A multi-Space deployment has no single page to name,
+    /// so it offers no QR link.
+    #[must_use]
+    pub fn connect_origin(&self) -> Option<String> {
+        if let Some(external) = self.external_origin() {
+            return Some(external.to_owned());
+        }
+        let origin = self.public_origin();
+        (self.single_origin() && origin.starts_with("https://")).then_some(origin)
+    }
+
+    /// Resolves the deployment origin one request's Host names.
+    ///
+    /// A Local Space with remote access answers on its loopback origin and one
+    /// external HTTPS origin; every other deployment has exactly the configured
+    /// root origin. A Host that names neither is a request for another site.
+    #[must_use]
+    pub fn request_origin(&self, headers: &axum::http::HeaderMap) -> Option<HostOrigin> {
+        let host = headers
+            .get(axum::http::header::HOST)
+            .and_then(|value| value.to_str().ok())?;
+        if let Some(external) = self.external_origin()
+            && neha_space::authority::same_authority(external, host, "https")
+        {
+            return Some(HostOrigin {
+                kind: HostOriginKind::External,
+                origin: external.to_owned(),
+                secure: true,
+                cookie_name: "__Host-neha_host".to_owned(),
+            });
+        }
+        let origin = self.config.origin.trim_end_matches('/');
+        let scheme = if origin.starts_with("https://") {
+            "https"
+        } else {
+            "http"
+        };
+        let ours = neha_space::authority::same_authority(origin, host, scheme)
+            || neha_space::authority::same_host_name(origin, host);
+        ours.then(|| HostOrigin {
+            kind: HostOriginKind::Local,
+            origin: origin.to_owned(),
+            secure: scheme == "https",
+            cookie_name: self.session_cookie_name(),
+        })
+    }
+
+    /// Returns whether Account email verification and reset are enabled.
+    #[must_use]
+    pub fn verification_required(&self) -> bool {
+        self.config.mailer.is_some()
+    }
+
+    /// Returns the configured Account email gateway, if any.
+    #[must_use]
+    pub fn mailer(&self) -> Option<&Mailer> {
+        self.config.mailer.as_ref()
+    }
+
+    /// Returns the default Space named by a SingleOrigin policy, if it exists.
+    pub async fn default_space_id(&self) -> Result<Option<Id>, HostError> {
+        let AddressMode::SingleOrigin { default_address } = &self.policy.address_mode else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .space_by_address(default_address)
+            .await?
+            .map(|space| space.id))
+    }
+
+    /// Returns the origin a Space link or listing names for one address.
+    ///
+    /// A Local single-Space deployment names its external origin when it
+    /// serves one, because a shared link must reach another device; the
+    /// Space's own canonical origin keeps naming the loopback listener.
+    #[must_use]
+    pub fn shared_space_origin(&self, address: &str) -> String {
+        if self.single_origin() {
+            return self.sharing_origin();
+        }
+        self.space_origin(address)
+    }
+
+    /// Returns the Space's origin from its address.
+    #[must_use]
+    pub fn space_origin(&self, address: &str) -> String {
+        if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
+            return self.config.origin.clone();
+        }
+        let host = format!("{address}.{}", self.config.domain);
+        let Ok(mut url) = reqwest::Url::parse(&self.config.origin) else {
+            return format!("https://{host}");
+        };
+        if url.set_host(Some(&host)).is_err() {
+            return format!("https://{host}");
+        }
+        url.set_path("");
+        url.to_string().trim_end_matches('/').to_owned()
+    }
+
+    /// Returns whether the deployment has no account yet.
+    pub async fn initialized(&self) -> Result<bool, HostError> {
+        if !self.store.has_accounts().await? {
+            return Ok(false);
+        }
+        if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
+            return Ok(self.default_space_id().await?.is_some());
+        }
+        Ok(true)
+    }
+
+    /// Returns the account and session a browser cookie names.
+    pub async fn session_from_cookie(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Option<(HostAccount, HostSession)> {
+        let origin = self.request_origin(headers)?;
+        let token = cookie_token(headers, &origin.cookie_name)?;
+        let hash = store::hash_token(token);
+        self.store.authenticate(&hash).await.ok().flatten()
+    }
+
+    /// Returns the cookie name the root domain uses.
+    #[must_use]
+    pub fn session_cookie_name(&self) -> String {
+        if self.public_origin().starts_with("https://") {
+            "__Host-neha_host".to_owned()
+        } else {
+            "neha_host".to_owned()
+        }
+    }
+
+    /// Returns the pairwise subject one Account has in one Space.
+    pub(crate) fn subject(&self, space: Id, account: Id) -> String {
+        store::pairwise_subject(&self.key, space, account)
+    }
+
+    /// Returns whether this deployment serves one default Space on its root origin.
+    pub(crate) fn single_origin(&self) -> bool {
+        matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. })
+    }
+
+    /// Refuses lifecycle mutations that would violate the one-default-Space
+    /// layout. Bootstrap uses the internal creator instead.
+    pub(crate) fn reject_single_origin_mutation(&self) -> Result<(), HostingError> {
+        if self.single_origin() {
+            return Err(HostingError::Message(
+                "a single-Space deployment hosts its default Space only".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A transaction-scoped cross-Pod lifecycle lock.
+pub(crate) enum ChangeLock {
+    /// The local backend has no second process to serialize with.
+    Local,
+    /// PostgreSQL holds the lock until this transaction drops.
+    #[cfg(feature = "postgres")]
+    Postgres {
+        _transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+    },
+}
+
+impl ControlPlane {
+    /// Serializes Account freeze and resume across Host replicas.
+    pub(crate) async fn account_change_lock(
+        &self,
+        account: Id,
+    ) -> Result<ChangeLock, HostingError> {
+        self.change_lock(734_220_102, &account.to_string()).await
+    }
+
+    /// Serializes one Space's lifecycle transitions across Host replicas.
+    pub(crate) async fn space_change_lock(&self, space: Id) -> Result<ChangeLock, HostingError> {
+        self.change_lock(734_220_103, &space.to_string()).await
+    }
+
+    async fn change_lock(&self, namespace: i32, key: &str) -> Result<ChangeLock, HostingError> {
+        #[cfg(not(feature = "postgres"))]
+        let _ = (namespace, key);
+        #[cfg(feature = "postgres")]
+        if let Some(pool) = &self.cluster_pool {
+            let mut transaction = pool
+                .begin()
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+                .bind(namespace)
+                .bind(key)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            return Ok(ChangeLock::Postgres {
+                _transaction: transaction,
+            });
+        }
+        Ok(ChangeLock::Local)
+    }
+
+    pub(crate) async fn account_space_ids(&self, account: Id) -> Result<Vec<Id>, HostingError> {
+        #[cfg(feature = "postgres")]
+        if let Some(pool) = &self.cluster_pool {
+            let rows = sqlx::query(
+                "SELECT sm.space_id FROM space_members sm \
+                 JOIN host_spaces hs ON hs.id = sm.space_id \
+                 WHERE sm.account_id = $1 AND sm.left_at IS NULL \
+                 AND hs.status = 'active' AND hs.deleted_at IS NULL",
+            )
+            .bind(account.to_string())
+            .fetch_all(pool)
+            .await
+            .map_err(|error| HostingError::AccountDirectoryUnavailable(error.to_string()))?;
+            return rows
+                .into_iter()
+                .map(|row| {
+                    let id: String = row.try_get("space_id").map_err(|error| {
+                        HostingError::AccountDirectoryUnavailable(error.to_string())
+                    })?;
+                    id.parse().map_err(|_| {
+                        HostingError::AccountDirectoryUnavailable("invalid Space id".to_owned())
+                    })
+                })
+                .collect();
+        }
+        Ok(self
+            .store
+            .spaces_for_account(account)
+            .await
+            .map_err(|error| HostingError::AccountDirectoryUnavailable(error.to_string()))?
+            .into_iter()
+            .filter(|space| space.status == "active" && space.deleted_at.is_none())
+            .map(|space| space.id)
+            .collect())
+    }
+}
+
+impl ControlPlane {
+    pub async fn release_sealed_address(
+        &self,
+        operator: &HostAccount,
+        address: &str,
+    ) -> Result<(), HostingError> {
+        self.require_fresh_operator(operator, "only an Operator can release Space addresses")
+            .await?;
+        self.reject_single_origin_mutation()?;
+        let address = validate(address).map_err(HostingError::Message)?;
+        if self.store.release_sealed_address(&address).await? {
+            Ok(())
+        } else {
+            Err(HostingError::NotFound("no such reserved Space address"))
+        }
+    }
+}

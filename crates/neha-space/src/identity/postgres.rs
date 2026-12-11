@@ -12,7 +12,7 @@ use tokio::sync::OwnedSemaphorePermit;
 
 use crate::postgres::lease::SpaceLease;
 use crate::postgres::{PgQuery, space_query, space_query_scalar};
-use crate::store::StoreError;
+use crate::store_error::StoreError;
 
 use super::{
     Account, IdentityBackend, IdentityBackendInternal, IdentityError, LocalTicketClaim,

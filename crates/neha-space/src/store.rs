@@ -15,9 +15,7 @@ use neha::id::Id;
 use neha::record::{Event, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
-use thiserror::Error;
 
-use crate::billing::{RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow};
 use crate::commit::CommitPlan;
 use crate::home::Home;
 #[cfg(feature = "postgres")]
@@ -25,8 +23,11 @@ use crate::ownership::OwnershipGuard;
 #[cfg(feature = "postgres")]
 use crate::postgres::lease::SpaceLease;
 use crate::projection::ProjectionMetadata;
-use crate::schema::SchemaError;
 use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State};
+use rows::{
+    ComputeBillingScope, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota,
+    StoredQuotaPolicy, UsageRecordRow,
+};
 
 pub(crate) mod append_rules;
 #[cfg(feature = "postgres")]
@@ -43,11 +44,8 @@ pub use read::FileSearchMatch;
 pub use read::PageLibraryRows;
 pub use read::ThreadSnapshot;
 
-/// A projection of the record, rebuilt by replaying events in order.
-pub trait Projection: Send {
-    /// Applies one event, or reports why it does not fit.
-    fn apply(&mut self, event: &Event) -> Result<(), String>;
-}
+pub use crate::state::Projection;
+pub use crate::store_error::StoreError;
 
 /// A request to append the events of one command.
 #[derive(Clone, Debug)]
@@ -901,16 +899,16 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
     fn record_compute_usage(
         &self,
-        row: crate::billing::ComputeUsageRecordRow,
+        row: ComputeUsageRecordRow,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
     fn compute_usage_records(
         &self,
         since: Option<i64>,
         owner: Option<Id>,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>>;
+    ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>>;
     fn unsynced_compute_usage(
         &self,
-    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>>;
+    ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>>;
     fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
     fn claim_command(
         &self,
@@ -2029,10 +2027,7 @@ impl Store {
     }
 
     /// Records one immutable Hosted Compute ledger row.
-    pub async fn record_compute_usage(
-        &self,
-        row: crate::billing::ComputeUsageRecordRow,
-    ) -> Result<(), StoreError> {
+    pub async fn record_compute_usage(&self, row: ComputeUsageRecordRow) -> Result<(), StoreError> {
         self.backend.record_compute_usage(row).await
     }
 
@@ -2041,14 +2036,12 @@ impl Store {
         &self,
         since: Option<i64>,
         owner: Option<Id>,
-    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
+    ) -> Result<Vec<ComputeUsageRecordRow>, StoreError> {
         self.backend.compute_usage_records(since, owner).await
     }
 
     /// Lists Hosted Compute ledger rows whose Control Plane debit has not yet confirmed.
-    pub async fn unsynced_compute_usage(
-        &self,
-    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
+    pub async fn unsynced_compute_usage(&self) -> Result<Vec<ComputeUsageRecordRow>, StoreError> {
         self.backend.unsynced_compute_usage().await
     }
 
@@ -2091,15 +2084,13 @@ impl Store {
 /// and synced-flag type differ.
 macro_rules! impl_compute_usage_row_decoder {
     ($name:ident, $row:ty, $flag:ty, $int:ty) => {
-        pub(crate) fn $name(
-            row: &$row,
-        ) -> Result<crate::billing::ComputeUsageRecordRow, StoreError> {
+        pub(crate) fn $name(row: &$row) -> Result<ComputeUsageRecordRow, StoreError> {
             use sqlx::Row as _;
             let unsigned = |value: $int, what: &'static str| {
                 u64::try_from(value)
                     .map_err(|_| StoreError::Corrupt(format!("compute usage {what} is negative")))
             };
-            Ok(crate::billing::ComputeUsageRecordRow {
+            Ok(ComputeUsageRecordRow {
                 id: row
                     .try_get::<String, _>("id")?
                     .parse()
@@ -2123,7 +2114,7 @@ macro_rules! impl_compute_usage_row_decoder {
                 duration_seconds: unsigned(row.try_get("duration_seconds")?, "duration")?,
                 billing_scope: {
                     let scope: String = row.try_get("billing_scope")?;
-                    crate::billing::ComputeBillingScope::parse(&scope).ok_or_else(|| {
+                    ComputeBillingScope::parse(&scope).ok_or_else(|| {
                         StoreError::Corrupt("compute usage billing_scope".to_owned())
                     })?
                 },
@@ -2148,69 +2139,6 @@ impl_compute_usage_row_decoder!(
     i32,
     i64
 );
-
-/// The record cannot be read or written.
-#[derive(Debug, Error)]
-pub enum StoreError {
-    /// SQLite failed.
-    #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
-    /// The home could not be used.
-    #[error("home error: {0}")]
-    Home(#[from] crate::home::HomeError),
-    /// A command identifier was reused with different parameters.
-    #[error("command {0} was reused with different parameters")]
-    IdempotencyConflict(Id),
-    /// The record holds an authority event this version does not know.
-    #[error("this version must understand the recorded event kind {kind}")]
-    UpgradeRequired {
-        /// The unknown kind.
-        kind: String,
-    },
-    /// A stored value does not decode.
-    #[error("record is corrupt: {0}")]
-    Corrupt(String),
-    /// The writer task is gone.
-    #[error("record writer is gone")]
-    WriterGone,
-    /// Another process owns this PostgreSQL Space.
-    #[error("another process owns this Space")]
-    AlreadyOwned,
-    /// A command wrote no events.
-    #[error("a command must write at least one event")]
-    EmptyCommand,
-    /// A command was not claimed before its result was settled.
-    #[error("command {0} was not claimed")]
-    UnclaimedCommand(Id),
-    /// An event does not fit its kind's schema.
-    #[error("invalid event: {0}")]
-    InvalidEvent(String),
-    /// The commit plan refused the batch before anything was written.
-    #[error("the event batch was refused before commit: {0}")]
-    ProjectionRejected(String),
-    /// The committed batch could not be applied to the live projection.
-    #[error("the committed event batch could not be applied: {0}")]
-    FatalProjection(String),
-    /// COMMIT failed and the database outcome is unknown.
-    #[error("the commit outcome is unknown: {0}")]
-    CommitUnknown(String),
-    /// The Space no longer accepts appends.
-    #[error("this Space is closed")]
-    Closed,
-    /// The database schema cannot be created or is newer than this build.
-    #[error("schema error: {0}")]
-    Schema(#[from] SchemaError),
-}
-
-impl StoreError {
-    /// Whether callers must not compensate external effects for this failure.
-    pub(crate) const fn is_fatal(&self) -> bool {
-        matches!(
-            self,
-            Self::FatalProjection(_) | Self::CommitUnknown(_) | Self::Closed
-        )
-    }
-}
 
 #[cfg(test)]
 mod projection_recovery;

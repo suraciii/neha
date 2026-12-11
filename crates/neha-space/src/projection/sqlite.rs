@@ -9,7 +9,7 @@ use sqlx::SqliteConnection;
 use sqlx::sqlite::{Sqlite, SqliteArguments};
 
 use super::*;
-use crate::store::StoreError;
+use crate::store_error::StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_BINDS: usize = 999;

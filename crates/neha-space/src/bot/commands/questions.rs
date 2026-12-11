@@ -5,8 +5,8 @@ use neha::record::{Author, EventDraft, EventKind, QuestionDecision};
 use serde_json::json;
 
 use crate::conversation::drafts::MessageDraft;
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 use crate::state::{QuestionRefusal, RunStatus};
 
 use crate::commands::{

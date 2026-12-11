@@ -17,8 +17,8 @@ use crate::bot::run::RunQueue;
 use crate::commit::{append, append_request};
 use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
+use crate::error::ApiError;
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 use crate::server::FanoutRouter;
 use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
 use crate::store::{AppendRequest, ProjectedStore};
@@ -222,7 +222,7 @@ pub(crate) async fn resume_pending_with_billing(
     store: Option<&crate::store::Store>,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
-    deployment: Option<(Id, &std::sync::Arc<dyn crate::server::DelegatedModels>)>,
+    deployment: Option<(Id, &std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
     reservations: Option<&std::sync::Arc<crate::billing::QuotaReservations>>,
     compute: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
     now: neha::time::Timestamp,
@@ -417,7 +417,7 @@ async fn resolve_run_model(
     store: Option<&crate::store::Store>,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
-    deployment: Option<(Id, &std::sync::Arc<dyn crate::server::DelegatedModels>)>,
+    deployment: Option<(Id, &std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
     bot: &BotView,
     acting: Id,
     is_group: bool,

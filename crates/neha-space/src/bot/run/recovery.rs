@@ -14,7 +14,7 @@ use neha_loop::{RecordedCall as LoopCall, Resume, call_id};
 use serde_json::json;
 
 use crate::bot::run::{ContinuePlan, RecoveryPlan};
-use crate::server::ApiError;
+use crate::error::ApiError;
 use crate::state::{State, StateCollections as _};
 use crate::store::ProjectedStore;
 use crate::store::read::HistorySnapshot;

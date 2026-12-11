@@ -15,8 +15,9 @@ use neha::surface::{
 };
 use serde_json::{Value, json};
 
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::{ApiError, DeploymentModelCatalog};
+use crate::seam::DeploymentModelCatalog;
 use crate::state::{ModelView, ProviderView, State};
 use crate::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
 
@@ -88,7 +89,7 @@ pub(super) fn check_provider_replay_access(
 /// may move the default surface the failure and leave the record alone. Read
 /// commands use `load_deployment_catalog`, which degrades to the local view.
 pub(crate) async fn try_load_deployment_catalog(
-    deployment: Option<(Id, &Arc<dyn crate::server::DelegatedModels>)>,
+    deployment: Option<(Id, &Arc<dyn crate::seam::DelegatedModels>)>,
 ) -> Result<Option<DeploymentModelCatalog>, ApiError> {
     let Some((space_id, delegated)) = deployment else {
         return Ok(None);
@@ -142,7 +143,7 @@ pub(crate) fn effective_space_default_model_id(
 
 /// Fetches the Deployment Model catalog when this Space runs under a Control Plane.
 pub(crate) async fn load_deployment_catalog(
-    deployment: Option<(Id, &Arc<dyn crate::server::DelegatedModels>)>,
+    deployment: Option<(Id, &Arc<dyn crate::seam::DelegatedModels>)>,
 ) -> Option<DeploymentModelCatalog> {
     let (space_id, delegated) = deployment?;
     match delegated.catalog(space_id).await {

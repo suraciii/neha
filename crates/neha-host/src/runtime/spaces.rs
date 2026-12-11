@@ -1,0 +1,982 @@
+//! Space CRUD, suspension/restore, retention purge, and onboarding flows.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use neha::id::Id;
+use neha::time::Timestamp;
+use neha_space::config::Storage;
+
+use crate::control_plane::address::validate;
+use crate::store::{HostAccount, HostError, HostSpace};
+use crate::types::{HostingError, SPACE_RETENTION, personal_space_name};
+
+use super::*;
+
+impl DeploymentRuntime {
+    /// Runs one cross-process singleton maintenance round and reports whether
+    /// this Pod acquired the maintenance lock and ran it.
+    pub(crate) async fn maintenance_round(self: &Arc<Self>) -> Result<bool, HostingError> {
+        // Drain this process's failed post-Record directory syncs first so
+        // every Pod self-heals its own failed role/transfer syncs even when
+        // another Pod holds the cross-process maintenance lease.
+        self.retry_pending_directory_syncs().await;
+        if self.role == Role::Host {
+            return Ok(false);
+        }
+        let Some(_lease) = self.cp.store.try_maintenance_lock().await? else {
+            return Ok(false);
+        };
+        self.cp
+            .auth_state
+            .sweep()
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        self.retry_pending_worker_cleanups().await?;
+        self.retry_pending_member_cleanups().await?;
+        self.reconcile_drifted_space_directories().await;
+        self.purge_expired_spaces().await?;
+        Ok(true)
+    }
+
+    /// Creates one Space and its owner Membership.
+    pub async fn create_space(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+        name: &str,
+        address: Option<&str>,
+    ) -> Result<HostSpace, HostingError> {
+        self.cp.reject_single_origin_mutation()?;
+        self.create_space_inner(owner, name, address, false).await
+    }
+
+    pub(crate) async fn create_space_inner(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+        name: &str,
+        address: Option<&str>,
+        single_default: bool,
+    ) -> Result<HostSpace, HostingError> {
+        // On multi-Space deployments, reconcile only active Spaces this
+        // Account currently owns so an ex-Owner who transferred away a Space
+        // (even on a stateless Host Pod) gets accurate Space quota without
+        // touching other tenants.
+        if !single_default && !self.cp.single_origin() {
+            let mut active_owned: Vec<HostSpace> = self
+                .cp
+                .store
+                .spaces_for_owner(owner.id)
+                .await?
+                .into_iter()
+                .filter(|owned| owned.status == "active")
+                .collect();
+            self.sync_spaces_batch(&mut active_owned).await?;
+        }
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            return Err(HostingError::Message(
+                "a Space name is 1 to 64 characters".to_owned(),
+            ));
+        }
+        let address = match address {
+            Some(address) => validate(address).map_err(HostingError::Message)?,
+            None => {
+                let known = self.cp.store.addresses().await?;
+                address::suggest(name, |candidate| {
+                    known.iter().any(|address| address == candidate)
+                })
+            }
+        };
+        let id = Id::new();
+        let space = self
+            .cp
+            .store
+            .reserve_space(
+                id,
+                &address,
+                name,
+                owner.id,
+                owner.space_quota,
+                self.max_spaces,
+            )
+            .await?;
+        #[cfg(any(test, feature = "test-support"))]
+        if single_default {
+            self.pause_default_reservation().await;
+        }
+        if self.role == Role::Host && self.cp.proxy.deployment().is_cluster() {
+            self.finish_cold_space(&space, owner).await?;
+            return self
+                .cp
+                .store
+                .space(id)
+                .await?
+                .ok_or(HostingError::NotFound("no such Space"));
+        }
+        let path = self.space_path(id);
+        let existed = path.exists();
+        match self.open_space(&space).await {
+            Ok(runtime) => {
+                let mut spaces = self.spaces.lock().await;
+                // Creation bypasses the routing admission: a stop that began
+                // during the open must refuse this runtime instead of
+                // publishing it after shutdown snapshotted the serving map.
+                if let Some(error) = self.stopped_opening() {
+                    drop(spaces);
+                    self.abort_stopped_hosted(id, &runtime).await;
+                    if !single_default {
+                        let _ = self.cp.store.forget_space(id).await;
+                        if !existed {
+                            let _ = std::fs::remove_dir_all(&path);
+                        }
+                    }
+                    return Err(error);
+                }
+                if let Err(error) = self.cp.store.activate_space(id).await {
+                    drop(spaces);
+                    runtime.abort().await;
+                    if !single_default {
+                        let _ = self.cp.store.forget_space(id).await;
+                        if !existed {
+                            let _ = std::fs::remove_dir_all(&path);
+                        }
+                    }
+                    return Err(error.into());
+                }
+                spaces.insert(id, runtime);
+                drop(spaces);
+                if !single_default
+                    && self.cp.config.multi_space
+                    && (!self.cp.verification_required() || owner.email_verified)
+                    && let Err(error) = self.cp.store.grant_initial_credit_once(owner.id, id).await
+                {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.billing.initial_credit_failed",
+                        space = %id,
+                        owner = %owner.id,
+                        error = %error,
+                        "could not grant one-time initial Deployment credit to the new Space"
+                    );
+                }
+                let mut space = space;
+                space.status = "active".to_owned();
+                Ok(space)
+            }
+            Err(error) => {
+                if !single_default {
+                    let _ = self.cp.store.forget_space(id).await;
+                    if !existed {
+                        let _ = std::fs::remove_dir_all(&path);
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Finishes cold bootstrap without opening a Space runtime. A retry after
+    /// another Host committed the Record only needs to activate the Host row.
+    pub(crate) async fn finish_cold_space(
+        &self,
+        space: &HostSpace,
+        owner: &HostAccount,
+    ) -> Result<(), HostingError> {
+        let _provisioning = self.cp.store.lock_space_directory(space.id).await?;
+        let subject = self.cp.subject(space.id, owner.id);
+        self.cp
+            .space_backend
+            .provision_cold(space.id, &subject, &owner.display_name)
+            .await?;
+        #[cfg(any(test, feature = "test-support"))]
+        pause_cold_provision(space.id).await;
+        let directory = self.cp.space_backend.read_directory(space.id).await?;
+        let owner_id = directory.accounts.get(&subject).copied();
+        if !owner_id.is_some_and(|owner| {
+            directory
+                .roles
+                .iter()
+                .any(|(user, role)| *user == owner && role.owns())
+        }) {
+            return Err(HostingError::Unavailable(
+                "the cold Space Owner join is incomplete".to_owned(),
+            ));
+        }
+        self.cp.store.activate_space(space.id).await?;
+        if self.cp.config.multi_space
+            && (!self.cp.verification_required() || owner.email_verified)
+            && let Err(error) = self
+                .cp
+                .store
+                .grant_initial_credit_once(owner.id, space.id)
+                .await
+        {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.billing.initial_credit_failed",
+                space = %space.id,
+                owner = %owner.id,
+                error = %error,
+                "could not grant one-time initial Deployment credit to the cold Space"
+            );
+        }
+        Ok(())
+    }
+
+    /// Makes the host directory current for one management action, using an
+    /// already-open local runtime when present and falling back to the offline
+    /// Space backend otherwise.
+    pub(crate) async fn refresh_directory_for(
+        &self,
+        space: &HostSpace,
+    ) -> Result<(), HostingError> {
+        self.sync_space(space).await
+    }
+
+    /// Renames one Space the account owns.
+    pub async fn rename_space(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        id: Id,
+        name: &str,
+    ) -> Result<(), HostingError> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            return Err(HostingError::Message(
+                "a Space name is 1 to 64 characters".to_owned(),
+            ));
+        }
+        let space = self
+            .cp
+            .store
+            .space(id)
+            .await?
+            .filter(|space| space.deleted_at.is_none() && space.status != "deleted")
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        self.refresh_directory_for(&space).await?;
+        let space = self
+            .cp
+            .store
+            .space(id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if space.owner_account_id != account.id {
+            return Err(HostingError::Message("no such Space".to_owned()));
+        }
+        self.cp.store.rename_space(id, account.id, name).await?;
+        Ok(())
+    }
+
+    /// Deletes one Space its Owner owns, then stops its runtime and workers.
+    pub async fn delete_space(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        id: Id,
+        confirm_name: &str,
+    ) -> Result<HostSpace, HostingError> {
+        self.cp.reject_single_origin_mutation()?;
+        let space = self
+            .cp
+            .store
+            .space(id)
+            .await?
+            .filter(|space| {
+                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
+            })
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        self.refresh_directory_for(&space).await?;
+        let space = self
+            .cp
+            .store
+            .space(id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if space.owner_account_id != account.id {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        if confirm_name.is_empty() {
+            return Err(HostingError::ConfirmationMismatch);
+        }
+        let lifecycle = self.restore_lifecycle_lock(id).await;
+        let _lifecycle = lifecycle.lock().await;
+        let _space = self.cp.space_change_lock(id).await?;
+
+        let deleted = self
+            .cp
+            .store
+            .delete_space(
+                id,
+                account.id,
+                confirm_name,
+                Timestamp::now().as_microseconds(),
+            )
+            .await?;
+        #[cfg(not(feature = "postgres"))]
+        let target = control::Owner::Local { epoch: 0 };
+        #[cfg(feature = "postgres")]
+        let target = if self.cp.proxy.deployment().is_cluster() {
+            self.owner(id).await?
+        } else {
+            control::Owner::Local { epoch: 0 }
+        };
+        let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
+        if self.cp.proxy.deployment().is_cluster() {
+            if let Err(error) = self
+                .deliver_control_to(
+                    control::ControlRequest::Delete {
+                        space_id: id,
+                        epoch,
+                    },
+                    match target {
+                        control::Owner::Local { .. } => control::Owner::Local { epoch },
+                        target => target,
+                    },
+                    true,
+                )
+                .await
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.delete_control_failed",
+                    space = %id,
+                    error = %error,
+                    "a deleted Space's Owner notification will be retried"
+                );
+            }
+        } else {
+            if let Err(error) = self.stop_space_workers_at(id, true, epoch).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.delete_workers_failed",
+                    space = %id,
+                    error = %error,
+                    "a deleted Space could not stop every worker; their cleanup will be retried"
+                );
+            }
+            self.stop_space_runtime(id).await;
+        }
+        Ok(deleted)
+    }
+
+    /// Serializes restores of one Space without retaining arbitrary identifiers.
+    pub(crate) async fn restore_lifecycle_lock(&self, space_id: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.restores.lock().await;
+        if let Some(lock) = locks.get(&space_id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(space_id, Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Restores a retained deleted Space without starting its runtime.
+    ///
+    /// Serializing restores per Space prevents a late second cleanup from
+    /// deleting credentials issued after the first restore. Old credentials
+    /// are cleared before the row becomes active, so every cleanup failure
+    /// leaves the Space deleted and safe to retry.
+    pub async fn restore_deleted_space(
+        self: &Arc<Self>,
+        operator: &HostAccount,
+        id: Id,
+    ) -> Result<HostSpace, HostingError> {
+        self.cp
+            .require_fresh_operator(operator, "only an Operator can restore Spaces")
+            .await?;
+        self.cp.reject_single_origin_mutation()?;
+        let restoring = self.restore_lifecycle_lock(id).await;
+        let _restoring = restoring.lock().await;
+        let _space = self.cp.space_change_lock(id).await?;
+
+        let now = Timestamp::now().as_microseconds();
+        let retention = i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
+        self.cp
+            .store
+            .space(id)
+            .await?
+            .filter(|space| {
+                space.status == "deleted"
+                    && space
+                        .deleted_at
+                        .is_some_and(|at| at > now.saturating_sub(retention))
+            })
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if !self.cp.space_backend.directory_available(id).await? {
+            return Err(HostingError::NotFound(
+                "the deleted Space directory is unavailable",
+            ));
+        }
+
+        self.stop_space_runtime(id).await;
+        let epoch = match self.cp.space_backend.prepare_restore(id).await {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.restore_credentials_failed",
+                    space = %id,
+                    error = %error,
+                    "the Space remains deleted; restoring can be retried"
+                );
+                return Err(HostingError::RestoreIncomplete);
+            }
+        };
+        let cleanup = async {
+            self.stop_space_workers_for_control(id, true, epoch).await?;
+            Ok::<(), HostingError>(())
+        }
+        .await;
+        if let Err(error) = cleanup {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.restore_credentials_failed",
+                space = %id,
+                error = %error,
+                "the Space remains deleted; restoring can be retried"
+            );
+            return Err(HostingError::RestoreIncomplete);
+        }
+        let restored = self
+            .cp
+            .store
+            .restore_deleted_space(id)
+            .await
+            .map_err(|error| {
+                if matches!(error, HostError::SpaceNotFound) {
+                    HostingError::NotFound("no such Space")
+                } else {
+                    HostingError::RestoreIncomplete
+                }
+            })?;
+        Ok(restored)
+    }
+
+    /// Retries worker cleanup for deleted Spaces, then purges those whose
+    /// cold-retention period ended. Address reservations deliberately survive
+    /// the purge.
+    pub async fn purge_expired_spaces(&self) -> Result<Vec<(Id, String)>, HostingError> {
+        if self.role == Role::Host {
+            return Err(HostingError::Unavailable(
+                "a stateless Host cannot purge Space state".to_owned(),
+            ));
+        }
+        let now = Timestamp::now().as_microseconds();
+        let before =
+            now.saturating_sub(i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX));
+        let mut failed_workers = HashSet::new();
+        for space in self.cp.store.spaces_by_status("deleted").await? {
+            let lifecycle = self.restore_lifecycle_lock(space.id).await;
+            let _lifecycle = lifecycle.lock().await;
+            let Some(current) = self.cp.store.space(space.id).await? else {
+                continue;
+            };
+            if current.status != "deleted" {
+                continue;
+            }
+            let expired = current.deleted_at.is_some_and(|at| at <= before);
+            if !expired && let Err(error) = self.stop_space_workers(space.id, true).await {
+                failed_workers.insert(space.id);
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.delete_workers_failed",
+                    space = %space.id,
+                    error = %error,
+                    "a deleted Space could not stop every worker; their cleanup will be retried"
+                );
+            }
+        }
+        let candidates = self.cp.store.purge_deleted_spaces(before).await?;
+        let mut purged = Vec::with_capacity(candidates.len());
+        for (id, address) in candidates {
+            if failed_workers.contains(&id) {
+                continue;
+            }
+            let lifecycle = self.restore_lifecycle_lock(id).await;
+            let _lifecycle = lifecycle.lock().await;
+            let Some(current) = self.cp.store.space(id).await? else {
+                continue;
+            };
+            if current.status != "deleted" || !current.deleted_at.is_some_and(|at| at <= before) {
+                continue;
+            }
+            let epoch = self.fence_space(id).await?;
+            if let Err(error) = self.stop_space_workers_at(id, false, epoch).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_workers_failed",
+                    space = %id,
+                    error = %error,
+                    "an expired Space could not purge its Worker storage; its row was retained"
+                );
+                continue;
+            }
+            if let Err(error) = self.cp.space_backend.purge(id).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_database_failed",
+                    space = %id,
+                    error = %error,
+                    "a purged Space database could not be removed; its row was retained"
+                );
+                continue;
+            }
+            if let Err(error) = self.purge_space_blobs(id).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_blobs_failed",
+                    space = %id,
+                    error_kind = error.kind(),
+                    "an expired Space's File store objects could not be purged; its row was retained"
+                );
+                continue;
+            }
+            if let Err(error) = self.remove_space_directory(id).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_directory_failed",
+                    space = %id,
+                    path = %self.space_path(id).display(),
+                    error = %error,
+                    "a purged Space directory could not be removed; its row was retained"
+                );
+                continue;
+            }
+            if let Err(error) = self.cp.store.delete_space_row(id).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_row_failed",
+                    space = %id,
+                    error = %error,
+                    "a purged Space row could not be deleted; it will be retried"
+                );
+                continue;
+            }
+            purged.push((id, address));
+        }
+        Ok(purged)
+    }
+
+    /// Removes the deployment-level objects that belong to one expired Space.
+    async fn purge_space_blobs(&self, id: Id) -> Result<(), neha_space::blobs::BlobsError> {
+        match &self.cp.storage {
+            Storage::Local => Ok(()),
+            Storage::S3(base) => neha_space::blobs::purge_s3_space(base, id).await,
+        }
+    }
+
+    /// Removes one cold Space directory without following a symlink outside the
+    /// Spaces root. A missing directory is already in the requested state.
+    async fn remove_space_directory(&self, id: Id) -> Result<(), HostingError> {
+        let spaces_root = self.cp.config.root.join("spaces");
+        let path = self.space_path(id);
+        if path.parent() != Some(spaces_root.as_path()) {
+            return Err(HostingError::Message(
+                "the Space directory is outside the Spaces root".to_owned(),
+            ));
+        }
+        let metadata = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(HostingError::Message(
+                "the Space directory is a symlink".to_owned(),
+            ));
+        }
+        let root = tokio::fs::canonicalize(&self.cp.config.root).await?;
+        let spaces_root = tokio::fs::canonicalize(&spaces_root).await?;
+        let canonical = tokio::fs::canonicalize(&path).await?;
+        if spaces_root.parent() != Some(root.as_path())
+            || canonical != spaces_root.join(id.to_string())
+        {
+            return Err(HostingError::Message(
+                "the Space directory resolves outside the Spaces root".to_owned(),
+            ));
+        }
+        tokio::fs::remove_dir_all(&path).await?;
+        Ok(())
+    }
+
+    /// Disables or restores one Space for an Operator.
+    pub async fn set_space_disabled(
+        self: &Arc<Self>,
+        operator: &HostAccount,
+        id: Id,
+        disabled: bool,
+    ) -> Result<HostSpace, HostingError> {
+        self.cp
+            .require_fresh_operator(operator, "only an Operator can administer Spaces")
+            .await?;
+        let lifecycle = self.restore_lifecycle_lock(id).await;
+        let _lifecycle = lifecycle.lock().await;
+        let _space = self.cp.space_change_lock(id).await?;
+        let mut space = self
+            .cp
+            .store
+            .space(id)
+            .await?
+            .filter(|space| space.deleted_at.is_none() && space.status != "deleted")
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if !matches!(space.status.as_str(), "active" | "disabled") {
+            return Err(HostingError::Message(
+                "only an active or disabled Space can change status".to_owned(),
+            ));
+        }
+        if disabled {
+            #[cfg(not(feature = "postgres"))]
+            let target = control::Owner::Local { epoch: 0 };
+            #[cfg(feature = "postgres")]
+            let target = if self.cp.proxy.deployment().is_cluster() {
+                self.owner(id).await?
+            } else {
+                control::Owner::Local { epoch: 0 }
+            };
+            let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
+            let was_active = space.status == "active";
+            if was_active {
+                {
+                    let _spaces = self.spaces.lock().await;
+                    if !self.cp.store.set_space_status(id, "disabled").await? {
+                        return Err(HostingError::NotFound("no such Space"));
+                    }
+                }
+            }
+            space.status = "disabled".to_owned();
+            if self.cp.proxy.deployment().is_cluster() {
+                if let Err(error) = self
+                    .deliver_control_to(
+                        control::ControlRequest::Freeze {
+                            space_id: id,
+                            epoch,
+                        },
+                        match target {
+                            control::Owner::Local { .. } => control::Owner::Local { epoch },
+                            target => target,
+                        },
+                        true,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.freeze_control_failed",
+                        space = %id,
+                        error = %error,
+                        "a frozen Space's Owner notification will be retried"
+                    );
+                    return Err(HostingError::Unavailable(
+                        "the Space is disabled, but Owner cleanup is incomplete; retry the freeze"
+                            .to_owned(),
+                    ));
+                }
+            } else {
+                if was_active {
+                    self.stop_space_runtime(id).await;
+                }
+                if let Err(error) = self.stop_space_workers_at(id, true, epoch).await {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.freeze_workers_failed",
+                        space = %id,
+                        error = %error,
+                        "a frozen Space could not remove every worker; their cleanup will be retried"
+                    );
+                    return Err(HostingError::Unavailable(
+                        "the Space is disabled, but Worker cleanup is incomplete; retry the freeze"
+                            .to_owned(),
+                    ));
+                }
+            }
+        } else {
+            if space.status == "disabled" {
+                if !self.cp.store.set_space_status(id, "active").await? {
+                    return Err(HostingError::NotFound("no such Space"));
+                }
+                if self.role == Role::Host {
+                    if let Err(error) = self.unfreeze_space_through_gateway(id).await {
+                        self.compensate_failed_unfreeze(id).await;
+                        return Err(HostingError::UnfreezeIncomplete(format!(
+                            "the Space could not be unfrozen: {error}"
+                        )));
+                    }
+                    space.status = "active".to_owned();
+                    return Ok(space);
+                }
+                let runtime = match self.open_runtime(&space.address).await {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        if error == StatusCode::NOT_FOUND {
+                            return Err(HostingError::NotFound("no such Space"));
+                        }
+                        self.compensate_failed_unfreeze(id).await;
+                        return Err(HostingError::Unavailable(
+                            "the Space could not be opened".to_owned(),
+                        ));
+                    }
+                };
+                if let Err(error) = self.cleanup_pending_members(id, &runtime).await {
+                    self.compensate_failed_unfreeze(id).await;
+                    return Err(HostingError::Unavailable(format!(
+                        "the Space's pending Member cleanup could not finish: {error}"
+                    )));
+                }
+                space.status = "active".to_owned();
+            }
+        }
+        Ok(space)
+    }
+
+    /// Completes a failed unfreeze as a durable, retryable Freeze.
+    async fn compensate_failed_unfreeze(&self, id: Id) {
+        if let Err(error) = self.cp.store.set_space_status(id, "disabled").await {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.unfreeze_rollback_failed",
+                space = %id,
+                error = %error,
+                "the Space could not be marked disabled after a failed unfreeze"
+            );
+        }
+        #[cfg(not(feature = "postgres"))]
+        let target = control::Owner::Local { epoch: 0 };
+        #[cfg(feature = "postgres")]
+        let target = if self.cp.proxy.deployment().is_cluster() {
+            self.owner(id).await.unwrap_or(control::Owner::Unavailable)
+        } else {
+            control::Owner::Local { epoch: 0 }
+        };
+        let epoch = match self.fence_space_with_worker_cleanup(id, true).await {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.unfreeze_compensation_failed",
+                    space = %id,
+                    error = %error,
+                    "the failed unfreeze could not persist its compensating Freeze"
+                );
+                return;
+            }
+        };
+        if self.cp.proxy.deployment().is_cluster() {
+            let target = match target {
+                control::Owner::Local { .. } => control::Owner::Local { epoch },
+                target => target,
+            };
+            if let Err(error) = self
+                .deliver_control_to(
+                    control::ControlRequest::Freeze {
+                        space_id: id,
+                        epoch,
+                    },
+                    target,
+                    true,
+                )
+                .await
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.unfreeze_compensation_failed",
+                    space = %id,
+                    error = %error,
+                    "the compensating Freeze remains pending"
+                );
+            }
+        } else {
+            self.stop_space_runtime(id).await;
+            if let Err(error) = self.stop_space_workers_at(id, true, epoch).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.unfreeze_compensation_failed",
+                    space = %id,
+                    error = %error,
+                    "the compensating Worker cleanup remains pending"
+                );
+            }
+        }
+    }
+
+    /// Retries a Space a previous start reserved but never opened.
+    pub(crate) async fn reconcile_spaces(self: &Arc<Self>) -> Result<(), HostingError> {
+        let creating = self.cp.store.spaces_by_status("creating").await?;
+        for space in creating {
+            match self.open_space(&space).await {
+                Ok(runtime) => {
+                    if let Err(error) = self.cp.store.activate_space(space.id).await {
+                        runtime.abort().await;
+                        return Err(error.into());
+                    }
+                    self.spaces.lock().await.insert(space.id, runtime);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.reconcile_failed",
+                        space = %space.id,
+                        error = %error,
+                        "a reserved Space could not be opened"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the local path of a Space.
+    pub fn space_path(&self, id: Id) -> PathBuf {
+        self.cp.config.root.join("spaces").join(id.to_string())
+    }
+
+    /// The deployment-level roots a host-native `stdio` server must not read.
+    ///
+    /// Every Hosted Space home lives below the deployment root, and the
+    /// Control Plane's host key and databases live beside it under
+    /// `<root>/host`. A `stdio` server that may run in a non-containerized
+    /// Standalone Space is therefore fenced from the deployment root as well
+    /// as from its own Space home.
+    pub(super) fn stdio_private_roots(&self) -> neha_space::config::PrivateRoots {
+        let mut roots = vec![self.cp.config.root.clone()];
+        roots.extend(self.private_roots.roots().iter().cloned());
+        neha_space::config::PrivateRoots::resolved(roots, self.private_roots.is_complete())
+    }
+
+    /// Creates or finishes the default Space for an Operator Account.
+    pub(crate) async fn ensure_default_space(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+    ) -> Result<HostSpace, HostingError> {
+        let _default = self.default_space_lock.lock().await;
+        let AddressMode::SingleOrigin { default_address } = &self.cp.policy.address_mode else {
+            return Err(HostingError::Message(
+                "this deployment has no default Space".to_owned(),
+            ));
+        };
+        if let Some(space) = self.cp.store.space_by_address(default_address).await? {
+            if space.status == "creating" {
+                if self.role == Role::Host && self.cp.proxy.deployment().is_cluster() {
+                    self.finish_cold_space(&space, owner).await?;
+                    return self
+                        .cp
+                        .store
+                        .space(space.id)
+                        .await?
+                        .ok_or(HostingError::NotFound("no such Space"));
+                }
+                let runtime = self.open_space(&space).await?;
+                let mut spaces = self.spaces.lock().await;
+                // Default activation bypasses the routing admission: a stop
+                // that began during the open must not publish this runtime.
+                if let Some(error) = self.stopped_opening() {
+                    drop(spaces);
+                    self.abort_stopped_hosted(space.id, &runtime).await;
+                    return Err(error);
+                }
+                if let Err(error) = self.cp.store.activate_space(space.id).await {
+                    drop(spaces);
+                    runtime.abort().await;
+                    return Err(error.into());
+                }
+                spaces.insert(space.id, runtime);
+                return self
+                    .cp
+                    .store
+                    .space(space.id)
+                    .await?
+                    .ok_or(HostingError::NotFound("no such Space"));
+            }
+            return Ok(space);
+        }
+        let name = if owner.display_name.trim().is_empty() {
+            "Neha".to_owned()
+        } else {
+            owner.display_name.trim().to_owned()
+        };
+        self.create_space_inner(owner, &name, Some(default_address), true)
+            .await
+    }
+
+    /// Repairs a crash between Operator creation and default-Space activation.
+    pub(crate) async fn recover_single_origin_space(self: &Arc<Self>) -> Result<(), HostingError> {
+        if !self.cp.single_origin() || !self.cp.store.has_accounts().await? {
+            return Ok(());
+        }
+        let owner = self.cp.store.operator_account().await?.ok_or_else(|| {
+            HostingError::Message("the deployment has no Operator Account".to_owned())
+        })?;
+        let space = self.ensure_default_space(&owner).await?;
+        if self.cp.proxy.deployment() == neha_space::config::DeploymentMode::Local {
+            self.open_runtime(&space.address).await.map_err(|status| {
+                HostingError::Unavailable(format!("the default Space returned {status}"))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Joins the default Space in `SingleOrigin`, or creates a personal Space
+    /// when `space_quota >= 1` in `Subdomain`, returning the URL to open.
+    pub(crate) async fn complete_open_onboarding(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        session: &HostSession,
+    ) -> Option<String> {
+        if self.cp.single_origin() {
+            let Ok(Some(space_id)) = self.cp.default_space_id().await else {
+                return None;
+            };
+            if self
+                .cp
+                .store
+                .add_space_member(space_id, account.id)
+                .await
+                .is_err()
+            {
+                return None;
+            }
+            // Retry with a disambiguated suffix if another Member already holds
+            // the same display name so open sign-up never stalls on a collision.
+            let mut candidate: Option<String> = None;
+            for attempt in 0..8 {
+                match self
+                    .enter_space_named(account, session, space_id, candidate.as_deref())
+                    .await
+                {
+                    Ok(url) => return Some(url),
+                    Err(HostingError::SpaceNameTaken) => {
+                        candidate = Some(disambiguate_name(&account.display_name, attempt + 2));
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.open_signup.space_join_failed",
+                            account = %account.id,
+                            space = %space_id,
+                            error = %error,
+                            "could not enter default Space after open registration"
+                        );
+                        return None;
+                    }
+                }
+            }
+            return None;
+        }
+        if account.space_quota == 0 {
+            return None;
+        }
+        let space_name = personal_space_name(&account.display_name);
+        match self.create_space(account, &space_name, None).await {
+            Ok(space) => self.enter_space(account, session, space.id).await.ok(),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.open_signup.space_create_failed",
+                    account = %account.id,
+                    error = %error,
+                    "could not create default personal Space after open registration"
+                );
+                None
+            }
+        }
+    }
+}
