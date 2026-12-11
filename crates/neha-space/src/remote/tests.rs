@@ -704,7 +704,7 @@ impl crate::server::HostedComputePricing for SlowPricing {
         _space_id: Id,
     ) -> crate::server::BoxFuture<'_, Result<ComputePolicy, String>> {
         Box::pin(async move {
-            self.started.notify_waiters();
+            self.started.notify_one();
             self.release.notified().await;
             Ok(ComputePolicy::free())
         })

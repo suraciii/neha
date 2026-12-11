@@ -187,11 +187,16 @@ impl RemoteConnector {
                             self.record("pod_draining", started.elapsed().as_millis() as u64);
                             return Err("this Space is moving to another host".to_owned());
                         }
-                        _ = admission_drain.changed(), if worker.drain(self.computer).is_some() => {
-                            let reason = worker.drain(self.computer)
-                                .map_or_else(|| "the Computer is draining".to_owned(), |view| view.reason);
-                            self.record("draining", started.elapsed().as_millis() as u64);
-                            return Err(reason);
+                        _ = admission_drain.changed() => {
+                            // The watch is global to the runtime. Only this
+                            // Computer's generation may end the admission;
+                            // another Computer's mark is ignored.
+                            if worker.drain_generation(self.computer) != drain_generation
+                                && let Some(view) = worker.drain(self.computer)
+                            {
+                                self.record("draining", started.elapsed().as_millis() as u64);
+                                return Err(view.reason);
+                            }
                         }
                         _ = status_tick.tick() => {
                             let active = self.state.read().ok()

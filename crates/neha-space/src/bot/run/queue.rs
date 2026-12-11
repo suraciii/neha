@@ -1516,13 +1516,15 @@ async fn work_inner(
                         let runtime = deps.plane.runtime.lock();
                         match (state, runtime) {
                             (Ok(state), Ok(runtime)) => {
-                                state.ready_to_resume(&run)
-                                    && resumable_can_start(
-                                        &state,
-                                        &deps.plane.links,
-                                        &runtime,
-                                        &run,
-                                    )
+                                state.runs.get(&run.id).is_some_and(|current| {
+                                    state.ready_to_resume(current)
+                                        && resumable_can_start(
+                                            &state,
+                                            &deps.plane.links,
+                                            &runtime,
+                                            current,
+                                        )
+                                })
                             }
                             _ => false,
                         }
@@ -1550,13 +1552,15 @@ async fn work_inner(
                             let runtime = deps.plane.runtime.lock();
                             match (state, runtime) {
                                 (Ok(state), Ok(runtime)) => {
-                                    state.ready_to_resume(&run)
-                                        && resumable_can_start(
-                                            &state,
-                                            &deps.plane.links,
-                                            &runtime,
-                                            &run,
-                                        )
+                                    state.runs.get(&run.id).is_some_and(|current| {
+                                        state.ready_to_resume(current)
+                                            && resumable_can_start(
+                                                &state,
+                                                &deps.plane.links,
+                                                &runtime,
+                                                current,
+                                            )
+                                    })
                                 }
                                 _ => false,
                             }
@@ -2446,13 +2450,10 @@ fn resumable_can_start(
 
 /// Returns whether the earliest queued run may start now.
 ///
-/// Only a reset, or Local Standing Work whose computer is offline, holds the
-/// queue: every interactive Run starts its Model turn without a Computer.
-/// Returns the earliest queued run of a Bot whose Computer can start it.
-///
-/// A real Computer that is offline holds the queue: the run keeps its place in
-/// the record and its pump waits for the channel, so a later run never
-/// overtakes it. A waiting run is not queued and never holds the pump.
+/// Only a reset, Local Standing Work whose computer is offline, or a Local
+/// resume that would verify an approved Computer Action / unfinished
+/// `write_file` holds the queue. Every other interactive Run starts its Model
+/// turn without a Computer.
 ///
 /// The projection names the lane's earliest queued Run; Hot stays the authority
 /// for its current fields, so a projection that races a commit can only make

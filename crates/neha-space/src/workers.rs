@@ -1103,6 +1103,9 @@ pub struct WorkerRuntime {
     /// Computers whose Hosted Compute eligibility was revoked: they take no
     /// new Worker and stop the running one after its in-flight Action.
     draining: Mutex<HashMap<Id, DrainState>>,
+    /// Monotonic drain generation across clears and re-marks. A per-Computer
+    /// counter reset on removal would repeat a generation after an ABA.
+    drain_generation: std::sync::atomic::AtomicU64,
     /// Bumped on every drain-state transition, so a viewer waiting for a
     /// sleeping Computer ends at once instead of waiting out the attach limit.
     drain_changes: tokio::sync::watch::Sender<u64>,
@@ -1192,6 +1195,7 @@ impl WorkerRuntime {
             run_demands: Mutex::new(HashMap::new()),
             billing_recheck_owners: Mutex::new(HashSet::new()),
             draining: Mutex::new(HashMap::new()),
+            drain_generation: std::sync::atomic::AtomicU64::new(0),
             drain_changes: tokio::sync::watch::channel(0).0,
             links: Mutex::new(None),
             lifecycle: Mutex::new(HashMap::new()),
@@ -1422,6 +1426,10 @@ impl WorkerRuntime {
 
     /// Marks one Computer as draining with the stable code naming the refusal.
     pub fn mark_draining_with_code(&self, computer: Id, reason: &str, code: DrainCode) {
+        let generation = self
+            .drain_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .wrapping_add(1);
         let changed = {
             let Ok(mut draining) = self.draining.lock() else {
                 return;
@@ -1430,14 +1438,14 @@ impl WorkerRuntime {
                 Entry::Occupied(mut entry) => {
                     entry.get_mut().reason = reason.to_owned();
                     entry.get_mut().code = code;
-                    entry.get_mut().generation = entry.get().generation.wrapping_add(1);
+                    entry.get_mut().generation = generation;
                     true
                 }
                 Entry::Vacant(entry) => {
                     entry.insert(DrainState {
                         reason: reason.to_owned(),
                         code,
-                        generation: 1,
+                        generation,
                         deadline: Some(Instant::now() + self.config.compute_drain_grace),
                     });
                     true
@@ -5779,6 +5787,11 @@ mod tests {
         assert!(worker.is_draining(computer));
         assert!(worker.clear_draining_if_generation(computer, second));
         assert!(!worker.is_draining(computer));
+        // A clear followed by a re-mark must not reuse a generation: a stale
+        // clear with the pre-clear value cannot erase the new refusal.
+        worker.mark_draining_with_code(computer, "paused", super::DrainCode::ComputePaused);
+        assert!(!worker.clear_draining_if_generation(computer, second));
+        assert!(worker.is_draining(computer));
     }
 
     #[tokio::test]
