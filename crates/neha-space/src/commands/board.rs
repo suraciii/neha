@@ -1578,26 +1578,40 @@ pub(crate) async fn settle_from_bot(
     super::admit_write_gate(&context, acting, true, false).await?;
     let result = json!({"task": task_id, "state": target});
     let command = Id::new();
+    // The Run settles its Task explicitly, so the child lanes it spawned must
+    // end in the same transaction: a released or failed Task leaves none
+    // working that could deliver into it.
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::Bot(bot),
+            serde_json::to_value(TaskStateChanged {
+                task: task_id,
+                state: target,
+                run: None,
+                bot: None,
+                by: owner,
+                reason,
+            })
+            .map_err(json_error)?,
+        )
+        .acting(acting),
+    ];
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let view = task(&state, task_id)?;
+        drafts.extend(crate::bot::commands::subagents::cancel_thread_subagents(
+            &state,
+            view.group,
+            view.thread,
+            bot,
+        ));
+    }
     append(
         store,
         command,
         format!("board.tool.settle:{command}"),
-        vec![
-            EventDraft::new(
-                EventKind::TaskStateChanged,
-                Author::Bot(bot),
-                serde_json::to_value(TaskStateChanged {
-                    task: task_id,
-                    state: target,
-                    run: None,
-                    bot: None,
-                    by: owner,
-                    reason,
-                })
-                .map_err(json_error)?,
-            )
-            .acting(acting),
-        ],
+        drafts,
         Some(result.clone()),
         None,
     )

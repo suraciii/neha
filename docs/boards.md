@@ -65,7 +65,7 @@ A canceled Task stays canceled. A read-only Group member can read Task Cards and
 
 Assigning a ready Task addresses the chosen Bot in the Task's Thread through the existing command. The Board schedules only built-in claimant Bots, and an assigned Task runs only on its assignee. Writing a Message does not claim a Task.
 
-A Task's Bot may spawn Subagents to work in parallel. While any of them still runs or awaits delivery, the Task stays `Claimed` and keeps its bound Run; the last delivered result settles the Task. Stopping or canceling the Task stops its active Subagents too.
+A Task's Bot may spawn Subagents to work in parallel. While any of them still runs or awaits delivery, the Task stays `Claimed` and keeps its bound Run; the last delivered result settles the Task. Stopping, canceling, failing, or releasing the Task stops its active Subagents, and deleting the Bot releases the Task it claimed.
 
 ## Blocked work
 

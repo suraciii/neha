@@ -201,38 +201,12 @@ async fn replay_record(
     hosted: HostedBackend,
     space_id: Option<&str>,
 ) -> Result<(), ServerError> {
-    let missing_runs = {
+    settle_board_tasks(store).await?;
+    let recorded = {
         let shared = store.shared_state();
         let state = shared.read().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?;
-        state
-            .tasks
-            .values()
-            .filter_map(|task| task.active_run)
-            .filter(|run| !state.runs.contains_key(run))
-            .collect::<Vec<_>>()
-    };
-    let projected_runs = if missing_runs.is_empty() {
-        HashMap::new()
-    } else {
-        store
-            .reader()
-            .runs_by_ids(&missing_runs)
-            .await
-            .map_err(ServerError::Store)?
-            .runs
-            .into_iter()
-            .map(|snapshot| (snapshot.run.id, snapshot.run.status))
-            .collect()
-    };
-    let held_tasks = held_board_tasks(store, &projected_runs).await?;
-    let recorded = {
-        let shared = store.shared_state();
-        let mut state = shared.write().map_err(|_| {
-            ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
-        })?;
-        state.reconcile_board_tasks_with(&projected_runs, &held_tasks);
         state
             .users
             .iter()
@@ -258,17 +232,16 @@ async fn replay_record(
     Ok(())
 }
 
-/// Collects the claimed Board Tasks a restart must leave claimed.
+/// Settles the Board Tasks whose bound Run ended before the restart, and holds
+/// the ones a live path can still settle.
 ///
-/// A Task whose bound Run ended while a Subagent it spawned was still working,
-/// or still owed a delivery, is not done: the queue's delivery reconciliation
-/// finishes that work after the restart and settles the Task then. The
-/// reconciliation that follows this check reads Run statuses only, so the
-/// Subagent question is answered here, where the projection is reachable.
-async fn held_board_tasks(
-    store: &ProjectedStore,
-    projected_runs: &HashMap<Id, crate::state::RunStatus>,
-) -> Result<std::collections::HashSet<Id>, ServerError> {
+/// No record event ends a Run that the restart interrupted, so a Task whose
+/// binding is gone or terminal is settled here with real events: Hot state,
+/// the projection, and a replay then agree. A Task whose Thread still holds a
+/// working Run, a waiting Run, or an undelivered answer keeps its claim, and
+/// the queue finishes the work after the restart. The decision itself is the
+/// Board's one continuation rule.
+async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
     let tasks = {
         let shared = store.shared_state();
         let state = shared.read().map_err(|_| {
@@ -277,66 +250,78 @@ async fn held_board_tasks(
         state
             .tasks
             .values()
-            .filter(|task| task.state == neha::record::TaskState::Claimed)
-            .filter_map(|task| {
-                task.active_run
-                    .map(|run| (task.task, task.group, task.thread, task.claimed_by, run))
-            })
+            .filter(|task| crate::board::is_bound(task.state))
+            .cloned()
             .collect::<Vec<_>>()
     };
-    let mut held = std::collections::HashSet::new();
-    for (task, group, thread, claimed_by, run) in tasks {
-        let status = {
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    let missing_runs = tasks
+        .iter()
+        .filter_map(|task| task.active_run)
+        .filter(|run| {
             let shared = store.shared_state();
-            let state = shared.read().map_err(|_| {
-                ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
-            })?;
-            state
-                .runs
-                .get(&run)
-                .map(|run| run.status)
-                .or_else(|| projected_runs.get(&run).copied())
-        };
-        if status != Some(crate::state::RunStatus::Succeeded) {
+            let state = shared.read().ok();
+            state.is_none_or(|state| !state.runs.contains_key(run))
+        })
+        .collect::<Vec<_>>();
+    let projected = if missing_runs.is_empty() {
+        HashMap::new()
+    } else {
+        store
+            .reader()
+            .runs_by_ids(&missing_runs)
+            .await
+            .map_err(ServerError::Store)?
+            .runs
+            .into_iter()
+            .map(|snapshot| (snapshot.run.id, snapshot.run.status))
+            .collect()
+    };
+    for task in tasks {
+        let snapshot = crate::board::snapshot(
+            store,
+            &store.shared_state(),
+            &task,
+            &crate::board::Batch::default(),
+            &projected,
+        )
+        .await
+        .map_err(ServerError::Store)?;
+        let steps = crate::board::continuation_steps(&snapshot);
+        if steps.is_empty() {
             continue;
         }
-        let Some(bot) = claimed_by else {
-            continue;
-        };
+        let mut drafts =
+            crate::board::continuation_drafts(&task, &steps).map_err(ServerError::Store)?;
+        // A settling Task ends the child lanes of its Thread with it.
+        if let Some(bot) = task.claimed_by
+            && steps
+                .iter()
+                .any(|step| matches!(step, crate::board::Step::Settle { .. }))
         {
             let shared = store.shared_state();
             let state = shared.read().map_err(|_| {
                 ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
             })?;
-            if crate::bot::run::queue::active_thread_child(&state, bot, group, thread).is_some() {
-                held.insert(task);
-                continue;
-            }
-        }
-        let pending = store
-            .reader()
-            .pending_deliveries(crate::store::read::PendingDeliveryQuery {
+            drafts.extend(crate::bot::commands::subagents::cancel_thread_subagents(
+                &state,
+                task.group,
+                task.thread,
                 bot,
-                chat: Some(group),
-                acting: None,
-                cancelled: false,
-            })
+            ));
+        }
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("board.task.recover:{}", task.task),
+                drafts,
+            ))
             .await
             .map_err(ServerError::Store)?;
-        let waiting = {
-            let shared = store.shared_state();
-            let state = shared.read().map_err(|_| {
-                ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
-            })?;
-            pending
-                .iter()
-                .any(|child| !child.delivered && state.run_thread(child) == thread)
-        };
-        if waiting {
-            held.insert(task);
-        }
     }
-    Ok(held)
+    Ok(())
 }
 
 /// Builds the process-local Hosted Workspace overlay one start installs.
@@ -2548,7 +2533,7 @@ async fn fail_interrupted(
     let error = format!("the Space stopped before the run finished: {reason}");
     let usage = known_usage(state, run.id);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
-    let drafts = vec![
+    let mut drafts = vec![
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
             .automation(automation)
             .into_draft(),
@@ -2564,6 +2549,13 @@ async fn fail_interrupted(
             false,
         ),
     ];
+    // An interrupted binding Run fails its Task, so the Thread's child lanes
+    // end with it instead of outliving the Run that owned them.
+    if let Ok(state) = state.read() {
+        drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
+            &state, run.id,
+        ));
+    }
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     if let Some((command, confirmation)) = crate::commands::maybe_settle_legacy_command(
         run.settles_command,

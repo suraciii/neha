@@ -4,15 +4,21 @@
 //! projections and hand-assembling `TaskStateChanged` events, they emit only
 //! their own Run lifecycle events (`ApprovalRequested`, `QuestionRequested`,
 //! `VaultRequested`, `RunWaiting`, `ApprovalDecided`, `QuestionDecided`,
-//! `VaultSaved`, `RunResumed`, `RunFinished`).
+//! `VaultSaved`, `RunResumed`, `RunFinished`, `RunQueued`, `RunStarted`).
 //!
 //! [`ProjectedStore`](crate::store::ProjectedStore) runs [`commit_reactor`]
 //! inside its write lock immediately before `CommitPlan::build_with_preload`,
 //! enriching the batch with any derived `TaskStateChanged` drafts so the Run
 //! event and its Task transition still land in the same atomic transaction,
 //! projection update, and live fanout.
+//!
+//! A request blocks its Task before the request is recorded. Everything else
+//! is one question — what does the Task do next? — asked once, of
+//! [`continuation`], for every Task this batch leaves without a working bound
+//! Run. That keeps settlement, claiming, delivery rebinding, and the blocked
+//! bookkeeping in one decision instead of one rule per writer.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use neha::id::Id;
@@ -21,7 +27,8 @@ use neha::record::{
 };
 use serde_json::Value;
 
-use crate::state::{RunView, SharedState, State, TaskView};
+use super::continuation::{self, Batch, QueuedDelivery, Step};
+use crate::state::{SharedState, TaskView};
 use crate::store::{CommitReactor, Store, StoreError};
 
 /// Returns the Space's Board commit reactor for [`crate::store::ProjectedStore`].
@@ -29,17 +36,13 @@ pub(crate) fn commit_reactor() -> CommitReactor {
     Arc::new(|store, state, drafts| Box::pin(derive_task_transitions(store, state, drafts)))
 }
 
-/// Derives any `TaskStateChanged` drafts implied by Run lifecycle events in
-/// `drafts`, inserting each derived draft immediately before the triggering
-/// event in the same atomic commit batch.
+/// Derives the `TaskStateChanged` drafts the batch implies, inserted before the
+/// Run events they follow from so the same atomic commit, projection update,
+/// and live fanout carry both.
 ///
-/// The projection indexes (`active_task_for_run` and `completion_task_ids`)
-/// narrow Task lookup without scanning Hot `State::tasks`; Hot `State` stays
-/// authoritative for each Task's current binding, state, and owner.
-///
-/// Any Task that already has an explicit `TaskStateChanged` in `drafts` (for
-/// example `task.cancel` writing `Canceled` alongside `RunFinished(Cancelled)`)
-/// is left untouched.
+/// A Task that already has an explicit `TaskStateChanged` in `drafts` (for
+/// example `task.cancel` writing `Canceled` alongside its Run ends) is left
+/// untouched: the writer owns that transition.
 pub(crate) async fn derive_task_transitions(
     store: &Store,
     state: &SharedState,
@@ -48,214 +51,41 @@ pub(crate) async fn derive_task_transitions(
     if !drafts.iter().any(may_affect_task) {
         return Ok(drafts);
     }
-
+    let batch = collect_batch(state, &drafts)?;
     let mut transitioned_tasks: HashSet<Id> = drafts
         .iter()
         .filter(|draft| draft.kind == EventKind::TaskStateChanged)
         .filter_map(|draft| parse_id(&draft.data, "task"))
         .collect();
-    let finished_runs: HashSet<Id> = drafts
-        .iter()
-        .filter(|draft| draft.kind == EventKind::RunFinished)
-        .filter_map(|draft| parse_id(&draft.data, "run"))
-        .collect();
 
-    let mut enriched = Vec::with_capacity(drafts.len());
+    // A request blocks its Task before the request record lands.
+    let mut enriched = Vec::with_capacity(drafts.len() + 4);
     for draft in drafts {
-        match draft.kind {
-            EventKind::ApprovalRequested
-            | EventKind::QuestionRequested
-            | EventKind::VaultRequested => {
-                if let Some(run_id) = parse_id(&draft.data, "run")
-                    && !finished_runs.contains(&run_id)
-                    && let Some(task_draft) = block_task_draft(
-                        store,
-                        state,
-                        run_id,
-                        draft.acting,
-                        &mut transitioned_tasks,
-                    )
-                    .await?
-                {
-                    enriched.push(task_draft);
-                }
-            }
-            EventKind::RunWaiting => {
-                // Only an unanswered Control request (Takeover) blocks a Board
-                // Task. Passive Take control (`Control`) and answered takeover
-                // records (`TakeControl` / `NotNow`) keep the Task as is.
-                let is_takeover_wait =
-                    draft.data.get("reason").and_then(|value| {
-                        serde_json::from_value::<RunWaitReason>(value.clone()).ok()
-                    }) == Some(RunWaitReason::Takeover)
-                        && draft.data.get("answer").is_none_or(Value::is_null);
-                if is_takeover_wait
-                    && let Some(run_id) = parse_id(&draft.data, "run")
-                    && !finished_runs.contains(&run_id)
-                    && let Some(task_draft) = block_task_draft(
-                        store,
-                        state,
-                        run_id,
-                        draft.acting,
-                        &mut transitioned_tasks,
-                    )
-                    .await?
-                {
-                    enriched.push(task_draft);
-                }
-            }
-            EventKind::ApprovalDecided => {
-                if let Some(run_id) = parse_id(&draft.data, "run")
-                    && !finished_runs.contains(&run_id)
-                {
-                    let quiet = state
-                        .read()
-                        .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?
-                        .runs
-                        .get(&run_id)
-                        .is_some_and(|run| run.quiet);
-                    if !quiet
-                        && let Some(task_draft) = resume_task_draft(
-                            store,
-                            state,
-                            run_id,
-                            None,
-                            draft.acting,
-                            &mut transitioned_tasks,
-                        )
-                        .await?
-                    {
-                        enriched.push(task_draft);
-                    }
-                }
-            }
-            EventKind::QuestionDecided | EventKind::RunResumed => {
-                if let Some(run_id) = parse_id(&draft.data, "run")
-                    && !finished_runs.contains(&run_id)
-                    && let Some(task_draft) = resume_task_draft(
-                        store,
-                        state,
-                        run_id,
-                        None,
-                        draft.acting,
-                        &mut transitioned_tasks,
-                    )
-                    .await?
-                {
-                    enriched.push(task_draft);
-                }
-            }
-            EventKind::VaultSaved => {
-                // Only `vault_submit` carries a non-null `request` id; regular
-                // `vault_set` writes have `"request": null`.
-                if let Some(request_id) = parse_id(&draft.data, "request") {
-                    let resolved = {
-                        let guard = state.read().map_err(|_| {
-                            StoreError::Corrupt("the Space state is locked".to_owned())
-                        })?;
-                        guard
-                            .vault_requests
-                            .get(&request_id)
-                            .map(|request| (request.run, request.bot, request.acting))
-                    };
-                    if let Some((run_id, bot, acting)) = resolved
-                        && !finished_runs.contains(&run_id)
-                        && let Some(task_draft) = resume_task_draft(
-                            store,
-                            state,
-                            run_id,
-                            Some((bot, acting)),
-                            draft.acting,
-                            &mut transitioned_tasks,
-                        )
-                        .await?
-                    {
-                        enriched.push(task_draft);
-                    }
-                }
-            }
-            EventKind::RunFinished => {
-                if let Some(run_id) = parse_id(&draft.data, "run")
-                    && let Some(status) = draft
-                        .data
-                        .get("status")
-                        .and_then(|value| serde_json::from_value::<RunStatus>(value.clone()).ok())
-                {
-                    match status {
-                        RunStatus::Succeeded => {
-                            // A Run that still owns active or undelivered
-                            // Subagents leaves its Task claimed and bound: the
-                            // deliveries settle it once the last child result
-                            // has reached the parent.
-                            let subagents_pending = draft
-                                .data
-                                .get("subagents_pending")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            if !subagents_pending {
-                                let derived = completion_task_drafts(
-                                    store,
-                                    state,
-                                    run_id,
-                                    draft.acting,
-                                    &mut transitioned_tasks,
-                                )
-                                .await?;
-                                enriched.extend(derived);
-                            }
-                        }
-                        RunStatus::Failed => {
-                            if let Some(task_draft) = single_task_draft(
-                                store,
-                                state,
-                                run_id,
-                                None,
-                                draft.acting,
-                                TaskState::Failed,
-                                &mut transitioned_tasks,
-                            )
-                            .await?
-                            {
-                                enriched.push(task_draft);
-                            }
-                        }
-                        RunStatus::Cancelled => {
-                            if let Some(task_draft) = single_task_draft(
-                                store,
-                                state,
-                                run_id,
-                                None,
-                                draft.acting,
-                                TaskState::Ready,
-                                &mut transitioned_tasks,
-                            )
-                            .await?
-                            {
-                                enriched.push(task_draft);
-                            }
-                        }
-                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {}
-                    }
-                }
-            }
-            EventKind::RunStarted => {
-                // A delivery Run queued while its parent was still waiting
-                // starts after the parent ended; it takes the Task binding
-                // over then, in the same transaction that records its start,
-                // so its own end can settle the Task.
-                if let Some(run_id) = parse_id(&draft.data, "run")
-                    && let Some(task_draft) =
-                        delivery_rebind_draft(state, run_id, &mut transitioned_tasks)?
-                {
-                    enriched.push(task_draft);
-                }
-            }
-            _ => {}
+        if request_blocks_task(&draft)
+            && let Some(task_draft) = block_draft(state, &draft, &mut transitioned_tasks)?
+        {
+            enriched.push(task_draft);
         }
         enriched.push(draft);
     }
 
-    Ok(enriched)
+    // What every Task this batch leaves without a working bound Run does next.
+    let mut leading = Vec::new();
+    for task in affected_tasks(state, &batch)? {
+        if transitioned_tasks.contains(&task.task) {
+            continue;
+        }
+        let snapshot = continuation::snapshot(store, state, &task, &batch, &HashMap::new()).await?;
+        let steps = continuation::steps(&snapshot);
+        if steps.is_empty() {
+            continue;
+        }
+        transitioned_tasks.insert(task.task);
+        leading.extend(step_drafts(state, &task, &steps, &mut transitioned_tasks)?);
+    }
+
+    leading.extend(enriched);
+    Ok(leading)
 }
 
 fn may_affect_task(draft: &EventDraft) -> bool {
@@ -270,6 +100,7 @@ fn may_affect_task(draft: &EventDraft) -> bool {
             | EventKind::VaultSaved
             | EventKind::RunResumed
             | EventKind::RunFinished
+            | EventKind::RunQueued
             | EventKind::RunStarted
     )
 }
@@ -279,333 +110,255 @@ fn parse_id(data: &Value, field: &str) -> Option<Id> {
     raw.parse().ok()
 }
 
-fn resolve_actor(
-    state: &crate::state::State,
-    run_id: Id,
-    fallback_actor: Option<(Id, Id)>,
-    task: &crate::state::TaskView,
-    draft_acting: Option<Id>,
-) -> Option<(Id, Id)> {
-    if let Some(run) = state.runs.get(&run_id) {
-        return Some((run.bot, run.acting));
-    }
-    if let Some((bot, acting)) = fallback_actor {
-        return Some((bot, acting));
-    }
-    task.claimed_by
-        .map(|bot| (bot, draft_acting.unwrap_or(task.owner)))
+fn parse_status(draft: &EventDraft) -> Option<RunStatus> {
+    serde_json::from_value(draft.data.get("status")?.clone()).ok()
 }
 
-async fn single_task_draft(
-    store: &Store,
+/// Reads the facts the continuation decision needs but Hot state does not hold.
+fn collect_batch(state: &SharedState, drafts: &[EventDraft]) -> Result<Batch, StoreError> {
+    let mut batch = Batch::default();
+    for draft in drafts {
+        match draft.kind {
+            EventKind::RunFinished => {
+                if let (Some(run), Some(status)) =
+                    (parse_id(&draft.data, "run"), parse_status(draft))
+                {
+                    batch.ending.insert(run, status);
+                    if draft
+                        .data
+                        .get("subagents_pending")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        batch.pending.insert(run);
+                    }
+                }
+            }
+            EventKind::RunQueued => {
+                if let Some(queued) = queued_delivery(state, &draft.data)? {
+                    batch.queued_deliveries.push(queued);
+                }
+            }
+            EventKind::RunStarted => {
+                if let Some(run) = parse_id(&draft.data, "run") {
+                    batch.started.push(run);
+                }
+            }
+            EventKind::ApprovalDecided
+            | EventKind::QuestionDecided
+            | EventKind::VaultSaved
+            | EventKind::RunResumed => {
+                if let Some(run) = answered_run(state, draft, &draft.data)? {
+                    batch.answered = Some(run);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(batch)
+}
+
+/// Returns the Run one answered wait belongs to.
+fn answered_run(
     state: &SharedState,
-    run_id: Id,
-    fallback_actor: Option<(Id, Id)>,
-    draft_acting: Option<Id>,
-    target: TaskState,
-    transitioned_tasks: &mut HashSet<Id>,
-) -> Result<Option<EventDraft>, StoreError> {
-    let Some(task_id) = store.reader().active_task_for_run(run_id).await? else {
+    _draft: &EventDraft,
+    data: &Value,
+) -> Result<Option<Id>, StoreError> {
+    if let Some(run) = parse_id(data, "run") {
+        return Ok(Some(run));
+    }
+    // A saved credential names its request, not its Run.
+    let Some(request) = parse_id(data, "request") else {
         return Ok(None);
     };
-    if transitioned_tasks.contains(&task_id) {
-        return Ok(None);
-    }
     let state = state
         .read()
         .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
-    let Some(task) = state
-        .tasks
-        .get(&task_id)
-        .filter(|task| task.active_run == Some(run_id))
-    else {
+    Ok(state
+        .vault_requests
+        .get(&request)
+        .map(|request| request.run))
+}
+
+/// Returns the delivery Run one `neha.run.queued` draft queues, if it is one.
+fn queued_delivery(
+    state: &SharedState,
+    data: &Value,
+) -> Result<Option<QueuedDelivery>, StoreError> {
+    let Some(origin) = data.get("origin").cloned() else {
         return Ok(None);
     };
-    let transitions = matches!(
-        (task.state, target),
-        (TaskState::Claimed, TaskState::Blocked)
-            | (TaskState::Blocked, TaskState::Claimed)
-            | (
-                TaskState::Claimed | TaskState::Blocked,
-                TaskState::Failed | TaskState::Ready
-            )
-    );
-    if !transitions {
+    if serde_json::from_value::<RunOrigin>(origin).ok() != Some(RunOrigin::SubagentDelivery) {
         return Ok(None);
     }
-    // Resolving one request returns the Task to claimed only when the Thread
-    // has no other request pending: a parent Run and its Subagents share one
-    // Task, so any one of them still waiting keeps the Task blocked.
-    if target == TaskState::Claimed && thread_waits(&state, task, run_id) {
-        return Ok(None);
-    }
-    let Some((bot, acting)) = resolve_actor(&state, run_id, fallback_actor, task, draft_acting)
-    else {
+    let (Some(run), Some(chat), Some(message)) = (
+        parse_id(data, "run"),
+        parse_id(data, "chat"),
+        parse_id(data, "message"),
+    ) else {
         return Ok(None);
     };
-    let bound = matches!(target, TaskState::Claimed | TaskState::Blocked);
-    let data = serde_json::to_value(TaskStateChanged {
-        task: task.task,
-        state: target,
-        run: bound.then_some(run_id),
-        bot: bound.then_some(bot),
-        by: task.owner,
-        reason: None,
-    })
-    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    transitioned_tasks.insert(task.task);
-    Ok(Some(
-        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(acting),
-    ))
+    let state = state
+        .read()
+        .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+    let thread = state
+        .message(message, chat)
+        .and_then(|message| message.thread_id)
+        .unwrap_or(message);
+    Ok(Some(QueuedDelivery { run, chat, thread }))
 }
 
-/// Blocks the Task a child Run's request belongs to.
-///
-/// A Subagent is not a Task's `active_run`, so the projection index cannot find
-/// its Task: the Thread it works names the Task instead.
-async fn block_task_draft(
-    store: &Store,
-    state: &SharedState,
-    run_id: Id,
-    draft_acting: Option<Id>,
-    transitioned_tasks: &mut HashSet<Id>,
-) -> Result<Option<EventDraft>, StoreError> {
-    if let Some(draft) = single_task_draft(
-        store,
-        state,
-        run_id,
-        None,
-        draft_acting,
-        TaskState::Blocked,
-        transitioned_tasks,
-    )
-    .await?
+/// Returns every Task this batch can change.
+fn affected_tasks(state: &SharedState, batch: &Batch) -> Result<Vec<TaskView>, StoreError> {
+    let state = state
+        .read()
+        .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+    let mut tasks = Vec::new();
+    let mut seen = HashSet::new();
+    for run_id in batch
+        .ending
+        .keys()
+        .chain(batch.answered.iter())
+        .chain(batch.started.iter())
     {
-        return Ok(Some(draft));
+        if let Some(task) = state
+            .tasks
+            .values()
+            .find(|task| task.active_run == Some(*run_id))
+            && seen.insert(task.task)
+        {
+            tasks.push(task.clone());
+            continue;
+        }
+        // A child Run, a delivery Run waiting for its binding, or a start after
+        // the binding ended all reach their Task through the Thread.
+        if let Some(run) = state.runs.get(run_id)
+            && (run.subagent.is_some() || run.origin == RunOrigin::SubagentDelivery)
+            && let Some(task) = state.task_for_thread(run.chat, state.run_thread(run))
+            && seen.insert(task.task)
+        {
+            tasks.push(task.clone());
+        }
     }
-    child_task_draft(
-        state,
-        run_id,
-        draft_acting,
-        TaskState::Blocked,
-        transitioned_tasks,
-    )
+    for queued in &batch.queued_deliveries {
+        if let Some(task) = state.task_for_thread(queued.chat, queued.thread)
+            && seen.insert(task.task)
+        {
+            tasks.push(task.clone());
+        }
+    }
+    Ok(tasks)
 }
 
-/// Returns the Task a resolved request releases to claimed.
-///
-/// The parent Run is found through the Task binding; a child Subagent through
-/// the Thread it works.
-async fn resume_task_draft(
-    store: &Store,
-    state: &SharedState,
-    run_id: Id,
-    fallback_actor: Option<(Id, Id)>,
-    draft_acting: Option<Id>,
-    transitioned_tasks: &mut HashSet<Id>,
-) -> Result<Option<EventDraft>, StoreError> {
-    if let Some(draft) = single_task_draft(
-        store,
-        state,
-        run_id,
-        fallback_actor,
-        draft_acting,
-        TaskState::Claimed,
-        transitioned_tasks,
-    )
-    .await?
-    {
-        return Ok(Some(draft));
+/// Whether one draft is a request that blocks the Task it belongs to.
+fn request_blocks_task(draft: &EventDraft) -> bool {
+    match draft.kind {
+        EventKind::ApprovalRequested | EventKind::QuestionRequested | EventKind::VaultRequested => {
+            true
+        }
+        EventKind::RunWaiting => {
+            // Only an unanswered Control request (Takeover) blocks a Board
+            // Task. Passive Take control (`Control`) and answered takeover
+            // records (`TakeControl` / `NotNow`) keep the Task as is.
+            draft
+                .data
+                .get("reason")
+                .and_then(|value| serde_json::from_value::<RunWaitReason>(value.clone()).ok())
+                == Some(RunWaitReason::Takeover)
+                && draft.data.get("answer").is_none_or(Value::is_null)
+        }
+        _ => false,
     }
-    child_task_draft(
-        state,
-        run_id,
-        draft_acting,
-        TaskState::Claimed,
-        transitioned_tasks,
-    )
 }
 
-/// Builds the Task transition a child Run's lifecycle implies.
-///
-/// The Task keeps its binding: a child blocks and releases the parent's claim,
-/// it never becomes the Task's `active_run`. Its request also cannot move a
-/// Task whose Thread still waits on another Run.
-fn child_task_draft(
+/// Builds the `blocked` transition one request implies.
+fn block_draft(
     state: &SharedState,
-    run_id: Id,
-    draft_acting: Option<Id>,
-    target: TaskState,
+    draft: &EventDraft,
     transitioned_tasks: &mut HashSet<Id>,
 ) -> Result<Option<EventDraft>, StoreError> {
+    let Some(run_id) = parse_id(&draft.data, "run") else {
+        return Ok(None);
+    };
     let state = state
         .read()
         .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
     let Some(run) = state.runs.get(&run_id) else {
         return Ok(None);
     };
-    if run.subagent.is_none() {
-        return Ok(None);
-    }
-    let Some(task) = child_task(&state, run) else {
+    // A main Run blocks the Task it is bound to; a Subagent blocks the Task
+    // whose Thread it works, without ever becoming its binding.
+    let task = match state
+        .tasks
+        .values()
+        .find(|task| task.active_run == Some(run_id))
+    {
+        Some(task) => Some(task),
+        None => state
+            .task_for_thread(run.chat, state.run_thread(run))
+            .filter(|task| task.claimed_by == Some(run.bot)),
+    };
+    let Some(task) = task else {
         return Ok(None);
     };
-    let transitions = matches!(
-        (task.state, target),
-        (TaskState::Claimed, TaskState::Blocked) | (TaskState::Blocked, TaskState::Claimed)
-    );
-    if !transitions || transitioned_tasks.contains(&task.task) {
+    if task.state != TaskState::Claimed || transitioned_tasks.contains(&task.task) {
         return Ok(None);
     }
-    if target == TaskState::Claimed && thread_waits(&state, task, run_id) {
+    let Some(bot) = task.claimed_by else {
         return Ok(None);
-    }
-    let (task_id, active_run, claimed_by, owner) =
-        (task.task, task.active_run, task.claimed_by, task.owner);
-    let Some(bot) = claimed_by else {
-        return Ok(None);
-    };
-    let acting = draft_acting.unwrap_or(owner);
-    transitioned_tasks.insert(task_id);
-    let data = serde_json::to_value(TaskStateChanged {
-        task: task_id,
-        state: target,
-        run: active_run,
-        bot: Some(bot),
-        by: owner,
-        reason: None,
-    })
-    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    Ok(Some(
-        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(acting),
-    ))
-}
-
-/// Returns the Task a child Run works, when the child's Bot is its claimant.
-fn child_task<'a>(state: &'a State, run: &RunView) -> Option<&'a TaskView> {
-    let task = state.task_for_thread(run.chat, state.run_thread(run))?;
-    (task.claimed_by == Some(run.bot)).then_some(task)
-}
-
-/// Whether a Task Thread still waits for an answer other than `except`.
-fn thread_waits(state: &State, task: &TaskView, except: Id) -> bool {
-    state.runs.values().any(|run| {
-        run.id != except
-            && run.status == RunStatus::Waiting
-            && run.chat == task.group
-            && state.run_thread(run) == task.thread
-    })
-}
-
-/// Rebinds a Task to the Subagent delivery Run that takes its settlement over.
-///
-/// The delivery Run is queued once its parent ends, but it can wait in the
-/// queue behind a parent that was only waiting when the child finished. When it
-/// starts after that parent is terminal, the Task would otherwise keep a bound
-/// Run that can never settle it, so the start moves the binding.
-fn delivery_rebind_draft(
-    state: &SharedState,
-    run_id: Id,
-    transitioned_tasks: &mut HashSet<Id>,
-) -> Result<Option<EventDraft>, StoreError> {
-    let (task_id, bot, owner, acting) = {
-        let state = state
-            .read()
-            .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
-        let Some(run) = state.runs.get(&run_id) else {
-            return Ok(None);
-        };
-        if run.origin != RunOrigin::SubagentDelivery {
-            return Ok(None);
-        }
-        let Some(task) = child_task(&state, run) else {
-            return Ok(None);
-        };
-        let bound_terminal = task.active_run.is_none_or(|bound| {
-            state
-                .runs
-                .get(&bound)
-                .is_none_or(|bound| bound.status.is_terminal())
-        });
-        if task.state != TaskState::Claimed
-            || task.active_run == Some(run_id)
-            || !bound_terminal
-            || transitioned_tasks.contains(&task.task)
-        {
-            return Ok(None);
-        }
-        let acting = state.runs.get(&run_id).map_or(task.owner, |run| run.acting);
-        (task.task, run.bot, task.owner, acting)
-    };
-    task_binding_draft(task_id, run_id, bot, owner, acting, transitioned_tasks)
-}
-
-/// Writes the `claimed` binding of one Task to one delivery Run.
-fn task_binding_draft(
-    task: Id,
-    run: Id,
-    bot: Id,
-    owner: Id,
-    acting: Id,
-    transitioned_tasks: &mut HashSet<Id>,
-) -> Result<Option<EventDraft>, StoreError> {
-    transitioned_tasks.insert(task);
-    let data = serde_json::to_value(TaskStateChanged {
-        task,
-        state: TaskState::Claimed,
-        run: Some(run),
-        bot: Some(bot),
-        by: owner,
-        reason: None,
-    })
-    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    Ok(Some(
-        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(acting),
-    ))
-}
-
-async fn completion_task_drafts(
-    store: &Store,
-    state: &SharedState,
-    run_id: Id,
-    draft_acting: Option<Id>,
-    transitioned_tasks: &mut HashSet<Id>,
-) -> Result<Vec<EventDraft>, StoreError> {
-    let ids = store.reader().completion_task_ids(run_id).await?;
-    let state = state
-        .read()
-        .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
-    let Some(task) = ids
-        .active
-        .and_then(|task_id| state.tasks.get(&task_id))
-        .filter(|task| task.active_run == Some(run_id))
-    else {
-        return Ok(Vec::new());
-    };
-    if transitioned_tasks.contains(&task.task) || task.state != TaskState::Claimed {
-        return Ok(Vec::new());
-    }
-    let Some((bot, acting)) = resolve_actor(&state, run_id, None, task, draft_acting) else {
-        return Ok(Vec::new());
     };
     transitioned_tasks.insert(task.task);
-
     let data = serde_json::to_value(TaskStateChanged {
         task: task.task,
-        state: TaskState::Completed,
-        run: None,
-        bot: None,
+        state: TaskState::Blocked,
+        run: task.active_run,
+        bot: Some(bot),
         by: task.owner,
         reason: None,
     })
     .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    let mut drafts =
-        vec![EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(acting)];
+    Ok(Some(
+        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(run.acting),
+    ))
+}
 
-    let ready_dependents: Vec<(Id, Id)> = ids
-        .dependents
-        .iter()
-        .filter_map(|dependent_id| state.tasks.get(dependent_id))
+/// Turns the continuation steps into the Task events that carry them, plus the
+/// dependents a completion readies.
+fn step_drafts(
+    state: &SharedState,
+    task: &TaskView,
+    steps: &[Step],
+    transitioned_tasks: &mut HashSet<Id>,
+) -> Result<Vec<EventDraft>, StoreError> {
+    let mut drafts = continuation::drafts(task, steps)?;
+    if steps.iter().any(|step| {
+        matches!(
+            step,
+            Step::Settle {
+                state: TaskState::Completed,
+                ..
+            }
+        )
+    }) && let Some(bot) = task.claimed_by
+    {
+        drafts.extend(ready_dependents(state, task, bot, transitioned_tasks)?);
+    }
+    Ok(drafts)
+}
+
+/// Builds the `ready` transitions a completed Task unlocks.
+fn ready_dependents(
+    state: &SharedState,
+    task: &TaskView,
+    bot: Id,
+    transitioned_tasks: &mut HashSet<Id>,
+) -> Result<Vec<EventDraft>, StoreError> {
+    let state = state
+        .read()
+        .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+    let dependents = state
+        .tasks
+        .values()
         .filter(|dependent| {
             !transitioned_tasks.contains(&dependent.task)
                 && dependent.group == task.group
@@ -620,24 +373,23 @@ async fn completion_task_drafts(
                 })
         })
         .map(|dependent| (dependent.task, dependent.owner))
-        .collect();
-
-    for (dependent_id, dependent_owner) in ready_dependents {
-        transitioned_tasks.insert(dependent_id);
+        .collect::<Vec<_>>();
+    let mut drafts = Vec::new();
+    for (dependent, owner) in dependents {
+        transitioned_tasks.insert(dependent);
         let data = serde_json::to_value(TaskStateChanged {
-            task: dependent_id,
+            task: dependent,
             state: TaskState::Ready,
             run: None,
             bot: None,
-            by: dependent_owner,
+            by: owner,
             reason: None,
         })
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         drafts.push(
-            EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(acting),
+            EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(owner),
         );
     }
-
     Ok(drafts)
 }
 
@@ -1011,10 +763,11 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                EventKind::RunWaiting,
                 EventKind::TaskStateChanged,
+                EventKind::RunWaiting,
                 EventKind::RunResumed,
-            ]
+            ],
+            "the continuation claims the Task before the answered wait lands"
         );
         assert_eq!(
             fx.store.shared_state().read().unwrap().tasks[&fx.task].state,
@@ -1151,34 +904,6 @@ mod tests {
         fx.store.shared_state().read().unwrap().tasks[&fx.task].clone()
     }
 
-    /// Queues and starts one delivery Run of the fixture's Bot.
-    async fn queue_delivery(fx: &Fixture, run: Id) {
-        fx.store
-            .append(AppendRequest::new(
-                Id::new(),
-                "queue-delivery",
-                vec![
-                    EventDraft::new(
-                        EventKind::RunQueued,
-                        Author::Bot(fx.bot),
-                        json!({
-                            "run": run,
-                            "chat": fx.group,
-                            "bot": fx.bot,
-                            "command": run,
-                            "message": fx.root,
-                            "settles_command": false,
-                            "allow_silent": true,
-                            "origin": "subagent_delivery",
-                        }),
-                    )
-                    .acting(fx.owner),
-                ],
-            ))
-            .await
-            .unwrap();
-    }
-
     /// Ends the fixture's parent Run with Subagents still pending.
     async fn finish_parent_with_pending_subagents(fx: &Fixture) -> Vec<neha::record::Event> {
         fx.store
@@ -1235,15 +960,11 @@ mod tests {
         let fx = setup_claimed_task().await;
         finish_parent_with_pending_subagents(&fx).await;
         let delivery = Id::new();
-        queue_delivery(&fx, delivery).await;
-
-        // The delivery was queued while its parent was still waiting: its
-        // start moves the binding, in the same transaction as the start.
-        let derived = derive(
+        let queued = derive(
             &fx,
             vec![
                 EventDraft::new(
-                    EventKind::RunStarted,
+                    EventKind::RunQueued,
                     Author::Bot(fx.bot),
                     json!({
                         "run": delivery,
@@ -1251,30 +972,32 @@ mod tests {
                         "bot": fx.bot,
                         "command": delivery,
                         "message": fx.root,
+                        "settles_command": false,
+                        "allow_silent": true,
+                        "origin": "subagent_delivery",
                     }),
                 )
                 .acting(fx.owner),
             ],
         )
         .await;
-        let binding = derived
+        let binding = queued
             .iter()
             .find(|draft| draft.kind == EventKind::TaskStateChanged)
-            .expect("the delivery Run start rebinds the Task")
+            .expect("queueing the delivery Rebinds the Task")
             .clone();
         assert_eq!(binding.data["state"], json!("claimed"));
         assert_eq!(binding.data["run"], json!(delivery));
         assert_eq!(binding.data["bot"], json!(fx.bot));
-
-        let started = derived
+        let queue_draft = queued
             .into_iter()
-            .find(|draft| draft.kind == EventKind::RunStarted)
-            .expect("the Run start is still recorded");
+            .find(|draft| draft.kind == EventKind::RunQueued)
+            .expect("the delivery Run is queued");
         fx.store
             .append(AppendRequest::new(
                 Id::new(),
                 "delivery-start",
-                vec![binding.clone(), started],
+                vec![binding.clone(), queue_draft],
             ))
             .await
             .unwrap();

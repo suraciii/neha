@@ -57,6 +57,10 @@ pub(crate) async fn list(
                 latest.chat,
                 latest.acting,
                 latest.origin,
+                state
+                    .runs
+                    .get(&latest.id)
+                    .is_some_and(|run| state.run_in_board_task(run)),
                 account.id,
             )
             .is_ok(),
@@ -103,6 +107,10 @@ pub(crate) async fn show(
                 run.chat,
                 run.acting,
                 run.origin,
+                state
+                    .runs
+                    .get(&run.id)
+                    .is_some_and(|run| state.run_in_board_task(run)),
                 account.id,
             )
             .is_ok(),
@@ -154,6 +162,10 @@ pub(crate) async fn stop(
             latest.chat,
             latest.acting,
             latest.origin,
+            state
+                .runs
+                .get(&latest.id)
+                .is_some_and(|run| state.run_in_board_task(run)),
             account.id,
         )?;
     }

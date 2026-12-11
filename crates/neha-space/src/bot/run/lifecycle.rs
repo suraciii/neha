@@ -597,6 +597,13 @@ pub async fn fail_queued_run(
                 .into_draft(),
         );
     }
+    // The Run that cannot start is still the Task's binding, so its failure
+    // ends the child lanes that would otherwise work for nothing.
+    if let Ok(state) = state.read() {
+        drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
+            &state, run.id,
+        ));
+    }
     drafts.push(finished);
     let result = json!({
         "run": run.id,

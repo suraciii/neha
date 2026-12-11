@@ -2741,7 +2741,9 @@ pub(crate) fn deliveries_in_thread(
     let Some(parent) = state.runs.get(&parent) else {
         return Vec::new();
     };
-    if parent.subagent.is_some() {
+    if parent.subagent.is_some() || !state.may_consume_deliveries(parent) {
+        // A Board Task Thread's answers belong to its binding Run or to the
+        // delivery Run that settles it; any other Run leaves them alone.
         return Vec::new();
     }
     let thread = state.run_thread_id(parent);
@@ -3701,6 +3703,16 @@ impl RunRecorder<'_> {
             if run.subagent.is_some() {
                 return Ok(ToolOutput::full(
                     "A Subagent cannot spawn another Subagent.".to_owned(),
+                ));
+            }
+            // A Task's Run spawns Subagents only while it still owns the Task:
+            // a released or failed Task has no lane left to deliver into.
+            if let Some(task) = state.task_for_thread(run.chat, state.run_thread(run))
+                && task.active_run != Some(parent)
+            {
+                return Ok(ToolOutput::full(
+                    "This Run no longer owns its Board Task, so it cannot start a Subagent."
+                        .to_owned(),
                 ));
             }
             if let Some(child) = state.runs.get(&child_run) {

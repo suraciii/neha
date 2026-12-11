@@ -412,6 +412,12 @@ pub(crate) async fn finish_recovered_final(
     } else {
         false
     };
+    // A recovered failure still ends the Task's child lanes in its Thread.
+    if !succeeded && let Ok(state) = state.read() {
+        drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
+            &state, run.id,
+        ));
+    }
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
