@@ -760,11 +760,10 @@
   .vendor-card {
     display: grid;
     grid-template-columns: 32px minmax(0, 1fr);
-    grid-template-rows: auto auto;
     column-gap: 10px;
     row-gap: 1px;
     align-items: center;
-    min-height: 64px;
+    min-height: 56px;
     padding: 10px 12px;
     border: 1px solid var(--line);
     border-radius: var(--r-md);
@@ -780,8 +779,11 @@
     background: var(--ink-hover-soft);
   }
 
-  .vendor-card .provider-mark,
-  .vendor-card__mark {
+  .vendor-card--custom {
+    grid-template-rows: auto auto;
+  }
+
+  .vendor-card--custom .vendor-card__mark {
     grid-row: 1 / span 2;
   }
 

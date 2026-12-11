@@ -575,6 +575,7 @@ async fn a_refresh_replay_keeps_the_recorded_refreshed_from() {
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         }),
     )

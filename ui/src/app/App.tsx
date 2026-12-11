@@ -1037,17 +1037,19 @@ export default function App() {
   }
 
   async function previewProvider(input: {
-    baseUrl: string;
+    vendor?: string;
+    baseUrl?: string;
     apiKey: string;
-    protocol: ProviderProtocol;
-    metadataVendor: string | null;
+    protocol?: ProviderProtocol | null;
+    metadataVendor?: string | null;
   }): Promise<ProviderPreviewResult> {
     return await commands.command("provider_preview", {
-      base_url: input.baseUrl,
+      ...(input.vendor ? { vendor: input.vendor } : {}),
+      base_url: input.baseUrl ?? "",
       api_key: input.apiKey,
-      protocol: input.protocol,
+      ...(input.protocol ? { protocol: input.protocol } : {}),
       discover: true,
-      ...(input.metadataVendor === null ? {} : { metadata_vendor: input.metadataVendor }),
+      ...(input.metadataVendor ? { metadata_vendor: input.metadataVendor } : {}),
     });
   }
 

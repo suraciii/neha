@@ -205,10 +205,9 @@
   }
 
   .provider-catalog__card {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    display: flex;
     align-items: center;
-    gap: 2px var(--sp-2);
+    gap: var(--sp-2);
     min-width: 0;
     min-height: var(--h-ctl-md);
     padding: var(--sp-2) var(--sp-3);
@@ -230,10 +229,6 @@
     background: var(--accent-soft);
   }
 
-  .provider-catalog__card .provider-mark {
-    grid-row: span 2;
-  }
-
   /* Quick onboarding pills override the base catalog grid card geometry. */
   .provider-catalog__card--quick {
     display: inline-flex;
@@ -249,7 +244,6 @@
     width: 24px;
     height: 24px;
     border-radius: 50%;
-    grid-row: auto;
   }
 
   .provider-catalog__card-name {

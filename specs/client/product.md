@@ -1334,7 +1334,7 @@ A switch on the row pauses or enables that Model. A paused Model stays listed, l
 
 The default Model's switch stays disabled; the Space refuses to pause it.
 
-Each card filters its list by **All (N)** or **Enabled (M)**, and offers **Enable all** and **Keep only default** for one batched write. The default Model stays enabled in every batch.
+Each card filters its list by **All (N)** or **Enabled (M)** (defaulting to **Enabled (M)** when some Models are paused), and offers **Enable all** and **Keep only default** for one batched write. The default Model stays enabled in every batch.
 
 A custom Provider adds Models in place or removes one Model, with a confirmation. Add Model can fetch the endpoint's Model list with the saved key and append selected new names; manual identifiers remain the fallback. A removed Model cannot be the Space default, and the Provider MUST keep at least one Model that can call tools.
 
@@ -1352,7 +1352,7 @@ The default Model's tools switch stays disabled and explains that the default Mo
 
 When the Space has Deployment hosted Models, the section lists them above Space Providers with their read-only prices and the remaining Deployment credit. A Deployment Model is read-only in Settings; only the Operator changes it.
 
-**Quick add a Provider** shows the catalog's connectable Providers as a searchable grid of cards, each with its name and Model count, beside one **Custom endpoint** card. A search names the rest of the directory.
+**Quick add a Provider** shows the catalog's connectable Providers as a searchable grid of cards beside one **Custom endpoint** card. A search names the rest of the directory.
 
 Choosing a catalog vendor opens the shared connection card with that vendor already chosen; Custom endpoint opens it in custom mode. [First run](#first-run) shares the same connection card.
 
@@ -1360,9 +1360,11 @@ Choosing a catalog vendor opens the shared connection card with that vendor alre
 
 Catalog mode leads with the connectable vendors as cards and a search field. Once a vendor is chosen, one summary line carries that vendor and **Change Provider**.
 
-Choosing a catalog vendor reads `catalog_show` and shows a folded, read-only summary before connection: the Model count and default Model, with the full list of display names, limits, capabilities, thinking levels, and deprecated status behind **View Models**.
+Entering an API key for a catalog vendor previews its live `/models` list through `provider_preview` with exact catalog metadata enrichment. When the endpoint exposes no readable listing, it falls back to the catalog list.
 
-It sends no API key, makes no network request to the vendor, and writes nothing.
+The summary line names the discovered Model count and default Model beside a collapsed **Choose Models** control.
+
+Expanding **Choose Models** lets the Admin search and choose which discovered Models to enable. Unselected Models are recorded as disabled (`enabled = false`) via `enabled_models`, so they stay out of pickers and remain disabled across refresh. Leaving **Choose Models** untouched enables every discovered chat Model.
 
 Catalog mode takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. The empty thinking choice reads `Medium (default)`; the Space then runs at Medium.
 
@@ -1380,7 +1382,7 @@ When the address matches a catalog vendor's official address, Advanced says so a
 
 An endpoint without a readable `/models` listing is reported as connected but unsupported, not as a failure. The form then offers the manual Model path, and the entered key stays.
 
-The Admin narrows the list with search, selects all or none, and chooses which Models to connect. The submit action then reads **Connect the N selected Models** and sends `provider_add` with `discover: true` and only those names; there is no second confirmation step.
+The Admin narrows the list with search, selects all or keeps only the default, and chooses which Models to enable. Connecting with a subset sends `provider_add` with `discover: true` and `enabled_models` (recording unselected Models as disabled); connecting with all selected enables every discovered Model. There is no second confirmation step.
 
 The manual Model path remains available behind **Enter Model IDs manually**; it accepts one or more identifiers separated by commas or line breaks. It sends sparse declarations; Advanced limits become overrides only after the Admin changes them.
 

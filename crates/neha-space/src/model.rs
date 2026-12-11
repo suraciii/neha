@@ -40,6 +40,7 @@ mod responses;
 
 pub(crate) use discovery::{
     DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
+    is_likely_chat_model, is_unsupported_listing,
 };
 pub use loop_model::SpaceModel;
 

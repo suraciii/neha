@@ -45,7 +45,13 @@ import {
 import { providerWriteError } from "@/shared/lib/errors";
 import type { UsageKind } from "@/shared/lib/usage";
 import { uuidv7 } from "@/shared/lib/uuid";
-import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
+import {
+  type CustomProviderInput,
+  customProviderArguments,
+  type ProviderConnectInput,
+  type ProviderPreviewInput,
+  vendorConnectArguments,
+} from "@/shared/ui/ProviderConnectForm";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
 import { createVaultSection } from "./sections/vault";
@@ -469,27 +475,10 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function connectVendor(input: {
-    vendor: string;
-    apiKey: string;
-    baseUrl: string | null;
-    protocol: ProviderProtocol | null;
-    thinking: ThinkingLevel | null;
-    name?: string;
-    personal?: boolean;
-  }): Promise<boolean> {
+  async function connectVendor(input: ProviderConnectInput): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const args: CommandArgs<"provider_connect"> = {
-        vendor: input.vendor,
-        api_key: input.apiKey,
-      };
-      if (input.baseUrl) args.base_url = input.baseUrl;
-      if (input.protocol) args.protocol = input.protocol;
-      if (input.thinking) args.thinking = input.thinking;
-      if (input.name) args.name = input.name;
-      if (input.personal) args.personal = true;
-      const added = await commands.command("provider_connect", args);
+      const added = await commands.command("provider_connect", vendorConnectArguments(input));
       await refreshProviders();
       patch({ managing: false, lastProviderDefault: added?.default_model ?? null });
       return true;
@@ -698,18 +687,14 @@ export function createSettings(deps: SettingsDeps) {
     });
   }
 
-  async function previewProvider(input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
-    metadataVendor: string | null;
-  }): Promise<ProviderPreviewResult> {
+  async function previewProvider(input: ProviderPreviewInput): Promise<ProviderPreviewResult> {
     return await commands.command("provider_preview", {
-      base_url: input.baseUrl,
+      ...(input.vendor ? { vendor: input.vendor } : {}),
+      base_url: input.baseUrl ?? "",
       api_key: input.apiKey,
-      protocol: input.protocol,
+      ...(input.protocol ? { protocol: input.protocol } : {}),
       discover: true,
-      ...(input.metadataVendor === null ? {} : { metadata_vendor: input.metadataVendor }),
+      ...(input.metadataVendor ? { metadata_vendor: input.metadataVendor } : {}),
     });
   }
 

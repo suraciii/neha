@@ -50,6 +50,7 @@ fn priced_provider_add(
         vendor: None,
         discover: false,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         personal,
     })
 }
@@ -759,6 +760,7 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         }),
     )

@@ -417,6 +417,63 @@ fn provider_connect_catalog_and_bot_model_parse() {
     );
     assert_eq!(thinking, Some(neha::surface::ThinkingLevel::High));
 
+    let curated_connect = Cli::try_parse_from([
+        "neha",
+        "provider",
+        "connect",
+        "openai",
+        "--enable-model",
+        "gpt-5.4",
+        "--enable-model",
+        "gpt-5.4-mini",
+        "--default-model",
+        "gpt-5.4",
+        "--offline-catalog",
+    ])
+    .unwrap();
+    let Top::Provider {
+        command:
+            providers::ProviderCommand::Connect {
+                vendor,
+                enable_models,
+                default_model,
+                offline_catalog,
+                ..
+            },
+    } = curated_connect.command
+    else {
+        panic!("expected provider connect");
+    };
+    assert_eq!(vendor, "openai");
+    assert_eq!(enable_models, vec!["gpt-5.4", "gpt-5.4-mini"]);
+    assert_eq!(default_model.as_deref(), Some("gpt-5.4"));
+    assert!(offline_catalog);
+
+    let vendor_preview = Cli::try_parse_from([
+        "neha",
+        "provider",
+        "preview",
+        "--vendor",
+        "openai",
+        "--discover",
+    ])
+    .unwrap();
+    let Top::Provider {
+        command:
+            providers::ProviderCommand::Preview {
+                vendor,
+                base_url,
+                discover,
+                ..
+            },
+    } = vendor_preview.command
+    else {
+        panic!("expected provider preview");
+    };
+    assert_eq!(vendor.as_deref(), Some("openai"));
+    assert_eq!(base_url, None);
+    assert!(discover);
+
     let status = Cli::try_parse_from(["neha", "catalog", "status"]).unwrap();
     assert!(matches!(
         status.command,

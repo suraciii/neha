@@ -1191,7 +1191,7 @@ describe("App management", () => {
     await waitFor(() =>
       expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
     );
-    expect(vendorCard(view, "OpenAI").textContent).toContain("12 Models");
+    expect(vendorCard(view, "OpenAI").textContent).not.toContain("12 Models");
 
     // Before a vendor is chosen, no misleading primary submit button sits at
     // the foot; once picked, Submit stays disabled until a key is entered.
@@ -1248,9 +1248,10 @@ describe("App management", () => {
     expect(field<HTMLInputElement>(view, "api_key")).toBeTruthy();
   });
 
-  it("previews inherited catalog metadata without writing a Provider", async () => {
+  it("previews live vendor Models with catalog enrichment without writing a Provider", async () => {
     space.vendors = [openaiVendor];
     space.catalogPreviews.openai = openaiPreview();
+    space.discoveredModels = openaiPreview().models;
     const seq = space.seq;
     const view = await openSettings();
 
@@ -1259,21 +1260,25 @@ describe("App management", () => {
       expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
     );
     flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
+    type(view, "api_key", "sk-live");
+    press(view, "Fetch available models");
     await waitFor(() =>
       expect(element(view, ".provider-preview__summary").textContent).toContain(
-        "Will connect 2 Models · Default: Atlas",
+        "Found 2 Models · Default: Atlas",
       ),
     );
     const preview = element(view, ".provider-preview");
-    // The Models stay a disclosure, not the default reading.
+    // The Models stay collapsed behind Choose Models until requested.
     expect(preview.querySelector(".provider-preview__list")).toBeNull();
-    flush(() => fireEvent.click(button(view, "View Models")));
+    flush(() => fireEvent.click(button(view, "Choose Models")));
     await waitFor(() => expect(preview.querySelector(".provider-preview__list")).not.toBeNull());
     expect(preview.textContent).toContain("Atlas Pro");
     expect(preview.textContent).toContain("Context 400,000 · Max output 128,000");
     expect(preview.textContent).toContain("images · tools · Thinking Low · High");
     expect(preview.textContent).toContain("deprecated");
-    expect(space.catalogShows).toEqual([{ vendor: "openai", protocol: undefined }]);
+    expect(space.providerPreviews).toEqual([
+      { vendor: "openai", base_url: "", api_key: "sk-live", discover: true },
+    ]);
     expect(space.connects).toEqual([]);
     expect(space.providerAdds).toEqual([]);
     expect(space.seq).toBe(seq);
@@ -1336,9 +1341,9 @@ describe("App management", () => {
     expect(preview.textContent).toContain("Endpoint Mini");
     expect(space.providerAdds).toEqual([]);
 
-    flush(() => fireEvent.click(field<HTMLInputElement>(view, "discover_endpoint-atlas")));
-    expect(button(view, "Connect the 1 selected Models")).toBeTruthy();
-    press(view, "Connect the 1 selected Models");
+    flush(() => fireEvent.click(field<HTMLInputElement>(view, "discover_endpoint-mini")));
+    expect(button(view, "Connect & enable 1 Models")).toBeTruthy();
+    press(view, "Connect & enable 1 Models");
     await waitFor(() => expect(space.providerAdds).toHaveLength(1));
     expect(space.providerAdds[0]).toEqual({
       protocol: "chat_completions",
@@ -1347,7 +1352,8 @@ describe("App management", () => {
       models: [],
       metadata_vendor: "openai",
       discover: true,
-      selected_models: ["endpoint-atlas"],
+      enabled_models: ["endpoint-atlas"],
+      default_model: "endpoint-atlas",
     });
     await waitFor(() =>
       expect(space.models.some((entry) => entry.name === "endpoint-atlas")).toBe(true),
@@ -1358,7 +1364,9 @@ describe("App management", () => {
       display_name: "Endpoint Atlas",
       source: { kind: "discovered" },
     });
-    expect(space.models.some((entry) => entry.name === "endpoint-mini")).toBe(false);
+    expect(space.models.find((entry) => entry.name === "endpoint-mini")?.overrides?.enabled).toBe(
+      false,
+    );
   });
 
   it("overrides and resets one Model field without changing the others", async () => {
@@ -2663,7 +2671,11 @@ describe("App management", () => {
     type(view, "api_key", "sk-catalog");
     press(view, "Connect Provider");
     await waitFor(() => expect(space.connects).toHaveLength(1));
-    expect(space.connects[0]).toEqual({ vendor: "openai", api_key: "sk-catalog" });
+    expect(space.connects[0]).toEqual({
+      vendor: "openai",
+      api_key: "sk-catalog",
+      discover: true,
+    });
 
     // The shell reads the whole workspace back, and first run moves on without
     // keeping the spent key in the form. First Bot is off in this fixture, so
@@ -2898,7 +2910,11 @@ describe("App management", () => {
     // The catalog's own protocol and base URL stand, so nothing is overridden.
     press(view, "Connect Provider");
     await waitFor(() => expect(space.connects).toHaveLength(1));
-    expect(space.connects[0]).toEqual({ vendor: "openai", api_key: "sk-test" });
+    expect(space.connects[0]).toEqual({
+      vendor: "openai",
+      api_key: "sk-test",
+      discover: true,
+    });
     expect(space.connects[0]).not.toHaveProperty("base_url");
     expect(space.connects[0]).not.toHaveProperty("protocol");
     expect(space.connects[0]).not.toHaveProperty("thinking");
@@ -3000,7 +3016,11 @@ describe("App management", () => {
     type(view, "api_key", "sk-anthropic");
     press(view, "Connect Provider");
     await waitFor(() => expect(space.connects).toHaveLength(2));
-    expect(space.connects[1]).toEqual({ vendor: "anthropic", api_key: "sk-anthropic" });
+    expect(space.connects[1]).toEqual({
+      vendor: "anthropic",
+      api_key: "sk-anthropic",
+      discover: true,
+    });
     // The second Provider carries the catalog's preset for its own vendor.
     await waitFor(() => expect(space.providers[1]?.base_url).toBe("https://api.anthropic.com/v1"));
   });
