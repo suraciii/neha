@@ -547,6 +547,15 @@ pub struct RunFinished {
     /// so an old end can never launder a Run.
     #[serde(default)]
     pub tainted: Option<bool>,
+    /// Whether Subagents this Run spawned were still active or awaiting
+    /// delivery when it ended.
+    ///
+    /// A Board Task Run that ends normally with this set leaves its Task
+    /// `claimed` and bound: the child deliveries settle the Task instead of the
+    /// parent's end. A record written before the field existed defaults to
+    /// `false`, so a historical Run keeps the settlement behavior it had.
+    #[serde(default)]
+    pub subagents_pending: bool,
 }
 
 /// One tool call the Model asked for in one step.

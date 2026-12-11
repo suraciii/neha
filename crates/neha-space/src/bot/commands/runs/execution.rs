@@ -511,6 +511,7 @@ async fn finish_quiet_terminal(
         neha::usage::Usage::default(),
         (!succeeded).then(|| error.to_owned()),
         Some(tainted),
+        false,
     );
     let appended = crate::commit::append(
         store,
@@ -547,6 +548,7 @@ async fn finish_quiet_cancelled(
         neha::usage::Usage::default(),
         Some(error.to_owned()),
         Some(tainted),
+        false,
     );
     let appended = crate::commit::append(
         store,

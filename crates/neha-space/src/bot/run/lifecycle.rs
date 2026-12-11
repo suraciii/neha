@@ -585,6 +585,7 @@ pub async fn fail_queued_run(
         usage,
         Some(reason.to_owned()),
         run.tainted,
+        false,
     )
     .acting(run.acting);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
@@ -645,6 +646,7 @@ pub async fn fail_denied_run(
             neha::usage::Usage::default(),
             Some(error.to_owned()),
             run.tainted,
+            false,
         )];
         let appended = append(
             store,
@@ -759,6 +761,7 @@ pub(crate) async fn fail_run_locked(
         usage,
         Some(error.to_owned()),
         run.tainted,
+        false,
     ));
     let appended = append(
         store,

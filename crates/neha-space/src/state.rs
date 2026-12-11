@@ -354,18 +354,29 @@ pub(crate) fn select_subagent_run<'a, T>(
 impl State {
     /// Settles Tasks whose last Run ended before the Space restarted.
     pub fn reconcile_board_tasks(&mut self) {
-        self.reconcile_board_tasks_with(&HashMap::new());
+        self.reconcile_board_tasks_with(&HashMap::new(), &std::collections::HashSet::new());
     }
 
     /// Settles Tasks whose last Run ended before the Space restarted, using
     /// projected statuses for terminal Runs that have left Hot `runs`.
-    pub(crate) fn reconcile_board_tasks_with(&mut self, projected_runs: &HashMap<Id, RunStatus>) {
+    ///
+    /// A Task in `held` keeps its claim: its bound Run ended while Subagents it
+    /// spawned were still working or awaiting delivery, so the queue's
+    /// delivery reconciliation settles it after the restart instead.
+    pub(crate) fn reconcile_board_tasks_with(
+        &mut self,
+        projected_runs: &HashMap<Id, RunStatus>,
+        held: &std::collections::HashSet<Id>,
+    ) {
         let tasks = self
             .tasks
             .values()
             .filter_map(|task| task.active_run.map(|run| (task.task, run)))
             .collect::<Vec<_>>();
         for (task, run_id) in tasks {
+            if held.contains(&task) {
+                continue;
+            }
             let status = self
                 .runs
                 .get(&run_id)
@@ -380,7 +391,7 @@ impl State {
                 continue;
             };
             if !status.is_active() {
-                board::apply_run_finished(self, run_id, status);
+                board::apply_run_finished(self, run_id, status, false);
             }
         }
     }
@@ -1332,6 +1343,24 @@ impl State {
             self.message(run.message, run.chat)
                 .and_then(|message| message.thread_id)
         })
+    }
+
+    /// Returns the Thread a Run's work belongs to.
+    ///
+    /// The Thread a Run was queued under comes first; a Run anchored at a
+    /// Thread root has no Thread identifier, so the anchor Message is the
+    /// Thread, exactly as [`TaskView::thread`] names a Task's Thread.
+    pub(crate) fn run_thread(&self, run: &RunView) -> Id {
+        self.run_thread_id(run).unwrap_or(run.message)
+    }
+
+    /// Returns the Task whose work log is one Thread of one Conversation.
+    ///
+    /// A Task owns its Thread, so the pair identifies at most one Task.
+    pub(crate) fn task_for_thread(&self, chat: Id, thread: Id) -> Option<&TaskView> {
+        self.tasks
+            .values()
+            .find(|task| task.group == chat && task.thread == thread)
     }
 
     /// Evicts historical and terminal collections whose authority lives in the

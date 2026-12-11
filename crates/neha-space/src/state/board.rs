@@ -185,6 +185,17 @@ where
         .task_mut(&data.task)
         .ok_or("a changed Task must exist")?;
     if task.state == data.state {
+        // A Task keeps one binding at a time, and a new binding is a state
+        // change even when the state stays `claimed`: a Subagent delivery
+        // takes the Task over from the parent Run that ended. Dropping the
+        // Run here would leave the Task claimed with no Run that can settle
+        // it.
+        if data.state == TaskState::Claimed
+            && let (Some(run), Some(bot)) = (data.run, data.bot)
+        {
+            task.active_run = Some(run);
+            task.claimed_by = Some(bot);
+        }
         task.changed_seq = event.seq;
         return Ok(());
     }
@@ -351,10 +362,16 @@ pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting:
 }
 
 /// Settles the Task one finished Run was working.
+///
+/// `subagents_pending` is the answer `RunFinished` recorded when the Run ended
+/// naturally: a Board Task whose Run still owns active or undelivered
+/// Subagents stays `claimed` with its binding, and the last delivery settles
+/// it instead.
 pub(super) fn apply_run_finished<S: StateAccess>(
     state: &mut S,
     run: neha::id::Id,
     status: neha::record::RunStatus,
+    subagents_pending: bool,
 ) {
     let Some(task) = state
         .tasks()
@@ -367,6 +384,7 @@ pub(super) fn apply_run_finished<S: StateAccess>(
         return;
     };
     match status {
+        neha::record::RunStatus::Succeeded if subagents_pending => return,
         neha::record::RunStatus::Succeeded => task.state = TaskState::Completed,
         neha::record::RunStatus::Failed => task.state = TaskState::Failed,
         neha::record::RunStatus::Cancelled => task.state = TaskState::Ready,

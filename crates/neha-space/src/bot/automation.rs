@@ -400,6 +400,7 @@ impl<'a> StandingOps<'a> {
                 neha::usage::Usage::default(),
                 Some("Standing Work was removed before the run started".to_owned()),
                 run.tainted,
+                false,
             ));
         }
         drafts.push(
@@ -728,6 +729,7 @@ impl<'a> StandingOps<'a> {
             neha::usage::Usage::default(),
             Some("superseded by a newer Standing Work occurrence".to_owned()),
             run.tainted,
+            false,
         );
         self.append(
             Id::from_deterministic(0, &[b"standing-supersede", run.id.as_uuid().as_bytes()]),
@@ -1542,6 +1544,7 @@ impl<'a> StandingOps<'a> {
                 neha::usage::Usage::default(),
                 Some("Computer 离线超过 24 小时".to_owned()),
                 tainted,
+                false,
             ));
             self.append(
                 Id::from_deterministic(0, &[b"standing-stale", run.as_uuid().as_bytes()]),

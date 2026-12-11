@@ -332,7 +332,7 @@ where
     }
     state.remove_resume_note(&data.run);
     standing::apply_run_finished(state, data.run, data.status, error.as_deref())?;
-    super::board::apply_run_finished(state, data.run, data.status);
+    super::board::apply_run_finished(state, data.run, data.status, data.subagents_pending);
     state.remove_handoff_run(&data.run);
     state.remove_handoff_since(&data.run);
     state.remove_handoff_observed(&data.run);

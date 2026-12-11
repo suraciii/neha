@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind};
+use neha::record::EventDraft;
 use serde_json::json;
 
 use crate::error::ApiError;
@@ -289,36 +289,7 @@ pub(crate) fn stop_drafts(
     }
     let mut drafts = Vec::new();
     for run in &runs {
-        for action in run.actions.iter().filter(|action| !action.finished) {
-            drafts.push(
-                EventDraft::new(
-                    EventKind::ActionFinished,
-                    Author::Bot(run.bot),
-                    json!({
-                        "run": run.id,
-                        "step": action.step,
-                        "action": action.id,
-                        "tool": action.tool,
-                        "status": neha::record::ActionStatus::Unknown,
-                        "output": "",
-                        "truncated": false,
-                        "omitted_bytes": 0,
-                        "error": null,
-                    }),
-                )
-                .acting(run.acting),
-            );
-        }
-        drafts.push(crate::bot::run::finish_run(
-            run.bot,
-            run.acting,
-            run.id,
-            RunStatus::Cancelled,
-            None,
-            state.run_usage(run.id),
-            None,
-            run.tainted,
-        ));
+        drafts.extend(super::runs::stop_run_drafts(state, run));
     }
     let ids: Vec<Id> = runs.iter().map(|run| run.id).collect();
     let answer = json!({
@@ -332,4 +303,55 @@ pub(crate) fn stop_drafts(
         answer,
         runs: ids,
     })
+}
+
+/// Ends every active Subagent Run of one Thread.
+///
+/// Stopping or canceling a Board Task must leave no child lane working after
+/// the Task settles, so every caller that ends the Task's bound Run ends the
+/// Subagents of its Thread in the same transaction. The Runs end in record
+/// order, the way the queue started them.
+pub(crate) fn cancel_thread_subagents(
+    state: &State,
+    chat: Id,
+    thread: Id,
+    bot: Id,
+) -> Vec<EventDraft> {
+    let mut runs = state
+        .runs
+        .values()
+        .filter(|run| {
+            run.subagent.is_some()
+                && run.status.is_active()
+                && run.bot == bot
+                && run.chat == chat
+                && state.run_thread(run) == thread
+        })
+        .collect::<Vec<_>>();
+    runs.sort_by_key(|run| run.seq);
+    runs.into_iter()
+        .flat_map(|run| super::runs::stop_run_drafts(state, run))
+        .collect()
+}
+
+/// Ends every active Subagent of the Board Task one Run is bound to.
+///
+/// A Run that is not a Task's `active_run` owns no Task child lanes, so this
+/// returns nothing for a Chat or Group Run: stopping a Chat never stops its
+/// Bot's Subagents.
+pub(crate) fn cancel_task_subagents(state: &State, run: Id) -> Vec<EventDraft> {
+    let Some(task) = state
+        .tasks
+        .values()
+        .find(|task| task.active_run == Some(run))
+    else {
+        return Vec::new();
+    };
+    let bot = task
+        .claimed_by
+        .or_else(|| state.runs.get(&run).map(|run| run.bot));
+    let Some(bot) = bot else {
+        return Vec::new();
+    };
+    cancel_thread_subagents(state, task.group, task.thread, bot)
 }
