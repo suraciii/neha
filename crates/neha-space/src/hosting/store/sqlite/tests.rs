@@ -2308,6 +2308,98 @@ async fn a_fresh_rate_row_still_follows_the_deployment_default() {
     );
 }
 
+/// An admission-setting write must never freeze the environment rate default.
+///
+/// `update_admission_settings` reads the effective configuration, changes one
+/// field, and writes the whole struct back. The read merged
+/// `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` into the rate while
+/// `hosted_compute_rate_configured` stayed false, so without a write-entry
+/// invariant the row would keep billing that environment value forever.
+///
+/// The environment mutation runs in a child process, like the proxy probes, so
+/// a concurrently running test never observes the temporary default.
+#[tokio::test]
+async fn changing_admission_settings_does_not_freeze_the_environment_rate_default() {
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            "hosting::store::sqlite::tests::environment_rate_default_write_probe_child",
+            "--nocapture",
+        ])
+        .env("NEHA_TEST_HOST_RATE_WRITE_PROBE", "1")
+        .env_remove("NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR")
+        .output()
+        .expect("the probe child");
+    assert!(
+        output.status.success(),
+        "the admission-settings probe failed: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "the probe child did not run: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[tokio::test]
+async fn environment_rate_default_write_probe_child() {
+    if std::env::var("NEHA_TEST_HOST_RATE_WRITE_PROBE").as_deref() != Ok("1") {
+        return;
+    }
+    // SAFETY: this process exists only for this probe and runs one test.
+    unsafe { std::env::set_var("NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR", "0.065") };
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the Host store");
+    let mut config = store
+        .deployment_config()
+        .await
+        .expect("the environment-merged config");
+    assert_eq!(
+        config.hosted_compute_rate_micro_usd_per_hour, 65_000,
+        "an unconfigured deployment follows the environment default"
+    );
+    assert!(!config.hosted_compute_rate_configured);
+
+    config.registration_mode = Some(crate::config::RegistrationMode::Open);
+    config.updated_at = 2;
+    store
+        .set_deployment_config(&config)
+        .await
+        .expect("the admission settings write");
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT hosted_compute_rate_micro_usd_per_hour FROM host_deployment_config \
+         WHERE config_key = 'default'",
+    )
+    .fetch_one(&store.pool)
+    .await
+    .expect("the stored rate");
+    assert_eq!(
+        stored, 0,
+        "the write entry persists an unconfigured rate as Free"
+    );
+
+    // SAFETY: this process exists only for this probe and runs one test.
+    unsafe { std::env::remove_var("NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR") };
+    let reread = store
+        .deployment_config()
+        .await
+        .expect("the config after the default is gone");
+    assert_eq!(
+        reread.hosted_compute_rate_micro_usd_per_hour, 0,
+        "removing the environment default leaves Hosted Compute Free"
+    );
+    assert!(!reread.hosted_compute_rate_configured);
+    assert_eq!(
+        reread.registration_mode,
+        Some(crate::config::RegistrationMode::Open)
+    );
+}
+
 #[tokio::test]
 async fn a_free_compute_slice_never_fabricates_a_credit_row() {
     use crate::server::ComputeUsageDebit;

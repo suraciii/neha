@@ -330,6 +330,11 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setCreditsOverview(null);
     setCreditDetails({});
     setExpandedCreditSpace(null);
+    // The next Operator on this tab sees the default period and family rather
+    // than the previous session's last read.
+    setAdminUsage(null);
+    setUsagePeriod("month");
+    setUsageKind("all");
     disarmBilling();
   }
 

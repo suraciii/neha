@@ -343,7 +343,7 @@ pub(crate) async fn resume_pending_with_billing(
             .filter(|view| view.kind == "hosted")
             .map(|view| view.owner);
         if let Some(owner) = owner
-            && let Err(refusal) = compute.check_allowed(computer, owner, run.acting).await
+            && let Err(refusal) = compute.check_allowed(owner, run.acting).await
         {
             return Err(ApiError::invalid_argument(compute_refusal_text(
                 refusal, is_group,

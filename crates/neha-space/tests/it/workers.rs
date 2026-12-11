@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use neha_space::home::Home;
 use neha_space::start_with_worker_config;
-use neha_space::workers::WorkerConfig;
+use neha_space::workers::{DrainCode, WorkerConfig};
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -3975,15 +3975,15 @@ async fn a_watch_waiting_for_a_draining_computer_is_refused_at_once() {
     // later drain must interrupt it.
     assert_eq!(next_viewer_phase(&mut viewer).await, "waking");
 
-    let reason = "the Deployment Hosted Compute credit is exhausted";
+    let reason = "Hosted Computers are paused by the Deployment Operator";
     let worker = worker_manager(&running);
-    worker.mark_draining(computer, reason);
+    worker.mark_draining_with_code(computer, reason, DrainCode::ComputePaused);
     worker.notify_demand();
 
     let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
         .await
         .expect("a draining watch must not wait out the attach limit");
-    assert_eq!(told["code"], json!("quota_exceeded"));
+    assert_eq!(told["code"], json!("compute_paused"));
     assert_eq!(told["error"], json!(reason));
 
     gates.release_start.notify_one();

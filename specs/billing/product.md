@@ -60,7 +60,7 @@ The Operator MAY pause all Deployment hosted Models, and MAY pause Hosted Comput
 
 The Space Owner sets a default monthly limit for every Member and MAY override any User's limit with `custom`, `$0`, or `unlimited`; an Admin MAY override Members only. A Member with a finite limit spends up to it each UTC calendar month on Space Providers, Deployment Models, and Hosted Compute.
 
-Neha checks the Member limit before a Run starts and before every Model step, including a retry. A Board Task that meets a Model or Compute limit is `failed` and is not retried on its own. A refusal names the limit and the reset time.
+Neha checks the Member limit and, for a Deployment Model, the Deployment credit before a Run starts and before every Model step, including a retry. A Board Task that meets a Model or Compute limit is `failed` and is not retried on its own. A refusal names the limit and the reset time.
 
 Personal Models never consume a Space Member limit or a Deployment credit. The Space Owner and Admins read Space usage; every Member reads their own.
 

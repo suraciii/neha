@@ -51,7 +51,11 @@ pub struct AdminSpaceCreditRow {
     pub owner_email: String,
     pub granted_micro_usd: u64,
     pub spent_micro_usd: u64,
+    // Fields added after the first typed Host CLI release: an N-1 Control
+    // Plane omits them, and a strict deserializer must still read the answer.
+    #[serde(default)]
     pub compute_spent_micro_usd: u64,
+    #[serde(default)]
     pub compute_seconds: u64,
     pub remaining_micro_usd: u64,
     pub suspended: bool,
@@ -63,10 +67,13 @@ pub struct AdminSpaceCreditRow {
 #[ts(export_to = "host.ts")]
 pub struct AdminCreditsOverview {
     pub config: HostDeploymentConfig,
+    #[serde(default)]
     pub compute_supported: bool,
     pub total_granted_micro_usd: u64,
     pub total_spent_micro_usd: u64,
+    #[serde(default)]
     pub total_compute_spent_micro_usd: u64,
+    #[serde(default)]
     pub total_compute_seconds: u64,
     pub active_remaining_exposure_micro_usd: u64,
     pub deleted_frozen_remaining_micro_usd: u64,
@@ -126,11 +133,16 @@ pub struct AdminCreditAdjustmentResponse {
 pub struct AdminUsageSummary {
     pub period: UsagePeriod,
     /// The usage family the Host actually returned; the request may omit it.
+    #[serde(default)]
     pub kind: UsageKindFilter,
     pub total_cost_micro_usd: u64,
+    #[serde(default)]
     pub model_cost_micro_usd: u64,
+    #[serde(default)]
     pub compute_cost_micro_usd: u64,
+    #[serde(default)]
     pub compute_seconds: u64,
+    #[serde(default)]
     pub compute_sessions: u64,
     pub cache_savings_micro_usd: u64,
     pub active_remaining_exposure_micro_usd: u64,
@@ -138,6 +150,7 @@ pub struct AdminUsageSummary {
     pub calls: u64,
     pub daily: Vec<AdminDailyUsage>,
     pub by_space: Vec<AdminSpaceUsageRow>,
+    #[serde(default)]
     pub by_computer: Vec<AdminComputerUsageRow>,
     pub by_model: Vec<AdminModelUsageRow>,
 }
@@ -147,7 +160,9 @@ pub struct AdminUsageSummary {
 pub struct AdminDailyUsage {
     pub day: String,
     pub cost_micro_usd: u64,
+    #[serde(default)]
     pub compute_cost_micro_usd: u64,
+    #[serde(default)]
     pub compute_seconds: u64,
     pub tokens: u64,
     pub calls: u64,
@@ -162,7 +177,9 @@ pub struct AdminSpaceUsageRow {
     pub calls: u64,
     pub usage: Usage,
     pub cost_micro_usd: u64,
+    #[serde(default)]
     pub compute_cost_micro_usd: u64,
+    #[serde(default)]
     pub compute_seconds: u64,
     pub remaining_micro_usd: u64,
 }
@@ -218,12 +235,6 @@ impl ControlPlane {
         // compared against it: a deployment default that priced the Computers
         // changes when the Operator turns them Free.
         let effective_rate = config.hosted_compute_rate_micro_usd_per_hour;
-        // The read applies the environment default to an unconfigured rate.
-        // Persisting that default would freeze it as if the Operator chose it,
-        // so only an explicit patch writes a rate.
-        if !config.hosted_compute_rate_configured {
-            config.hosted_compute_rate_micro_usd_per_hour = 0;
-        }
         let mut compute_policy_changed = false;
         if let Some(paused) = patch.managed_models_paused {
             config.managed_models_paused = paused;
@@ -854,9 +865,15 @@ impl ControlPlane {
 
 #[cfg(test)]
 mod tests {
-    use super::{AdminCreditAdjustmentResponse, AdminCreditBalanceView, explicit_rate_changes};
-    use crate::hosting::store::HostSpaceCreditRecord;
+    use super::{
+        AdminCreditAdjustmentResponse, AdminCreditBalanceView, AdminCreditsOverview,
+        AdminDailyUsage, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUsageSummary,
+        explicit_rate_changes,
+    };
+    use crate::hosting::store::{HostDeploymentConfig, HostSpaceCreditRecord};
     use neha::id::Id;
+    use neha::surface::UsagePeriod;
+    use neha::usage::{Usage, UsageKindFilter};
 
     #[test]
     fn a_credit_adjustment_answer_keeps_the_previous_json_shape() {
@@ -908,5 +925,169 @@ mod tests {
         assert!(!explicit_rate_changes(65_000, Some(65_000)));
         assert!(!explicit_rate_changes(0, Some(0)));
         assert!(!explicit_rate_changes(65_000, None));
+    }
+
+    /// Removes every named field from a JSON object and its descendants.
+    fn strip_fields(value: &mut serde_json::Value, fields: &[&str]) {
+        match value {
+            serde_json::Value::Object(object) => {
+                for field in fields {
+                    object.remove(*field);
+                }
+                for child in object.values_mut() {
+                    strip_fields(child, fields);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    strip_fields(item, fields);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The typed Host CLI must read the N-1 Host answers that predate the
+    /// Hosted Compute fields (#731/#740) instead of reporting invalid JSON.
+    #[test]
+    fn an_n_minus_one_host_answer_deserializes_with_defaults() {
+        let space_id = Id::new();
+        let config = HostDeploymentConfig {
+            updated_at: 7,
+            ..HostDeploymentConfig::default()
+        };
+        let mut config_json = serde_json::to_value(&config).expect("the config JSON");
+        strip_fields(
+            &mut config_json,
+            &[
+                "hosted_compute_rate_micro_usd_per_hour",
+                "hosted_compute_rate_configured",
+                "hosted_compute_paused",
+            ],
+        );
+        let decoded_config: HostDeploymentConfig =
+            serde_json::from_value(config_json).expect("an N-1 config answer");
+        assert_eq!(
+            decoded_config, config,
+            "missing rate fields fall back to unconfigured and Free"
+        );
+
+        let current_overview = AdminCreditsOverview {
+            config: config.clone(),
+            compute_supported: true,
+            total_granted_micro_usd: 10,
+            total_spent_micro_usd: 3,
+            total_compute_spent_micro_usd: 2,
+            total_compute_seconds: 60,
+            active_remaining_exposure_micro_usd: 7,
+            deleted_frozen_remaining_micro_usd: 0,
+            spaces: vec![AdminSpaceCreditRow {
+                space_id,
+                space_name: "Space".to_owned(),
+                space_address: "space".to_owned(),
+                space_status: "active".to_owned(),
+                owner_email: "owner@example.com".to_owned(),
+                granted_micro_usd: 10,
+                spent_micro_usd: 3,
+                compute_spent_micro_usd: 2,
+                compute_seconds: 60,
+                remaining_micro_usd: 7,
+                suspended: false,
+                updated_at: 1,
+            }],
+        };
+        let mut overview_json = serde_json::to_value(&current_overview).expect("the overview JSON");
+        strip_fields(
+            &mut overview_json,
+            &[
+                "hosted_compute_rate_micro_usd_per_hour",
+                "hosted_compute_rate_configured",
+                "hosted_compute_paused",
+                "compute_supported",
+                "total_compute_spent_micro_usd",
+                "total_compute_seconds",
+                "compute_spent_micro_usd",
+                "compute_seconds",
+            ],
+        );
+        let decoded_overview: AdminCreditsOverview =
+            serde_json::from_value(overview_json).expect("an N-1 credits overview");
+        assert!(!decoded_overview.compute_supported);
+        assert_eq!(decoded_overview.total_compute_spent_micro_usd, 0);
+        assert_eq!(decoded_overview.total_compute_seconds, 0);
+        assert_eq!(
+            decoded_overview
+                .config
+                .hosted_compute_rate_micro_usd_per_hour,
+            0
+        );
+        assert!(!decoded_overview.config.hosted_compute_rate_configured);
+        assert!(!decoded_overview.config.hosted_compute_paused);
+        assert_eq!(decoded_overview.spaces.len(), 1);
+        assert_eq!(decoded_overview.spaces[0].compute_spent_micro_usd, 0);
+        assert_eq!(decoded_overview.spaces[0].compute_seconds, 0);
+        assert_eq!(decoded_overview.spaces[0].granted_micro_usd, 10);
+
+        let current_usage = AdminUsageSummary {
+            period: UsagePeriod::Month,
+            kind: UsageKindFilter::Compute,
+            total_cost_micro_usd: 5,
+            model_cost_micro_usd: 3,
+            compute_cost_micro_usd: 2,
+            compute_seconds: 60,
+            compute_sessions: 1,
+            cache_savings_micro_usd: 1,
+            active_remaining_exposure_micro_usd: 7,
+            usage: Usage::default(),
+            calls: 2,
+            daily: vec![AdminDailyUsage {
+                day: "2026-12-11".to_owned(),
+                cost_micro_usd: 5,
+                compute_cost_micro_usd: 2,
+                compute_seconds: 60,
+                tokens: 10,
+                calls: 2,
+            }],
+            by_space: vec![AdminSpaceUsageRow {
+                space_id,
+                space_name: "Space".to_owned(),
+                space_address: "space".to_owned(),
+                calls: 2,
+                usage: Usage::default(),
+                cost_micro_usd: 5,
+                compute_cost_micro_usd: 2,
+                compute_seconds: 60,
+                remaining_micro_usd: 7,
+            }],
+            by_computer: Vec::new(),
+            by_model: Vec::new(),
+        };
+        let mut usage_json = serde_json::to_value(&current_usage).expect("the usage JSON");
+        strip_fields(
+            &mut usage_json,
+            &[
+                "kind",
+                "model_cost_micro_usd",
+                "compute_cost_micro_usd",
+                "compute_seconds",
+                "compute_sessions",
+                "by_computer",
+            ],
+        );
+        let decoded_usage: AdminUsageSummary =
+            serde_json::from_value(usage_json).expect("an N-1 usage answer");
+        assert_eq!(decoded_usage.kind, UsageKindFilter::All);
+        assert_eq!(decoded_usage.model_cost_micro_usd, 0);
+        assert_eq!(decoded_usage.compute_cost_micro_usd, 0);
+        assert_eq!(decoded_usage.compute_seconds, 0);
+        assert_eq!(decoded_usage.compute_sessions, 0);
+        assert!(decoded_usage.by_computer.is_empty());
+        assert_eq!(decoded_usage.total_cost_micro_usd, 5);
+        assert_eq!(decoded_usage.daily.len(), 1);
+        assert_eq!(decoded_usage.daily[0].compute_cost_micro_usd, 0);
+        assert_eq!(decoded_usage.daily[0].compute_seconds, 0);
+        assert_eq!(decoded_usage.by_space.len(), 1);
+        assert_eq!(decoded_usage.by_space[0].compute_cost_micro_usd, 0);
+        assert_eq!(decoded_usage.by_space[0].compute_seconds, 0);
     }
 }

@@ -480,11 +480,18 @@ export default function ChatView(props: ChatViewProps) {
       };
     },
   );
+  // A Hosted Computer runs on a Worker only when the Space supports Compute; a
+  // process-local Hosted Computer has no Worker for the pause to stop.
+  const hostedComputer = (): boolean =>
+    props.computer?.kind === "hosted" && computerComputeSupported(computerCapability());
+  // Whether this Computer bills its running time: only a Worker-backed Hosted
+  // Computer at a rate above zero spends Deployment credit and the owner's
+  // quota. The Compute pause has its own banner gate, so a pause alone does not
+  // make it billed.
   const billedComputer = (): boolean => {
     const computer = props.computer;
     if (computer === null || computer.kind !== "hosted") return false;
     const capability = computerCapability();
-    if (capability?.compute_paused === true) return true;
     return (
       computerComputeSupported(capability) && (capability?.compute_rate_micro_usd_per_hour ?? 0) > 0
     );
@@ -494,11 +501,14 @@ export default function ChatView(props: ChatViewProps) {
   // the viewer's own monthly amount never stands in for the owner's limit.
   const ownsBilledComputer = (): boolean =>
     billedComputer() && props.computer?.owner === props.account.id;
+  // Compute has its own Deployment switch, independent of the Model pause. The
+  // quota read refreshes every round while the capability read can still hold
+  // the state from when the Computer was opened, so either may name the pause.
   const computePaused = (): boolean => {
     const current = quotaStatus() as
       | (QuotaStatusResult & { hosted_compute_paused?: boolean })
       | null;
-    return current?.hosted_compute_paused === true;
+    return current?.hosted_compute_paused === true || computerCapability()?.compute_paused === true;
   };
 
   // The Space resolves the level a following Bot runs at. The composer's
@@ -553,27 +563,42 @@ export default function ChatView(props: ChatViewProps) {
     const scope = activeModelScope();
     const billed = billedComputer();
     const owned = ownsBilledComputer();
+    // A paused Hosted Computer stops whatever Model the Bot runs, and the
+    // Deployment's Compute switch reaches free Workers too, so the pause shows
+    // without waiting for a rate.
+    if (hostedComputer() && computePaused()) {
+      return { key: "compute-paused", text: t("chat.quotaBanner.computePaused") };
+    }
     // Personal Models bypass Space monthly quotas and Deployment credits. A
     // billed Hosted Computer does not: its running time spends both.
     if (scope === "personal" && !billed) return null;
-    if (billed && computePaused()) {
-      return { key: "compute-paused", text: t("chat.quotaBanner.computePaused") };
-    }
     const credit = current.deployment_credit;
     const creditRelevant =
       credit !== undefined &&
       (billed ||
         scope === "deployment" ||
         (scope === null && (credit.granted_micro_usd > 0 || credit.global_paused)));
-    if (creditRelevant && credit.global_paused) {
+    // `global_paused` stops managed Models only; Compute has its own switch
+    // and the banner above names it. So only a Deployment Model reads this
+    // flag as a pause.
+    if (scope === "deployment" && credit?.global_paused) {
       return { key: "credit-paused", text: t("chat.quotaBanner.creditPaused") };
     }
-    if (creditRelevant && credit.exhausted) {
+    // `exhausted` also folds in a Model-only global pause. A paused balance is
+    // not a spent one, so name spent credit only when it is really gone or the
+    // Space is suspended.
+    const spentCredit =
+      credit !== undefined &&
+      credit.exhausted &&
+      (!credit.global_paused || credit.suspended || credit.remaining_micro_usd === 0);
+    if (creditRelevant && spentCredit) {
       return { key: "credit-exhausted", text: t("chat.quotaBanner.creditExhausted") };
     }
-    // The viewer's own Space quota governs their Model spend, and a Hosted
-    // Computer's running time only its owner's quota.
-    const member = billed && !owned ? null : current.member;
+    // The viewer's own Space quota governs their Space and Deployment Model
+    // spend, and a Hosted Computer's running time only its owner's quota. A
+    // Personal Model spends neither, so a Computer another User owns leaves
+    // the viewer's own limit out.
+    const member = scope === "personal" && (!billed || !owned) ? null : current.member;
     if (member?.exhausted) {
       return {
         key: `member-exhausted:${member.month_key}`,

@@ -201,4 +201,38 @@ describe("UsageSection Hosted Compute", () => {
     expect(view.getByText("By Computer")).toBeTruthy();
     expect(view.getAllByText("12h 35m").length).toBeGreaterThan(0);
   });
+
+  it("drops a Local Deployment's empty total cost from a Computers read", () => {
+    const view = renderSection({
+      isLocalDeployment: true,
+      kind: "compute",
+      summary: summary({
+        total_cost_micro_usd: 0,
+        model_cost_micro_usd: 0,
+        compute_cost_micro_usd: 0,
+        daily: [
+          {
+            day: "2026-12-10",
+            cost_micro_usd: 0,
+            personal_cost_micro_usd: 0,
+            space_cost_micro_usd: 0,
+            deployment_cost_micro_usd: 0,
+            compute_cost_micro_usd: 0,
+            compute_seconds: 600,
+            tokens: 0,
+            calls: 0,
+            unpriced_calls: 0,
+          },
+        ],
+      }),
+    });
+    // A Computers read has no Model spend to total here, so the Total cost
+    // card would read $0.00; the Compute card keeps runtime and session count.
+    expect(view.queryByText("Total cost")).toBeNull();
+    expect(view.getByText("Hosted Compute")).toBeTruthy();
+    expect(view.getAllByText("12h 35m").length).toBeGreaterThan(0);
+    expect(view.getByText("8 sessions")).toBeTruthy();
+    const track = view.container.querySelector(".usage-chart__track");
+    expect(track?.getAttribute("title")).toBe("2026-12-10: 10m");
+  });
 });

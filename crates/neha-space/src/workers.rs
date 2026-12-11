@@ -956,8 +956,65 @@ pub enum WorkerPhase {
 struct DrainState {
     /// The Hosted Compute refusal relayed to Runs and clients.
     reason: String,
+    /// The stable machine code naming that refusal.
+    code: DrainCode,
     /// When the drain stops waiting for in-flight Actions.
     deadline: Option<Instant>,
+}
+
+/// The stable machine code naming why Hosted Compute refused a Computer.
+///
+/// A viewer reports it next to the privacy-safe reason, so a client can react
+/// to the cause without parsing prose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DrainCode {
+    /// The Operator paused Hosted Computers deployment-wide.
+    ComputePaused,
+    /// The Space's Deployment credit is exhausted or its hosted access is
+    /// suspended by the Operator.
+    CreditSuspended,
+    /// The Computer owner reached their monthly Space spending limit.
+    #[default]
+    QuotaExceeded,
+    /// The policy or spend store could not be read (fail-closed).
+    Unavailable,
+}
+
+impl DrainCode {
+    /// The code a viewer sends to its client.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ComputePaused => "compute_paused",
+            Self::CreditSuspended => "credit_suspended",
+            Self::QuotaExceeded => "quota_exceeded",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    /// The code naming one Hosted Compute refusal.
+    #[must_use]
+    pub fn for_refusal(refusal: &crate::billing::ComputeRefusal) -> Self {
+        use crate::billing::ComputeRefusal;
+
+        match refusal {
+            ComputeRefusal::Paused => Self::ComputePaused,
+            ComputeRefusal::SpaceCreditExhausted { .. } | ComputeRefusal::SpaceSuspended => {
+                Self::CreditSuspended
+            }
+            ComputeRefusal::OwnerLimitExceeded { .. } => Self::QuotaExceeded,
+            ComputeRefusal::StoreUnavailable => Self::Unavailable,
+        }
+    }
+}
+
+/// Why one Hosted Computer is draining, as a client sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrainView {
+    /// The privacy-safe reason relayed to viewers and queued Runs.
+    pub reason: String,
+    /// The stable machine code naming the refusal.
+    pub code: DrainCode,
 }
 
 /// The running Computers one billing event must re-check.
@@ -1214,23 +1271,33 @@ impl WorkerRuntime {
 
     /// Marks one Computer as draining because Hosted Compute no longer admits it.
     ///
+    /// A caller that knows the refusal uses [`Self::mark_draining_with_code`];
+    /// a free-text reason keeps the compatibility `quota_exceeded` code.
+    ///
     /// The first mark starts the grace clock. A repeated refusal keeps that
     /// first deadline, so a policy that stays refusing can never extend a
     /// drain past its grace window.
     pub fn mark_draining(&self, computer: Id, reason: &str) {
+        self.mark_draining_with_code(computer, reason, DrainCode::default());
+    }
+
+    /// Marks one Computer as draining with the stable code naming the refusal.
+    pub fn mark_draining_with_code(&self, computer: Id, reason: &str, code: DrainCode) {
         let changed = {
             let Ok(mut draining) = self.draining.lock() else {
                 return;
             };
             match draining.entry(computer) {
                 Entry::Occupied(mut entry) => {
-                    let changed = entry.get().reason != reason;
+                    let changed = entry.get().reason != reason || entry.get().code != code;
                     entry.get_mut().reason = reason.to_owned();
+                    entry.get_mut().code = code;
                     changed
                 }
                 Entry::Vacant(entry) => {
                     entry.insert(DrainState {
                         reason: reason.to_owned(),
+                        code,
                         deadline: Some(Instant::now() + self.config.compute_drain_grace),
                     });
                     true
@@ -1255,10 +1322,18 @@ impl WorkerRuntime {
     /// The refusal that placed the Computer in draining, when it is draining.
     #[must_use]
     pub fn draining_reason(&self, computer: Id) -> Option<String> {
-        self.draining
-            .lock()
-            .ok()
-            .and_then(|draining| draining.get(&computer).map(|state| state.reason.clone()))
+        self.drain(computer).map(|drain| drain.reason)
+    }
+
+    /// Why the Computer is draining, when it is.
+    #[must_use]
+    pub fn drain(&self, computer: Id) -> Option<DrainView> {
+        self.draining.lock().ok().and_then(|draining| {
+            draining.get(&computer).map(|state| DrainView {
+                reason: state.reason.clone(),
+                code: state.code,
+            })
+        })
     }
 
     /// Ends the Computer's drain; it may start Workers again.
@@ -1909,8 +1984,9 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             meter.check_all_running(Some(&billing.owners)).await
                         };
                         for (computer, refusal) in refusals {
+                            let code = DrainCode::for_refusal(&refusal);
                             let reason = compute_drain_reason(&refusal);
-                            runtime.mark_draining(computer, &reason);
+                            runtime.mark_draining_with_code(computer, &reason, code);
                             crate::bot::run::fail_queued_runs_on_computer(
                                 &server, computer, &reason,
                             )
@@ -1937,8 +2013,9 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                     if let Some(meter) = server.compute_meter() {
                         let mut just_refused = HashSet::new();
                         for (computer, refusal) in meter.settle_due().await {
+                            let code = DrainCode::for_refusal(&refusal);
                             let reason = compute_drain_reason(&refusal);
-                            runtime.mark_draining(computer, &reason);
+                            runtime.mark_draining_with_code(computer, &reason, code);
                             crate::bot::run::fail_queued_runs_on_computer(
                                 &server, computer, &reason,
                             )
@@ -1969,11 +2046,8 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                                 runtime.clear_draining(computer);
                                 continue;
                             };
-                            if meter
-                                .check_allowed(computer, owner, acting)
-                                .await
-                                .is_ok()
-                            {
+                            let admitted = meter.check_allowed(owner, acting).await.is_ok();
+                            if admitted {
                                 runtime.clear_draining(computer);
                                 runtime.notify_demand();
                             }
@@ -2460,7 +2534,7 @@ async fn compute_admission(
     let meter = server.compute_meter()?;
     let (owner, acting) = compute_identities(server, computer)?;
     meter
-        .check_allowed(computer, owner, acting)
+        .check_allowed(owner, acting)
         .await
         .err()
         .map(crate::billing::ComputeRefusal::privacy_safe)
@@ -2486,8 +2560,9 @@ async fn refuse_compute_start(
     computer: Id,
     refusal: crate::billing::ComputeRefusal,
 ) {
+    let code = DrainCode::for_refusal(&refusal);
     let reason = compute_drain_reason(&refusal);
-    runtime.mark_draining(computer, &reason);
+    runtime.mark_draining_with_code(computer, &reason, code);
     crate::bot::run::fail_queued_runs_on_computer(server, computer, &reason).await;
     runtime.notify_demand();
 }
@@ -3261,6 +3336,67 @@ mod tests {
         assert!(
             reason.contains("owner's monthly"),
             "the non-owner wording should explain whose limit stopped the Computer: {reason}"
+        );
+    }
+
+    /// Each Hosted Compute refusal names the code a viewer reports.
+    #[test]
+    fn a_drain_code_names_the_hosted_compute_refusal() {
+        use crate::billing::ComputeRefusal;
+
+        let resets_at = neha::time::Timestamp::now();
+        for (refusal, code) in [
+            (ComputeRefusal::Paused, super::DrainCode::ComputePaused),
+            (
+                ComputeRefusal::SpaceSuspended,
+                super::DrainCode::CreditSuspended,
+            ),
+            (
+                ComputeRefusal::SpaceCreditExhausted {
+                    granted_micro_usd: 1_000,
+                    spent_micro_usd: 1_000,
+                },
+                super::DrainCode::CreditSuspended,
+            ),
+            (
+                ComputeRefusal::OwnerLimitExceeded {
+                    spent_micro_usd: 1_000,
+                    limit_micro_usd: 1_000,
+                    resets_at,
+                    for_owner: true,
+                },
+                super::DrainCode::QuotaExceeded,
+            ),
+            (
+                ComputeRefusal::StoreUnavailable,
+                super::DrainCode::Unavailable,
+            ),
+        ] {
+            assert_eq!(super::DrainCode::for_refusal(&refusal), code);
+        }
+    }
+
+    /// A free-text drain keeps admitting clients with the compatibility code,
+    /// while a coded drain reports the refusal that caused it.
+    #[test]
+    fn a_free_text_drain_defaults_to_the_quota_code() {
+        let runtime = super::WorkerRuntime::new(super::WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            Duration::from_secs(60),
+        ))
+        .unwrap();
+        let computer = Id::new();
+        runtime.mark_draining(computer, "Hosted Compute is unavailable");
+        let drain = runtime.drain(computer).expect("the Computer is draining");
+        assert_eq!(drain.code, super::DrainCode::QuotaExceeded);
+        assert_eq!(drain.reason, "Hosted Compute is unavailable");
+
+        runtime.mark_draining_with_code(computer, "paused", super::DrainCode::ComputePaused);
+        assert_eq!(
+            runtime.drain(computer).unwrap().code,
+            super::DrainCode::ComputePaused
         );
     }
 

@@ -1109,7 +1109,7 @@ pub(crate) async fn computer_wake(
     // checked before the hold is taken: a policy that refuses must leave no
     // demand behind for the next manager pass to honour.
     if let Some(meter) = context.compute_meter()
-        && let Err(refusal) = meter.check_allowed(computer, view.owner, account.id).await
+        && let Err(refusal) = meter.check_allowed(view.owner, account.id).await
     {
         return Err(ApiError::invalid_argument(refusal.message()));
     }

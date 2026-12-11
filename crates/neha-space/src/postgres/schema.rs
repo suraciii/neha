@@ -659,12 +659,13 @@ pub(crate) async fn host_v12_schema_present(
                WHERE n.nspname = current_schema() \
                  AND ((c.relname = 'host_deployment_config' AND a.attname IN ('registration_mode', 'default_space_quota', \
                                                                                'hosted_compute_rate_micro_usd_per_hour', \
+                                                                               'hosted_compute_rate_configured', \
                                                                                'hosted_compute_paused')) \
                       OR (c.relname = 'host_space_credits' AND a.attname = 'compute_spent_micro_usd') \
                       OR (c.relname = 'space_invitations' AND a.attname IN ('max_uses', 'use_count')) \
                       OR (c.relname = 'host_spaces' AND a.attname = 'directory_synced_seq') \
                       OR (c.relname = 'space_members' AND a.attname = 'subject')) \
-                 AND a.attnum > 0 AND NOT a.attisdropped) = 9",
+                 AND a.attnum > 0 AND NOT a.attisdropped) = 10",
     )
     .fetch_one(&mut *connection)
     .await?)
@@ -4218,6 +4219,46 @@ mod tests {
             .unwrap();
         assert!(store.all_spaces().await.unwrap().is_empty());
 
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_v12_probe_requires_the_explicit_compute_rate_marker() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        // A Host upgraded from #731 without running `migrate-schema --expand`
+        // lacks this additive #740 column; admitting it would make startup and
+        // the migration commands write a configuration they cannot read back.
+        sqlx::query(
+            "ALTER TABLE host_deployment_config DROP COLUMN hosted_compute_rate_configured",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(
+            !super::host_v12_schema_present(&mut connection)
+                .await
+                .unwrap(),
+            "a Host without the explicit rate marker must fail the fast-path probe"
+        );
+        drop(connection);
+
+        let mut connection = admin.acquire().await.unwrap();
+        super::ensure_host_schema(&mut connection).await.unwrap();
+        assert!(
+            super::host_v12_schema_present(&mut connection)
+                .await
+                .unwrap(),
+            "the in-place upgrade restores the marker the probe requires"
+        );
+        drop(connection);
         admin.close().await;
     }
 

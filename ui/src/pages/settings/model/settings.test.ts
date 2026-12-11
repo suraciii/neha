@@ -9,6 +9,7 @@ import {
   type DeploymentConfig,
   type SpaceInvitation,
   type SpaceMember,
+  type UsageSummaryResult,
 } from "@/shared/api";
 import { createSettings, type SettingsDeps, type SettingsSection } from "./settings";
 import { emptySettingsState } from "./store";
@@ -121,42 +122,59 @@ function harness(
   return { settings, state, setState, command, hostConfig };
 }
 
-describe("Personal usage reads", () => {
+describe("Usage reads", () => {
+  function usageSummary(scope: "me" | "space"): UsageSummaryResult {
+    return {
+      scope,
+      period: "month",
+      total_cost_micro_usd: 0,
+      model_cost_micro_usd: 0,
+      compute_cost_micro_usd: 0,
+      compute_seconds: 0,
+      compute_sessions: 0,
+      compute_rate_micro_usd_per_hour: 0,
+      hosted_compute_paused: false,
+      cache_savings_micro_usd: 0,
+      usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
+      run_count: 0,
+      call_count: 0,
+      unpriced_calls: 0,
+      space_provided_cost_micro_usd: 0,
+      space_owned_cost_micro_usd: 0,
+      deployment_cost_micro_usd: 0,
+      personal_cost_micro_usd: 0,
+      daily: [],
+      by_model: [],
+      by_bot: [],
+      by_origin: [],
+      by_computer: [],
+    };
+  }
+
   it("leaves the family off an All read but sends the chosen one", async () => {
     const seen: unknown[] = [];
     const { settings } = harness(account, config, (name, args) => {
       if (name !== "usage_summary") return undefined;
       seen.push(args);
-      return {
-        scope: "me",
-        period: "month",
-        total_cost_micro_usd: 0,
-        model_cost_micro_usd: 0,
-        compute_cost_micro_usd: 0,
-        compute_seconds: 0,
-        compute_sessions: 0,
-        compute_rate_micro_usd_per_hour: 0,
-        hosted_compute_paused: false,
-        cache_savings_micro_usd: 0,
-        usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
-        run_count: 0,
-        call_count: 0,
-        unpriced_calls: 0,
-        space_provided_cost_micro_usd: 0,
-        space_owned_cost_micro_usd: 0,
-        deployment_cost_micro_usd: 0,
-        personal_cost_micro_usd: 0,
-        daily: [],
-        by_model: [],
-        by_bot: [],
-        by_origin: [],
-        by_computer: [],
-      };
+      return usageSummary("me");
     });
     await settings.refreshMyUsage("month", "all");
     expect(seen.at(-1)).toEqual({ scope: "me", period: "month" });
     await settings.refreshMyUsage("month", "compute");
     expect(seen.at(-1)).toEqual({ scope: "me", period: "month", kind: "compute" });
+  });
+
+  it("leaves the family off a Space read for an older Space", async () => {
+    const seen: unknown[] = [];
+    const { settings } = harness(account, config, (name, args) => {
+      if (name !== "usage_summary") return undefined;
+      seen.push(args);
+      return usageSummary("space");
+    });
+    await settings.refreshSpaceUsage("month");
+    // The Space read always aggregates every family, so `kind` stays off the
+    // wire: an older Space denies the unknown field.
+    expect(seen.at(-1)).toEqual({ scope: "space", period: "month" });
   });
 });
 

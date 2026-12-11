@@ -194,15 +194,11 @@ async fn attach_viewer(
     if worker_backed
         && server.links.online(computer)
         && let Some(workers) = &server.worker_runtime
-        && let Some(reason) = workers.draining_reason(computer)
+        && let Some(drain) = workers.drain(computer)
     {
         drop(_assignment);
         let (mut sink, _) = socket.split();
-        let text = serde_json::json!({
-            "error": reason,
-            "code": "quota_exceeded",
-        })
-        .to_string();
+        let text = draining_refusal(&drain);
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
         return;
     }
@@ -216,7 +212,7 @@ async fn attach_viewer(
             .read()
             .ok()
             .and_then(|state| state.computers.get(&computer).map(|view| view.owner))
-        && let Err(refusal) = meter.check_allowed(computer, owner, account_id).await
+        && let Err(refusal) = meter.check_allowed(owner, account_id).await
     {
         drop(_assignment);
         let (mut sink, _) = socket.split();
@@ -268,16 +264,16 @@ async fn attach_viewer(
 
 /// The stable viewer refusal code for one Hosted Compute refusal.
 fn refusal_code(refusal: &crate::billing::ComputeRefusal) -> &'static str {
-    use crate::billing::ComputeRefusal;
+    crate::workers::DrainCode::for_refusal(refusal).as_str()
+}
 
-    match refusal {
-        ComputeRefusal::Paused => "paused",
-        ComputeRefusal::OwnerLimitExceeded { .. } | ComputeRefusal::SpaceCreditExhausted { .. } => {
-            "quota_exceeded"
-        }
-        ComputeRefusal::SpaceSuspended => "suspended",
-        ComputeRefusal::StoreUnavailable => "unavailable",
-    }
+/// The refusal frame that ends a watch on a draining Computer.
+fn draining_refusal(drain: &crate::workers::DrainView) -> String {
+    serde_json::json!({
+        "error": drain.reason,
+        "code": drain.code.as_str(),
+    })
+    .to_string()
 }
 
 /// Copies a viewer's screen both ways until either end stops.
@@ -366,15 +362,11 @@ async fn serve_viewer(
     .await
     {
         LinkWait::Linked(link) => link,
-        LinkWait::Draining(reason) => {
+        LinkWait::Draining(drain) => {
             // The Worker will not start while the policy refuses it: say why
             // now instead of reporting the Computer as merely offline after
             // the attach limit.
-            let text = serde_json::json!({
-                "error": reason,
-                "code": "quota_exceeded",
-            })
-            .to_string();
+            let text = draining_refusal(&drain);
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             return;
@@ -1066,9 +1058,9 @@ async fn wait_for_link(
     let mut told_pulling = false;
     loop {
         if let Some(runtime) = &worker_runtime
-            && let Some(reason) = runtime.draining_reason(computer)
+            && let Some(drain) = runtime.drain(computer)
         {
-            return LinkWait::Draining(reason);
+            return LinkWait::Draining(drain);
         }
         if let Some(link) = server.links.link(computer) {
             return LinkWait::Linked(link);
@@ -1233,7 +1225,7 @@ enum LinkWait {
     /// The channel is there.
     Linked(Arc<crate::computer_link::ComputerLink>),
     /// Hosted Compute refused the Computer while the watch waited.
-    Draining(String),
+    Draining(crate::workers::DrainView),
     /// The sign-in that opened the watch ended.
     Removed,
     /// The Worker image pull failed before the channel could come.
@@ -1447,5 +1439,51 @@ mod tests {
         ));
         assert_eq!(buffered.len(), 1);
         assert_eq!(buffered_bytes, 10);
+    }
+
+    /// A refused watch names the kind of Hosted Compute refusal instead of a
+    /// single generic quota code.
+    #[test]
+    fn hosted_compute_refusals_carry_their_three_client_codes() {
+        use crate::billing::ComputeRefusal;
+        use crate::workers::{DrainCode, DrainView};
+
+        let resets_at = neha::time::Timestamp::now();
+        for (refusal, code) in [
+            (ComputeRefusal::Paused, "compute_paused"),
+            (
+                ComputeRefusal::SpaceCreditExhausted {
+                    granted_micro_usd: 1_000,
+                    spent_micro_usd: 1_000,
+                },
+                "credit_suspended",
+            ),
+            (
+                ComputeRefusal::OwnerLimitExceeded {
+                    spent_micro_usd: 1_000,
+                    limit_micro_usd: 1_000,
+                    resets_at,
+                    for_owner: true,
+                },
+                "quota_exceeded",
+            ),
+        ] {
+            assert_eq!(refusal_code(&refusal), code, "{refusal:?}");
+        }
+
+        // A drain reports the same code next to its privacy-safe reason.
+        for (code, expected) in [
+            (DrainCode::ComputePaused, "compute_paused"),
+            (DrainCode::CreditSuspended, "credit_suspended"),
+            (DrainCode::QuotaExceeded, "quota_exceeded"),
+        ] {
+            let drain = DrainView {
+                reason: "why the Computer stopped".to_owned(),
+                code,
+            };
+            let frame: serde_json::Value = serde_json::from_str(&draining_refusal(&drain)).unwrap();
+            assert_eq!(frame["error"], "why the Computer stopped");
+            assert_eq!(frame["code"], expected);
+        }
     }
 }

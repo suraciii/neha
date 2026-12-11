@@ -657,6 +657,24 @@ impl RedactingRuntime<'_> {
 }
 
 impl RedactingRuntime<'_> {
+    /// Why this Run's Computer stopped admitting new work, when Hosted Compute
+    /// has begun to drain it. Every dispatch point repeats the check because
+    /// the refusal can land between any two steps of one reply.
+    fn draining_refusal(&self) -> Option<String> {
+        self.log.as_ref().and_then(RunLog::draining_refusal)
+    }
+
+    /// Returns the failure that stops a `screen_act` batch, or the Run's
+    /// terminal refusal when the batch stopped because the Computer drained.
+    /// A drain refuses every later step, so the loop must end the Run instead
+    /// of reading it as one failed Action it may retry.
+    fn batch_stop(&self, failure: ActionResult) -> Result<ActionResult, LoopError> {
+        match self.draining_refusal() {
+            Some(reason) => Err(LoopError::Refused(reason)),
+            None => Ok(failure),
+        }
+    }
+
     /// Returns the screen generation one action's reply was decided from, when
     /// the action changes a Bot's screen.
     fn screen_input_generation(&self, action: &neha_computer::Action) -> Option<u64> {
@@ -715,19 +733,21 @@ impl RedactingRuntime<'_> {
     /// Action, and its result names how far it got. A batch that still wants
     /// a trailing picture takes it only after every command succeeded, so a
     /// stopped batch never returns pixels.
-    async fn screen_act(&self, batch: ScreenBatch) -> ActionResult {
+    async fn screen_act(&self, batch: ScreenBatch) -> Result<ActionResult, LoopError> {
         let required = match self.state.read() {
             Ok(state) => state.observation_required(self.run),
             Err(_) => true,
         };
         if required {
-            return ActionResult::failed("take a screenshot before acting on the screen");
+            return Ok(ActionResult::failed(
+                "take a screenshot before acting on the screen",
+            ));
         }
         let total = batch.commands.len();
         let mut details: Vec<String> = Vec::new();
         for (index, command) in batch.commands.iter().enumerate() {
             if let Some(refusal) = self.batch_step_refusal(Some(command.is_input())).await {
-                return refusal;
+                return self.batch_stop(refusal);
             }
             let result = self
                 .execute(Action::Screen {
@@ -735,14 +755,14 @@ impl RedactingRuntime<'_> {
                 })
                 .await;
             if result.status != neha_computer::ActionStatus::Succeeded {
-                return screen_act_failure(
+                return Ok(screen_act_failure(
                     result,
                     format!(
                         "Completed {index}/{total} actions; action {} ({}) failed",
                         index + 1,
                         screen_command_kind(command)
                     ),
-                );
+                ));
             }
             let text = result.output.text.trim();
             if !text.is_empty() && text != "done" {
@@ -754,7 +774,7 @@ impl RedactingRuntime<'_> {
             // batch from returning pixels: the picture is a fresh look, and a
             // look the run did not get leaves the batch with no image.
             if let Some(refusal) = self.batch_step_refusal(Some(false)).await {
-                return refusal;
+                return self.batch_stop(refusal);
             }
             let result = self
                 .execute(Action::Screen {
@@ -762,10 +782,10 @@ impl RedactingRuntime<'_> {
                 })
                 .await;
             if result.status != neha_computer::ActionStatus::Succeeded {
-                return screen_act_failure(
+                return Ok(screen_act_failure(
                     result,
                     format!("Completed {total}/{total} actions; the final screenshot failed"),
-                );
+                ));
             }
             let text = result.output.text.trim();
             if !text.is_empty() {
@@ -782,13 +802,19 @@ impl RedactingRuntime<'_> {
             output.push_str(&detail);
         }
 
-        ActionResult::succeeded(ToolOutput::full(output))
+        Ok(ActionResult::succeeded(ToolOutput::full(output)))
     }
 
     /// Refuses the next step of a batch when the Space, the run, or the screen
     /// no longer allows it, recording the reason a resumed run stands aside
     /// for. `screen_input` names whether the step sends input.
     async fn batch_step_refusal(&self, screen_input: Option<bool>) -> Option<ActionResult> {
+        // Hosted Compute can revoke the Computer between two steps of one
+        // batch. The remaining commands and the trailing picture must not run
+        // on a Worker that is going away.
+        if let Some(reason) = self.draining_refusal() {
+            return Some(ActionResult::failed(reason));
+        }
         if self.is_closed() {
             return Some(ActionResult::failed("the Space is closed"));
         }
@@ -823,6 +849,11 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
         async move {
             if self.is_closed() {
                 return neha_computer::ActionResult::failed("the Space is closed");
+            }
+            // The Computer may have begun to drain since the loop authorized
+            // this Action. Nothing more may reach a Worker that is going away.
+            if let Some(reason) = self.draining_refusal() {
+                return neha_computer::ActionResult::failed(reason);
             }
             // The last word on a screen input belongs to the screen's guard: a
             // handoff that landed after the loop's generation check means the
@@ -933,7 +964,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 SpaceCall::Mcp { name, arguments } => {
                     Ok(self.mcp_call(action, &name, &arguments).await)
                 }
-                SpaceCall::ScreenAct(batch) => Ok(self.screen_act(batch).await),
+                SpaceCall::ScreenAct(batch) => self.screen_act(batch).await,
                 // The loop answers a load from the recorder before it asks
                 // the runtime to serve anything: the catalog is Space state,
                 // not a Computer action.

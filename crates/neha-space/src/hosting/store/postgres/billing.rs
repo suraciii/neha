@@ -43,6 +43,9 @@ impl PostgresHostStore {
         &self,
         config: &HostDeploymentConfig,
     ) -> Result<(), HostError> {
+        // An unconfigured rate is an environment default merged in on read;
+        // persisting it here would freeze that default as an Operator choice.
+        let config = config.clone().normalized_for_persistence();
         pg_query(
             "INSERT INTO host_deployment_config \
              (config_key, managed_models_paused, default_initial_credit_micro_usd, \

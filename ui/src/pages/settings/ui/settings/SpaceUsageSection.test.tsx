@@ -173,5 +173,14 @@ describe("SpaceUsageSection Space Computers", () => {
     expect(view.queryByRole("columnheader", { name: "Cost" })).toBeNull();
     expect(view.container.textContent).toContain("1h");
     expect(view.container.textContent).not.toContain("Hosted Computers $0.40");
+    // The Member row's Computers cell keeps the runtime alone: a $0.00 price
+    // would claim a charge that a Local Deployment never makes.
+    const row = [...view.container.querySelectorAll<HTMLTableRowElement>("tbody tr")].find(
+      (known) => known.textContent?.includes("Ada"),
+    );
+    if (!row) throw new Error("missing member row");
+    const cells = [...row.querySelectorAll("td")].map((cell) => cell.textContent?.trim());
+    expect(cells).toContain("1h");
+    expect(cells.some((cell) => cell?.includes("$0.40"))).toBe(false);
   });
 });

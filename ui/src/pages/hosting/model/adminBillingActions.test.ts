@@ -1,5 +1,6 @@
 // The Credits tab's Deployment usage read: the Host route names periods in a
 // short form, and an `all` read leaves the family off the request.
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAdminBillingActions } from "./adminBillingActions";
 
@@ -63,5 +64,23 @@ describe("admin Deployment usage", () => {
       "/api/host/admin/usage?period=month",
       expect.objectContaining({ method: "GET" }),
     );
+  });
+
+  it("forgets the last usage read when someone else opens the tab", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      answer({ period: "days7", total_cost_micro_usd: 0, daily: [], by_space: [] }),
+    );
+    const billing = controller();
+    await billing.loadAdminUsage("days7", "compute");
+    expect(billing.adminUsage()).not.toBeNull();
+
+    billing.resetAdminBilling();
+    flush();
+
+    // The previous Operator's period and family must not leak into the next
+    // session on this tab.
+    expect(billing.adminUsage()).toBeNull();
+    expect(billing.usagePeriod()).toBe("month");
+    expect(billing.usageKind()).toBe("all");
   });
 });

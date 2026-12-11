@@ -4,7 +4,7 @@
 
 ## Authority
 
-Owned by billing. It depends on [Space](../space/design.md#storage) for the database each Space writes and on the Control Plane for the balance it debits. [Computer](../computer/design.md#lifecycle) supplies the session a Compute charge belongs to.
+Owned by billing. It depends on [Space](../space/design.md#storage) for the database each Space writes and on the Control Plane for the credit balance it debits. [Computer](../computer/design.md#lifecycle) supplies the session a Compute charge belongs to.
 
 ## Laws
 
@@ -24,7 +24,7 @@ Owned by billing. It depends on [Space](../space/design.md#storage) for the data
 | `compute_usage_records` | Space | One Compute slice |
 | `host_deployment_usage` | Control Plane | One Deployment Model debit |
 | `host_deployment_compute_usage` | Control Plane | One Deployment Compute debit |
-| `host_space_credits` | Control Plane | One Space's balance and its Model and Compute shares |
+| `host_space_credits` | Control Plane | One Space's credit balance and its Model and Compute shares |
 
 The Space keeps its monthly Member spend and its unsynced Deployment spend as the sum of its two ledgers. The Control Plane adds a compute debit to the same `spent_micro_usd` and records that share in `compute_spent_micro_usd`, so a Model spend is the difference.
 
@@ -67,13 +67,13 @@ The formula rounds one settled total half up. A slice charges the new total minu
 
 The Space records a slice before it asks the Control Plane to debit it. A failed debit leaves `deployment_synced` false, and the Space retries that row at its next settlement, at its next admission check, and at start; a confirmed debit marks it synced.
 
-Admission counts the unsynced deployment rows, so a Space never spends a balance it already consumed. A replay of the same idempotency key charges nothing.
+Admission counts the unsynced deployment rows, so a Space never spends a credit balance it already consumed. A replay of the same idempotency key charges nothing.
 
 `compute_usage_records` also records a Free rate's runtime, and a multi-Space Deployment receives that zero-cost debit for its usage report.
 
 ## Admission
 
-One function decides every entrance. It reads the policy, the owner's monthly spend, and, on a multi-Space Deployment, the Space's balance through the Control Plane seam.
+One function decides every entrance. It reads the policy, the owner's monthly spend, and, on a multi-Space Deployment, the Space's credit balance through the Control Plane seam.
 
 ```text
 admit(policy, owner_spend, owner_limit, credit_ledger, balance, unsynced_spend):
@@ -89,9 +89,9 @@ admit(policy, owner_spend, owner_limit, credit_ledger, balance, unsynced_spend):
 
 A failed read of the store or the seam refuses, and no entrance retries it on its own. A refusal carries the spent amount and the reset date only when the Acting User owns the Computer.
 
-A Deployment with a credit ledger is multi-Space; a single-Space Deployment keeps no balance and admits a nonzero rate on the Member limit alone. The effective balance is the reported remaining credit minus the Deployment spend the Space has recorded but not yet synced.
+A Deployment with a credit ledger is multi-Space; a single-Space Deployment keeps no credit balance and admits a nonzero rate on the Member limit alone. The effective credit balance is the reported remaining credit minus the Deployment spend the Space has recorded but not yet synced.
 
-The Control Plane holds the live rate and pause. A Space reads them through `compute_policy(space_id)`; on a multi-Space Deployment the credit seam also exposes `record_compute_debit(debit)`, which returns the balance after the debit. A single-Space Deployment reads the same deployment configuration in-process, and a Local Deployment's rate is zero.
+The Control Plane holds the live rate and pause. A Space reads them through `compute_policy(space_id)`; on a multi-Space Deployment the credit seam also exposes `record_compute_debit(debit)`, which returns the credit balance after the debit. A single-Space Deployment reads the same deployment configuration in-process, and a Local Deployment's rate is zero.
 
 ## Worker draining
 
@@ -125,4 +125,4 @@ A Model call records tokens and cost in `usage_records`; Hosted Compute records 
 
 The ledgers stay separate: a Model row holds no seconds and a compute row holds no token. One Member limit and one Space credit add the two totals.
 
-A Compute charge never joins the Model quota reservation, because a Worker holds one running session and its slice settles every minute. Mixing the two in one reservation would refuse a Bot's first Model call on a nearly empty balance.
+A Compute charge never joins the Model quota reservation, because a Worker holds one running session and its slice settles every minute. Mixing the two in one reservation would refuse a Bot's first Model call on a nearly empty credit balance.

@@ -1031,32 +1031,30 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
     }
     // A suspended Space refuses Hosted Compute even when its rate is Free: the
     // Operator's suspension governs what the Space may run, not only what it
-    // pays. An absent credit summary means the Space was never suspended.
-    let mut credit = None;
-    if let Some(delegated) = ctx.delegated_models {
-        let Some(space_id) = ctx.space_id else {
-            return Err(ComputeRefusal::StoreUnavailable);
-        };
-        match delegated.space_credit(space_id).await {
-            Ok(value) => {
-                if value.as_ref().is_some_and(|summary| summary.suspended) {
+    // pays. An absent credit summary means the Space was never suspended. A
+    // Free policy still reads it here because no paid admission runs later.
+    if policy.rate_micro_usd_per_hour == 0 {
+        if let Some(delegated) = ctx.delegated_models {
+            let Some(space_id) = ctx.space_id else {
+                return Err(ComputeRefusal::StoreUnavailable);
+            };
+            match delegated.space_credit(space_id).await {
+                Ok(Some(summary)) if summary.suspended => {
                     return Err(ComputeRefusal::SpaceSuspended);
                 }
-                credit = value;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::billing",
-                    event = "billing.space_credit_check_failed",
-                    %space_id,
-                    error = %error,
-                    "failing closed because Control Plane Deployment credit could not be read"
-                );
-                return Err(ComputeRefusal::StoreUnavailable);
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.space_credit_check_failed",
+                        %space_id,
+                        error = %error,
+                        "failing closed because Control Plane Deployment credit could not be read"
+                    );
+                    return Err(ComputeRefusal::StoreUnavailable);
+                }
             }
         }
-    }
-    if policy.rate_micro_usd_per_hour == 0 {
         return Ok(());
     }
     let member_policy = ctx.store.quota_policy().await.map_err(|error| {
@@ -1112,6 +1110,10 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
     let Some(space_id) = ctx.space_id else {
         return Err(ComputeRefusal::StoreUnavailable);
     };
+    // Match `evaluate_quota`'s fail-closed order: replay deferred debits, read
+    // the local unsynced spend, and read the Control Plane credit last. An
+    // early credit snapshot would let a concurrent replay that exhausts the
+    // balance still admit the Computer.
     let pending = ctx
         .store
         .unsynced_deployment_pending()
@@ -1128,25 +1130,6 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
         })?;
     if pending || has_space_unsynced(space_id) {
         reconcile_all_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
-        // The replay may be the debit that exhausts the balance, so the
-        // admission decision must read the credit after reconciliation rather
-        // than trusting the snapshot taken before it.
-        credit = match delegated.space_credit(space_id).await {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::billing",
-                    event = "billing.space_credit_check_failed",
-                    %space_id,
-                    error = %error,
-                    "failing closed because Control Plane Deployment credit could not be read"
-                );
-                return Err(ComputeRefusal::StoreUnavailable);
-            }
-        };
-        if credit.as_ref().is_some_and(|summary| summary.suspended) {
-            return Err(ComputeRefusal::SpaceSuspended);
-        }
     }
     let unsynced = ctx
         .store
@@ -1162,6 +1145,22 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
             );
             ComputeRefusal::StoreUnavailable
         })?;
+    let credit = match delegated.space_credit(space_id).await {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.space_credit_check_failed",
+                %space_id,
+                error = %error,
+                "failing closed because Control Plane Deployment credit could not be read"
+            );
+            return Err(ComputeRefusal::StoreUnavailable);
+        }
+    };
+    if credit.as_ref().is_some_and(|summary| summary.suspended) {
+        return Err(ComputeRefusal::SpaceSuspended);
+    }
     let Some(credit) = credit else {
         // A Deployment that governs Hosted Compute prices has an
         // authoritative zero balance until credit is granted.
@@ -1990,7 +1989,15 @@ impl UsageMeter for RunUsageMeter {
                 reserve,
             )
             .await
-            .map_err(|refusal| refusal.message())
+            .map_err(|refusal| {
+                // A Group conversation is read by every Member, so the acting
+                // Member's exact monthly amounts must stay out of its refusal.
+                if self.call_kind == UsageCallKind::Group {
+                    refusal.privacy_safe().message()
+                } else {
+                    refusal.message()
+                }
+            })
         })
     }
 
@@ -2517,6 +2524,79 @@ mod tests {
             .await
             .expect("month spend");
         assert_eq!(spent, 40_000, "all 4 calls ($0.01 each) must accumulate");
+    }
+
+    #[tokio::test]
+    async fn a_group_mid_run_limit_refusal_hides_the_members_amounts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = crate::home::Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            crate::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
+        let user_id = Id::new();
+        let now = Timestamp::now();
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(10_000),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .expect("the quota policy");
+        store
+            .record_usage(&summary_model_row(user_id, &now.date(), 10_000))
+            .await
+            .expect("the month already spent its limit");
+        let pricing = ModelPricing {
+            input: 1_000_000,
+            output: 2_000_000,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: None,
+        };
+        let meter = |call_kind| {
+            RunUsageMeter::new(
+                Arc::clone(&store),
+                Arc::clone(&clock),
+                None,
+                None,
+                user_id,
+                Id::new(),
+                "Bot".to_owned(),
+                Id::new(),
+                call_kind,
+                ProviderScope::Space,
+                Id::new(),
+                "Space Provider".to_owned(),
+                Id::new(),
+                "priced-model".to_owned(),
+                Some(pricing.clone()),
+            )
+        };
+
+        let chat = meter(UsageCallKind::Chat);
+        let private = chat
+            .begin_attempt(CallEstimate::default())
+            .await
+            .expect_err("the monthly limit is exhausted");
+        assert!(
+            private.contains("$0.01"),
+            "a private Chat may show the Member's amounts: {private}"
+        );
+
+        let group = meter(UsageCallKind::Group);
+        let hidden = group
+            .begin_attempt(CallEstimate::default())
+            .await
+            .expect_err("the monthly limit is exhausted");
+        assert!(
+            !hidden.contains('$'),
+            "a Group refusal must not carry the Member's amounts: {hidden}"
+        );
+        assert!(hidden.contains("limit was reached"), "{hidden}");
     }
 
     #[test]

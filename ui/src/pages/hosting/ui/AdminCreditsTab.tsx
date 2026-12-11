@@ -376,7 +376,9 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                   <th scope="col">{t("host.admin.usage.col.computers")}</th>
                                   <th scope="col">{t("host.admin.usage.col.runtime")}</th>
                                 </Show>
-                                <th scope="col">{t("host.admin.usage.col.calls")}</th>
+                                <Show when={usageShowsModels()}>
+                                  <th scope="col">{t("host.admin.usage.col.calls")}</th>
+                                </Show>
                                 <th scope="col">{t("host.admin.usage.col.cost")}</th>
                               </tr>
                             </thead>
@@ -415,9 +417,11 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                         {formatComputeDuration(point.compute_seconds ?? 0)}
                                       </td>
                                     </Show>
-                                    <td class="mono" data-label={t("host.admin.usage.col.calls")}>
-                                      {point.calls.toLocaleString()}
-                                    </td>
+                                    <Show when={usageShowsModels()}>
+                                      <td class="mono" data-label={t("host.admin.usage.col.calls")}>
+                                        {point.calls.toLocaleString()}
+                                      </td>
+                                    </Show>
                                     <td class="mono" data-label={t("host.admin.usage.col.cost")}>
                                       {formatMicroUsd(point.cost_micro_usd)}
                                     </td>

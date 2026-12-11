@@ -30,6 +30,91 @@ async fn a_worker_bot_with_a_reading_model_is_offered_the_screen_tools() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
+// Hosted Compute that starts draining between two steps of one `screen_act`
+// batch stops the rest of the batch: the remaining command and the trailing
+// picture never reach the Worker, and the drain refusal ends the Run instead of
+// failing one Action the Model could retry.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drain_between_batch_steps_stops_the_rest_of_the_batch() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (_bot, chat, computer, mut device, provider_task) = worker_screen_bot(
+        &mut socket,
+        &running,
+        &tokens,
+        vec![
+            tool(
+                "screen_act",
+                json!({
+                    "actions": [
+                        {"kind": "wait", "ms": 1},
+                        {"kind": "wait", "ms": 1},
+                    ],
+                    "observe": true,
+                }),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+
+    let worker = neha_space::test_support::server::worker_runtime(
+        &neha_space::test_support::server::server_for_test(&running),
+    )
+    .expect("the fixture runs Workers");
+    // Hold the Computer's lifecycle lock so the drain manager cannot end the
+    // Run between two steps of the batch: the batch's own dispatch checks are
+    // what this test observes.
+    let lifecycle = worker.lock_lifecycle_for_test(computer).await;
+    let run = run_of(&submit(&mut socket, chat, "wait twice", None).await);
+    // The batch's first command is in flight when Hosted Compute starts to
+    // drain the Computer; its result still arrives.
+    let (id, action) = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::Action { id, action, .. } => break (id, action),
+            _ => continue,
+        }
+    };
+    assert!(matches!(action, WireAction::Screen { .. }), "{action:?}");
+    let reason = "the Deployment Hosted Compute credit is exhausted";
+    worker.mark_draining(computer, reason);
+    reply_action(&mut device, id, ActionStatus::Succeeded, "waited").await;
+
+    // Neither the batch's second command nor its trailing screenshot may be
+    // dispatched once the Computer drains.
+    let next = tokio::time::timeout(Duration::from_millis(300), async {
+        loop {
+            if let HostFrame::Action { .. } = next_host_frame(&mut device).await {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        next.is_err(),
+        "a drained batch dispatches no remaining step and takes no trailing picture"
+    );
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(
+        finished["status"], "failed",
+        "the drain refusal ends the Run: {finished}"
+    );
+    let end = run_events(&running, run, EventKind::RunFinished).await;
+    assert!(
+        end.first().is_some_and(|event| event.data["error"]
+            .as_str()
+            .is_some_and(|error| error.contains(reason))),
+        "the Run's failure names the drain: {end:?}"
+    );
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "a drained batch writes no approval card"
+    );
+
+    drop(lifecycle);
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_bot_with_a_model_that_cannot_read_images_is_not_offered_the_screen_tools() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;

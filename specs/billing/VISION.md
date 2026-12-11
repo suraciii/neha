@@ -4,7 +4,7 @@
 
 A Bot's work costs money in two places: the Models it thinks with and the machine it acts on. A User who runs Neha on their own computer pays for neither through Neha. A Hosted Deployment supplies both, so the Deployment meters that use, bounds it, and says who pays.
 
-Billing exists so that a Hosted Computer can be offered without an unlimited bill. Usage is recorded once, charged against one balance or one Member limit, and refused when it runs out.
+Billing exists so that a Hosted Computer can be offered without an unlimited bill. Usage is recorded once, charged against one credit balance or one Member limit, and refused when it runs out.
 
 ## What
 
@@ -18,11 +18,11 @@ An hourly rate prices Hosted Compute, and a rate of zero is Free.
 
 Billing prices runtime alone: a Hosted Computer's charge follows its awake time, and its Workspace stays under the Space's count-based quota.
 
-When a balance or limit is reached, Billing refuses new work and stops a running Hosted Computer within 60 seconds. The Computer keeps its Workspace.
+When a credit balance or limit is reached, Billing refuses new work and stops a running Hosted Computer within 60 seconds. The Computer keeps its Workspace.
 
 ## Why this way
 
-One balance for both resources gives a User one number to watch and one limit to raise. It also keeps the mental model of the product small.
+One credit balance for both resources gives a User one number to watch and one limit to raise. It also keeps the mental model of the product small.
 
 Owner attribution keeps a shared Bot's cost with the Computer's owner and never splits a charge across a Run's callers.
 
@@ -44,7 +44,7 @@ A Free rate lets a Local Deployment and a Hosted Deployment offer the same kind 
 - A User with no machine of their own running an always-on Bot under a known monthly bound.
 - A Space Owner seeing what the Space spends on Models and on Computers, with one limit for each Member.
 - An Operator pricing Hosted Compute for the Deployment, or offering it for free.
-- A User keeping a model key and a Local Computer when a Hosted balance runs out.
+- A User keeping a model key and a Local Computer when a Hosted credit balance runs out.
 
 ## User stories
 

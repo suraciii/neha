@@ -290,13 +290,16 @@ pub struct HostDeploymentConfig {
     /// Global emergency pause for all Deployment hosted Models.
     pub managed_models_paused: bool,
     /// Hourly rate for worker-backed Hosted Computers in micro-USD (`0` = Free).
+    #[serde(default)]
     pub hosted_compute_rate_micro_usd_per_hour: u64,
     /// Whether an Operator has explicitly configured the hourly rate.
     ///
     /// While false, `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the
     /// default rate; an explicit `0` is Free and never overridden.
+    #[serde(default)]
     pub hosted_compute_rate_configured: bool,
     /// Global emergency pause for new Hosted Compute sessions.
+    #[serde(default)]
     pub hosted_compute_paused: bool,
     /// Automatic one-time initial credit per Account's first Space, in micro-USD.
     pub default_initial_credit_micro_usd: u64,
@@ -335,6 +338,10 @@ impl HostDeploymentConfig {
             return self;
         }
         let Some(raw) = raw else {
+            // Without a deployment default the stored rate is never
+            // authoritative: it can only be a stale value frozen by an older
+            // write path, so it must not keep pricing Hosted Compute.
+            self.hosted_compute_rate_micro_usd_per_hour = 0;
             return self;
         };
         match neha::usage::parse_usd_to_micro_usd(raw) {
@@ -346,6 +353,21 @@ impl HostDeploymentConfig {
                 error = %error,
                 "ignoring an invalid NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR; keeping the configured Hosted Compute rate"
             ),
+        }
+        self
+    }
+
+    /// Returns the configuration the authoritative write path persists.
+    ///
+    /// An unconfigured rate only ever enters memory from
+    /// `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` (or a stale row); persisting it
+    /// would freeze the current environment value as if the Operator chose it.
+    /// Both the SQLite and PostgreSQL `set_deployment_config` implementations
+    /// normalize here so admission-setting and billing writes share one rule.
+    #[must_use]
+    pub(crate) fn normalized_for_persistence(mut self) -> Self {
+        if !self.hosted_compute_rate_configured {
+            self.hosted_compute_rate_micro_usd_per_hour = 0;
         }
         self
     }
@@ -371,6 +393,17 @@ mod tests {
                 .hosted_compute_rate_micro_usd_per_hour,
             0,
             "a malformed default keeps Hosted Compute Free"
+        );
+        let stale_unconfigured = HostDeploymentConfig {
+            hosted_compute_rate_micro_usd_per_hour: 65_000,
+            ..HostDeploymentConfig::default()
+        };
+        assert_eq!(
+            stale_unconfigured
+                .with_rate_default(None)
+                .hosted_compute_rate_micro_usd_per_hour,
+            0,
+            "a stale unconfigured rate is cleared when no default supplies one"
         );
         let explicitly_free = HostDeploymentConfig {
             hosted_compute_rate_configured: true,
