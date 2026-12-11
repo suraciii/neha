@@ -1292,6 +1292,13 @@ fn collect_runs(
                 .iter()
                 .map(|(id, _, seq)| (*id, *seq)),
         )
+        .chain(
+            delta
+                .addressed_by_steer_runs
+                .changes
+                .iter()
+                .map(|(id, _, seq)| (*id, *seq)),
+        )
         .chain(delta.run_app_contexts.changes.iter().map(|(id, change)| {
             let seq = match change {
                 Change::Upsert(touch) => touch.seq,
@@ -1391,6 +1398,11 @@ fn collect_runs(
         };
         dto.attended = set_contains(&state.attended_runs, &delta.attended_runs.changes, &id);
         dto.handed_off = set_contains(&state.handed_off_runs, &delta.handed_off_runs.changes, &id);
+        dto.addressed_by_steer = set_contains(
+            &state.addressed_by_steer_runs,
+            &delta.addressed_by_steer_runs.changes,
+            &id,
+        );
         if let Some(ledger) =
             changed_value(state.run_usage_ledger(&id), &delta.run_usage.changes, &id)
         {

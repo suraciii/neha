@@ -57,8 +57,10 @@ pub fn classify_final_reply(text: &str, may_end_silently: bool) -> FinalReply {
 ///
 /// A token counts only when a text edge or whitespace bounds it, so an
 /// identifier such as `NO_REPLY_POLICY`, and prose that mentions the sentinel
-/// in its body, keep their words. The returned text is trimmed and has no
-/// remaining edge sentinel; the flag says whether one was removed.
+/// in its body, keep their words. A reply with no edge sentinel is returned
+/// exactly as written, so its own indentation and trailing whitespace survive;
+/// a reply a sentinel was removed from keeps its trimmed body. The flag says
+/// whether a sentinel was removed.
 fn strip_edge_sentinels(text: &str) -> (String, bool) {
     let mut body = text.trim();
     let mut stripped = false;
@@ -77,6 +79,11 @@ fn strip_edge_sentinels(text: &str) -> (String, bool) {
             stripped = true;
         }
         if next == body {
+            // Nothing was removed, so the reply keeps its own edges: a leading
+            // indent or trailing newline survives.
+            if !stripped {
+                return (text.to_owned(), false);
+            }
             return (next.to_owned(), stripped);
         }
         if next.is_empty() {
@@ -118,6 +125,23 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_without_a_sentinel_keeps_its_own_edges() {
+        let indented = "    fn main() {\n        run();\n    }\n";
+        assert_eq!(
+            classify_final_reply(indented, false),
+            FinalReply::Prose(indented.to_owned()),
+            "an ordinary reply keeps its indentation"
+        );
+
+        // A stripped edge sentinel still trims the body it left behind.
+        let sentinel = format!("{NO_REPLY}\n\n    indented body\n");
+        assert_eq!(
+            classify_final_reply(&sentinel, false),
+            FinalReply::Prose("indented body".to_owned())
+        );
+    }
+
+    #[test]
     fn placeholder_punctuation_is_silent_only_on_an_admitted_run() {
         for placeholder in [".", "...", "…", " . … "] {
             assert_eq!(
@@ -127,7 +151,7 @@ mod tests {
             );
             assert_eq!(
                 classify_final_reply(placeholder, false),
-                FinalReply::Prose(placeholder.trim().to_owned()),
+                FinalReply::Prose(placeholder.to_owned()),
                 "{placeholder}"
             );
         }

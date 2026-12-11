@@ -607,6 +607,7 @@ pub(crate) trait StateAccess: StateCollections {
         self.remove_run_steer(&run);
         self.remove_attended_run(&run);
         self.remove_handed_off_run(&run);
+        self.remove_addressed_by_steer_run(&run);
         self.remove_run_app_context(&run);
         self.retain_run_steer_contexts(|(run_id, _), _| *run_id != run);
         // Every Run-scoped consent and denial record goes with its Run; the
@@ -680,6 +681,7 @@ pub(crate) trait StateAccess: StateCollections {
             self.remove_run_usage(run);
             self.remove_attended_run(run);
             self.remove_handed_off_run(run);
+            self.remove_addressed_by_steer_run(run);
             self.remove_run_app_context(run);
         }
         if !runs.is_empty() {
@@ -1543,6 +1545,7 @@ define_state_access! {
     set observation_required : ObservationRequired, Id { contains observation_required_contains; insert insert_observation_required; remove remove_observation_required; };
     set attended_runs : AttendedRuns, Id { contains attended_run_contains; insert insert_attended_run; remove remove_attended_run; };
     set handed_off_runs : HandedOffRuns, Id { contains handed_off_run_contains; insert insert_handed_off_run; remove remove_handed_off_run; };
+    set addressed_by_steer_runs : AddressedBySteerRuns, Id { contains addressed_by_steer_run_contains; insert insert_addressed_by_steer_run; remove remove_addressed_by_steer_run; };
     set vault_uses : VaultUses, (Id, Id) { insert insert_vault_use; };
     order user_order { push push_user_order; retain retain_user_order; };
     order computer_order { push push_computer_order; retain retain_computer_order; };

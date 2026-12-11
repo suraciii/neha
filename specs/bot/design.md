@@ -567,7 +567,7 @@ The parent's `Recorder::deliveries` returns every finished child Run that no mai
 
 When no main Run is working the Chat or Group, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
 
-The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `handoff_to_bot`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `delete_credential`, the `automation_*` tools, and the Space management tools. It keeps `list_memories`, `search_history`, `read_history`, `list_credentials`, `plan`, `skill`, and `run_skill_script`.
+The parent Run offers `subagent_spawn`, `subagent_list`, and `subagent_stop`; a Board Task Run offers none. A Subagent Run keeps the ordinary work tools but loses `ask_user`, `handoff_to_bot`, `request_takeover`, the screen and app tools, `remember`, `forget`, `request_credential`, `delete_credential`, the `automation_*` tools, and the Space management tools. It keeps `list_memories`, `search_history`, `read_history`, `list_credentials`, `load_mcp_tools`, `plan`, `skill`, and `run_skill_script`.
 
 A Subagent's `BotToken` carries its identifier. The token MAY `GET /api/bot/files/{id}`; `POST /api/bot/messages`, `POST /api/bot/files`, `POST /api/bot/pages`, and `POST /api/bot/pages/{page}` answer `403`. The parent therefore remains the only writer to the Chat's Messages, Files, and Pages.
 

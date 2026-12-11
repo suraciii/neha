@@ -1011,7 +1011,9 @@ impl RunMcpCapabilities for CommandMcp<'_> {
 mod tests {
     use neha::id::Id;
 
-    use super::{McpCatalog, OfferedTools, offer_subagent_tools};
+    use crate::bot::run::journal::McpCatalog;
+
+    use super::{OfferedTools, offer_subagent_tools};
 
     /// The tools a full offer starts with: every built-in the loop declares.
     fn offered() -> OfferedTools {
@@ -1046,5 +1048,34 @@ mod tests {
         );
         assert!(names.contains(&neha_loop::tools::GROUP_READ));
         assert!(names.contains(&neha_loop::tools::GROUP_SEARCH));
+    }
+
+    #[test]
+    fn a_subagent_keeps_the_mcp_loader_and_the_bots_static_tools() {
+        // An on-demand offer holds the loader instead of the server schemas.
+        // A schema some parent Run loaded never reaches this offer: a load
+        // appends to that Run's request alone, and `restore_loaded_mcp_tools`
+        // reads one Run's recorded answers (`bot::run::execute` tests cover
+        // that isolation).
+        let mut tools = offered();
+        tools.tools.push(neha_loop::tools::load_mcp_tools_spec());
+        // A direct catalog's schema is part of the Bot's static offer, so a
+        // Subagent keeps it like every other work tool.
+        tools.tools.push(neha_loop::ToolSpec {
+            name: "mcp__docs__search".to_owned(),
+            description: "Search the docs.".to_owned(),
+            parameters: serde_json::json!({"type": "object"}),
+        });
+        offer_subagent_tools(&mut tools, Some(Id::new()), neha::record::RunOrigin::User);
+
+        let names = names(&tools);
+        assert!(
+            names.contains(&neha_loop::tools::LOAD_MCP_TOOLS),
+            "a Subagent loads its own server schemas: {names:?}"
+        );
+        assert!(
+            names.contains(&"mcp__docs__search"),
+            "a Subagent keeps the Bot's static schema: {names:?}"
+        );
     }
 }

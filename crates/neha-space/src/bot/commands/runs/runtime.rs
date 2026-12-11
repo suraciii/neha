@@ -753,7 +753,7 @@ impl RedactingRuntime<'_> {
             // A User who takes the screen after the last command keeps the
             // batch from returning pixels: the picture is a fresh look, and a
             // look the run did not get leaves the batch with no image.
-            if let Some(refusal) = self.batch_step_refusal(None).await {
+            if let Some(refusal) = self.batch_step_refusal(Some(false)).await {
                 return refusal;
             }
             let result = self
