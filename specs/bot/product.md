@@ -392,7 +392,7 @@ Auto review considers an MCP write no lasting Allow covers and a Space managemen
 
 Auto review with no configured review Model MUST behave as Standard.
 
-A Run is tainted once it reads text it did not write. That covers external tool output (server tools, shell, file reads, skill scripts, screen or app snapshots), Subagent deliveries, Canvas reads, Group history reads, and another person's Message in a Group.
+A Run is tainted once it reads text it did not write. That covers external tool output (server tools, shell, file reads, skill scripts, screen or app snapshots), Subagent deliveries or detail reads, Canvas reads, Group history reads, and another person's Message in a Group.
 
 The record rebuilds the taint, so a restart never launders a tainted Run.
 
@@ -408,7 +408,7 @@ Under Minimal prompts, in a Group or an unattended Run, that tainted MCP write M
 
 The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message.
 
-Credential-like free text MUST be masked before the review reads it: an authorization header's value, a URL's embedded user and password, a private-key block, and a high-confidence API-key prefix. The request MUST wrap the User's Message in a boundary the Message cannot forge.
+Credential-like free text in the arguments MUST be masked before the review reads it: an authorization header's value, a URL's embedded user and password, a private-key block, and a high-confidence API-key prefix. The request MUST wrap the User's Message in a boundary the Message cannot forge.
 
 An Automation review reads the Standing Work's User-authored prompt as the original request. A deleted Standing Work whose creator cannot be verified MUST fail closed.
 

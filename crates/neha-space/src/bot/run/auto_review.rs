@@ -232,6 +232,34 @@ pub(crate) fn run_externally_tainted(state: &crate::state::State, run: &RunView)
             .run_replies(run.id)
             .iter()
             .any(|reply| !reply.consumed_deliveries.is_empty())
+        // Reading one Subagent's detail answers with its output or error,
+        // which is text the parent Run did not write. That answer is recorded
+        // outside the delivery path, so the reply and its recorded answer are
+        // what rebuild the taint after a restart.
+        || state.run_replies(run.id).iter().any(|reply| {
+            reply.calls.iter().any(|call| {
+                call.server.is_none()
+                    && call.tool == neha_loop::tools::SUBAGENT_LIST
+                    && call
+                        .arguments
+                        .get("subagent")
+                        .is_some_and(|subagent| !subagent.is_null())
+                    && state
+                        .subagent_answers
+                        .get(&(run.id, reply.step, call.call.clone()))
+                        .is_some_and(|answer| subagent_detail_answer(answer))
+            })
+        })
+}
+
+/// Returns whether one recorded `subagent_list` answer is a detail read.
+///
+/// A detail read answers with the Subagent's output or error. A plain list
+/// keeps its per-Subagent summaries and has no detail answer, so it does not
+/// taint the Run.
+fn subagent_detail_answer(answer: &str) -> bool {
+    serde_json::from_str::<Value>(answer)
+        .is_ok_and(|value| value.get("subagent").is_some() && value.get("output").is_some())
 }
 
 /// Returns whether a recorded Action, Group/Canvas read, or delivery already
@@ -778,7 +806,7 @@ mod tests {
 
     use super::{
         MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, action_taints, canvas_read_answer,
-        clip_action, mask_sensitive, parse_verdict, request_text,
+        clip_action, mask_sensitive, parse_verdict, request_text, subagent_detail_answer,
     };
 
     #[test]
@@ -825,6 +853,9 @@ mod tests {
         for kept in [
             "550e8400-e29b-41d4-a716-446655440000",
             "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+            // The header hides only its own value, so the destination the
+            // reviewer has to judge stays visible.
+            "https://[redacted]@example.com/x",
         ] {
             assert!(text.contains(kept), "{kept}: {text}");
         }
@@ -901,6 +932,23 @@ mod tests {
         assert!(reason.chars().count() <= MAX_REASON_CHARS, "{reason}");
         assert!(!reason.contains('\n'), "{reason}");
         assert!(!reason.contains('\t'), "{reason}");
+    }
+
+    #[test]
+    fn only_a_subagent_detail_read_is_untrusted_text() {
+        assert!(subagent_detail_answer(
+            r#"{"subagent":"00000000-0000-0000-0000-000000000000","title":"Research","status":"succeeded","run":"00000000-0000-0000-0000-000000000001","started_at":null,"error":null,"steps":1,"plan":[],"runs":1,"output":"the child found 42"}"#
+        ));
+        assert!(
+            !subagent_detail_answer(
+                r#"{"subagents":[{"subagent":"x","title":"Research","status":"succeeded","run":"y","error":null,"runs":1}]}"#
+            ),
+            "a plain list has no detail answer"
+        );
+        assert!(
+            !subagent_detail_answer("No such Subagent belongs to this Conversation."),
+            "a not-found answer carries no child output"
+        );
     }
 
     #[test]

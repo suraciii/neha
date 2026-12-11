@@ -23,9 +23,18 @@ pub(super) async fn openai_responses(
     let url = format!("{}/responses", request.base_url.trim_end_matches('/'));
     let mut include_summary = true;
     let mut include_cache_key = request.cache_key.is_some();
-    let mut retried = false;
+    let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
+    // Each optional control degrades at most once, in the order the endpoint
+    // names them; an endpoint that refuses two fields still gets a request
+    // without both instead of stopping at the first fallback.
     let response = loop {
-        let body = responses_body(request, reasoning, include_summary, include_cache_key);
+        let body = responses_body(
+            request,
+            reasoning,
+            include_summary,
+            include_cache_key,
+            include_disabled_tools,
+        );
         match send_response(
             client.post(&url)?.bearer_auth(request.api_key).json(&body),
             request,
@@ -33,23 +42,22 @@ pub(super) async fn openai_responses(
         .await
         {
             Ok(response) => break response,
-            Err((Some(status), error))
-                if status == reqwest::StatusCode::BAD_REQUEST && !retried =>
-            {
-                // A reference-compatible endpoint may refuse either optional
-                // control. Drop only the fields it names and retry this same
-                // request once; the successful stream has not been touched.
+            Err((Some(status), error)) if status == reqwest::StatusCode::BAD_REQUEST => {
+                // Drop only the fields this endpoint names; the successful
+                // stream has not been touched.
                 let rejected_summary = include_summary
                     && reasoning.effort().is_some()
                     && rejects_reasoning_summary(&error);
                 let rejected_cache_key =
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
-                if !rejected_summary && !rejected_cache_key {
+                let rejected_tools =
+                    include_disabled_tools && rejects_named_field(&error, "tool_choice");
+                if !rejected_summary && !rejected_cache_key && !rejected_tools {
                     return Err(error);
                 }
                 include_summary &= !rejected_summary;
                 include_cache_key &= !rejected_cache_key;
-                retried = true;
+                include_disabled_tools &= !rejected_tools;
             }
             Err((_, error)) => return Err(error),
         }
@@ -252,6 +260,7 @@ fn responses_body<'a>(
     reasoning: &Reasoning,
     include_summary: bool,
     include_cache_key: bool,
+    include_disabled_tools: bool,
 ) -> ResponsesBody<'a> {
     let mut system_texts = Vec::new();
     let mut normalized: Vec<Vec<Value>> = Vec::with_capacity(request.messages.len());
@@ -338,6 +347,9 @@ fn responses_body<'a>(
             parameters: &tool.parameters,
         })
         .collect();
+    // A private call that an endpoint refused gets no tools at all: sending
+    // them back without `tool_choice: none` would let the Model call one.
+    let tools_off = request.disable_tools && !request.tools.is_empty();
     ResponsesBody {
         model: request.model,
         instructions: if system.is_empty() {
@@ -346,8 +358,12 @@ fn responses_body<'a>(
             Some(system)
         },
         input: normalized.into_iter().flatten().collect(),
-        tools,
-        tool_choice: (request.disable_tools && !request.tools.is_empty()).then_some("none"),
+        tools: if tools_off && !include_disabled_tools {
+            Vec::new()
+        } else {
+            tools
+        },
+        tool_choice: (tools_off && include_disabled_tools).then_some("none"),
         prompt_cache_key: if include_cache_key {
             request.cache_key.as_deref()
         } else {

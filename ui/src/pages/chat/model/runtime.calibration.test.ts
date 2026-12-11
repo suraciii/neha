@@ -11,9 +11,11 @@ import type {
   Commands,
   Computer,
   Group,
+  GroupApproval,
   QuestionView,
   RecordEvent,
   SubscriptionHandlers,
+  VaultRequest,
 } from "@/shared/api";
 import { createChatRuntime } from "./runtime";
 import { emptyChatState } from "./store";
@@ -190,7 +192,13 @@ describe("calibration", () => {
       ],
     });
     await vi.waitFor(() => {
-      expect(command).toHaveBeenCalledWith("attention_list");
+      expect(command).toHaveBeenCalledWith(
+        "attention_list",
+        undefined,
+        undefined,
+        undefined,
+        expect.objectContaining({ certainOnFrameError: true }),
+      );
     });
     // Yield past every microtask the deferred read's answer releases.
     await new Promise((resolve) => setImmediate(resolve));
@@ -852,6 +860,616 @@ describe("calibration", () => {
     await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
     expect(chatState.groupApprovals.g1).toBeUndefined();
     expect(chatState.attention.approvals.a4).toBeUndefined();
+  });
+  it("keeps the Runs the lists named when attention_list fails", async () => {
+    const workingChat = { ...chat, active_run: "r1", status: "working" } as Chat;
+    const workingGroup = {
+      ...group,
+      active_runs: [{ run: "gr1", bot: "b2", status: "waiting" }],
+    } as Group;
+    let legacyApprovals = 0;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [workingChat];
+      if (name === "group_list") return [workingGroup];
+      if (name === "attention_list") throw new Error("network unavailable");
+      if (name === "approval_list") {
+        legacyApprovals += 1;
+        return [];
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+
+    await vi.waitFor(() => expect(chatState.runs.c1?.active.r1).toBe("running"));
+    expect(chatState.runs.g1?.active.gr1).toBe("waiting");
+    expect(legacyApprovals).toBe(0);
+    expect(value.waitingBots()).toBe(0);
+  });
+
+  it("falls back to approvals and the Vault on a Space without attention_list", async () => {
+    let legacyReads = 0;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") throw new Error("the frame is not valid JSON");
+      if (name === "approval_list") {
+        legacyReads += 1;
+        return [{ ...approval, seq: "1" }];
+      }
+      if (name === "vault_list") {
+        legacyReads += 1;
+        return { entries: [], requests: [] };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+
+    await vi.waitFor(() => expect(chatState.pending.a1).toBeTruthy());
+    expect(chatState.attention.approvals.a1).toBe("c1");
+    expect(value.waitingBots()).toBe(1);
+    expect(legacyReads).toBe(2);
+  });
+
+  it("reconciles a Group Run's bounded Approval when the Run ends", async () => {
+    let items = [boundedGroupApprovalItem()];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") return { items } satisfies AttentionListResult;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+
+    items = [];
+    handlers().onEvent?.(
+      event(
+        "neha.run.finished",
+        { run: "gr1", status: "succeeded", reply: null, usage: null },
+        "9",
+      ),
+    );
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(chatState.groupApprovals.g1).toBeUndefined();
+    expect(chatState.attention.approvals.a4).toBeUndefined();
+  });
+
+  it("clears a Subagent's wait when its Run ends", async () => {
+    const subagentChat = { ...chat, bot: "b1" } as Chat;
+    let items = [
+      {
+        kind: "approval",
+        conversation: "c1",
+        conversation_kind: "chat",
+        bot: "b1",
+        run: "sub1",
+        id: "a-sub",
+        created_at: "2026-01-01T00:00:00.000Z",
+        waiting_on: "u1",
+        summary: "printf hi",
+        approval: {
+          ...approval,
+          approval: "a-sub",
+          run: "sub1",
+          chat: "c1",
+          bot: "b1",
+          acting: "u1",
+        },
+      },
+    ] satisfies AttentionItem[];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [subagentChat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") return { items } satisfies AttentionListResult;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    handlers().onEvent?.(
+      event(
+        "neha.run.queued",
+        {
+          run: "sub1",
+          chat: "c1",
+          bot: "b1",
+          subagent: "s1",
+          subagent_title: "Research",
+        },
+        "2",
+      ),
+    );
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+
+    items = [];
+    handlers().onEvent?.(
+      event(
+        "neha.run.finished",
+        { run: "sub1", status: "succeeded", reply: null, usage: null },
+        "9",
+      ),
+    );
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(chatState.pending["a-sub"]).toBeUndefined();
+    expect(chatState.attention.approvals["a-sub"]).toBeUndefined();
+  });
+
+  it("reconciles a Group bounded Approval when a Subagent Run ends", async () => {
+    let items = [{ ...boundedGroupApprovalItem(), run: "sub-gr", id: "a-sub" }] as AttentionItem[];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") return { items } satisfies AttentionListResult;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+
+    // A Group Subagent asks with a bounded Card; its end names a child Run, so
+    // only the authoritative read can retire the Card it leaves behind.
+    handlers().onEvent?.(
+      event(
+        "neha.run.queued",
+        {
+          run: "sub-gr",
+          chat: "g1",
+          bot: "b2",
+          subagent: "s1",
+          subagent_title: "Research",
+        },
+        "2",
+      ),
+    );
+    items = [];
+    handlers().onEvent?.(
+      event(
+        "neha.run.finished",
+        { run: "sub-gr", status: "succeeded", reply: null, usage: null },
+        "9",
+      ),
+    );
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(chatState.groupApprovals.g1).toBeUndefined();
+  });
+
+  it("keeps a credential request and a takeover a concurrent read added", async () => {
+    let calls = 0;
+    let asked!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    let release!: (value: AttentionListResult) => void;
+    const takeoverAnswer: unknown = {
+      waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
+    };
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        calls += 1;
+        if (calls === 1) return { items: [] } satisfies AttentionListResult;
+        asked();
+        return new Promise<AttentionListResult>((resolve) => {
+          release = resolve;
+        });
+      }
+      if (name === "vault_list") {
+        return {
+          entries: [],
+          requests: [
+            {
+              request: "v-new",
+              run: "rv",
+              chat: "c1",
+              bot: "b2",
+              kind: "secret",
+              name: "token",
+              label: "Deploy key",
+              purpose: "Deploy",
+              saved: false,
+              declined: false,
+            },
+          ],
+        };
+      }
+      if (name === "takeover_decide") return takeoverAnswer;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, setChatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    // Placement only; r9 has no wait or identity before this read starts.
+    handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
+    expect(chatState.waits.r9).toBeUndefined();
+    expect(chatState.attention.takeovers.r9).toBeUndefined();
+    handlers().onSnapshot?.([], "3", false);
+    await waiting;
+
+    // Both writes land directly in the store while the old answer is in
+    // flight: a whole-Vault read and a takeover decision response, no events.
+    await expect(value.refreshVault()).resolves.toBe("ready");
+    expect(chatState.requests["v-new"]).toBeTruthy();
+    // A Vault read alone cannot prove answerability; calibration owns the id.
+    expect(chatState.attention.requests["v-new"]).toBeUndefined();
+
+    setChatState((draft) => {
+      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
+    });
+    flush();
+    await value.decideTakeover("r9", false);
+    // The sentinel exists only because the decision response wrote it during
+    // the read: it was absent before, and the old answer below predates it.
+    expect(chatState.attention.takeovers.r9).toBe("c1");
+    expect(chatState.waits.r9?.reason).toBe("takeover");
+
+    release({ items: [] });
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    expect(chatState.waits.r9?.reason).toBe("takeover");
+    expect(chatState.attention.takeovers.r9).toBe("c1");
+    // The credential projection is not pruned by the older read; the next
+    // authoritative attention answer decides whether it counts.
+    expect(chatState.requests["v-new"]).toBeTruthy();
+  });
+
+  it("lets a withdrawal during the read retire the takeover answer", async () => {
+    let calls = 0;
+    const waits: Array<() => void> = [];
+    const releases: Array<(value: AttentionListResult) => void> = [];
+    const answers = [
+      { waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" } },
+      { waiting: null },
+    ];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        calls += 1;
+        if (calls === 1) return { items: [] } satisfies AttentionListResult;
+        return new Promise<AttentionListResult>((resolve) => {
+          releases.push(resolve);
+          waits.shift()?.();
+        });
+      }
+      if (name === "takeover_decide") return answers.shift();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, setChatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
+    const second = new Promise<void>((resolve) => waits.push(resolve));
+    handlers().onSnapshot?.([], "3", false);
+    await second;
+
+    setChatState((draft) => {
+      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
+    });
+    flush();
+    await value.decideTakeover("r9", false);
+    expect(chatState.attention.takeovers.r9).toBe("c1");
+    await value.decideTakeover("r9", false);
+    expect(chatState.waits.r9).toBeUndefined();
+    expect(chatState.attention.takeovers.r9).toBeUndefined();
+
+    // The older answer still names the withdrawn takeover and a new Question.
+    // The Question is the sentinel: it exists only after the write-back, so the
+    // absence of r9 below is the write-back's own result.
+    releases[0]?.({
+      items: [chatTakeoverItem(), chatQuestionItemFor("q2", "r2", "m2")],
+    });
+    await vi.waitFor(() => expect(chatState.attention.questions.q2).toBe("c1"));
+    expect(chatState.waits.r9).toBeUndefined();
+    expect(chatState.attention.takeovers.r9).toBeUndefined();
+    expect(value.waitingBots()).toBe(1);
+  });
+
+  it("establishes a takeover the next read names after an earlier withdrawal", async () => {
+    let calls = 0;
+    const waits: Array<() => void> = [];
+    const releases: Array<(value: AttentionListResult) => void> = [];
+    const answers = [
+      { waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" } },
+      { waiting: null },
+    ];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        calls += 1;
+        if (calls === 1) return { items: [] } satisfies AttentionListResult;
+        return new Promise<AttentionListResult>((resolve) => {
+          releases.push(resolve);
+          waits.shift()?.();
+        });
+      }
+      if (name === "takeover_decide") return answers.shift();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, setChatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
+
+    // Read 2: confirm and withdraw r9 while the answer is in flight.
+    const second = new Promise<void>((resolve) => waits.push(resolve));
+    handlers().onSnapshot?.([], "3", false);
+    await second;
+    setChatState((draft) => {
+      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
+    });
+    flush();
+    await value.decideTakeover("r9", false);
+    await value.decideTakeover("r9", false);
+    releases[0]?.({ items: [chatQuestionItemFor("q2", "r2", "m2")] });
+    await vi.waitFor(() => expect(chatState.attention.questions.q2).toBe("c1"));
+    expect(chatState.attention.takeovers.r9).toBeUndefined();
+
+    // Read 3: nothing changes during it, and the Space names a new request for
+    // the same Run. That answer must establish the identity again.
+    const third = new Promise<void>((resolve) => waits.push(resolve));
+    handlers().onSnapshot?.([], "5", false);
+    await third;
+    releases[1]?.({
+      items: [
+        {
+          ...chatTakeoverItem(),
+          id: "t10",
+          wait: { reason: "takeover", text: "Sign in again", answer: null, request: "t10" },
+        },
+        chatQuestionItemFor("q1", "r1", "m1"),
+      ],
+    });
+    await vi.waitFor(() => expect(chatState.attention.questions.q1).toBe("c1"));
+    expect(chatState.attention.takeovers.r9).toBe("c1");
+    expect(chatState.waits.r9?.request).toBe("t10");
+    expect(value.waitingBots()).toBe(1);
+  });
+
+  it("does not recount a revoked credential request from a Vault refresh", async () => {
+    let listed = true;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list")
+        return {
+          items: listed ? [groupCredentialItem()] : [],
+        } satisfies AttentionListResult;
+      if (name === "vault_list") {
+        // The Space's Vault read still names the pending request; it does not
+        // carry the permission the attention projection checks.
+        return {
+          entries: [],
+          requests: [
+            {
+              request: "v9",
+              run: "r9",
+              chat: "g1",
+              bot: "b2",
+              kind: "secret",
+              name: "deploy",
+              label: "Deploy key",
+              purpose: "Push the release",
+              saved: false,
+              declined: false,
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    expect(chatState.attention.requests.v9).toBe("g1");
+
+    // The Space no longer names it: the access that made it answerable was
+    // withdrawn, so the identity and the projection go.
+    listed = false;
+    handlers().onSnapshot?.([], "3", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(chatState.attention.requests.v9).toBeUndefined();
+
+    // A later whole-Vault read is not an answerability read: it may restore
+    // the projection, but the title and Roster keep it out.
+    await expect(value.refreshVault()).resolves.toBe("ready");
+    expect(chatState.requests.v9).toBeTruthy();
+    expect(chatState.attention.requests.v9).toBeUndefined();
+    expect(value.waitingBots()).toBe(0);
+  });
+
+  it("counts a Group takeover when the Group list read fails", async () => {
+    let failGroups = false;
+    let items: AttentionItem[] = [];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") {
+        if (failGroups) throw new Error("group list unavailable");
+        return [group];
+      }
+      if (name === "attention_list") return { items } satisfies AttentionListResult;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+
+    // The Group was read before; a later refresh fails while the Space's
+    // attention answer still names a takeover in it. The row must keep the
+    // Group and the Bot the answer names.
+    failGroups = true;
+    items = [groupTakeoverItem()];
+    handlers().onSnapshot?.([], "3", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    const entry = value.attentionEntries().find((known) => known.kind === "takeover");
+    expect(entry?.bot).toBe("b2");
+    expect(entry?.conversation?.id).toBe("g1");
+  });
+  it("keeps the failed legacy class while its sibling read updates", async () => {
+    let approvalFails = false;
+    let vaultFails = false;
+    let approvals: GroupApproval[] = [{ ...approval, seq: "1" }];
+    let requests: VaultRequest[] = [
+      {
+        request: "v1",
+        run: "r1",
+        chat: "c1",
+        bot: "b3",
+        kind: "secret",
+        name: "token",
+        label: "Deploy key",
+        purpose: "Deploy",
+        saved: false,
+        declined: false,
+      },
+    ];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") throw new Error("the frame is not valid JSON");
+      if (name === "approval_list") {
+        if (approvalFails) throw new Error("approval read failed");
+        return approvals;
+      }
+      if (name === "vault_list") {
+        if (vaultFails) throw new Error("vault read failed");
+        return { entries: [], requests };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(chatState.pending.a1).toBeTruthy());
+    await vi.waitFor(() => expect(chatState.requests.v1).toBeTruthy());
+    expect(value.waitingBots()).toBe(2);
+
+    // The approval answer updates while the Vault read fails: the old request
+    // and its identity stay.
+    approvalFails = false;
+    vaultFails = true;
+    approvals = [{ ...approval, seq: "2", summary: "the newer approval" }];
+    handlers().onSnapshot?.([], "3", false);
+    await vi.waitFor(() => expect(chatState.pending.a1?.summary).toBe("the newer approval"));
+    expect(chatState.requests.v1).toBeTruthy();
+    expect(chatState.attention.requests.v1).toBe("c1");
+    expect(value.waitingBots()).toBe(2);
+
+    // The reverse: the approval read fails, so its old card and identity stay,
+    // while the Vault answer retires the old request and lists the new one.
+    approvalFails = true;
+    vaultFails = false;
+    requests = [
+      {
+        request: "v2",
+        run: "r2",
+        chat: "c2",
+        bot: "b4",
+        kind: "secret",
+        name: "deploy",
+        label: "Deploy token",
+        purpose: "Deploy",
+        saved: false,
+        declined: false,
+      },
+    ];
+    handlers().onSnapshot?.([], "5", false);
+    await vi.waitFor(() => expect(chatState.requests.v2).toBeTruthy());
+    expect(chatState.pending.a1?.summary).toBe("the newer approval");
+    expect(chatState.attention.approvals.a1).toBe("c1");
+    expect(chatState.requests.v1).toBeUndefined();
+    expect(chatState.attention.requests.v1).toBeUndefined();
+    expect(chatState.attention.requests.v2).toBe("c2");
+    expect(value.waitingBots()).toBe(2);
+  });
+
+  it("stays on the legacy reads after the downgrade and still receives events", async () => {
+    let attentionCalls = 0;
+    let vaultReads = 0;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        attentionCalls += 1;
+        throw new Error("the frame is not valid JSON");
+      }
+      if (name === "approval_list") return [{ ...approval, seq: "1" }];
+      if (name === "vault_list") {
+        vaultReads += 1;
+        return { entries: [], requests: [] };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(chatState.pending.a1).toBeTruthy());
+    await vi.waitFor(() => expect(vaultReads).toBe(1));
+
+    // A second calibration uses the legacy reads directly; it does not probe
+    // the unsupported command again.
+    handlers().onSnapshot?.([], "3", false);
+    await vi.waitFor(() => expect(vaultReads).toBe(2));
+    expect(attentionCalls).toBe(1);
+
+    // The subscription the page still follows delivers a later approval.
+    handlers().onEvent?.(
+      event(
+        "neha.approval.requested",
+        {
+          ...approval,
+          approval: "a2",
+          run: "r2",
+          chat: "c2",
+          bot: "b2",
+          acting: "u1",
+          action: "act-a2",
+          summary: "the second approval",
+          seq: "4",
+        },
+        "4",
+      ),
+    );
+    await vi.waitFor(() => expect(chatState.pending.a2?.summary).toBe("the second approval"));
+    expect(chatState.attention.approvals.a2).toBe("c2");
   });
 });
 

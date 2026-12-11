@@ -566,7 +566,10 @@ pub(crate) fn prompt_for_with_previews(
             prompt.push_str(SHARED_FILES_PROMPT);
         }
         prompt.push_str(TOKEN_SECRET_PROMPT);
-        prompt.push_str(mcp_catalog);
+        if !mcp_catalog.is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(mcp_catalog);
+        }
         let memory = memory_prompt_for(state, bot, chat, acting);
         if !memory.is_empty() {
             prompt.push_str("\n\n");
@@ -607,12 +610,15 @@ pub(crate) fn prompt_for_with_previews(
         owner.is_some_and(|owner| owner == acting),
     ));
     prompt.push_str(TOKEN_SECRET_PROMPT);
-    prompt.push_str(mcp_catalog);
     if group {
         let handoff = handoff_prompt(state, chat, bot);
         if !handoff.is_empty() {
             prompt.push_str(&handoff);
         }
+    }
+    if !mcp_catalog.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(mcp_catalog);
     }
     // The entries change when the Bot remembers or forgets one, so they
     // follow every static instruction: a write leaves the prefix cache of
@@ -1528,6 +1534,19 @@ mod tests {
         )
     }
 
+    fn prompt_with_catalog(fixture: &Fixture, catalog: &str) -> String {
+        prompt_for_with_previews(
+            &crate::state::SharedState::from_state(fixture.state.clone()),
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            fixture.owner,
+            "",
+            catalog,
+        )
+    }
+
     /// Builds the history one Run reads, anchored at its trigger Message.
     fn history_for_run(fixture: &Fixture, run_message: Id) -> Vec<LoopMessage> {
         let thread = fixture
@@ -1819,6 +1838,81 @@ mod tests {
         assert!(
             !prompt(&private_chat).contains("reply with exactly `NO_REPLY`"),
             "a private Chat reads no Group silence rule"
+        );
+    }
+
+    #[test]
+    fn an_mcp_catalog_follows_the_static_instructions_on_a_blank_line() {
+        let catalog = "MCP tools (on-demand): call `load_mcp_tools` with exact names from below before using them.";
+        let catalog_starts_a_paragraph = |prompt: &str| {
+            prompt
+                .find("MCP tools (on-demand)")
+                .is_some_and(|at| prompt.get(at.saturating_sub(2)..at) == Some("\n\n"))
+        };
+
+        let chat = fixture(false, false);
+        let chat_prompt = prompt_with_catalog(&chat, catalog);
+        assert!(
+            chat_prompt.contains("in a file.\n\nMCP tools (on-demand)"),
+            "the catalog starts a paragraph after the token instructions: {chat_prompt}"
+        );
+        assert!(catalog_starts_a_paragraph(&chat_prompt));
+
+        let mut group = fixture(true, true);
+        let helper = Id::new();
+        apply(
+            &mut group.state,
+            EventKind::BotCreated,
+            Author::User(group.owner),
+            None,
+            json!({
+                "bot": helper,
+                "owner": group.owner,
+                "name": "Helper",
+                "computer": group.computer,
+                "chat": Id::new(),
+            }),
+            8,
+        );
+        apply(
+            &mut group.state,
+            EventKind::GroupMemberAdded,
+            Author::User(group.owner),
+            None,
+            json!({
+                "group": group.chat,
+                "member": {"kind": "bot", "id": helper},
+                "added_by": group.owner,
+            }),
+            9,
+        );
+        let group_prompt = prompt_with_catalog(&group, catalog);
+        assert!(
+            group_prompt.contains("in a file. In this Group"),
+            "the handoff guidance follows the token guidance on its own leading space: {group_prompt}"
+        );
+        assert!(
+            catalog_starts_a_paragraph(&group_prompt),
+            "the catalog starts a paragraph after the whole handoff block: {group_prompt}"
+        );
+
+        let mut subagent = fixture(false, false);
+        subagent.state.runs.get_mut(&subagent.run).unwrap().subagent = Some(Id::new());
+        let subagent_prompt = prompt_with_catalog(&subagent, catalog);
+        assert!(
+            subagent_prompt.contains("in a file.\n\nMCP tools (on-demand)"),
+            "a Subagent reads the same blank-line boundary: {subagent_prompt}"
+        );
+        assert!(catalog_starts_a_paragraph(&subagent_prompt));
+
+        let no_catalog = prompt_with_catalog(&chat, "");
+        assert!(
+            !no_catalog.contains("MCP tools"),
+            "an empty catalog adds no paragraph: {no_catalog}"
+        );
+        assert!(
+            no_catalog.contains("in a file."),
+            "the token instructions stay intact: {no_catalog}"
         );
     }
 

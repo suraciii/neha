@@ -1374,10 +1374,52 @@ fn cache_breakpoints(value: &serde_json::Value) -> usize {
     }
 }
 
+/// A complete Messages stream that answers one short text reply.
+fn single_text_sse(text: &str) -> String {
+    named_sse(&[
+        (
+            "message_start",
+            json!({"type": "message_start", "message": {
+                "id": "msg_1", "type": "message", "role": "assistant",
+                "content": [], "usage": {"input_tokens": 1},
+            }}),
+        ),
+        (
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "text", "text": ""},
+            }),
+        ),
+        (
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": text},
+            }),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        (
+            "message_delta",
+            json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": 1},
+            }),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ])
+}
+
 #[test]
 fn anthropic_sends_two_cache_breakpoints_on_the_system_and_last_message() {
     let request = cache_breakpoint_request("https://api.anthropic.com/v1");
-    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true);
+    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true, true);
     let body = serde_json::to_value(body).unwrap();
 
     assert_eq!(body["system"][0]["type"], "text");
@@ -1434,13 +1476,63 @@ fn a_message_without_cacheable_blocks_is_skipped_for_the_breakpoint() {
     assert_eq!(plain[0]["content"][0]["type"], "text");
     assert_eq!(plain[0]["content"][0]["text"], "plain text");
     assert_eq!(plain[0]["content"][0]["cache_control"]["type"], "ephemeral");
+
+    // Whitespace-only text is not a cacheable block either.
+    let mut blank = vec![
+        serde_json::json!({
+            "role": "user",
+            "content": [{"type": "text", "text": "hello"}],
+        }),
+        serde_json::json!({
+            "role": "assistant",
+            "content": [{"type": "text", "text": "  \n "}],
+        }),
+    ];
+    super::attach_message_cache_control(&mut blank);
+    assert_eq!(
+        blank[0]["content"][0]["cache_control"]["type"], "ephemeral",
+        "a whitespace-only text block is skipped: {blank:?}"
+    );
+    assert!(
+        blank[1]["content"][0].get("cache_control").is_none(),
+        "a whitespace-only text block carries no breakpoint: {blank:?}"
+    );
+    let mut blank_plain = vec![serde_json::json!({"role": "user", "content": "   "})];
+    super::attach_message_cache_control(&mut blank_plain);
+    assert_eq!(blank_plain[0]["content"], "   ");
+}
+
+#[test]
+fn anthropic_never_caches_a_blank_system() {
+    let mut request = cache_breakpoint_request("https://api.anthropic.com/v1");
+    request.messages = vec![
+        ChatMessage::new(ChatRole::System, "   "),
+        ChatMessage::new(ChatRole::System, "\n"),
+        ChatMessage::new(ChatRole::User, "second"),
+    ];
+    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true, false);
+    let body = serde_json::to_value(body).unwrap();
+
+    assert!(
+        body.get("system").is_none(),
+        "a blank system is not sent at all: {body}"
+    );
+    assert_eq!(
+        cache_breakpoints(&body),
+        1,
+        "only the message breakpoint remains: {body}"
+    );
+    assert_eq!(
+        body["messages"][0]["content"][0]["cache_control"]["type"], "ephemeral",
+        "the message breakpoint still reaches the text block: {body}"
+    );
 }
 
 #[test]
 fn anthropic_sends_tool_choice_none_only_when_a_private_call_disables_tools() {
     let mut request = cache_breakpoint_request("https://api.anthropic.com/v1");
     request.disable_tools = true;
-    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true);
+    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true, true);
     let body = serde_json::to_value(body).unwrap();
     assert_eq!(body["tool_choice"]["type"], "none");
     assert_eq!(
@@ -1449,12 +1541,19 @@ fn anthropic_sends_tool_choice_none_only_when_a_private_call_disables_tools() {
     );
 
     request.disable_tools = false;
-    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true);
+    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true, true);
     let body = serde_json::to_value(body).unwrap();
     assert!(
         body.get("tool_choice").is_none(),
         "an ordinary call leaves the Model free to call tools: {body}"
     );
+
+    // A refused private call sends no tools at all, so nothing can be called.
+    request.disable_tools = true;
+    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true, false);
+    let body = serde_json::to_value(body).unwrap();
+    assert!(body.get("tools").is_none(), "{body}");
+    assert!(body.get("tool_choice").is_none(), "{body}");
 }
 
 #[tokio::test]
@@ -1469,44 +1568,7 @@ async fn a_cache_control_rejection_is_retried_once_without_it() {
     let seen = Arc::clone(&attempts);
     let recorded = recorder();
     let requests = Arc::clone(&recorded);
-    let ok = named_sse(&[
-        (
-            "message_start",
-            json!({"type": "message_start", "message": {
-                "id": "msg_1", "type": "message", "role": "assistant",
-                "content": [], "usage": {"input_tokens": 1},
-            }}),
-        ),
-        (
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {"type": "text", "text": ""},
-            }),
-        ),
-        (
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {"type": "text_delta", "text": "done"},
-            }),
-        ),
-        (
-            "content_block_stop",
-            json!({"type": "content_block_stop", "index": 0}),
-        ),
-        (
-            "message_delta",
-            json!({
-                "type": "message_delta",
-                "delta": {"stop_reason": "end_turn"},
-                "usage": {"output_tokens": 1},
-            }),
-        ),
-        ("message_stop", json!({"type": "message_stop"})),
-    ]);
+    let ok = single_text_sse("done");
     let app = Router::new().route(
         "/v1/messages",
         post(move |body: Bytes| {
@@ -1545,6 +1607,277 @@ async fn a_cache_control_rejection_is_retried_once_without_it() {
         0,
         "the retry sends no cache marker at all: {}",
         bodies[1]
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_rejected_system_array_is_retried_once_as_plain_text() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let ok = single_text_sse("done");
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let ok = ok.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"type": "error", "error": {
+                            "type": "invalid_request_error",
+                            "param": "system",
+                            "message": "system: system must be a string",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(ok)
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(cache_breakpoint_request(&base)).await.unwrap();
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+
+    let bodies = bodies(&recorded);
+    assert!(
+        bodies[0]["system"].is_array(),
+        "the first request sends the cached block form: {}",
+        bodies[0]
+    );
+    assert_eq!(
+        bodies[1]["system"], "be brief\n\nand kind",
+        "the retry sends a plain string system"
+    );
+    assert_eq!(
+        cache_breakpoints(&bodies[1]),
+        0,
+        "dropping the system cache form drops the message marker too: {}",
+        bodies[1]
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_system_rejection_without_a_system_is_not_retried() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"type": "error", "error": {
+                        "type": "invalid_request_error",
+                        "param": "system",
+                        "message": "system: system must be a string",
+                    }})),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = cache_breakpoint_request(&base);
+    request.messages = vec![
+        ChatMessage::new(ChatRole::System, "   "),
+        ChatMessage::new(ChatRole::User, "second"),
+    ];
+
+    let error = client.chat(request).await.unwrap_err();
+    assert!(
+        matches!(error, ModelError::Request { status: 400, .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "a blank system is never the field this request sent"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_message_only_system_type_error_is_retried_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let ok = single_text_sse("done");
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let ok = ok.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"type": "error", "error": {
+                            "type": "invalid_request_error",
+                            "message": "system must be a string",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(ok)
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(cache_breakpoint_request(&base)).await.unwrap();
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+
+    let bodies = bodies(&recorded);
+    assert!(
+        bodies[0]["system"].is_array(),
+        "the first request sends the cached block form: {}",
+        bodies[0]
+    );
+    assert_eq!(bodies[1]["system"], "be brief\n\nand kind");
+    assert_eq!(cache_breakpoints(&bodies[1]), 0);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_message_that_merely_contains_system_does_not_downgrade() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"type": "error", "error": {
+                        "type": "invalid_request_error",
+                        "message": "Unsupported parameter: system_prompt",
+                    }})),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client
+        .chat(cache_breakpoint_request(&base))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ModelError::Request { status: 400, .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "another field whose name contains `system` keeps the cache form"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_tool_choice_rejection_retries_without_tools() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let ok = single_text_sse("done");
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let ok = ok.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"type": "error", "error": {
+                            "type": "invalid_request_error",
+                            "param": "tool_choice",
+                            "message": "tool_choice: Unsupported parameter",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(ok)
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = cache_breakpoint_request(&base);
+    request.disable_tools = true;
+
+    let reply = client.chat(request).await.unwrap();
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies[0]["tool_choice"]["type"], "none");
+    assert_eq!(bodies[0]["tools"][0]["name"], "read_file");
+    assert!(
+        bodies[1].get("tool_choice").is_none() && bodies[1].get("tools").is_none(),
+        "the retry sends no tools the Model could call: {}",
+        bodies[1]
+    );
+    assert_eq!(
+        bodies[1]["system"][0]["cache_control"]["type"], "ephemeral",
+        "dropping the tool choice keeps the cache form"
     );
     task.abort();
 }

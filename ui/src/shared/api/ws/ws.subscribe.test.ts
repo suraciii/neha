@@ -38,6 +38,11 @@ class FakeSocket {
   // When true, a command write throws the way a browser refuses a write to a
   // socket that is closing. The failed frame is not recorded as sent.
   static failCommandSends = false;
+  // A command name an older Space cannot decode: it answers the frame with a
+  // protocol_error that names no request id.
+  static refuseCommand: string | null = null;
+  // When true, a command the fake Space accepts answers with an empty result.
+  static answerCommands = false;
 
   readyState = FakeSocket.CONNECTING;
   readonly sent: Array<Record<string, unknown>> = [];
@@ -119,6 +124,18 @@ class FakeSocket {
         queueMicrotask(() => this.message({ type: "snapshot", cursor: page.cursor, events: [] }));
       }
     }
+    if (frame.type === "command") {
+      const command = frame.command as { name?: string } | undefined;
+      if (FakeSocket.refuseCommand !== null && command?.name === FakeSocket.refuseCommand) {
+        queueMicrotask(() =>
+          this.message({ type: "protocol_error", message: "the frame is not valid JSON" }),
+        );
+        return;
+      }
+      if (FakeSocket.answerCommands) {
+        queueMicrotask(() => this.message({ type: "confirmed", id: frame.id, result: {} }));
+      }
+    }
   }
 
   closeLater() {
@@ -161,6 +178,8 @@ afterEach(() => {
   FakeSocket.holdHello = false;
   FakeSocket.onHelloSent = null;
   FakeSocket.failCommandSends = false;
+  FakeSocket.refuseCommand = null;
+  FakeSocket.answerCommands = false;
   document.querySelector('meta[name="neha-build"]')?.remove();
 });
 
@@ -651,6 +670,122 @@ describe("record subscription", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await vi.advanceTimersByTimeAsync(0);
       expect(FakeSocket.instances).toHaveLength(1);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("recovering from an unknown command", () => {
+  it("keeps the record subscription and resubscribes after an older Space rejects a command", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.refuseCommand = "attention_list";
+      FakeSocket.answerCommands = true;
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const handlers: SubscriptionHandlers = {
+        onSnapshot: vi.fn(),
+        onEvent: vi.fn(),
+      };
+      const commands = new Commands();
+      await commands.subscribe(handlers);
+      await settle();
+      const first = FakeSocket.instances[0]!;
+      expect(first.sent.some((frame) => frame.type === "subscribe")).toBe(true);
+
+      const rejected = commands
+        .command("attention_list", undefined, undefined, undefined, { certainOnFrameError: true })
+        .catch((reason: unknown) => reason);
+      await settle();
+      await expect(rejected).resolves.toMatchObject({ code: "protocol", certain: true });
+
+      // The command frame failed, not the subscription: the follower stays,
+      // the close reconnects, and the new socket resumes from the cursor.
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settle();
+      const second = FakeSocket.instances[1];
+      expect(second).toBeDefined();
+      expect(second!.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
+        cursor: "5",
+      });
+      await settle();
+      expect(handlers.onSnapshot).toHaveBeenCalledTimes(2);
+      second!.message({
+        type: "event",
+        event: {
+          seq: "6",
+          kind: "neha.approval.requested",
+          version: 1,
+          at: "2026-01-01T00:00:00.000Z",
+          author: { kind: "bot", id: "b1" },
+          data: { approval: "a1", chat: "c1", run: "r1", bot: "b1", acting: "u1" },
+        },
+      });
+      await settle();
+      expect(handlers.onEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ seq: "6", kind: "neha.approval.requested" }),
+      );
+
+      // The next calibration's legacy read goes over the recovered socket.
+      FakeSocket.refuseCommand = null;
+      await expect(commands.command("approval_list", {})).resolves.toEqual({});
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails only the probe certainly and keeps a concurrent write repeatable", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.refuseCommand = "attention_list";
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      await settle();
+      const first = FakeSocket.instances[0]!;
+
+      const write = commands
+        .command("bot_sharing", { bot: "b1", access: { kind: "owner_only" } })
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        );
+      const probe = commands
+        .command("attention_list", undefined, undefined, undefined, { certainOnFrameError: true })
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        );
+      await settle();
+      const writeFrame = first.sent.find(
+        (frame) =>
+          frame.type === "command" && (frame.command as { name?: string })?.name === "bot_sharing",
+      );
+      expect(writeFrame).toBeDefined();
+
+      first.message({ type: "protocol_error", message: "the frame is not valid JSON" });
+      await settle();
+      await expect(probe).resolves.toMatchObject({
+        ok: false,
+        error: { code: "protocol", certain: true },
+      });
+      // The write has not failed certainly: it is still repeatable under its
+      // original id, so a caller must not retry it as a safe no-op.
+      expect(await Promise.race([write, settle().then(() => "pending")])).toBe("pending");
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settle();
+      const second = FakeSocket.instances[1];
+      expect(second).toBeDefined();
+      const repeated = second!.sent.find(
+        (frame) => frame.type === "command" && frame.id === writeFrame?.id,
+      );
+      expect(repeated?.command).toEqual(writeFrame?.command);
+      second!.message({ type: "confirmed", id: writeFrame?.id, result: {} });
+      await settle();
+      expect(await write).toEqual({ ok: true, value: {} });
       await commands.close();
     } finally {
       vi.useRealTimers();

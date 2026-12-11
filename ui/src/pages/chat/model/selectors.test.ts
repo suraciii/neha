@@ -163,7 +163,11 @@ function inRoot<T>(create: () => T, run: (value: T) => void) {
   }
 }
 
-function setup(overrides: Partial<ChatState> = {}, runsByChat: Record<string, string> = {}) {
+function setup(
+  overrides: Partial<ChatState> = {},
+  runsByChat: Record<string, string> = {},
+  runBots: Record<string, string> = {},
+) {
   const [chatState, setChatState] = createStore<ChatState>({ ...emptyChatState(), ...overrides });
   const [account] = createSignal<Account | null>({
     id: "u1",
@@ -192,6 +196,7 @@ function setup(overrides: Partial<ChatState> = {}, runsByChat: Record<string, st
     isSubagentRun: () => false,
     plans,
     runChatOf: (run) => runChats.get(run),
+    runBotOf: (run) => runBots[run] ?? null,
     workingPredecessor: () => null,
   });
   return {
@@ -419,6 +424,58 @@ describe("chat selectors", () => {
         // The Group's own approval and the other member's answerable Question
         // count the same as a Chat's.
         expect(selectors.waitingBots()).toBe(3);
+      },
+    );
+  });
+
+  it("prefers the User's own wait when a Group has several", () => {
+    inRoot(
+      () =>
+        setup({
+          groups: [group("g1")],
+          questions: {
+            "q-a-other": question("q-a-other", { chat: "g1", acting: "u2" }),
+            "q-z-mine": question("q-z-mine", { chat: "g1", acting: "u1" }),
+          },
+          attention: {
+            questions: { "q-a-other": "g1", "q-z-mine": "g1" },
+            approvals: {},
+            requests: {},
+            takeovers: {},
+          },
+        }),
+      ({ selectors }) => {
+        // The other member's wait sorts first; the old first-entry rule would
+        // report it, while the row must prefer this User's own wait.
+        expect(selectors.attentionEntries().map(attentionId)).toEqual(["q-a-other", "q-z-mine"]);
+        expect(selectors.groupWaitingOn(group("g1"))).toBe("u1");
+      },
+    );
+  });
+
+  it("finds a Group takeover's Bot from the Run map when no projection names it", () => {
+    inRoot(
+      () =>
+        setup(
+          {
+            groups: [group("g1")],
+            waits: {
+              "r-takeover": { reason: "takeover", text: "Look", request: "t1", answer: null },
+            },
+            attention: {
+              questions: {},
+              approvals: {},
+              requests: {},
+              takeovers: { "r-takeover": "g1" },
+            },
+          },
+          {},
+          { "r-takeover": "b9" },
+        ),
+      ({ selectors }) => {
+        const entry = selectors.attentionEntries().find((known) => known.kind === "takeover");
+        expect(entry?.bot).toBe("b9");
+        expect(selectors.waitingBots()).toBe(1);
       },
     );
   });
