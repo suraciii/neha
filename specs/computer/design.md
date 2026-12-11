@@ -186,7 +186,9 @@ Hidden, denied, and protected paths are compared by the opened handle's final pa
 
 Windows and macOS comparisons fold ASCII case and require a component boundary: NTFS and APFS name one directory under either spelling. Before labeling an external tree Low, the daemon checks the root and its descendants for ambient write grants to Everyone, Authenticated Users or the logon SID. ACL or token setup failure restores the changed descriptors in reverse order.
 
-The Space attaches the current owner grant set to Windows Local actions separately from the run's pinned access. On receipt the daemon compares successive snapshots and attempts to remove a revoked Bot's allow ACE. An absent snapshot carries no revocation.
+The Space attaches the current owner grant set to every Local action separately from the run's pinned access: the daemon tells a standing grant from a one-off answer, so only the former becomes a shell mount or a lasting capability.
+
+On Windows it also compares successive snapshots and attempts to remove a revoked Bot's allow ACE. An absent snapshot carries no revocation.
 
 The daemon starts the shell with `CreateProcessAsUserW`, `CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT`, and anonymous pipes, without `CREATE_NO_WINDOW`. An extended startup attribute list limits inheritance to the three pipe handles.
 

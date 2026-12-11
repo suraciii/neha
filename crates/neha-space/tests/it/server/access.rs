@@ -578,8 +578,10 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
-            current_grants: None,
-            current_read_grants: None,
+            // Every Local Action carries the Bot's current lists: the owner
+            // cleared the grants while this run waited.
+            current_grants: Some(Vec::new()),
+            current_read_grants: Some(Vec::new()),
             full_access: false,
             // The pinned grant, then the one-time grant that answers the
             // card for the action the User allowed.
@@ -599,8 +601,8 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
-            current_grants: None,
-            current_read_grants: None,
+            current_grants: Some(Vec::new()),
+            current_read_grants: Some(Vec::new()),
             full_access: true,
             write_roots: Vec::new(),
             read_roots: Vec::new(),
@@ -693,8 +695,8 @@ async fn a_restored_run_replays_its_pinned_access() {
     assert_eq!(
         access,
         neha_computer::channel::AccessFrame {
-            current_grants: None,
-            current_read_grants: None,
+            current_grants: Some(vec!["/data/shared".to_owned()]),
+            current_read_grants: Some(Vec::new()),
             full_access: false,
             write_roots: vec!["/data/shared".to_owned(), "/tmp".to_owned()],
             read_roots: Vec::new(),
