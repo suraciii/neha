@@ -89,6 +89,30 @@ An Account created without a password (through Email code sign-up) stores an emp
 
 A retried Session or password operation returns its recorded redacted answer without repeating the effect. The Control Plane never stores a password or password guess in that answer.
 
+## Changing the sign-in email
+
+`POST /api/host/email/change/request` accepts `{ "email", "password"?, "totp"? }` from one signed-in Session. It answers `{ "sent": true, "account": null }` after mailing a six-digit code to the new address, or `{ "sent": false, "account": {…} }` when the Deployment changed the address directly.
+
+`POST /api/host/email/change/confirm` accepts `{ "email", "code" }` and answers the updated Account. A commit whose Space notification is still pending answers `202 {"notification":"pending"}`.
+
+A wrong or expired code, or a missing or wrong Authenticator code, is `400 invalid_email_code`. The Account's current address is `400 email_unchanged`, a taken address is `409 email_taken`, and a missing or wrong password is `400 invalid_current_password`.
+
+The request proves the configured password and Authenticator before it answers whether another Account owns the address. Every request counts against an Account and source failure budget before any proof work, so wrong factors are bounded and reveal nothing about the address.
+
+Both routes refuse a Local Deployment with `400 invalid_argument`. The address rules of [Identifiers](#identifiers) apply to the new address.
+
+The code lives under the `email-change:<account_id>` purpose and is bound to the new address. The request reserves no address; the confirm transaction spends the code and sets the address under the store's unique constraint, so a concurrent owner is refused.
+
+A password-protected Account MUST present its current password, and an Account with a confirmed Authenticator MUST present a current code. Both checks apply when both factors exist, and an Authenticator code passes once, exactly as sign-in consumes it.
+
+A verified Account on a Deployment that cannot deliver email is refused with `503`, and an unverified one changes directly while staying unverified. A confirmed code always marks the new address verified, whatever the current mailer configuration.
+
+A sign-in or password reset authorized by an address fails once that address changes. The Session insert, the Authenticator completion, and the reset write each re-check the proved address under the write lock.
+
+The confirm keeps the calling Session and ends the Account's other Sessions and their Space credentials, then broadcasts the revocation to each Space. When the previous address was verified, the Control Plane sends it a code-free, link-free notice naming the Deployment; no notice failure fails the committed change.
+
+A change that marks an unverified Account verified runs the same one-time initial credit grant as Account email verification.
+
 ## Identifiers
 
 A Local Account has one unique username. Registration and sign-in fold the case of its ASCII letters for comparison, and the display name defaults to the username.
@@ -117,9 +141,9 @@ A code is RFC 6238: HMAC-SHA1 over the thirty-second counter, six digits, accept
 
 Whether an Account holds a confirmed seed is read under the write lock that inserts a Session. A seed confirmed while a password was checked therefore earns no password-only Session.
 
-A valid password for such an Account earns a challenge: a random identifier valid for five minutes and bound to the Account, client, and checked password hash. A challenge settles in one step, so two requests with one code earn one Session.
+A valid password for such an Account earns a challenge: a random identifier valid for five minutes and bound to the Account, client, checked password hash, and email identifier. A challenge settles in one step, so two requests with one code earn one Session.
 
-Only a fresh code settles a challenge. The Session is inserted in one transaction that checks the password hash still matches, the confirmed seed is still the one checked, and the step is unconsumed. A password change, reset, or spent step admits no one.
+Only a fresh code settles a challenge. The Session is inserted in one transaction that checks the password hash still matches, the confirmed seed is still the one checked, the address still stands, and the step is unconsumed. A password change, a reset, an address change, or a spent step admits no one.
 
 Five wrong codes void a challenge, and five wrong confirmations within fifteen minutes end the attempts. An attempt counts before its code is checked, and a wrong code counts as a failed sign-in against the Account and source.
 
@@ -178,15 +202,21 @@ The Control Plane stores `registration_mode` (`invite_only` or `open`) and `defa
 One-time Email code sign-in and open sign-up share the `email_otp` purpose in `email_codes` under the same five-minute lifetime, five-attempt cap, and per-address/per-source rate limits as other Email codes:
 
 - `POST /api/host/login/code/request` requires email delivery, applies rate limits, and returns `{ "sent": true }` uniformly. It sends a code when an active Account uses that email, or when `registration_mode` is `open`.
-- `POST /api/host/login/code/verify` consumes the code atomically; for an existing active Account it marks `email_verified`, requires an Authenticator challenge when confirmed, and otherwise issues a Host Session.
+- `POST /api/host/login/code/verify` consumes the code atomically and issues a Host Session only while the proved address still stands; for an existing active Account it marks `email_verified`, requires an Authenticator challenge when confirmed, and otherwise issues the Session.
 - For an unknown email in `open` mode, `POST /api/host/login/code/verify` creates a passwordless verified Account and Host Session, then runs automatic Space onboarding (joining the default Space in `SingleOrigin`, or creating a personal Space when `default_space_quota >= 1` in `Subdomain`).
 - `POST /api/host/register` requires `registration_mode = open` and creates an Account with a password (requiring an `email_otp` code when email delivery is configured), then completes the same automatic Space onboarding.
 
 Delivery posts `{"from","to","subject","text","html"}` to the configured gateway with a `User-Agent` naming this build, a ten-second timeout, and no redirect following. A transport failure or a 5xx answer is retried once; a 3xx or 4xx answer is terminal.
 
+A password-reset code names the Account that requested it, and so does a sign-in code issued for an existing Account; a code issued for an address with no Account stays address-only. Replacing an Account's address drops every live Email code for both addresses inside the same transaction, so a proof issued before the move cannot authorize the address's next owner.
+
 A failure records one `hosting.email.failed` event with the purpose, the HTTP status (`0` when none arrived), the gateway's own JSON error fields (`name`, `code`, `type`, `message`, and `error.code`/`error.type`/`error.message`), and the recipient domain.
 
 The request's recipient address, gateway token, and code are removed from that event, and no other part of the gateway's answer is kept. The invitation and Account-verification endpoints still answer only that the email could not be sent; the OTP and reset request endpoints answer `{ "sent": true }` uniformly and record a failure only in that event.
+
+An SMTP relay reports the same event with only its numeric reply code and one locally generated sentence. `mail relay rejected the message with SMTP <code>` or `mail relay deferred the message with SMTP <code>` names the reply, and a failure without a reply is `the mail relay could not be reached (<class>)`.
+
+The class is dns, connection, tls, timeout, or other. The relay's reply text, URL, credentials, and the recipient never appear.
 
 Only an Operator MAY prove delivery through `POST /api/host/admin/mail/test` with `{"to": "<address>"}`. The request MUST carry the Deployment Origin and a fresh Operator Session, and it shares the per-address and per-source code rate limits.
 

@@ -1171,6 +1171,149 @@ impl EmailVerificationHost {
     }
 }
 
+/// How a mock deployment answers an Account's email-change request.
+#[derive(Clone, Copy, Default)]
+struct EmailChangeSetup {
+    has_password: bool,
+    has_authenticator: bool,
+    /// Answer the request with the changed Account instead of a sent code.
+    immediate: bool,
+    /// Answer the confirm with `202 {"notification": "pending"}`.
+    confirm_pending: bool,
+}
+
+#[derive(Clone)]
+struct EmailChangeHost {
+    origin: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    account: Arc<Mutex<Value>>,
+    setup: EmailChangeSetup,
+}
+
+fn email_change_router(host: EmailChangeHost) -> Router {
+    Router::new()
+        .route("/api/host/me", get(email_change_me))
+        .route("/api/host/email/change/request", post(email_change_request))
+        .route("/api/host/email/change/confirm", post(email_change_confirm))
+        .with_state(host)
+}
+
+async fn email_change_server(setup: EmailChangeSetup) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("an email-change listener");
+    let address = listener.local_addr().expect("an address");
+    let origin = format!("http://{address}");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(
+        axum::serve(
+            listener,
+            email_change_router(EmailChangeHost {
+                origin: origin.clone(),
+                requests: Arc::clone(&requests),
+                account: Arc::new(Mutex::new(email_change_account("owner@example.com", false))),
+                setup,
+            }),
+        )
+        .into_future(),
+    );
+    (origin, requests)
+}
+
+fn email_change_account(email: &str, email_verified: bool) -> Value {
+    json!({
+        "id": OWNER_ACCOUNT,
+        "email": email,
+        "username": null,
+        "email_verified": email_verified,
+        "display_name": "Owner",
+        "is_operator": true,
+        "space_quota": 3,
+        "status": "active",
+        "created_at": CREATED_AT,
+    })
+}
+
+async fn email_change_me(State(host): State<EmailChangeHost>, headers: HeaderMap) -> Response {
+    host.record("GET", "/api/host/me", &headers, Value::Null)
+        .await;
+    if !host_authenticated(&headers) {
+        return host_refused();
+    }
+    let mut me = host.account.lock().await.clone();
+    me["has_password"] = json!(host.setup.has_password);
+    me["has_authenticator"] = json!(host.setup.has_authenticator);
+    Json(me).into_response()
+}
+
+async fn email_change_request(
+    State(host): State<EmailChangeHost>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record(
+        "POST",
+        "/api/host/email/change/request",
+        &headers,
+        body.clone(),
+    )
+    .await;
+    if !host.write_allowed(&headers) {
+        return host_refused();
+    }
+    if host.setup.immediate {
+        let account = email_change_account(body["email"].as_str().unwrap_or_default(), false);
+        *host.account.lock().await = account.clone();
+        return Json(json!({"sent": false, "account": account})).into_response();
+    }
+    Json(json!({"sent": true})).into_response()
+}
+
+async fn email_change_confirm(
+    State(host): State<EmailChangeHost>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record(
+        "POST",
+        "/api/host/email/change/confirm",
+        &headers,
+        body.clone(),
+    )
+    .await;
+    if !host.write_allowed(&headers) {
+        return host_refused();
+    }
+    let account = email_change_account(body["email"].as_str().unwrap_or_default(), true);
+    *host.account.lock().await = account.clone();
+    if host.setup.confirm_pending {
+        return (
+            StatusCode::ACCEPTED,
+            Json(json!({"notification": "pending"})),
+        )
+            .into_response();
+    }
+    Json(account).into_response()
+}
+
+impl EmailChangeHost {
+    fn write_allowed(&self, headers: &HeaderMap) -> bool {
+        host_authenticated(headers)
+            && headers.get(ORIGIN).and_then(|value| value.to_str().ok())
+                == Some(self.origin.as_str())
+    }
+
+    async fn record(&self, method: &str, path: &str, headers: &HeaderMap, body: Value) {
+        self.requests.lock().await.push(json!({
+            "method": method,
+            "path": path,
+            "body": body,
+            "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
+            "cookie": recorded_host_cookie(headers),
+        }));
+    }
+}
+
 fn saved_deployment(credential: &Path, server: &str) -> (PathBuf, PathBuf) {
     let state = credential.with_file_name(format!(
         "{}.deployment",
@@ -1550,6 +1693,172 @@ async fn deployment_email_verification_requires_a_saved_deployment() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("not signed in to a deployment"), "{stderr}");
     assert!(stderr.contains("neha login --url"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_email_change_sends_a_code_with_the_current_password() {
+    let (server, requests) = email_change_server(EmailChangeSetup {
+        has_password: true,
+        confirm_pending: true,
+        ..EmailChangeSetup::default()
+    })
+    .await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    let (host, spaces) = saved_deployment(&credential, &server);
+
+    let changed = cli(
+        &credential,
+        &[
+            "email",
+            "change",
+            "new@example.com",
+            "--password",
+            "correct horse battery",
+            "--code",
+            "123456",
+        ],
+        None,
+    );
+    assert!(
+        changed.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&changed.stdout),
+        String::from_utf8_lossy(&changed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&changed.stdout);
+    assert!(
+        stdout.contains("Sent a code to new@example.com."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Changed the email to new@example.com. Other sessions were ended."),
+        "{stdout}"
+    );
+    assert_eq!(
+        *requests.lock().await,
+        vec![
+            json!({
+                "method": "GET",
+                "path": "/api/host/me",
+                "body": null,
+                "origin": null,
+                "cookie": "neha_host=host-token",
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/email/change/request",
+                "body": {
+                    "email": "new@example.com",
+                    "password": "correct horse battery",
+                },
+                "origin": server,
+                "cookie": "neha_host=host-token",
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/email/change/confirm",
+                "body": {"email": "new@example.com", "code": "123456"},
+                "origin": server,
+                "cookie": "neha_host=host-token",
+            }),
+            json!({
+                "method": "GET",
+                "path": "/api/host/me",
+                "body": null,
+                "origin": null,
+                "cookie": "neha_host=host-token",
+            }),
+        ],
+        "a pending confirmation still refreshes the Account from /api/host/me"
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(&host).expect("the saved deployment credential"))
+            .expect("the saved deployment JSON");
+    assert_eq!(saved["account"]["email"], json!("new@example.com"));
+    assert_eq!(saved["account"]["email_verified"], json!(true));
+    assert_eq!(saved["token"], json!("host-token"));
+    assert!(spaces.join("saved.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_email_change_without_a_mailer_asks_for_no_code() {
+    let (server, requests) = email_change_server(EmailChangeSetup {
+        has_authenticator: true,
+        immediate: true,
+        ..EmailChangeSetup::default()
+    })
+    .await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    let (host, _) = saved_deployment(&credential, &server);
+
+    let changed = cli(
+        &credential,
+        &["email", "change", "new@example.com", "--totp", "123456"],
+        None,
+    );
+    assert!(
+        changed.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&changed.stdout),
+        String::from_utf8_lossy(&changed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&changed.stdout);
+    assert!(
+        stdout.contains("Changed the email to new@example.com."),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Sent a code"), "{stdout}");
+    assert_eq!(
+        *requests.lock().await,
+        vec![
+            json!({
+                "method": "GET",
+                "path": "/api/host/me",
+                "body": null,
+                "origin": null,
+                "cookie": "neha_host=host-token",
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/email/change/request",
+                "body": {"email": "new@example.com", "totp": "123456"},
+                "origin": server,
+                "cookie": "neha_host=host-token",
+            }),
+        ],
+        "an immediate change confirms no code"
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(&host).expect("the saved deployment credential"))
+            .expect("the saved deployment JSON");
+    assert_eq!(saved["account"]["email"], json!("new@example.com"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_email_change_refuses_the_address_it_already_has() {
+    let (server, requests) = email_change_server(EmailChangeSetup {
+        has_password: true,
+        ..EmailChangeSetup::default()
+    })
+    .await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    saved_deployment(&credential, &server);
+
+    let refused = cli(&credential, &["email", "change", "Owner@Example.com"], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("that is already this Account's email"),
+        "{stderr}"
+    );
+    assert_eq!(
+        requests.lock().await.len(),
+        1,
+        "the unchanged address sends no request after the security read"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

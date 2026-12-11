@@ -572,18 +572,23 @@ impl ControlPlane {
         challenge: &str,
         code: &str,
     ) -> Result<Option<(HostAccount, String)>, HostingError> {
-        let Some((account, client, password_hash, sealed)) =
-            self.authenticators.peek(challenge).await
-        else {
+        let Some(waiting) = self.authenticators.peek(challenge).await else {
             return Ok(None);
         };
+        // A Hosted challenge is bound to the address it was issued for; a
+        // challenge without one predates that rule and must not settle.
+        if self.policy.security.require_email && waiting.identifier.is_none() {
+            self.authenticators.remove(challenge).await;
+            return Ok(None);
+        }
+        let account = waiting.account;
         let current =
             self.store.account(account.id).await?.ok_or_else(|| {
                 HostingError::Message("the sign-in changed; start again".to_owned())
             })?;
         let identifier = self.account_identifier(&current)?;
         let budget = self.reserve_login_attempt(source, &identifier).await?;
-        let seed = self.open_authenticator(account.id, &sealed)?;
+        let seed = self.open_authenticator(account.id, &waiting.sealed)?;
         let step = authenticator::matches(&seed, code, authenticator::unix_now());
         if self
             .authenticators
@@ -603,11 +608,12 @@ impl ControlPlane {
             .store
             .finish_authenticator_sign_in(
                 account.id,
-                &password_hash,
-                &sealed,
+                &waiting.password_hash,
+                &waiting.sealed,
                 step,
-                &client.kind,
-                &client.name,
+                waiting.identifier.as_deref(),
+                &waiting.client.kind,
+                &waiting.client.name,
                 &token_hash,
             )
             .await
@@ -653,6 +659,42 @@ impl ControlPlane {
     /// Returns whether the Account has a confirmed Authenticator.
     pub(super) async fn has_authenticator(&self, account: Id) -> Result<bool, HostingError> {
         Ok(self.store.has_authenticator(account).await?)
+    }
+
+    /// Confirms one current RFC 6238 step for an Account change.
+    ///
+    /// The refusal is the same uniform invalid-code answer an Email code uses,
+    /// so a caller cannot learn which factor failed. The step is spent under the
+    /// same monotonic rule as sign-in, so the same code never authorizes a
+    /// second change.
+    pub(super) async fn confirm_authenticator_step(
+        &self,
+        account: Id,
+        code: &str,
+    ) -> Result<(), HostingError> {
+        if !self.authenticators.reserve_confirmation(account).await {
+            return Err(HostingError::RateLimited);
+        }
+        let stored = self
+            .store
+            .authenticator(account)
+            .await?
+            .filter(|stored| stored.confirmed)
+            .ok_or_else(ControlPlane::invalid_email_code)?;
+        let seed = self.open_authenticator(account, &stored.sealed_seed)?;
+        let Some(step) = authenticator::matches(&seed, code, authenticator::unix_now()) else {
+            authenticator::log_refusal("email_change", account);
+            return Err(ControlPlane::invalid_email_code());
+        };
+        if !self
+            .store
+            .consume_authenticator_step(account, &stored.sealed_seed, step)
+            .await?
+        {
+            return Err(ControlPlane::invalid_email_code());
+        }
+        self.authenticators.clear_confirmation(account).await;
+        Ok(())
     }
 
     /// Starts a CLI device login with per-source admission.

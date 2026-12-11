@@ -105,15 +105,19 @@ delays volume binding until the Worker is scheduled; it does not make a zonal
 volume usable in another availability zone.
 
 Host Pods receive no S3 credentials and no Supervisor token. Set
-`NEHA_MAIL_URL`, `NEHA_MAIL_TOKEN`, `NEHA_MAIL_FROM`,
-`NEHA_REGISTRATION_MODE`, and `NEHA_DEFAULT_SPACE_QUOTA` on the `neha-host`
-Deployment, the Pod that owns registration and email delivery; a Space Pod
-serves neither registration nor email delivery. [Email](multi-space.md#email) shows a Resend
-configuration and the `neha operator mail test` step. If the Host sends mail
-through `NEHA_MAIL_URL`, add an HTTPS egress allowance for `neha-host` in
-addition to the mail environment variables. Narrow the destination to the mail
-provider when it has a stable address range; the example below allows public
-TCP 443 and is not part of the default overlay:
+`NEHA_MAIL_URL` with its optional `NEHA_MAIL_TOKEN`, or `NEHA_SMTP_URL`, plus
+`NEHA_MAIL_FROM`, `NEHA_REGISTRATION_MODE`, and `NEHA_DEFAULT_SPACE_QUOTA` on
+the `neha-host` Deployment, the Pod that owns registration and email delivery; a
+Space Pod serves neither registration nor email delivery. [Email](multi-space.md#email) shows
+a Resend configuration, the SMTP URL shape, and the `neha operator mail test`
+step. If the Host sends mail through `NEHA_MAIL_URL`, add an HTTPS egress
+allowance for `neha-host` in addition to the mail environment variables; with
+`NEHA_SMTP_URL`, allow the relay's submission port instead (TCP 465 for
+implicit TLS, TCP 587 for STARTTLS). A plaintext `smtp://` URL is accepted only
+for a loopback test relay, so a Hosted deployment never needs a plaintext SMTP
+egress allowance. Narrow the destination to the mail provider
+when it has a stable address range; the example below allows public TCP 443 and
+is not part of the default overlay:
 
 ```yaml
 apiVersion: networking.k8s.io/v1

@@ -27,8 +27,10 @@ mod admin;
 mod admission;
 mod billing;
 mod dual_origin;
+mod email_change;
 mod identity;
 mod invitations;
+mod mail_smtp;
 mod mail_test;
 mod membership;
 mod security;
@@ -1206,6 +1208,235 @@ impl Drop for MailServer {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+/// The envelope and DATA one fake SMTP relay received.
+#[derive(Clone, Debug, Default)]
+struct RecordedSmtp {
+    from: String,
+    recipients: Vec<String>,
+    data: String,
+}
+
+/// How the fake SMTP relay answers `RCPT TO`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmtpReply {
+    /// Accept the recipient and the message.
+    Accept,
+    /// Refuse every recipient with a permanent 550 whose text echoes fake
+    /// secrets: a diagnostic must keep none of them.
+    RejectRecipient,
+    /// Refuse every recipient with a transient 451.
+    DeferRecipient,
+    /// Reset each connection before the greeting, as an unreachable relay does.
+    Disconnect,
+}
+
+/// A fake ESMTP relay over a loopback listener.
+///
+/// It greets a client, answers `EHLO`, accepts any `AUTH` command, records the
+/// envelope, reads one DATA block up to `\r\n.\r\n`, and acknowledges it. No
+/// TLS: the delivery tests use the loopback-plaintext form of `smtp://`.
+struct SmtpServer {
+    deliveries: Arc<Mutex<Vec<RecordedSmtp>>>,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+    port: u16,
+}
+
+impl SmtpServer {
+    async fn start() -> Self {
+        Self::start_with(SmtpReply::Accept).await
+    }
+
+    async fn start_with(reply: SmtpReply) -> Self {
+        let deliveries = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&deliveries);
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepted = Arc::clone(&attempts);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a mail relay listener");
+        let port = listener.local_addr().expect("a mail relay address").port();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    return;
+                };
+                accepted.fetch_add(1, Ordering::SeqCst);
+                if reply == SmtpReply::Disconnect {
+                    // A zero linger makes the close a reset, so the client
+                    // fails before any greeting instead of reading an EOF.
+                    let _ = socket.set_zero_linger();
+                    continue;
+                }
+                serve_smtp(socket, reply, Arc::clone(&recorded)).await;
+            }
+        });
+        Self {
+            deliveries,
+            attempts,
+            task,
+            port,
+        }
+    }
+
+    /// The loopback endpoint a deployment configures.
+    fn url(&self) -> String {
+        format!("smtp://127.0.0.1:{}", self.port)
+    }
+
+    fn deliveries(&self) -> Vec<RecordedSmtp> {
+        self.deliveries.lock().unwrap().clone()
+    }
+
+    /// How many connections the relay accepted, retries included.
+    fn attempts(&self) -> usize {
+        self.attempts.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for SmtpServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Answers one ESMTP conversation for the fake relay.
+async fn serve_smtp(
+    socket: tokio::net::TcpStream,
+    reply: SmtpReply,
+    deliveries: Arc<Mutex<Vec<RecordedSmtp>>>,
+) {
+    let mut socket = tokio::io::BufReader::new(socket);
+    if smtp_answer(&mut socket, "220 neha.test ESMTP\r\n")
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let mut delivery = RecordedSmtp::default();
+    while let Some(line) = smtp_line(&mut socket).await {
+        let command = line.trim_end_matches(['\r', '\n']);
+        let upper = command.to_ascii_uppercase();
+        if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+            // The last line of a multiline answer separates the code with a space.
+            if smtp_answer(
+                &mut socket,
+                "250-neha.test\r\n250-8BITMIME\r\n250-AUTH PLAIN LOGIN\r\n250 OK\r\n",
+            )
+            .await
+            .is_err()
+            {
+                return;
+            }
+        } else if upper.starts_with("AUTH ") {
+            if smtp_answer(&mut socket, "235 2.7.0 Authentication successful\r\n")
+                .await
+                .is_err()
+            {
+                return;
+            }
+        } else if upper.starts_with("MAIL FROM:") {
+            delivery.from = smtp_path(command);
+            if smtp_answer(&mut socket, "250 2.1.0 Ok\r\n").await.is_err() {
+                return;
+            }
+        } else if upper.starts_with("RCPT TO:") {
+            if reply == SmtpReply::RejectRecipient {
+                // The reply echoes a recipient, a code, and the relay password
+                // on purpose: a diagnostic must keep none of them.
+                if smtp_answer(
+                    &mut socket,
+                    "550 5.1.1 recipient owner@example.test rejected with code 123456 password relay-secret\r\n",
+                )
+                .await
+                .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
+            if reply == SmtpReply::DeferRecipient {
+                if smtp_answer(&mut socket, "451 4.3.0 mailbox temporarily unavailable\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
+            delivery.recipients.push(smtp_path(command));
+            if smtp_answer(&mut socket, "250 2.1.5 Ok\r\n").await.is_err() {
+                return;
+            }
+        } else if upper == "DATA" {
+            if smtp_answer(&mut socket, "354 End data with <CR><LF>.<CR><LF>\r\n")
+                .await
+                .is_err()
+            {
+                return;
+            }
+            while let Some(line) = smtp_line(&mut socket).await {
+                if line == ".\r\n" || line == ".\n" {
+                    break;
+                }
+                delivery.data.push_str(&line);
+            }
+            deliveries.lock().unwrap().push(delivery.clone());
+            delivery = RecordedSmtp::default();
+            if smtp_answer(&mut socket, "250 2.0.0 Ok: queued\r\n")
+                .await
+                .is_err()
+            {
+                return;
+            }
+        } else if upper == "RSET" {
+            delivery = RecordedSmtp::default();
+            if smtp_answer(&mut socket, "250 OK\r\n").await.is_err() {
+                return;
+            }
+        } else if upper == "QUIT" {
+            let _ = smtp_answer(&mut socket, "221 2.0.0 Bye\r\n").await;
+            return;
+        } else if upper == "NOOP" {
+            if smtp_answer(&mut socket, "250 OK\r\n").await.is_err() {
+                return;
+            }
+        } else if smtp_answer(&mut socket, "500 5.5.1 Unrecognized\r\n")
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// Reads one SMTP line, including its terminator, as UTF-8.
+async fn smtp_line(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Option<String> {
+    let mut line = Vec::new();
+    match tokio::io::AsyncBufReadExt::read_until(reader, b'\n', &mut line).await {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(String::from_utf8_lossy(&line).into_owned()),
+    }
+}
+
+/// Writes one SMTP answer.
+async fn smtp_answer(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    answer: &str,
+) -> std::io::Result<()> {
+    tokio::io::AsyncWriteExt::write_all(stream, answer.as_bytes()).await?;
+    tokio::io::AsyncWriteExt::flush(stream).await
+}
+
+/// The address between `<` and `>`, as `MAIL FROM` and `RCPT TO` carry it.
+fn smtp_path(command: &str) -> String {
+    command
+        .split_once('<')
+        .and_then(|(_, rest)| rest.split_once('>'))
+        .map(|(path, _)| path.to_owned())
+        .unwrap_or_default()
 }
 
 fn session_cookie(response: &reqwest::Response, name: &str) -> String {

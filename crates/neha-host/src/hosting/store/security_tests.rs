@@ -168,6 +168,7 @@ pub(crate) async fn authenticator_contract(store: &HostStore) {
             "hash",
             &sealed,
             11,
+            None,
             "cli",
             "Workstation",
             &[3; 32],
@@ -182,6 +183,7 @@ pub(crate) async fn authenticator_contract(store: &HostStore) {
                 "hash",
                 &sealed,
                 11,
+                None,
                 "cli",
                 "Workstation",
                 &[4; 32],
@@ -211,6 +213,44 @@ pub(crate) async fn authenticator_contract(store: &HostStore) {
             .remove_authenticator(account.id, None, None)
             .await
             .expect("an Operator reset removes the seed")
+    );
+
+    // A proof step advances the same monotonic acceptance point as sign-in.
+    let stepped = store
+        .create_local_account("stepped", "Stepped", "hash", false, 1)
+        .await
+        .expect("an Account with steps");
+    store
+        .put_authenticator(stepped.id, &sealed, 1)
+        .await
+        .expect("a waiting seed");
+    store
+        .confirm_authenticator(stepped.id, &sealed, 10, 2)
+        .await
+        .expect("a confirmed seed");
+    assert!(
+        !store
+            .consume_authenticator_step(stepped.id, &sealed, 10)
+            .await
+            .expect("the confirmation step is spent")
+    );
+    assert!(
+        store
+            .consume_authenticator_step(stepped.id, &sealed, 11)
+            .await
+            .expect("a fresh step is accepted")
+    );
+    assert!(
+        !store
+            .consume_authenticator_step(stepped.id, &sealed, 11)
+            .await
+            .expect("one step is accepted once")
+    );
+    assert!(
+        !store
+            .consume_authenticator_step(stepped.id, b"other-seed", 12)
+            .await
+            .expect("another seed never advances")
     );
 }
 

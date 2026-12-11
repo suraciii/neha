@@ -87,10 +87,10 @@ pub use routes::{
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
     AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
-    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe,
-    HostSpaceMemberView, HostSpaceMembersResponse, InvitationsResponse, MailTestResponse,
-    SessionView, SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse,
-    UrlResponse,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
+    EmailChangeResponse, HostMe, HostSpaceMemberView, HostSpaceMembersResponse,
+    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete,
+    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
@@ -240,22 +240,228 @@ pub struct Config {
     pub multi_space: bool,
     /// The worker Supervisor settings, when Hosted Computers run in workers.
     pub worker_config: Option<neha_space::workers::WorkerConfig>,
-    /// The optional HTTP gateway that delivers Account email.
+    /// The optional transport that delivers Account email.
     pub mailer: Option<Mailer>,
 }
 
-/// The HTTP gateway that delivers Account email.
+/// How one deployment delivers Account email.
+#[derive(Clone, Debug)]
+pub enum MailTransport {
+    /// One HTTPS endpoint that accepts the JSON message body.
+    Http {
+        /// The gateway URL that accepts a JSON POST.
+        url: String,
+        /// The optional Bearer token for the gateway.
+        token: Option<String>,
+    },
+    /// One standard SMTP relay.
+    Smtp(SmtpUrl),
+}
+
+/// The HTTP gateway or SMTP relay that delivers Account email.
 #[derive(Clone, Debug)]
 pub struct Mailer {
-    /// The gateway URL that accepts a JSON POST.
-    pub url: String,
-    /// The optional Bearer token for the gateway.
-    pub token: Option<String>,
-    /// The From address the gateway uses.
+    /// Where the rendered message goes.
+    pub transport: MailTransport,
+    /// The From address every message carries.
     pub from: String,
 }
 
 pub use neha_host_api::{AdmissionSettings, SpaceInvitationInfo};
+
+impl Mailer {
+    /// Builds one mailer from its transport and From address.
+    pub fn new(transport: MailTransport, from: impl Into<String>) -> Self {
+        Self {
+            transport,
+            from: from.into(),
+        }
+    }
+
+    /// Builds one HTTP-gateway mailer.
+    pub fn http(url: impl Into<String>, token: Option<String>, from: impl Into<String>) -> Self {
+        Self::new(
+            MailTransport::Http {
+                url: url.into(),
+                token,
+            },
+            from,
+        )
+    }
+
+    /// Checks the From address this transport will actually send with.
+    ///
+    /// Startup calls this before the listener binds, so a misconfigured From
+    /// is reported as a configuration error rather than a bind failure.
+    pub fn validate(&self) -> Result<(), String> {
+        let invalid = || "the email From address is not valid".to_owned();
+        match &self.transport {
+            MailTransport::Http { .. } => {
+                if self.from.is_empty()
+                    || self
+                        .from
+                        .chars()
+                        .any(|character| matches!(character, '\r' | '\n'))
+                {
+                    return Err(invalid());
+                }
+                Ok(())
+            }
+            MailTransport::Smtp(_) => mail::smtp_from(&self.from)
+                .map(|_| ())
+                .map_err(|_| invalid()),
+        }
+    }
+
+    /// The secret no log line or Operator answer may carry: the HTTP gateway
+    /// Bearer token, or the SMTP relay password.
+    pub(crate) fn secret(&self) -> Option<&str> {
+        match &self.transport {
+            MailTransport::Http { token, .. } => token.as_deref(),
+            MailTransport::Smtp(relay) => relay.password.as_deref(),
+        }
+    }
+}
+
+/// One parsed `smtp://` or `smtps://` relay.
+#[derive(Clone)]
+pub struct SmtpUrl {
+    /// How the connection is secured.
+    pub scheme: SmtpScheme,
+    /// The relay host, lowercased.
+    pub host: String,
+    /// The relay port.
+    pub port: u16,
+    /// The username from the URL userinfo, percent-decoded.
+    pub username: Option<String>,
+    /// The password from the URL userinfo, percent-decoded.
+    pub password: Option<String>,
+}
+
+/// How an SMTP relay connection is secured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpScheme {
+    /// TLS from the first byte, as `smtps://` and port 465 speak.
+    ImplicitTls,
+    /// Plaintext first, then a required STARTTLS upgrade, as `smtp://` and
+    /// port 587 speak.
+    StartTls,
+    /// No TLS at all, accepted only for a loopback relay.
+    Plaintext,
+}
+
+/// The default port of an implicit-TLS relay.
+const SMTP_IMPLICIT_TLS_PORT: u16 = 465;
+/// The default port of a STARTTLS relay.
+const SMTP_STARTTLS_PORT: u16 = 587;
+
+impl SmtpUrl {
+    /// Parses one `smtp://` or `smtps://` relay URL.
+    ///
+    /// `smtps://` is implicit TLS; `smtp://` requires STARTTLS, except on a
+    /// loopback host where plaintext is allowed for local testing.
+    /// Credentials are percent-decoded from the URL userinfo. The returned
+    /// error names no part of the URL: its userinfo may carry a password.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let raw = raw.trim();
+        let url = reqwest::Url::parse(raw)
+            .map_err(|error| format!("the SMTP URL is not a URL: {error}"))?;
+        let scheme = match url.scheme() {
+            "smtps" => SmtpScheme::ImplicitTls,
+            "smtp" => SmtpScheme::StartTls,
+            _ => return Err("the SMTP URL must be an smtp or smtps URL".to_owned()),
+        };
+        let host = url
+            .host_str()
+            .ok_or_else(|| "the SMTP URL has no host".to_owned())?
+            .to_ascii_lowercase();
+        // A bracketed IPv6 literal is stored bare so the relay client can use
+        // it as a connect target.
+        let host = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .map(str::to_owned)
+            .unwrap_or(host);
+        let port = url.port().unwrap_or(match scheme {
+            SmtpScheme::ImplicitTls => SMTP_IMPLICIT_TLS_PORT,
+            _ => SMTP_STARTTLS_PORT,
+        });
+        // A loopback relay may keep a plaintext SMTP connection for local
+        // testing; every other host must upgrade before it sees anything.
+        let scheme = match scheme {
+            SmtpScheme::StartTls if loopback_relay_host(&host) => SmtpScheme::Plaintext,
+            scheme => scheme,
+        };
+        Ok(Self {
+            scheme,
+            host,
+            port,
+            username: decoded_userinfo(Some(url.username())),
+            password: decoded_userinfo(url.password()),
+        })
+    }
+}
+
+impl std::fmt::Debug for SmtpUrl {
+    /// Hides the URL and the password: a relay URL may be a credential.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SmtpUrl")
+            .field("scheme", &self.scheme)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username.as_ref().map(|_| "[set]"))
+            .field("password", &self.password.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
+/// Whether a relay host is this machine, the only place a plaintext SMTP
+/// connection is accepted.
+fn loopback_relay_host(host: &str) -> bool {
+    if host == "localhost" {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
+}
+
+/// Decodes the percent-encoded userinfo the URL parser keeps encoded.
+fn decoded_userinfo(value: Option<&str>) -> Option<String> {
+    value.filter(|value| !value.is_empty()).map(percent_decode)
+}
+
+/// Decodes `%XX` escapes, leaving every byte it cannot decode as it is.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let (Some(high), Some(low)) = (
+                bytes.get(index + 1).copied().and_then(hex_value),
+                bytes.get(index + 2).copied().and_then(hex_value),
+            )
+        {
+            decoded.push(high * 16 + low);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// One hex digit's value, if the byte is one.
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
 
 /// The result of registering and joining through a Space invitation.
 #[derive(Clone, Debug)]
@@ -319,6 +525,16 @@ pub struct OpenRegistration {
     pub token: String,
     /// Optional immediate Space URL (or handoff URL) to open.
     pub space_url: Option<String>,
+}
+
+/// The outcome of requesting an Account email change.
+#[derive(Clone, Debug)]
+pub(crate) enum EmailChangeOutcome {
+    /// The Deployment sent a six-digit code to the new address and changed
+    /// nothing yet.
+    CodeSent,
+    /// The Deployment cannot deliver email, so it changed the address at once.
+    Changed(HostAccount),
 }
 
 /// A running multi-Space deployment.
@@ -667,6 +883,12 @@ pub enum HostingError {
     /// The current password offered for a credential change does not match.
     #[error("the current password is not correct")]
     InvalidCurrentPassword,
+    /// The requested email address belongs to another Account.
+    #[error("that email is already registered")]
+    EmailTaken,
+    /// The requested email address is already the Account's address.
+    #[error("that is already your email")]
+    EmailUnchanged,
     /// The configuration or request is unusable.
     #[error("{0}")]
     Message(String),
