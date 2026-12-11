@@ -542,6 +542,22 @@ impl RemoteRuntime {
         Ok(Arc::clone(link))
     }
 
+    /// Binds this runtime's Computer channel before a caller re-checks the
+    /// Run and its Grant.
+    ///
+    /// A lazy runtime learns its channel only on the first Computer call, so
+    /// a check made before the bind cannot name the machine that will receive
+    /// the frame. A revocation, a drain, or the Run's end that landed while
+    /// the bind waited is honoured by the check that follows.
+    pub(crate) async fn bind(&self) -> Result<(), String> {
+        let link = self.ensure_link().await?;
+        #[cfg(feature = "test-support")]
+        crate::computer_link::pause_after_bind(link.computer).await;
+        #[cfg(not(feature = "test-support"))]
+        let _ = link;
+        Ok(())
+    }
+
     /// Returns the channel version the link this runtime sends over
     /// negotiated.
     ///

@@ -53,6 +53,8 @@ static WRITER_PAUSES: Mutex<Option<HashMap<Id, WriterPause>>> = Mutex::new(None)
 static WRITER_AFTER_FEED_PAUSES: Mutex<Option<HashMap<Id, WriterPause>>> = Mutex::new(None);
 #[cfg(feature = "test-support")]
 static WRITER_AFTER_FEED_STALLS: Mutex<Option<HashMap<Id, Duration>>> = Mutex::new(None);
+#[cfg(feature = "test-support")]
+static BIND_PAUSES: Mutex<Option<HashMap<Id, WriterPause>>> = Mutex::new(None);
 
 /// Installs a pause before the next Action is written; returns (reached, release).
 #[cfg(feature = "test-support")]
@@ -64,6 +66,13 @@ pub(crate) fn pause_writer_for_test(computer: Id) -> WriterPause {
 #[cfg(feature = "test-support")]
 pub(crate) fn pause_writer_after_feed_for_test(computer: Id) -> WriterPause {
     pause_for_test(&WRITER_AFTER_FEED_PAUSES, computer)
+}
+
+/// Installs a pause after a lazy runtime bound this Computer's channel and
+/// before its caller re-checks the Run; returns (reached, release).
+#[cfg(feature = "test-support")]
+pub(crate) fn pause_after_bind_for_test(computer: Id) -> WriterPause {
+    pause_for_test(&BIND_PAUSES, computer)
 }
 
 /// Makes the writer block its thread after buffering an Action, for a
@@ -100,6 +109,12 @@ pub(crate) async fn pause_writer(computer: Id) {
 #[cfg(feature = "test-support")]
 pub(crate) async fn pause_writer_after_feed(computer: Id) {
     wait_for_test(&WRITER_AFTER_FEED_PAUSES, computer).await;
+}
+
+/// Waits after a lazy bind, when a test installed a pause.
+#[cfg(feature = "test-support")]
+pub(crate) async fn pause_after_bind(computer: Id) {
+    wait_for_test(&BIND_PAUSES, computer).await;
 }
 
 /// Blocks this worker thread once the sink has buffered an Action.

@@ -219,7 +219,7 @@ impl RedactingRuntime<'_> {
         }
         // The Computer may have begun to drain since the loop authorized this
         // call, and the owner may have revoked the grant while a card waited.
-        if let Some(reason) = self.draining_refusal() {
+        if let Some(reason) = self.draining_denial(target) {
             return ActionResult::failed(reason);
         }
         if let Some(reason) = self.grant_denial(target) {
@@ -229,6 +229,16 @@ impl RedactingRuntime<'_> {
             Ok(runtime) => runtime,
             Err(error) => return ActionResult::failed(error),
         };
+        // A lazy channel binds here, and the bind may wait for a Worker. The
+        // checks above ran before that wait; the one below runs after it and
+        // immediately before the frame, so a stop, a revocation, a drain, or
+        // the Run's end that landed in between still stops it.
+        if let Err(error) = runtime.bind().await {
+            return ActionResult::failed(error);
+        }
+        if let Some(reason) = self.process_refusal(target) {
+            return ActionResult::failed(reason);
+        }
         // A Computer whose channel predates the process frames would drop the
         // whole channel on an unknown frame, so the call is refused here.
         if let Some(version) = runtime_channel_version(&runtime)
@@ -903,6 +913,35 @@ impl RedactingRuntime<'_> {
                     .and_then(|deps| deps.plane.worker_runtime.as_ref())
             })?;
         worker.draining_reason(target)
+    }
+
+    /// Why this Run may no longer send a frame to one Computer.
+    ///
+    /// A lazy Computer bind, a Vault selection, and the audit can each wait;
+    /// any of them may observe a stop, a revocation, a drain, or the Run's end
+    /// that arrived in between. The dispatch path repeats this check after the
+    /// bind and immediately before the frame, so none of those can execute.
+    fn process_refusal(&self, target: Id) -> Option<String> {
+        if self.is_closed() {
+            return Some("the Space is closed".to_owned());
+        }
+        if let Some(reason) = self.draining_denial(target) {
+            return Some(reason);
+        }
+        if let Some(reason) = self.grant_denial(target) {
+            return Some(reason);
+        }
+        // Fail closed: a state lock that cannot be read must stop the frame,
+        // never read as "the Run is still active".
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        match state.runs.get(&self.run) {
+            Some(run) if run.status.is_active() => None,
+            Some(_) => Some("the run is no longer active".to_owned()),
+            None => Some("the run is gone".to_owned()),
+        }
     }
 
     /// Returns the screen generation one action's reply was decided from, when
