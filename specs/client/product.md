@@ -823,7 +823,9 @@ When the reason names the Model or Provider layer, the reader offers **Open Mode
 
 ## Needs attention
 
-The client has no Needs attention view, no attention icon, and no separate Inbox surface. A waiting Question, Approval, Credential request, or screen takeover request shows on the Bot's roster row. It also shows in the Chat or Group header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
+The client has no Needs attention view, no attention icon, and no separate Inbox surface. A waiting Question, Approval, Credential request, or screen takeover request shows on the Bot's roster row and, for a Group wait, on that Group's roster row.
+
+It also shows in the Chat or Group header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
 
 When a Chat has both active work and a waiting request, the waiting state takes precedence over working across the roster row and Chat header.
 

@@ -246,20 +246,6 @@ export function createChatSelectors({
     return progress;
   });
 
-  // Waiting is a Group state, but only the Acting User sees “for you”. The
-  // bounded Approval projections name the User the Group waits for.
-  const groupWaitingOn = (group: Group): string | null | undefined => {
-    if (statusOf(chatState, group, isSubagentRun) !== "waiting") return undefined;
-    const waiting = (chatState.groupApprovals[group.id] ?? []).filter(isWaitingApproval);
-    const own = waiting.find(
-      (card) => (isAudienceApproval(card) ? card.waiting_on : card.acting) === account()?.id,
-    );
-    if (own) return account()?.id ?? null;
-    const another = waiting[0];
-    if (!another) return null;
-    return isAudienceApproval(another) ? another.waiting_on : (another.acting ?? null);
-  };
-
   // The Chat or Group one waiting request landed in. A request whose
   // Conversation list has not answered yet keeps a null Conversation but still
   // counts, because its Bot is behind it.
@@ -314,6 +300,7 @@ export function createChatSelectors({
         bot: question.bot,
         botName: botNameOf(question.bot),
         detail: t("chat.waiting.question"),
+        waitingOn: question.acting,
       });
     }
     for (const approval of Object.values(chatState.pending)) {
@@ -326,6 +313,7 @@ export function createChatSelectors({
         bot: approval.bot,
         botName: botNameOf(approval.bot),
         detail: actionDetail(approval.tool, approval.summary, Boolean(approval.server)),
+        waitingOn: approval.acting ?? mine,
       });
     }
     for (const cards of Object.values(chatState.groupApprovals)) {
@@ -342,6 +330,7 @@ export function createChatSelectors({
           bot: card.bot ?? null,
           botName: botNameOf(card.bot ?? null),
           detail: actionDetail(card.tool, card.summary ?? "", Boolean(card.server)),
+          waitingOn: isAudienceApproval(card) ? card.waiting_on : (card.acting ?? mine),
         });
       }
     }
@@ -355,6 +344,7 @@ export function createChatSelectors({
         bot: request.bot,
         botName: botNameOf(request.bot),
         detail: request.label,
+        waitingOn: mine,
       });
     }
     // A takeover request is always the acting User's; a claim turns the wait
@@ -374,10 +364,29 @@ export function createChatSelectors({
         bot,
         botName: botNameOf(bot),
         detail: t("attention.takeover.detail"),
+        waitingOn: mine,
       });
     }
     return entries.sort((left, right) => attentionId(left).localeCompare(attentionId(right)));
   });
+
+  // Waiting is a Group state, but only the Acting User sees “for you”. The
+  // authoritative attention entries place every kind — Question, Approval,
+  // credential request, takeover — in the Group, so the row reads the same
+  // table as the title and the roster.
+  const groupWaitingOn = (group: Group): string | null | undefined => {
+    const entry = attentionEntries().find((known) => known.conversation?.id === group.id);
+    if (entry) return entry.waitingOn ?? null;
+    if (statusOf(chatState, group, isSubagentRun) !== "waiting") return undefined;
+    const waiting = (chatState.groupApprovals[group.id] ?? []).filter(isWaitingApproval);
+    const own = waiting.find(
+      (card) => (isAudienceApproval(card) ? card.waiting_on : card.acting) === account()?.id,
+    );
+    if (own) return account()?.id ?? null;
+    const another = waiting[0];
+    if (!another) return null;
+    return isAudienceApproval(another) ? another.waiting_on : (another.acting ?? null);
+  };
 
   // How many Bots wait on the User: one Bot with an approval and a credential
   // request is one Bot waiting, not two requests. An entry the page cannot

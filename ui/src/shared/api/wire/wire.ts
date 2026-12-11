@@ -477,6 +477,8 @@ export type AttentionEntry =
       bot: string | null;
       botName: string;
       detail: string;
+      // The User whose answer the request waits for, when the Space names one.
+      waitingOn?: string | null;
     }
   | {
       kind: "approval";
@@ -486,6 +488,8 @@ export type AttentionEntry =
       botName: string;
       // What the approval asks for, in the record's words.
       detail: string;
+      // The User whose answer the request waits for, when the Space names one.
+      waitingOn?: string | null;
     }
   | {
       kind: "credential";
@@ -495,6 +499,8 @@ export type AttentionEntry =
       botName: string;
       // What the request asks for, in the User's words.
       detail: string;
+      // The User whose answer the request waits for, when the Space names one.
+      waitingOn?: string | null;
     }
   | {
       kind: "takeover";
@@ -506,6 +512,8 @@ export type AttentionEntry =
       botName: string;
       // What the request needs, in the User's words.
       detail: string;
+      // The User whose answer the request waits for, when the Space names one.
+      waitingOn?: string | null;
     };
 
 // The resolved route a Group composer sends. Handwritten @names stay text; the
