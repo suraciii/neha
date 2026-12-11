@@ -79,10 +79,12 @@ pub const V40_TABLES: [&str; 1] = ["compute_usage_records"];
 /// `(user_id, channel_kind)`; `channel_run_origins` maps a Run back to the
 /// connection that started it so a reply can reach the external account;
 /// `channel_inbound_messages` records the external message ids this Space
-/// already routed. They are not projections: replay rebuilds none, and
+/// already routed; `channel_approval_tags` keeps the final Approval tag
+/// assignment across a restart. They are not projections: replay rebuilds none, and
 /// deleting a connection deletes its origin and inbound rows explicitly.
 #[doc(hidden)]
-pub const V42_TABLES: [&str; 3] = [
+pub const V42_TABLES: [&str; 4] = [
+    "channel_approval_tags",
     "channel_connections",
     "channel_inbound_messages",
     "channel_run_origins",
@@ -724,7 +726,7 @@ const VERSION_FORTY_ONE_STATEMENTS: [&str; 0] = [];
 /// offline logical migration can copy both tables to PostgreSQL unchanged. The
 /// poll index serves the reconciliation scan that only looks at active
 /// connections and their Pod leases.
-const VERSION_FORTY_TWO_STATEMENTS: [&str; 7] = [
+const VERSION_FORTY_TWO_STATEMENTS: [&str; 9] = [
     "CREATE TABLE IF NOT EXISTS channel_connections (\
          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, channel_kind TEXT NOT NULL, \
          target_bot_id TEXT, external_bot_id TEXT NOT NULL, \
@@ -753,6 +755,14 @@ const VERSION_FORTY_TWO_STATEMENTS: [&str; 7] = [
          PRIMARY KEY(connection_id, message_id))",
     "CREATE INDEX IF NOT EXISTS idx_channel_inbound_messages_created \
       ON channel_inbound_messages(created_at)",
+    // The final tag assignment persists so a restart keeps an old card bound
+    // to its own Approval instead of handing its number to a newer one.
+    "CREATE TABLE IF NOT EXISTS channel_approval_tags (\
+         connection_id TEXT NOT NULL, approval_id TEXT NOT NULL, \
+         tag TEXT NOT NULL, created_at INTEGER NOT NULL, \
+         PRIMARY KEY(connection_id, approval_id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS channel_approval_tags_tag \
+      ON channel_approval_tags(connection_id, tag)",
 ];
 /// The statements for each schema version, in upgrade order.
 ///

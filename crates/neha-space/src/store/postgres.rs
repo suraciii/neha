@@ -708,6 +708,13 @@ impl PostgresStore {
         .await?;
         space_query(
             self.space_id,
+            "DELETE FROM channel_approval_tags WHERE connection_id = ?",
+        )
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+        space_query(
+            self.space_id,
             "DELETE FROM channel_connections WHERE id = ?",
         )
         .bind(id.to_string())
@@ -7101,6 +7108,29 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(self.channel_inbound_seen(connection, message_id))
     }
+    fn channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(self.channel_approval_tag(connection, approval))
+    }
+    fn record_channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+        tag: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.record_channel_approval_tag(connection, approval, tag, created_at))
+    }
+    fn channel_approval_for_tag(
+        &self,
+        connection: Id,
+        tag: String,
+    ) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
+        Box::pin(self.channel_approval_for_tag(connection, tag))
+    }
     fn begin_channel_inbound(
         &self,
         connection: Id,
@@ -11730,6 +11760,7 @@ impl PostgresStore {
         for statement in [
             "DELETE FROM channel_run_origins WHERE connection_id = ?",
             "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
+            "DELETE FROM channel_approval_tags WHERE connection_id = ?",
             "DELETE FROM channel_connections WHERE id = ?",
         ] {
             space_query(self.space_id, statement)
@@ -11770,6 +11801,7 @@ impl PostgresStore {
         for statement in [
             "DELETE FROM channel_run_origins WHERE connection_id = ?",
             "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
+            "DELETE FROM channel_approval_tags WHERE connection_id = ?",
         ] {
             space_query(self.space_id, statement)
                 .bind(id.to_string())
@@ -11778,5 +11810,66 @@ impl PostgresStore {
         }
         transaction.commit().await?;
         Ok(result.rows_affected() > 0)
+    }
+}
+
+impl PostgresStore {
+    /// Returns the persisted short tag of one Approval.
+    pub(crate) async fn channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+    ) -> Result<Option<String>, StoreError> {
+        space_query_scalar(
+            self.space_id,
+            "SELECT tag FROM channel_approval_tags \
+             WHERE connection_id = ? AND approval_id = ?",
+        )
+        .bind(connection.to_string())
+        .bind(approval.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(StoreError::from)
+    }
+
+    /// Persists one Approval's final short tag; an existing row wins.
+    pub(crate) async fn record_channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+        tag: String,
+        created_at: i64,
+    ) -> Result<(), StoreError> {
+        space_query(
+            self.space_id,
+            "INSERT INTO channel_approval_tags \
+             (connection_id, approval_id, tag, created_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(connection.to_string())
+        .bind(approval.to_string())
+        .bind(tag)
+        .bind(created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Resolves one persisted short tag to its Approval.
+    pub(crate) async fn channel_approval_for_tag(
+        &self,
+        connection: Id,
+        tag: String,
+    ) -> Result<Option<Id>, StoreError> {
+        let approval: Option<String> = space_query_scalar(
+            self.space_id,
+            "SELECT approval_id FROM channel_approval_tags \
+             WHERE connection_id = ? AND tag = ?",
+        )
+        .bind(connection.to_string())
+        .bind(tag)
+        .fetch_optional(&self.pool)
+        .await?;
+        parse_id(approval)
     }
 }

@@ -935,6 +935,27 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         secret_name: String,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
 
+    /// Returns the persisted short tag of one Approval.
+    fn channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>>;
+    /// Persists one Approval's final short tag; an existing row wins.
+    fn record_channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+        tag: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Resolves one persisted short tag to its Approval.
+    fn channel_approval_for_tag(
+        &self,
+        connection: Id,
+        tag: String,
+    ) -> BoxFuture<'_, Result<Option<Id>, StoreError>>;
+
     /// Claims one external message for delivery; false means it was claimed.
     fn begin_channel_inbound(
         &self,
@@ -2111,6 +2132,39 @@ impl Store {
         self.backend
             .disable_channel_connection_with_secret(id, secret_name)
             .await
+    }
+
+    /// Returns the persisted short tag of one Approval.
+    pub(crate) async fn channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+    ) -> Result<Option<String>, StoreError> {
+        self.backend
+            .channel_approval_tag(connection, approval)
+            .await
+    }
+
+    /// Persists one Approval's final short tag; an existing row wins.
+    pub(crate) async fn record_channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+        tag: String,
+        created_at: i64,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .record_channel_approval_tag(connection, approval, tag, created_at)
+            .await
+    }
+
+    /// Resolves one persisted short tag to its Approval.
+    pub(crate) async fn channel_approval_for_tag(
+        &self,
+        connection: Id,
+        tag: String,
+    ) -> Result<Option<Id>, StoreError> {
+        self.backend.channel_approval_for_tag(connection, tag).await
     }
 
     /// Claims one external message for delivery; false means it was claimed.

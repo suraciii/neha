@@ -454,6 +454,10 @@ impl OfflineSpace {
                         "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
                         id.to_string(),
                     ),
+                    (
+                        "DELETE FROM channel_approval_tags WHERE connection_id = ?",
+                        id.to_string(),
+                    ),
                 ] {
                     crate::postgres::space_query(*space, statement)
                         .bind(bind)

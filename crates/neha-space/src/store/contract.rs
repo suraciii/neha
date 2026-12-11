@@ -1647,6 +1647,68 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
             .unwrap()
     );
 
+    // The final tag assignment persists, so a restart cannot hand an old
+    // card's number to a newer Approval.
+    let approval_a = Id::new();
+    let approval_b = Id::new();
+    assert!(
+        fixture
+            .store
+            .channel_approval_tag(connection.id, approval_a)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    fixture
+        .store
+        .record_channel_approval_tag(connection.id, approval_a, "#A100".to_owned(), 1)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_channel_approval_tag(connection.id, approval_b, "#A100".to_owned(), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .channel_approval_tag(connection.id, approval_a)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("#A100")
+    );
+    assert!(
+        fixture
+            .store
+            .channel_approval_tag(connection.id, approval_b)
+            .await
+            .unwrap()
+            .is_none(),
+        "a colliding tag does not steal another Approval"
+    );
+    fixture
+        .store
+        .record_channel_approval_tag(connection.id, approval_b, "#A101".to_owned(), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .channel_approval_for_tag(connection.id, "#A100".to_owned())
+            .await
+            .unwrap(),
+        Some(approval_a)
+    );
+    assert_eq!(
+        fixture
+            .store
+            .channel_approval_for_tag(connection.id, "#A101".to_owned())
+            .await
+            .unwrap(),
+        Some(approval_b)
+    );
+
     // A pause resumes only after its deadline; an active row needs no resume.
     let now = neha::time::Timestamp::now().as_microseconds();
     assert!(

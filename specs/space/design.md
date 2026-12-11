@@ -258,7 +258,7 @@ Durable per-Space and Cluster auxiliary state lives in the database or File stor
 | --- | --- |
 | Web Push subscriptions | Database table `push_subscriptions` |
 | Sealed Provider, MCP, VAPID, and Worker secrets | Database table `space_secrets` |
-| External chat connections, routed message ids, and Run origins | Database tables `channel_connections`, `channel_inbound_messages`, and `channel_run_origins` ([Chat channel](../channel/design.md#storage)) |
+| External chat connections, routed message ids, Approval tags, and Run origins | Database tables `channel_connections`, `channel_inbound_messages`, `channel_approval_tags`, and `channel_run_origins` ([Chat channel](../channel/design.md#storage)) |
 | Multi-Space pairwise subject key (`host.key`) | Encrypted `host_config` table or cluster Secret |
 | Transient Cluster auth challenges, handoffs, and sign-in rate limits | Database tables ([Identity](../identity/design.md#cluster-deployments)) |
 | Installed Plugin archives | File store ([Plugin](../plugin/design.md#plugin-archive)) |
@@ -367,7 +367,7 @@ Space schema 39 retires and drops the 7 unused Space-local identity tables (`tok
 
 Space schema 40 adds `compute_usage_records` and its indexes, including the partial index over unsynced deployment rows.
 
-Space schema 42 adds `channel_connections`, `channel_inbound_messages`, and `channel_run_origins` for the [Chat channel](../channel/design.md#storage), with the poll index and one User-and-kind uniqueness index.
+Space schema 42 adds `channel_connections`, `channel_inbound_messages`, `channel_approval_tags`, and `channel_run_origins` for the [Chat channel](../channel/design.md#storage), with the poll index and one User-and-kind uniqueness index.
 
 The Space keeps `schema_version` (highest applied migration) and `min_reader_version` (oldest compatible build) inside the record's database, and each build writes the versions it knows.
 
@@ -375,7 +375,7 @@ In Local and Standalone SQLite deployments, a Space migrates an older record in 
 
 A SQLite migration from schema 39 to 40 MUST create `compute_usage_records` and its indexes and set both `user_version` and `min_reader_version` to 40.
 
-A SQLite migration from schema 41 to 42 MUST create `channel_connections`, `channel_inbound_messages`, and `channel_run_origins` and their indexes and set both versions to 42.
+A SQLite migration from schema 41 to 42 MUST create `channel_connections`, `channel_inbound_messages`, `channel_approval_tags`, and `channel_run_origins` and their indexes and set both versions to 42.
 
 PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations. A fresh PostgreSQL baseline MUST set Space `version = 42` and `min_reader_version = 42` and MUST NOT create the retired Space-local identity tables or `space_snapshots`.
 

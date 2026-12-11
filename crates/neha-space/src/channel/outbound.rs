@@ -684,7 +684,7 @@ fn skip_reason(muted: bool, connection: &ChannelConnection, suppressed: bool) ->
 }
 
 async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
-    let Some((run, chat, bot, acting, card)) = waiting_payload(server, event) else {
+    let Some((run, chat, bot, acting, card)) = waiting_payload(server, event).await else {
         return;
     };
     // A Group is never pushed to a 1:1 channel.
@@ -773,7 +773,10 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
 /// A waiting card reads Hot state, where a pending Approval, Question, or
 /// Credential request still lives. The id the event names must still be
 /// pending, or an answer recorded before delivery makes the card stale.
-fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<(Id, Id, Id, Id, WaitingCard)> {
+async fn waiting_payload(
+    server: &SpaceServer,
+    event: &Event,
+) -> Option<(Id, Id, Id, Id, WaitingCard)> {
     match event.kind {
         EventKind::ApprovalRequested => {
             let data = serde_json::from_value::<ApprovalRequested>(event.data.clone()).ok()?;
@@ -786,7 +789,8 @@ fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<(Id, Id, Id, I
             let connection = server.channels.connection_for(data.acting)?;
             let tag = server
                 .channels
-                .tag_for_approval(connection.id, data.chat, data.approval);
+                .tag_for_approval(connection.id, data.approval)
+                .await?;
             Some((
                 data.run,
                 data.chat,

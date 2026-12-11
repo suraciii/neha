@@ -548,9 +548,12 @@ async fn upgrades_a_version_forty_one_database_with_the_channel_tables() {
     // Return the database to the schema 41 shape, before the channel tables.
     for statement in [
         "DROP INDEX idx_channel_run_origins_connection",
+        "DROP INDEX channel_approval_tags_tag",
+        "DROP INDEX idx_channel_inbound_messages_created",
         "DROP INDEX idx_channel_connections_poll",
         "DROP TABLE channel_run_origins",
         "DROP TABLE channel_inbound_messages",
+        "DROP TABLE channel_approval_tags",
         "DROP TABLE channel_connections",
         "PRAGMA user_version = 41",
         "UPDATE meta SET value = '41' WHERE key = 'min_reader_version'",

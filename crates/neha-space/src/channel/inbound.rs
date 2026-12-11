@@ -388,7 +388,7 @@ async fn dispatch(
             return stop_run(server, connection, account, session, inbound, chat).await;
         }
         ControlText::Status => {
-            match status_summary(server, connection, chat, bot) {
+            match status_summary(server, connection, chat, bot).await {
                 Ok(summary) => reply(server, connection, &summary).await,
                 Err(error) => reply(server, connection, &format!("状态读取失败：{error}")).await,
             }
@@ -552,8 +552,10 @@ async fn decide_tagged(
     tag: u32,
 ) -> Result<(), ApiError> {
     let tag_text = format!("#A{tag}");
-    let Some((resolved_chat, approval)) =
-        server.channels.approval_for_tag(connection.id, &tag_text)
+    let Some(approval) = server
+        .channels
+        .approval_for_tag(connection.id, &tag_text)
+        .await
     else {
         reply(
             server,
@@ -563,7 +565,7 @@ async fn decide_tagged(
         .await;
         return Ok(());
     };
-    if !approval_pending(server, resolved_chat, approval) {
+    if !approval_pending(server, approval) {
         reply(
             server,
             connection,
@@ -579,13 +581,14 @@ async fn decide_tagged(
 }
 
 /// Returns whether the Approval still waits in this Chat.
-fn approval_pending(server: &SpaceServer, chat: Id, approval: Id) -> bool {
+fn approval_pending(server: &SpaceServer, approval: Id) -> bool {
     let Ok(state) = server.state.read() else {
         return false;
     };
-    state.approvals.iter().any(|view| {
-        view.approval == approval && view.chat == chat && view.decided.is_none() && !view.expired
-    })
+    state
+        .approvals
+        .iter()
+        .any(|view| view.approval == approval && view.decided.is_none() && !view.expired)
 }
 
 /// Returns whether an Approval supports a lasting answer.
@@ -802,7 +805,7 @@ fn active_run(server: &SpaceServer, chat: Id) -> Option<Id> {
 }
 
 /// Builds the `/status` answer from live state.
-fn status_summary(
+async fn status_summary(
     server: &SpaceServer,
     connection: &ChannelConnection,
     chat: Id,
@@ -889,7 +892,9 @@ fn status_summary(
         for (approval, summary) in &attention.approvals {
             let tag = server
                 .channels
-                .tag_for_approval(connection.id, chat, *approval);
+                .tag_for_approval(connection.id, *approval)
+                .await
+                .unwrap_or_else(|| "#A?".to_owned());
             lines.push(format!("{tag} {summary}"));
         }
     }

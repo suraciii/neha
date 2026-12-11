@@ -181,60 +181,13 @@ struct ChannelState {
     pending: HashMap<Id, PendingAuth>,
 }
 
-/// Short approval tags (`#A1`) scoped to one Chat, recomputed per process.
-#[derive(Default)]
-struct TagState {
-    approval: HashMap<(Id, Id), (Id, String)>,
-    tag: HashMap<(Id, String), (Id, Id)>,
-}
-
-impl TagState {
-    /// Allocates one deterministic tag across every Chat of a connection.
-    ///
-    /// A User can bind one WeChat account to a Space where two Bots each have
-    /// a Chat, and the Space may restart between the card and the answer.
-    /// Deriving the number from `(connection, approval)` gives the same tag on
-    /// every open, so an old card can only resolve to its own Approval; an
-    /// unknown tag is refused instead of answering a newer card.
-    fn tag_for(&mut self, connection: Id, chat: Id, approval: Id) -> String {
-        if let Some((_, tag)) = self.approval.get(&(connection, approval)) {
-            return tag.clone();
-        }
-        let mut next = fnv1a(&format!("{connection}:{approval}")) % 4_000_000_000 + 1;
-        loop {
-            let tag = format!("#A{next}");
-            match self.tag.get(&(connection, tag.clone())) {
-                Some((existing_chat, existing_approval))
-                    if *existing_chat == chat && *existing_approval == approval =>
-                {
-                    break;
-                }
-                Some(_) => next = next % 4_000_000_000 + 1,
-                None => {
-                    self.approval
-                        .insert((connection, approval), (chat, tag.clone()));
-                    self.tag.insert((connection, tag.clone()), (chat, approval));
-                    return tag;
-                }
-            }
-        }
-        self.approval
-            .get(&(connection, approval))
-            .map(|(_, tag)| tag.clone())
-            .unwrap_or_default()
-    }
-
-    fn approval_for(&self, connection: Id, tag: &str) -> Option<(Id, Id)> {
-        self.tag.get(&(connection, tag.to_owned())).copied()
-    }
-}
-
-/// FNV-1a over one tag seed; deterministic across processes and restarts.
-fn fnv1a(seed: &str) -> u32 {
-    let mut hash = 0x811c_9dc5_u32;
+/// A 64-bit FNV-1a seed for one Approval's persisted tag.
+fn approval_seed(connection: Id, approval: Id) -> u64 {
+    let seed = format!("{connection}:{approval}");
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in seed.as_bytes() {
-        hash ^= u32::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0193);
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
 }
@@ -259,7 +212,6 @@ pub struct Channels {
     http: Option<reqwest::Client>,
     enabled: bool,
     state: RwLock<ChannelState>,
-    tags: std::sync::Mutex<TagState>,
 }
 
 impl Channels {
@@ -311,7 +263,6 @@ impl Channels {
             http: super::http::build_http_client().ok(),
             enabled: enabled_from_env(),
             state: RwLock::new(state),
-            tags: std::sync::Mutex::new(TagState::default()),
         })
     }
 
@@ -747,19 +698,36 @@ impl Channels {
     }
 
     /// Returns the short tag of one Approval in a Chat, assigning it on first use.
-    pub fn tag_for_approval(&self, connection: Id, chat: Id, approval: Id) -> String {
-        self.tags
-            .lock()
-            .map(|mut tags| tags.tag_for(connection, chat, approval))
-            .unwrap_or_default()
+    pub async fn tag_for_approval(&self, connection: Id, approval: Id) -> Option<String> {
+        if let Ok(Some(tag)) = self.store.channel_approval_tag(connection, approval).await {
+            return Some(tag);
+        }
+        let mut candidate = approval_seed(connection, approval);
+        for _ in 0..16 {
+            let tag = format!("#A{candidate}");
+            if self
+                .store
+                .record_channel_approval_tag(connection, approval, tag, now_micros())
+                .await
+                .is_err()
+            {
+                return None;
+            }
+            match self.store.channel_approval_tag(connection, approval).await {
+                Ok(Some(stored)) => return Some(stored),
+                _ => candidate = candidate.wrapping_add(1),
+            }
+        }
+        None
     }
 
-    /// Resolves a short tag to the exact Chat and Approval of one connection.
-    pub fn approval_for_tag(&self, connection: Id, tag: &str) -> Option<(Id, Id)> {
-        self.tags
-            .lock()
+    /// Resolves a persisted short tag to its exact Approval.
+    pub async fn approval_for_tag(&self, connection: Id, tag: &str) -> Option<Id> {
+        self.store
+            .channel_approval_for_tag(connection, tag.to_owned())
+            .await
             .ok()
-            .and_then(|tags| tags.approval_for(connection, tag))
+            .flatten()
     }
 
     /// Drops one connection from the open Space after its row was revoked.

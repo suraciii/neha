@@ -132,6 +132,23 @@ enum WriteRequest {
         created_at: i64,
         reply: oneshot::Sender<Result<bool, StoreError>>,
     },
+    ChannelApprovalTag {
+        connection: Id,
+        approval: Id,
+        reply: oneshot::Sender<Result<Option<String>, StoreError>>,
+    },
+    RecordChannelApprovalTag {
+        connection: Id,
+        approval: Id,
+        tag: String,
+        created_at: i64,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    ChannelApprovalForTag {
+        connection: Id,
+        tag: String,
+        reply: oneshot::Sender<Result<Option<Id>, StoreError>>,
+    },
     #[allow(dead_code)]
     DeleteChannelConnection {
         id: Id,
@@ -2353,6 +2370,10 @@ async fn delete_channel_connection(
         .bind(id.to_string())
         .execute(&mut *transaction)
         .await?;
+    sqlx::query("DELETE FROM channel_approval_tags WHERE connection_id = ?")
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
     sqlx::query("DELETE FROM channel_connections WHERE id = ?")
         .bind(id.to_string())
         .execute(&mut *transaction)
@@ -2722,6 +2743,32 @@ fn spawn_writer(
                         disable_channel_connection_with_secret(&mut connection, id, secret_name)
                             .await,
                     );
+                }
+                WriteRequest::ChannelApprovalTag {
+                    connection: id,
+                    approval,
+                    reply,
+                } => {
+                    let _ = reply.send(channel_approval_tag(&mut connection, id, approval).await);
+                }
+                WriteRequest::RecordChannelApprovalTag {
+                    connection: id,
+                    approval,
+                    tag,
+                    created_at,
+                    reply,
+                } => {
+                    let _ = reply.send(
+                        record_channel_approval_tag(&mut connection, id, approval, tag, created_at)
+                            .await,
+                    );
+                }
+                WriteRequest::ChannelApprovalForTag {
+                    connection: id,
+                    tag,
+                    reply,
+                } => {
+                    let _ = reply.send(channel_approval_for_tag(&mut connection, id, tag).await);
                 }
                 WriteRequest::BeginChannelInbound {
                     connection: id,
@@ -7371,6 +7418,29 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(self.disable_channel_connection_with_secret(id, secret_name))
     }
+    fn channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(self.channel_approval_tag(connection, approval))
+    }
+    fn record_channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+        tag: String,
+        created_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.record_channel_approval_tag(connection, approval, tag, created_at))
+    }
+    fn channel_approval_for_tag(
+        &self,
+        connection: Id,
+        tag: String,
+    ) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
+        Box::pin(self.channel_approval_for_tag(connection, tag))
+    }
     fn begin_channel_inbound(
         &self,
         connection: Id,
@@ -10859,6 +10929,10 @@ async fn delete_channel_connection_with_secret(
         .bind(id.to_string())
         .execute(&mut *transaction)
         .await?;
+    sqlx::query("DELETE FROM channel_approval_tags WHERE connection_id = ?")
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
     sqlx::query("DELETE FROM channel_connections WHERE id = ?")
         .bind(id.to_string())
         .execute(&mut *transaction)
@@ -10899,6 +10973,123 @@ async fn disable_channel_connection_with_secret(
         .bind(id.to_string())
         .execute(&mut *transaction)
         .await?;
+    sqlx::query("DELETE FROM channel_approval_tags WHERE connection_id = ?")
+        .bind(id.to_string())
+        .execute(&mut *transaction)
+        .await?;
     transaction.commit().await?;
     Ok(result.rows_affected() > 0)
+}
+
+impl SqliteStore {
+    /// Returns the persisted short tag of one Approval.
+    pub(crate) async fn channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+    ) -> Result<Option<String>, StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::ChannelApprovalTag {
+                connection,
+                approval,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Persists one Approval's final short tag; an existing row wins.
+    pub(crate) async fn record_channel_approval_tag(
+        &self,
+        connection: Id,
+        approval: Id,
+        tag: String,
+        created_at: i64,
+    ) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::RecordChannelApprovalTag {
+                connection,
+                approval,
+                tag,
+                created_at,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Resolves one persisted short tag to its Approval.
+    pub(crate) async fn channel_approval_for_tag(
+        &self,
+        connection: Id,
+        tag: String,
+    ) -> Result<Option<Id>, StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::ChannelApprovalForTag {
+                connection,
+                tag,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+}
+
+async fn channel_approval_tag(
+    connection: &mut SqliteConnection,
+    id: Id,
+    approval: Id,
+) -> Result<Option<String>, StoreError> {
+    sqlx::query_scalar(
+        "SELECT tag FROM channel_approval_tags \
+         WHERE connection_id = ? AND approval_id = ?",
+    )
+    .bind(id.to_string())
+    .bind(approval.to_string())
+    .fetch_optional(connection)
+    .await
+    .map_err(StoreError::from)
+}
+
+async fn record_channel_approval_tag(
+    connection: &mut SqliteConnection,
+    id: Id,
+    approval: Id,
+    tag: String,
+    created_at: i64,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO channel_approval_tags \
+         (connection_id, approval_id, tag, created_at) VALUES (?, ?, ?, ?) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(id.to_string())
+    .bind(approval.to_string())
+    .bind(tag)
+    .bind(created_at)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+async fn channel_approval_for_tag(
+    connection: &mut SqliteConnection,
+    id: Id,
+    tag: String,
+) -> Result<Option<Id>, StoreError> {
+    let approval: Option<String> = sqlx::query_scalar(
+        "SELECT approval_id FROM channel_approval_tags \
+         WHERE connection_id = ? AND tag = ?",
+    )
+    .bind(id.to_string())
+    .bind(tag)
+    .fetch_optional(connection)
+    .await?;
+    parse_id(approval)
 }

@@ -1222,6 +1222,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "compute_usage_records" => &["id"],
         "space_quota_policy" => &["policy_key"],
         "space_member_quotas" => &["user_id"],
+        "channel_approval_tags" => &["connection_id", "approval_id"],
         "channel_connections" => &["id"],
         "channel_inbound_messages" => &["connection_id", "message_id"],
         "channel_run_origins" => &["run_id"],
