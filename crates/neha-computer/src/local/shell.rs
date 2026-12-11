@@ -571,9 +571,10 @@ impl LocalRuntime {
                             .write_roots
                             .iter()
                             .filter(|(root, _)| {
-                                self.shell_write_roots
+                                self.standing_write_roots
                                     .iter()
                                     .any(|standing| standing == root)
+                                    || self.cwd.as_deref() == Some(root.as_path())
                             })
                             .filter(|(root, file)| scan_bot_folder(file, root).is_ok())
                             .collect();
