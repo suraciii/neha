@@ -437,7 +437,7 @@ pub(crate) enum ApprovalRefusal {
 /// The Group facts one Approval's answerability depends on.
 ///
 /// [`State::approval_refusal`] builds these from Hot state, and the live and
-/// catch-up Event projection builds them from its [`crate::audience::Visibility`]
+/// catch-up Event projection builds them from its `Visibility`
 /// snapshot, so both read the same rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GroupApprovalFacts {

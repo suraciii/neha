@@ -20,12 +20,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::model::Usage;
 use crate::state::{
     ActionView, ApprovalView, BoardView, BotView, ChatStatus, ChatView, ComputerView, GroupView,
     McpServerView, MemoryView, ModelView, PluginView, ProviderView, QuestionView, RuleView,
     RunView, SkillView, StandingWorkView, StepView, UserView, VaultRequestView, VaultView,
 };
+use neha::usage::Usage;
 
 pub(crate) const ENTITY_DTO_VERSION: u16 = 1;
 

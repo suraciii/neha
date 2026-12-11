@@ -22,7 +22,6 @@ use serde_json::Value;
 use sqlx::Row;
 
 use crate::entities::{ActionDto, ENTITY_DTO_VERSION, EntityKindName, StepDto};
-use crate::model::Usage;
 use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
 };
@@ -30,6 +29,7 @@ use crate::state::{
     ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, MessageView, RunView,
     StandingWorkFireView, State, StepView, TaskView, ThreadView,
 };
+use neha::usage::Usage;
 
 use super::{StoreError, StoredRunMetadata, thinking_level_from_text};
 

@@ -56,6 +56,7 @@ impl TestSpace {
             .unwrap();
         let state = store.shared_state();
         let runtime = SharedRuntime::default();
+        store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&runtime);
             Arc::new(move |events| {
@@ -73,7 +74,7 @@ impl TestSpace {
             CatalogStore::open(&home, &CatalogConfig::default(), SecurityPolicy::default());
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
-        crate::diagnostics::install_mcp_telemetry();
+        crate::metrics::install_mcp_telemetry();
         let plane = Arc::new(crate::commands::plane::CommandPlane {
             store,
             state,

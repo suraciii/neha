@@ -393,25 +393,6 @@ pub(crate) async fn finish_recovered_final(
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
-    for task in crate::commands::task_drafts_on_run_finished(
-        store,
-        state,
-        crate::commands::BoardRun {
-            bot: run.bot,
-            run: run.id,
-            acting: run.acting,
-        },
-        if succeeded {
-            crate::state::RunStatus::Succeeded
-        } else {
-            crate::state::RunStatus::Failed
-        },
-        crate::commands::TaskTransition::Include,
-    )
-    .await?
-    {
-        drafts.push(task);
-    }
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
@@ -486,27 +467,10 @@ pub(crate) async fn record_standing_aside(
     if !skipped.is_empty() {
         data["skipped"] = json!(skipped);
     }
-    let mut drafts = Vec::new();
-    if matches!(reason, Yield::Takeover { .. })
-        && let Some(task) = crate::commands::task_state_draft_for_run(
-            store,
-            state,
-            crate::commands::BoardRun {
-                bot: pending.bot.id,
-                run: pending.run,
-                acting: pending.acting,
-            },
-            neha::record::TaskState::Blocked,
-        )
-        .await
-        .map_err(store_error)?
-    {
-        drafts.push(task);
-    }
-    drafts.push(
+    let drafts = vec![
         EventDraft::new(EventKind::RunWaiting, Author::Bot(pending.bot.id), data)
             .acting(pending.acting),
-    );
+    ];
     store
         .append(AppendRequest::new(
             Id::new(),
@@ -577,8 +541,7 @@ pub(crate) async fn finish_completion(
     let (text, silent) =
         settle_completion(state, pending.run, pending.allow_silent, text, succeeded)?;
     let silent = silent || pending.subagent.is_some();
-    let (drafts, result) =
-        completion_drafts(store, state, pending, text, usage, succeeded, silent).await?;
+    let (drafts, result) = completion_drafts(state, pending, text, usage, succeeded, silent)?;
     let completion = append(
         store,
         Id::new(),
@@ -641,8 +604,7 @@ fn settle_completion(
     )
 }
 
-async fn completion_drafts(
-    store: &ProjectedStore,
+fn completion_drafts(
     state: crate::state::StateRef<'_>,
     pending: &PendingRun,
     text: String,
@@ -675,21 +637,6 @@ async fn completion_drafts(
     let mut drafts = Vec::new();
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
-    }
-    for task in crate::commands::task_drafts_on_run_finished(
-        store,
-        state,
-        crate::commands::BoardRun {
-            bot: pending.bot.id,
-            run: pending.run,
-            acting: pending.acting,
-        },
-        status,
-        crate::commands::TaskTransition::Include,
-    )
-    .await?
-    {
-        drafts.push(task);
     }
     drafts.push(crate::bot::run::finish_run(
         pending.bot.id,

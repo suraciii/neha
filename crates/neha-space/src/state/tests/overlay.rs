@@ -110,7 +110,7 @@ fn apply_both(
             );
             assert_eq!(
                 planned_wakeup.next_wakeup_at(&planned, event.at),
-                crate::bot::automation::next_wakeup_at(direct, event.at),
+                crate::state::schedule::next_wakeup_at(direct, event.at),
                 "CommitPlan wakeup differs after {} at {}",
                 event.kind.as_str(),
                 event.seq

@@ -884,21 +884,6 @@ pub(super) async fn vault_submit(
             )
             .acting(account.id),
         );
-        if let Some(task) = crate::commands::task_state_draft_for_run(
-            context.store,
-            context.state,
-            crate::commands::BoardRun {
-                bot: request.bot,
-                run: request.run,
-                acting: request.acting,
-            },
-            neha::record::TaskState::Claimed,
-        )
-        .await
-        .map_err(store_error)?
-        {
-            drafts.insert(0, task);
-        }
         result = json!({
             "request": request.request,
             "entry": entry.entry,
@@ -973,21 +958,6 @@ pub(super) async fn vault_submit(
             )
             .acting(account.id),
         );
-        let task = crate::commands::task_state_draft_for_run(
-            context.store,
-            context.state,
-            crate::commands::BoardRun {
-                bot: request.bot,
-                run: request.run,
-                acting: request.acting,
-            },
-            neha::record::TaskState::Claimed,
-        )
-        .await
-        .map_err(store_error)?;
-        if let Some(task) = task {
-            drafts.insert(0, task);
-        }
         writes.push(VaultValueWrite::Upsert {
             entry: existing.entry,
             owner: request.acting,
@@ -1040,21 +1010,6 @@ pub(super) async fn vault_submit(
             .acting(account.id);
         if structured || ephemeral_run.is_some() {
             draft = draft.at_version(2);
-        }
-        if let Some(task) = crate::commands::task_state_draft_for_run(
-            context.store,
-            context.state,
-            crate::commands::BoardRun {
-                bot: request.bot,
-                run: request.run,
-                acting: request.acting,
-            },
-            neha::record::TaskState::Claimed,
-        )
-        .await
-        .map_err(store_error)?
-        {
-            drafts.push(task);
         }
         drafts.push(draft);
         writes.push(VaultValueWrite::Upsert {

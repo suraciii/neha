@@ -15,7 +15,7 @@ use neha_loop::tools::SCREEN_NAMES;
 use neha_loop::{Decision, RecordedCall as LoopCall};
 use serde_json::Value;
 
-use crate::server::ApiError;
+use crate::error::ApiError;
 use crate::state::{ApprovalView, RuleView, State};
 
 /// Returns the rules a lasting answer to a first screen use records.

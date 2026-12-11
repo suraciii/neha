@@ -25,7 +25,7 @@ use crate::billing::{
     ComputeBillingScope, ComputeCheckContext, ComputeRefusal, ComputeUsageRecordRow,
     check_compute_allowed, reconcile_unsynced_compute_usage,
 };
-use crate::server::{ComputeUsageDebit, DelegatedModels, HostedComputePricing};
+use crate::seam::{ComputeUsageDebit, DelegatedModels, HostedComputePricing};
 use crate::state::SharedState;
 use crate::store::Store;
 
@@ -1159,7 +1159,7 @@ mod tests {
     use super::*;
     use crate::billing::{ComputeBillingScope, StoredQuotaPolicy, build_credit_summary};
     use crate::home::Home;
-    use crate::server::{
+    use crate::seam::{
         BoxFuture, DeploymentModelCatalog, DeploymentModelRuntime, DeploymentUsageDebit,
     };
     use crate::state::State;
