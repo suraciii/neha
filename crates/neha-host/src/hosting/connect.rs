@@ -39,20 +39,20 @@ const SOURCE_KIND: &str = "hosting-connect-source";
 const GLOBAL_PENDING_KIND: &str = "hosting-connect-pending-global";
 
 /// One test-only pause of a browser-connect operation.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 type ConnectPause = (
     std::sync::Arc<tokio::sync::Notify>,
     std::sync::Arc<tokio::sync::Notify>,
 );
 
 /// The test-only pauses of browser-connect starts, keyed by pairing nonce.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 static CONNECT_BIND_PAUSES: std::sync::Mutex<
     Option<std::collections::HashMap<String, ConnectPause>>,
 > = std::sync::Mutex::new(None);
 
 /// The test-only pauses of desktop pairing reads, keyed by pairing nonce.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 static CONNECT_STATUS_PAUSES: std::sync::Mutex<
     Option<std::collections::HashMap<String, ConnectPause>>,
 > = std::sync::Mutex::new(None);
@@ -62,7 +62,7 @@ static CONNECT_STATUS_PAUSES: std::sync::Mutex<
 /// The first notification is reached; the second releases the start. The
 /// nonce scopes the pause so concurrent tests never capture each other's
 /// start.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
 pub(crate) fn pause_connect_bind_for_test(nonce: &str) -> ConnectPause {
     let pause = (
@@ -78,7 +78,7 @@ pub(crate) fn pause_connect_bind_for_test(nonce: &str) -> ConnectPause {
 }
 
 /// Pauses a starting browser connect whose pairing nonce names this pause.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 async fn pause_connect_bind(nonce: &str) {
     let pause = CONNECT_BIND_PAUSES
         .lock()
@@ -95,7 +95,7 @@ async fn pause_connect_bind(nonce: &str) {
 ///
 /// The first notification is reached; the second releases the read. The nonce
 /// scopes the pause so concurrent tests never capture each other's read.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
 pub(crate) fn pause_connect_status_for_test(nonce: &str) -> ConnectPause {
     let pause = (
@@ -111,7 +111,7 @@ pub(crate) fn pause_connect_status_for_test(nonce: &str) -> ConnectPause {
 }
 
 /// Pauses a pairing read whose nonce names this pause.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 async fn pause_connect_status(nonce: &str) {
     let pause = CONNECT_STATUS_PAUSES
         .lock()
@@ -124,7 +124,7 @@ async fn pause_connect_status(nonce: &str) {
 }
 
 /// One failure a test injected into an in-flight browser-connect request.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ConnectFailure {
     /// The deployment-wide pending reservation fails.
@@ -140,13 +140,13 @@ enum ConnectFailure {
 }
 
 /// The injected failures, keyed by pairing nonce or device identifier.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 static CONNECT_FAILURES: std::sync::Mutex<
     Option<std::collections::HashSet<(String, ConnectFailure)>>,
 > = std::sync::Mutex::new(None);
 
 /// Injects one failure for one in-flight browser-connect request.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 fn inject_connect_failure(key: &str, failure: ConnectFailure) {
     CONNECT_FAILURES
         .lock()
@@ -156,7 +156,7 @@ fn inject_connect_failure(key: &str, failure: ConnectFailure) {
 }
 
 /// Takes one injected failure, if it targets this key.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 fn take_connect_failure(key: &str, failure: &ConnectFailure) -> bool {
     let Ok(mut failures) = CONNECT_FAILURES.lock() else {
         return false;
@@ -168,38 +168,46 @@ fn take_connect_failure(key: &str, failure: &ConnectFailure) -> bool {
 }
 
 /// Fails the next deployment-wide pending reservation for one pairing nonce.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
 pub(crate) fn fail_next_connect_global_reservation_for_test(nonce: &str) {
     inject_connect_failure(nonce, ConnectFailure::GlobalReservation);
 }
 
 /// Fails the next write of one transient-state kind for one pairing nonce.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
 pub(crate) fn fail_next_connect_write_for_test(nonce: &str, kind: &str) {
     inject_connect_failure(nonce, ConnectFailure::Write(kind.to_owned()));
 }
 
 /// Fails the next pairing-decision write for one pairing nonce.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
 pub(crate) fn fail_next_connect_pair_decision_for_test(nonce: &str) {
     inject_connect_failure(nonce, ConnectFailure::PairDecision);
 }
 
 /// Fails the next approving-Account lookup for one device.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
 pub(crate) fn fail_next_connect_account_lookup_for_test(device: &str) {
     inject_connect_failure(device, ConnectFailure::AccountLookup);
 }
 
 /// Fails the next browser-Session write for one device.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
 pub(crate) fn fail_next_connect_session_create_for_test(device: &str) {
     inject_connect_failure(device, ConnectFailure::SessionCreate);
+}
+
+/// Returns whether `value` matches the 128-bit base64url shape of a pairing nonce.
+fn valid_connect_nonce(value: &str) -> bool {
+    value.len() == 22
+        && URL_SAFE_NO_PAD
+            .decode(value)
+            .is_ok_and(|bytes| bytes.len() == 16)
 }
 
 /// Answers the pairing status a recorded decision names.
@@ -378,6 +386,9 @@ impl ControlPlane {
         account: Id,
         nonce: &str,
     ) -> Result<ConnectPairStatus, HostingError> {
+        if !valid_connect_nonce(nonce) {
+            return Err(HostingError::NotFound("no such pairing"));
+        }
         let Some(stored) = self
             .auth_state
             .get(PAIR_KIND, nonce)
@@ -406,7 +417,7 @@ impl ControlPlane {
         };
         // A test can hold this read between the nonce and the phone's request
         // to interleave a complete exchange.
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         pause_connect_status(nonce).await;
         let now = auth_state::unix_micros_now();
         let Some((_, device)) = self.load_connect_device(device_id).await? else {
@@ -455,6 +466,9 @@ impl ControlPlane {
         client_name: &str,
         pair_nonce: Option<&str>,
     ) -> Result<ConnectStart, HostingError> {
+        // Drop malformed or oversized nonces before persisting anything into
+        // transient storage; the phone still gets a manual approval code.
+        let pair_nonce = pair_nonce.filter(|nonce| valid_connect_nonce(nonce));
         let source_key = source.to_string();
         let now = auth_state::unix_micros_now();
         let _attempt = self
@@ -553,7 +567,7 @@ impl ControlPlane {
             // The pair is visible from here on; a desktop decision may already
             // have happened. The device row has named its nonce since it was
             // written, so every later decision settles the pair.
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             pause_connect_bind(nonce).await;
         }
         Ok(ConnectStart {
@@ -632,7 +646,7 @@ impl ControlPlane {
         let Ok(value) = serde_json::to_vec(&pair) else {
             return Ok(false);
         };
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if take_connect_failure(nonce, &ConnectFailure::PairDecision) {
             return Err(state_unavailable());
         }
@@ -704,7 +718,7 @@ impl ControlPlane {
                 // disabled or missing Account is a terminal decision, while a
                 // transient lookup failure leaves the request for the next
                 // poll instead of burning it.
-                #[cfg(feature = "test-support")]
+                #[cfg(any(test, feature = "test-support"))]
                 if take_connect_failure(device, &ConnectFailure::AccountLookup) {
                     return Err(state_unavailable());
                 }
@@ -744,9 +758,9 @@ impl ControlPlane {
                 // the response header and is never written down.
                 let token = store::random_token();
                 let token_hash = store::hash_token(&token);
-                #[cfg(feature = "test-support")]
+                #[cfg(any(test, feature = "test-support"))]
                 let session_failed = take_connect_failure(device, &ConnectFailure::SessionCreate);
-                #[cfg(not(feature = "test-support"))]
+                #[cfg(not(any(test, feature = "test-support")))]
                 let session_failed = false;
                 let session = if session_failed {
                     Err("a test requested the Session write to fail".to_owned())
@@ -997,13 +1011,13 @@ impl ControlPlane {
         now: i64,
         pair_nonce: Option<&str>,
     ) -> Result<RateLimitPermit, HostingError> {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if pair_nonce
             .is_some_and(|nonce| take_connect_failure(nonce, &ConnectFailure::GlobalReservation))
         {
             return Err(state_unavailable());
         }
-        #[cfg(not(feature = "test-support"))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let _ = pair_nonce;
         self.auth_state
             .reserve_rate(
@@ -1027,13 +1041,13 @@ impl ControlPlane {
         expires_at: i64,
         pair_nonce: Option<&str>,
     ) -> Result<(), ()> {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if pair_nonce.is_some_and(|nonce| {
             take_connect_failure(nonce, &ConnectFailure::Write(kind.to_owned()))
         }) {
             return Err(());
         }
-        #[cfg(not(feature = "test-support"))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let _ = pair_nonce;
         self.auth_state
             .put(kind, key, value, expires_at)
