@@ -212,6 +212,10 @@ A failure records one `hosting.email.failed` event with the purpose, the HTTP st
 
 The request's recipient address, gateway token, and code are removed from that event, and no other part of the gateway's answer is kept. The invitation and Account-verification endpoints still answer only that the email could not be sent; the OTP and reset request endpoints answer `{ "sent": true }` uniformly and record a failure only in that event.
 
+An SMTP relay reports the same event with only its numeric reply code and one locally generated sentence. `mail relay rejected the message with SMTP <code>` or `mail relay deferred the message with SMTP <code>` names the reply, and a failure without a reply is `the mail relay could not be reached (<class>)`.
+
+The class is dns, connection, tls, timeout, or other. The relay's reply text, URL, credentials, and the recipient never appear.
+
 Only an Operator MAY prove delivery through `POST /api/host/admin/mail/test` with `{"to": "<address>"}`. The request MUST carry the Deployment Origin and a fresh Operator Session, and it shares the per-address and per-source code rate limits.
 
 An unconfigured gateway answers `503`; an unreachable or refusing gateway answers `502 email_failed` with its status and scrubbed fragment, which only the authenticated Operator sees. A rejected address answers `400 invalid_email`, and an exceeded limit answers `429`.
