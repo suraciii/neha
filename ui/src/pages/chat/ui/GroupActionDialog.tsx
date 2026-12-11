@@ -81,9 +81,10 @@ export default function GroupActionDialog(props: GroupActionDialogProps) {
         <header class="dialog__head">
           <h2 class="dialog__title">{title()}</h2>
           <button
-            class="dialog__close"
+            class="icon-btn dialog__close"
             type="button"
             aria-label={t("group.action.close")}
+            title={t("group.action.close")}
             disabled={busy()}
             onClick={close}
           >

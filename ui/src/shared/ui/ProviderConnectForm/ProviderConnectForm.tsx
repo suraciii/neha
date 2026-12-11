@@ -1337,7 +1337,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               }}
             />
             <button
-              class="icon-btn provider-key-field__toggle"
+              class="icon-btn icon-btn--lg icon-btn--outline provider-key-field__toggle"
               type="button"
               aria-label={showKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
               title={showKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}

@@ -328,11 +328,19 @@
     padding: 8px 12px;
     line-height: 1.4;
     text-align: left;
+    white-space: normal;
   }
 
   .question__text {
-    min-height: 64px;
+    min-height: 88px;
     resize: vertical;
+  }
+
+  .question__form .approval__actions,
+  .credential__form .approval__actions {
+    margin-top: 2px;
+    padding-top: 0;
+    border-top: 0;
   }
 
   .question:focus {
@@ -536,6 +544,9 @@
     .approval__actions .btn,
     .question__option {
       width: 100%;
+      height: auto;
+      padding-block: 8px;
+      white-space: normal;
     }
   }
 }

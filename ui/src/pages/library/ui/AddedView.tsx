@@ -256,7 +256,7 @@ export default function AddedView(props: AddedViewProps) {
                 confirmLabel={t("common.remove")}
                 hint={t("plugins.customMcp.removeHint", { name: server.name })}
                 disabled={props.busy}
-                actionClass="btn btn--danger btn--compact"
+                actionClass="btn btn--danger btn--sm"
                 onArm={() => setRemoveArmed(true)}
                 onCancel={() => setRemoveArmed(false)}
                 onConfirm={async () => {
@@ -354,7 +354,7 @@ export default function AddedView(props: AddedViewProps) {
                 confirmLabel={t("common.remove")}
                 hint={t("plugins.customSkill.removeHint", { name: skill().name })}
                 disabled={props.busy}
-                actionClass="btn btn--danger btn--compact"
+                actionClass="btn btn--danger btn--sm"
                 onArm={() => setRemoveArmed(true)}
                 onCancel={() => setRemoveArmed(false)}
                 onConfirm={async () => {

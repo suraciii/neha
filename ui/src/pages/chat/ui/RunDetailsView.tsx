@@ -756,7 +756,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     >
       <header class="run-details__head">
         <button
-          class="run-details__back"
+          class="icon-btn page__back run-details__back"
           ref={back}
           type="button"
           data-run-details-back
