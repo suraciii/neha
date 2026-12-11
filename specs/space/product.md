@@ -120,7 +120,7 @@ Closing the desktop app's window keeps its Local Space running in the background
 
 A User joins a Space with a Space invitation. [Identity](../identity/product.md) covers Space invitations, Accounts, and sign-in; [Client](../client/product.md#settings) owns their Settings placement.
 
-A connected client shows the User's Bots, Chats, and Groups, the same on every client.
+A connected client shows the User's Bots, Chats, Groups, and Boards, the same on every client.
 
 ## Who can read the record
 
@@ -166,8 +166,8 @@ Every Run has a wall-clock limit and an Action limit. The Space's `[limits]` con
 | Wall-clock time | Subagent Run | 30 minutes |
 | Actions | Subagent Run | 100 |
 | Nested Subagents | Subagent | 1 |
-| Automatic Subagent wake-ups | Each User Message | 8 |
-| Consecutive automatic Handoffs | Each Group Thread | 8 |
+| Automatic Subagent wake-ups | Each User Message (or Board Task Run) | 8 |
+| Consecutive automatic Handoffs | Each Group or Board Thread | 8 |
 
 At either per-Run limit, the Run stops before its next Action. The source Conversation states which limit applied, the observed value, and the configured limit. Other Runs continue.
 
@@ -211,7 +211,7 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
    Leaving ends the Member's access and sessions at once, keeps authored history, cancels active and queued Runs before cleanup, and disposes of the Member's Bots, Automations, Vault entries, personal MCP credentials, and Computers. Shared Pages move to the Space Owner as read-only; Groups choose an in-Group successor. Rejoining requires a new Space invitation.
 
-- A shared Page keeps its People, Space, or Group audience after it moves to the Space Owner; only `read_only` changes. A Page another User owns through a shared Bot is archived read-only instead of being deleted with that Bot.
+- A shared Page keeps its People, Space, Group, or Board audience after it moves to the Space Owner; only `read_only` changes. A Page another User owns through a shared Bot is archived read-only instead of being deleted with that Bot.
 - Space-side cleanup is idempotent. If it cannot finish, the Host answers `503 cleanup_pending`; clients treat that as a successful leave.
 
   Cleanup retries when the Space opens and in the background. A new Space invitation returns `409 membership_cleanup_pending` until the previous cleanup finishes.

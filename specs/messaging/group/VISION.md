@@ -35,9 +35,9 @@ Approvals stay in the Group because that is where the work was given. Any User w
 
 ## What this enables
 
-- Visible Handoffs between Bots.
+- Visible Handoffs between Bots directly inside a Group.
 - A team of Neha's Bots for one outcome, with every step in one window.
-- Tasks on Thread Roots, with a Board scheduling the work.
+- Promoting a Group Thread Root onto a [Board](../../board/product.md) when a discussion grows into tracked work.
 
 ## User stories
 
