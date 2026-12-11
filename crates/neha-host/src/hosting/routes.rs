@@ -26,7 +26,7 @@ use neha_space::identity::SessionClient;
 use super::mail::{MailLocale, MailTestError};
 use super::{
     AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminSpaceCreditDetail, ControlPlane,
-    EmailOtpOutcome, HostAccount, HostSession, HostSpace, HostingError,
+    EmailChangeOutcome, EmailOtpOutcome, HostAccount, HostSession, HostSpace, HostingError,
     SpaceInvitationRegistration,
 };
 
@@ -88,6 +88,8 @@ pub(super) fn router(hosting: Arc<ControlPlane>) -> Router {
             post(request_account_email_verification),
         )
         .route("/api/host/email/verify", post(verify_account_email))
+        .route("/api/host/email/change/request", post(request_email_change))
+        .route("/api/host/email/change/confirm", post(confirm_email_change))
         .route("/api/host/logout", post(logout))
         .route("/api/host/sessions", get(list_sessions))
         .route("/api/host/sessions/{id}", delete(revoke_session))
@@ -356,6 +358,11 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::EmailTaken) => {
                 Self::forbidden("that email is already registered")
             }
+            HostingError::EmailTaken => Self {
+                status: StatusCode::CONFLICT,
+                code: "email_taken",
+                message: "that email is already registered".to_owned(),
+            },
             HostingError::Host(super::HostError::UsernameTaken) => {
                 Self::forbidden("that username is already registered")
             }
@@ -770,6 +777,21 @@ struct VerifyAccountEmail {
 }
 
 #[derive(Deserialize)]
+struct RequestEmailChange {
+    email: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    totp: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConfirmEmailChange {
+    email: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
 struct CreateInvitationRequest {
     quota: u32,
 }
@@ -873,10 +895,10 @@ pub use neha_host_api::routes::{
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
     AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
-    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe,
-    HostSpaceMemberView, HostSpaceMembersResponse, InvitationsResponse, MailTestResponse,
-    SessionView, SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse,
-    UrlResponse,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
+    EmailChangeResponse, HostMe, HostSpaceMemberView, HostSpaceMembersResponse,
+    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete,
+    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 
 pub(super) fn account_json(account: &HostAccount) -> Value {
@@ -1679,6 +1701,67 @@ async fn verify_account_email(
         .verify_account_email(&authed.account, &request.code)
         .await?;
     Ok(Json(account_json(&account)))
+}
+
+async fn request_email_change(
+    State(hosting): State<Arc<ControlPlane>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    authed: HostAuthed,
+    Json(request): Json<RequestEmailChange>,
+) -> Result<Json<EmailChangeResponse>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let outcome = hosting
+        .request_email_change(
+            source,
+            &authed.account,
+            authed.session.id,
+            &request.email,
+            request.password.as_deref(),
+            request.totp.as_deref(),
+            mail_locale(&headers),
+        )
+        .await?;
+    Ok(Json(match outcome {
+        EmailChangeOutcome::CodeSent => EmailChangeResponse {
+            sent: true,
+            account: None,
+        },
+        EmailChangeOutcome::Changed(account) => EmailChangeResponse {
+            sent: false,
+            account: Some(account),
+        },
+    }))
+}
+
+async fn confirm_email_change(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<ConfirmEmailChange>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    match hosting
+        .confirm_email_change(
+            &authed.account,
+            authed.session.id,
+            &request.email,
+            &request.code,
+            mail_locale(&headers),
+        )
+        .await
+    {
+        Ok(account) => Ok(Json(account_json(&account)).into_response()),
+        Err(super::HostingError::NotificationPending) => Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({"notification": "pending"})),
+        )
+            .into_response()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn logout(

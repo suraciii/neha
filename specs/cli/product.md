@@ -55,7 +55,7 @@ Every sign-in saves a `HostCredential`. The same Host Session token authenticate
 | Command group | Commands | Authority |
 | --- | --- | --- |
 | Account | `neha login [--url ROOT] [--name IDENTIFIER] [--password] [--device-code] [--code CODE]`, `neha join <link> [--email EMAIL] [--name DISPLAY_NAME]`, `neha logout [--all]`, `neha whoami` | Control Plane |
-| Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha device approve` | Control Plane |
+| Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha email change <new-email>`, `neha device approve` | Control Plane |
 | Browser connect | `neha connect-qr [--watch]` | Selected Deployment |
 | Space Members and invitations | `neha user list\|role\|transfer\|remove`, `neha invitation create [--for LABEL]\|list\|revoke` | Selected Space, or `--target` |
 | Space lifecycle | `neha space list\|create\|use\|rename\|leave\|delete` | Selected Space or deployment directory |
@@ -101,6 +101,10 @@ The terminal saves its session credential only after the approved token works fo
 `neha password` reads the current and new passwords without echoing them, changes the password, and keeps this client signed in while the Account's other clients are signed out. `neha password reset [--email <email>] [--server URL]` requests a reset code and sets a new password when email delivery is available.
 
 `neha email verify` verifies a Hosted Account's email. `neha authenticator setup` starts Authenticator enrollment, `confirm` enables it, and `remove` removes the caller's Authenticator with a current code.
+
+`neha email change <new-email>` changes a Hosted Account's sign-in address. It MUST confirm the current password when the Account has a password, and a current Authenticator code when the Account has an Authenticator.
+
+A Deployment that delivers email sends a six-digit code to the new address. Every change ends the Account's other Host Sessions, and a Deployment that cannot deliver email refuses a verified address while moving an unverified one directly. A Local Deployment has no email to change.
 
 ## Multiple Spaces
 
@@ -799,6 +803,8 @@ The list is live: answering, skipping, an expiry, or a Run ending removes the it
 Only the creator and the Bot's owner MAY pause, resume, run, or delete an Automation. No command creates or directly edits one; the User asks the Bot in a Chat or Group.
 
 `neha email verify` sends a code to the signed-in deployment Account's email and verifies it. `neha password reset --email <email> [--server <root>]` requests a password-reset code and sets a new password. It removes the unified credential because every Session ends.
+
+`neha email change <new-email>` reads the current password and Authenticator code when the Account has them. With email delivery it sends a six-digit code to the new address, and it prints `Changed the email to <address>.` after the Deployment accepts the change.
 
 Before `user remove` or `space leave` confirmation, the CLI prints aggregate counts of the affected Bots, shared Bots, other Members' Automations, shared and private Pages, and Groups needing a successor. A failed preview says the impact is unknown and does not block the action. `--yes` prints the same counts without prompting.
 

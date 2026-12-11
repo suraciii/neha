@@ -27,6 +27,7 @@ mod admin;
 mod admission;
 mod billing;
 mod dual_origin;
+mod email_change;
 mod identity;
 mod invitations;
 mod mail_smtp;

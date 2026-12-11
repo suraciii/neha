@@ -647,6 +647,34 @@ impl ControlPlane {
         Ok(self.store.has_authenticator(account).await?)
     }
 
+    /// Confirms one current RFC 6238 step for an Account change.
+    ///
+    /// The refusal is the same uniform invalid-code answer an Email code uses,
+    /// so a caller cannot learn which factor failed. The step is proved but not
+    /// spent: the change itself stays gated by its own Email code.
+    pub(super) async fn confirm_authenticator_step(
+        &self,
+        account: Id,
+        code: &str,
+    ) -> Result<(), HostingError> {
+        if !self.authenticators.reserve_confirmation(account).await {
+            return Err(HostingError::RateLimited);
+        }
+        let stored = self
+            .store
+            .authenticator(account)
+            .await?
+            .filter(|stored| stored.confirmed)
+            .ok_or_else(ControlPlane::invalid_email_code)?;
+        let seed = self.open_authenticator(account, &stored.sealed_seed)?;
+        if authenticator::matches(&seed, code, authenticator::unix_now()).is_none() {
+            authenticator::log_refusal("email_change", account);
+            return Err(ControlPlane::invalid_email_code());
+        }
+        self.authenticators.clear_confirmation(account).await;
+        Ok(())
+    }
+
     /// Starts a CLI device login with per-source admission.
     pub(super) async fn start_device_login(
         &self,

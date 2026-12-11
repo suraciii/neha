@@ -401,6 +401,14 @@ In `Subdomain`, the root holds the Host Session cookie and a Space receives its 
 
 The `Authorization` header remains for the CLI and other native clients. The browser client does not use it.
 
+## Account security
+
+The multi-Space root Account page and a Single-Space Deployment's inline Account form offer the email change flow. It asks for the new address and, when the Account has them, the current password and the current Authenticator code.
+
+When the Deployment delivers email, the flow then asks for the six-digit Email code sent to the new address. A Deployment that cannot deliver email changes an unverified address directly and answers the updated Account, so the client refreshes the Account after every request.
+
+A Local Deployment offers no email change and hides the flow.
+
 ## Browser connect
 
 `/connect` is a Space page the server owns, like `/device` and `/login`. It names the Space from `space_name`, falls back to the configuration's `domain`, and uses `Neha` when the configuration is unavailable. The service worker passes it to the server and never answers it from the shell cache.

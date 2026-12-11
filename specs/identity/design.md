@@ -89,6 +89,22 @@ An Account created without a password (through Email code sign-up) stores an emp
 
 A retried Session or password operation returns its recorded redacted answer without repeating the effect. The Control Plane never stores a password or password guess in that answer.
 
+## Changing the sign-in email
+
+`POST /api/host/email/change/request` accepts `{ "email", "password"?, "totp"? }` from one signed-in Session. It answers `{ "sent": true }` after mailing a six-digit code to the new address, or `{ "sent": false, "account": {…} }` when the Deployment changed the address directly.
+
+`POST /api/host/email/change/confirm` accepts `{ "email", "code" }` and answers the updated Account. A wrong or expired code is `400 invalid_email_code`, a taken address is `409 email_taken`, and a missing or wrong credential at request time is `400 invalid_current_password`.
+
+Both routes refuse a Local Deployment with `400 invalid_argument`. The address rules of [Identifiers](#identifiers) apply to the new address, and the request refuses the Account's current address, compared without case.
+
+The code lives under the `email-change:<account_id>` purpose and is bound to the new address. The request reserves no address; the confirm transaction spends the code and sets the address under the store's unique constraint, so a concurrent owner is refused.
+
+A password-protected Account MUST present its current password, and an Account with a confirmed Authenticator MUST present a current code. Both checks apply when both factors exist. A verified Account on a Deployment that cannot deliver email is refused with `503`, and an unverified one changes directly while staying unverified.
+
+The confirm keeps the calling Session and ends the Account's other Sessions and their Space credentials, then broadcasts the revocation to each Space. When the previous address was verified, the Control Plane sends it a code-free, link-free notice naming the Deployment; no notice failure fails the committed change.
+
+A change that marks an unverified Account verified runs the same one-time initial credit grant as Account email verification.
+
 ## Identifiers
 
 A Local Account has one unique username. Registration and sign-in fold the case of its ASCII letters for comparison, and the display name defaults to the username.

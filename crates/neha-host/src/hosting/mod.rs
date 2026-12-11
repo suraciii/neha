@@ -87,10 +87,10 @@ pub use routes::{
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
     AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
-    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe,
-    HostSpaceMemberView, HostSpaceMembersResponse, InvitationsResponse, MailTestResponse,
-    SessionView, SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse,
-    UrlResponse,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
+    EmailChangeResponse, HostMe, HostSpaceMemberView, HostSpaceMembersResponse,
+    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete,
+    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
@@ -511,6 +511,16 @@ pub struct OpenRegistration {
     pub space_url: Option<String>,
 }
 
+/// The outcome of requesting an Account email change.
+#[derive(Clone, Debug)]
+pub(crate) enum EmailChangeOutcome {
+    /// The Deployment sent a six-digit code to the new address and changed
+    /// nothing yet.
+    CodeSent,
+    /// The Deployment cannot deliver email, so it changed the address at once.
+    Changed(HostAccount),
+}
+
 /// A running multi-Space deployment.
 pub struct RunningHosting {
     /// The address the listener bound.
@@ -857,6 +867,9 @@ pub enum HostingError {
     /// The current password offered for a credential change does not match.
     #[error("the current password is not correct")]
     InvalidCurrentPassword,
+    /// The requested email address belongs to another Account.
+    #[error("that email is already registered")]
+    EmailTaken,
     /// The configuration or request is unusable.
     #[error("{0}")]
     Message(String),

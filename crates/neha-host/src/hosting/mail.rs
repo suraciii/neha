@@ -493,8 +493,12 @@ pub(crate) enum MailPurpose {
     SpaceInvite,
     /// Account email verification code.
     Account,
+    /// The code that confirms a new Account email address.
+    EmailChange,
     /// Password reset code.
     Reset,
+    /// The notice an Account's previous address receives after a change.
+    EmailChangeNotice,
     /// The Operator connectivity test; only [`test_message`] renders it.
     Test,
 }
@@ -507,7 +511,9 @@ impl MailPurpose {
             Self::Invite => "invite",
             Self::SpaceInvite => "space_invite",
             Self::Account => "account",
+            Self::EmailChange => "email_change",
             Self::Reset => "reset",
+            Self::EmailChangeNotice => "email_change_notice",
             Self::Test => "test",
         }
     }
@@ -533,7 +539,8 @@ struct PurposeCopy {
 
 /// Renders one 6-digit-code message.
 ///
-/// [`MailPurpose::Test`] is not a code purpose; [`test_message`] renders it.
+/// [`MailPurpose::Test`] and [`MailPurpose::EmailChangeNotice`] are not code
+/// purposes; [`test_message`] and [`notice_message`] render them.
 pub(crate) fn code_message(
     purpose: MailPurpose,
     locale: MailLocale,
@@ -565,6 +572,12 @@ pub(crate) fn code_message(
             english_intent: "verify your Neha Account email address",
             chinese_intent: "验证你的 Neha 账户邮箱",
         },
+        MailPurpose::EmailChange => PurposeCopy {
+            english_subject: "Your Neha email change code",
+            chinese_subject: "你的 Neha 邮箱变更验证码",
+            english_intent: "confirm this new email address for your Neha Account",
+            chinese_intent: "确认这个 Neha 账户的新邮箱地址",
+        },
         MailPurpose::Reset => PurposeCopy {
             english_subject: "Your Neha password reset code",
             chinese_subject: "你的 Neha 密码重置验证码",
@@ -573,6 +586,10 @@ pub(crate) fn code_message(
         },
         // The connectivity test has no code; its only renderer is `test_message`.
         MailPurpose::Test => unreachable!("the Operator connectivity test has no code"),
+        // The old-address notice has no code either; `notice_message` renders it.
+        MailPurpose::EmailChangeNotice => {
+            unreachable!("the email address change notice has no code")
+        }
     };
     let (subject, text, html) = match locale {
         MailLocale::En => (
@@ -592,6 +609,91 @@ pub(crate) fn code_message(
             code_html(&copy, locale, domain, code),
         ),
     };
+    MailMessage {
+        subject,
+        text,
+        html,
+    }
+}
+
+/// Renders the notice an Account's previous address receives after a change.
+///
+/// The message names the Deployment and the address it reached, and it carries
+/// no code and no link: it only tells a reader who did not make the change whom
+/// to contact. `address` is the previous address, omitted when the caller has
+/// none.
+pub(crate) fn notice_message(
+    locale: MailLocale,
+    domain: &str,
+    address: Option<&str>,
+) -> MailMessage {
+    let previous = address.filter(|address| !address.is_empty());
+    let (subject, lang, text, lead, previous_html, advice) = match locale {
+        MailLocale::En => {
+            let previous_text = previous
+                .map(|address| {
+                    format!(
+                        "\n\nThis message went to {address}, the address the Account used before the change."
+                    )
+                })
+                .unwrap_or_default();
+            (
+                "Your Neha email address changed".to_owned(),
+                "en",
+                format!(
+                    "The sign-in email address for your Neha Account on {domain} changed.{previous_text}\n\nIf you did not change this address, contact the Operator of {domain} now."
+                ),
+                format!(
+                    "The sign-in email address for your Neha Account on {} changed.",
+                    escape_html(domain)
+                ),
+                previous.map(|address| {
+                    format!(
+                        "This message went to {}, the address the Account used before the change.",
+                        escape_html(address)
+                    )
+                }),
+                format!(
+                    "If you did not change this address, contact the Operator of {} now.",
+                    escape_html(domain)
+                ),
+            )
+        }
+        MailLocale::Zh => {
+            let previous_text = previous
+                .map(|address| {
+                    format!("\n\n这封邮件发送到变更前的地址 {address}，该账户此前用它登录。")
+                })
+                .unwrap_or_default();
+            (
+                "你的 Neha 邮箱地址已变更".to_owned(),
+                "zh-CN",
+                format!(
+                    "你在 {domain} 上的 Neha 账户的登录邮箱地址已变更。{previous_text}\n\n如果这不是你发起的变更，请立即联系 {domain} 的 Operator。"
+                ),
+                format!(
+                    "你在 {} 上的 Neha 账户的登录邮箱地址已变更。",
+                    escape_html(domain)
+                ),
+                previous.map(|address| {
+                    format!(
+                        "这封邮件发送到变更前的地址 {}，该账户此前用它登录。",
+                        escape_html(address)
+                    )
+                }),
+                format!(
+                    "如果这不是你发起的变更，请立即联系 {} 的 Operator。",
+                    escape_html(domain)
+                ),
+            )
+        }
+    };
+    let mut paragraphs: Vec<(&str, &str)> = vec![(LEAD_STYLE, &lead)];
+    if let Some(previous_html) = previous_html.as_deref() {
+        paragraphs.push((NOTE_STYLE, previous_html));
+    }
+    paragraphs.push((MUTED_STYLE, &advice));
+    let html = html_page(lang, &escape_html(&subject), &paragraphs);
     MailMessage {
         subject,
         text,
@@ -725,11 +827,12 @@ fn escape_html(value: &str) -> String {
 mod tests {
     use super::*;
 
-    const CODE_PURPOSES: [MailPurpose; 5] = [
+    const CODE_PURPOSES: [MailPurpose; 6] = [
         MailPurpose::EmailOtp,
         MailPurpose::Invite,
         MailPurpose::SpaceInvite,
         MailPurpose::Account,
+        MailPurpose::EmailChange,
         MailPurpose::Reset,
     ];
 
@@ -740,6 +843,7 @@ mod tests {
             (MailPurpose::Invite, "Your Neha invitation code"),
             (MailPurpose::SpaceInvite, "Space invitation code"),
             (MailPurpose::Account, "Your Neha email verification code"),
+            (MailPurpose::EmailChange, "Your Neha email change code"),
             (MailPurpose::Reset, "Your Neha password reset code"),
         ];
         for (purpose, subject) in subjects {
@@ -858,5 +962,41 @@ mod tests {
         }
         let escaped = test_message(MailLocale::En, "neha&co.test");
         assert!(escaped.html.contains("neha&amp;co.test"));
+    }
+
+    #[test]
+    fn the_old_address_notice_names_the_deployment_and_carries_no_code_or_link() {
+        for locale in [MailLocale::En, MailLocale::Zh] {
+            let message = notice_message(locale, "neha.test", Some("old@example.com"));
+            assert!(message.text.contains("neha.test"), "{}", message.text);
+            assert!(message.text.contains("old@example.com"), "{}", message.text);
+            assert!(
+                !message.text.contains("http://") && !message.text.contains("https://"),
+                "{}",
+                message.text
+            );
+            assert!(
+                !message
+                    .text
+                    .split(|character: char| !character.is_ascii_digit())
+                    .any(|digits| digits.len() == 6),
+                "the notice must carry no code: {}",
+                message.text
+            );
+            assert!(message.html.contains("neha.test"));
+            assert!(message.html.contains("old@example.com"));
+        }
+        assert_eq!(
+            notice_message(MailLocale::En, "neha.test", Some("old@example.com")).subject,
+            "Your Neha email address changed"
+        );
+        // The renderer accepts a caller that knows no previous address, and it
+        // still names the deployment without inventing an address.
+        let without = notice_message(MailLocale::En, "neha.test", None);
+        assert!(without.text.contains("neha.test"));
+        assert!(!without.text.contains("This message went to"));
+        let escaped = notice_message(MailLocale::En, "neha&co.test", Some("a<b>@example.com"));
+        assert!(escaped.html.contains("neha&amp;co.test"));
+        assert!(escaped.html.contains("a&lt;b&gt;@example.com"));
     }
 }

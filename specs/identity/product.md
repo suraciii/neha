@@ -39,7 +39,7 @@ An Operator MAY make an Account invitation with a Space quota. It admits one Acc
 
 Redeeming it creates the Account and its first Host Session together. An existing Account MAY accept an Account invitation to raise its Space quota; an Account invitation whose quota the Account already meets is not used. An Account invitation never makes its holder an Operator.
 
-When a Deployment sends email, an **Email code** is a six-digit code sent to prove control of an email address for an Account invitation, a Space invitation that creates an Account, or a password reset. Each Email code lasts five minutes, MAY be tried five times, and is used once.
+When a Deployment sends email, an **Email code** is a six-digit code sent to prove control of an email address for an Account invitation, a Space invitation that creates an Account, a password reset, or an email address change. Each Email code lasts five minutes, MAY be tried five times, and is used once.
 
 Redeeming an Account invitation MUST verify the chosen email with an Email code when the Deployment sends email.
 
@@ -158,6 +158,14 @@ A signed-in client shows its Session in every Space it opens. Before each comman
 
 Changing a password verifies the current password and ends the Account's other Sessions. The Session that changed the password stays signed in.
 
+## Changing the sign-in email
+
+A signed-in Account MAY change the email address it signs in with. The new address MUST pass the same email rules as registration, and an address another Account already owns MUST be refused.
+
+When the Deployment delivers email, a verified Account MUST prove the new address with an Email code sent there. A Deployment that cannot deliver email MUST refuse a verified address change, and MAY move an unverified one directly.
+
+A change ends every other Host Session of the Account and keeps the Session that made it. When the previous address was verified, the Control Plane also sends it a notice naming the Deployment; that notice carries no code and never fails the change.
+
 ## Inviting
 
 Every Deployment offers Space invitations in the Space's Settings. The Space Owner or an Admin makes a link and QR code that admit one Account by default, or up to a configured use limit (including unlimited until expiry or revocation).
@@ -213,7 +221,3 @@ The computer's dialog names the phone's client and shows the same code; the User
 An approved phone receives an ordinary browser Session, which appears in the Account's Session list and can be revoked like any other. A denied, expired, or used request, an unknown code, and a disabled Account issue no Session.
 
 A leaked nonce at most surfaces an attacker's request in the computer's dialog, and grants nothing without the User's approval.
-
-## Gaps
-
-- An Account cannot change its email address.

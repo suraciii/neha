@@ -971,7 +971,7 @@ impl ControlPlane {
         }
     }
 
-    pub(super) fn invalid_email_code() -> HostingError {
+    pub(crate) fn invalid_email_code() -> HostingError {
         HostingError::Message("the email code is not valid or has expired".to_owned())
     }
 
@@ -1208,6 +1208,184 @@ impl ControlPlane {
         Ok(())
     }
 
+    /// Requests an Account email change, proving every configured credential.
+    ///
+    /// A Deployment that delivers email sends a six-digit code to the new
+    /// address and changes nothing yet. One that cannot deliver email refuses a
+    /// verified address and moves an unverified one at once.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_email_change(
+        &self,
+        source: IpAddr,
+        account: &HostAccount,
+        caller: Id,
+        email: &str,
+        password: Option<&str>,
+        totp: Option<&str>,
+        locale: MailLocale,
+    ) -> Result<EmailChangeOutcome, HostingError> {
+        if !self.policy.security.require_email {
+            return Err(HostingError::Message(
+                EMAIL_INVITATIONS_UNAVAILABLE.to_owned(),
+            ));
+        }
+        let email = store::normalize_email(email)?;
+        if account
+            .email
+            .as_deref()
+            .is_some_and(|current| current.eq_ignore_ascii_case(&email))
+        {
+            return Err(HostError::Invalid("that is already your email".to_owned()).into());
+        }
+        if self.store.account_by_email(&email).await?.is_some() {
+            return Err(HostingError::EmailTaken);
+        }
+        if self.has_password(account.id).await? {
+            let password = password.ok_or(HostingError::InvalidCurrentPassword)?;
+            self.confirm_current_password(account.id, password).await?;
+        }
+        if self.has_authenticator(account.id).await? {
+            let totp = totp.ok_or_else(Self::invalid_email_code)?;
+            self.confirm_authenticator_step(account.id, totp).await?;
+        }
+        if self.verification_required() {
+            self.reserve_code_request(source, &email).await?;
+            let code = self
+                .store
+                .create_email_code(
+                    &store::email_change_code_purpose(account.id),
+                    &email,
+                    EMAIL_CODE_TTL,
+                )
+                .await?;
+            self.send_mail(&email, MailPurpose::EmailChange, locale, &code)
+                .await?;
+            return Ok(EmailChangeOutcome::CodeSent);
+        }
+        if account.email_verified {
+            return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
+        }
+        let space_ids = self.account_space_ids(account.id).await?;
+        let (changed, revoked) = self
+            .store
+            .change_email(account.id, caller, &email, false)
+            .await
+            .map_err(email_change_store_error)?
+            .ok_or(HostingError::NotFound("no such Account"))?;
+        self.space_control()?
+            .notify_revoked_sessions(&space_ids, &revoked, false)
+            .await?;
+        Ok(EmailChangeOutcome::Changed(changed))
+    }
+
+    /// Confirms one email-change code and replaces the Account address.
+    ///
+    /// The store spends the code, replaces the address, and ends every other
+    /// Session in one transaction. The previous address receives a non-code
+    /// notice asynchronously, so a mail failure never fails a committed change.
+    pub async fn confirm_email_change(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        caller: Id,
+        email: &str,
+        code: &str,
+        locale: MailLocale,
+    ) -> Result<HostAccount, HostingError> {
+        if !self.policy.security.require_email {
+            return Err(HostingError::Message(
+                EMAIL_INVITATIONS_UNAVAILABLE.to_owned(),
+            ));
+        }
+        let email = store::normalize_email(email)?;
+        let space_ids = self.account_space_ids(account.id).await?;
+        let (changed, revoked) = self
+            .store
+            .change_email_with_code(
+                account.id,
+                caller,
+                &email,
+                code,
+                self.verification_required(),
+            )
+            .await
+            .map_err(email_change_store_error)?
+            .ok_or_else(Self::invalid_email_code)?;
+        // The commit above is final: the previous address is informed in the
+        // background, and a delivery failure only records its one event.
+        if account.email_verified {
+            let hosting = Arc::clone(self);
+            let previous = account.email.clone().unwrap_or_default();
+            tokio::spawn(async move {
+                let _ = hosting.send_email_change_notice(&previous, locale).await;
+            });
+        }
+        if !account.email_verified && changed.email_verified {
+            self.grant_initial_credit_if_eligible(&changed).await;
+        }
+        self.space_control()?
+            .notify_revoked_sessions(&space_ids, &revoked, false)
+            .await?;
+        Ok(changed)
+    }
+
+    /// Proves the caller's current password under the bounded hashing pool.
+    async fn confirm_current_password(
+        &self,
+        account: Id,
+        password: &str,
+    ) -> Result<(), HostingError> {
+        let hash = self
+            .store
+            .account_password_hash(account)
+            .await?
+            .ok_or(HostingError::InvalidCurrentPassword)?;
+        let password = password.to_owned();
+        let permit = Arc::clone(&self.password_work)
+            .acquire_owned()
+            .await
+            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let matched = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::identity::password_matches(&hash, &password)
+        })
+        .await
+        .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))?;
+        if matched {
+            Ok(())
+        } else {
+            Err(HostingError::InvalidCurrentPassword)
+        }
+    }
+
+    /// Delivers the previous-address notice after a committed address change.
+    ///
+    /// A failure is recorded once and never reported: the change already
+    /// committed, and the notice only informs an inbox that may no longer be
+    /// the Account's.
+    async fn send_email_change_notice(
+        &self,
+        to: &str,
+        locale: MailLocale,
+    ) -> Result<(), HostingError> {
+        let Some(mailer) = self.config.mailer.as_ref() else {
+            return Ok(());
+        };
+        let message = mail::notice_message(locale, &self.config.domain, Some(to));
+        if let Err(failure) = mail::deliver(&self.mail_http, mailer, to, &message).await {
+            mail::log_failure(
+                MailPurpose::EmailChangeNotice,
+                to,
+                None,
+                mailer.secret(),
+                &failure,
+            );
+            return Err(HostingError::Message(
+                "the email could not be sent".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Returns the cookie attributes a host session uses for one request.
     ///
     /// The name and `Secure` attribute follow the origin the request reached:
@@ -1254,5 +1432,13 @@ impl ControlPlane {
         } else {
             "Strict"
         }
+    }
+}
+
+/// Maps a store refusal on an address change onto its public answer.
+fn email_change_store_error(error: HostError) -> HostingError {
+    match error {
+        HostError::EmailTaken => HostingError::EmailTaken,
+        other => other.into(),
     }
 }
