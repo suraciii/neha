@@ -317,11 +317,9 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         }
         ComputerCommand::Grant { computer, bot } => {
             let credential = Credential::load()?;
-            let result: ComputerGrantResult = client::command_typed(
-                &credential,
-                CommandCall::ComputerGrantAdd { computer, bot },
-            )
-            .await?;
+            let result: ComputerGrantResult =
+                client::command_typed(&credential, CommandCall::ComputerGrantAdd { computer, bot })
+                    .await?;
             println!(
                 "Granted Bot {bot} use of Computer {} ({}). It acts there only in your own private Chat.",
                 result.computer.id,
@@ -401,8 +399,11 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                     println!("  home: {}", ids.join(", "));
                 }
                 if !computer.granted_bots.is_empty() {
-                    let ids: Vec<String> =
-                        computer.granted_bots.iter().map(ToString::to_string).collect();
+                    let ids: Vec<String> = computer
+                        .granted_bots
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
                     println!("  granted: {}", ids.join(", "));
                 }
             }
@@ -518,6 +519,7 @@ fn awake_seconds(view: &ComputerView, now_micros: i64) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser as _;
     use neha::folder::PathStyle;
     use neha::id::Id;
     use neha::record::ComputerSharing;
@@ -525,7 +527,9 @@ mod tests {
     use neha_space::commands::responses::ComputerCapability;
     use neha_space::state::ComputerView;
 
+    use super::ComputerCommand;
     use super::{computer_row, hosted_compute_footer};
+    use crate::cli::{Cli, Top};
 
     /// The instant a test's rows are rendered at.
     const NOW: i64 = 1_800_000_000_000_000;
@@ -560,6 +564,8 @@ mod tests {
             supports_cwd: true,
             path_style: PathStyle::Posix,
             sandboxed: None,
+            granted_bots: Vec::new(),
+            home_bots: Vec::new(),
         }
     }
 
@@ -681,5 +687,57 @@ mod tests {
             hosted_compute_footer(&capability(false, Some(60_000), None)),
             None
         );
+    }
+
+    #[test]
+    fn the_computer_grant_commands_parse() {
+        let computer = Id::new();
+        let bot = Id::new();
+        let computer_text = computer.to_string();
+        let bot_text = bot.to_string();
+        match Cli::try_parse_from([
+            "neha",
+            "computer",
+            "grant",
+            computer_text.as_str(),
+            bot_text.as_str(),
+        ])
+        .unwrap()
+        .command
+        {
+            Top::Computer {
+                command:
+                    ComputerCommand::Grant {
+                        computer: shown,
+                        bot: shown_bot,
+                    },
+            } => {
+                assert_eq!(shown, computer);
+                assert_eq!(shown_bot, bot);
+            }
+            _ => panic!("computer grant did not parse"),
+        }
+        match Cli::try_parse_from([
+            "neha",
+            "computer",
+            "ungrant",
+            computer_text.as_str(),
+            bot_text.as_str(),
+        ])
+        .unwrap()
+        .command
+        {
+            Top::Computer {
+                command:
+                    ComputerCommand::Ungrant {
+                        computer: shown,
+                        bot: shown_bot,
+                    },
+            } => {
+                assert_eq!(shown, computer);
+                assert_eq!(shown_bot, bot);
+            }
+            _ => panic!("computer ungrant did not parse"),
+        }
     }
 }

@@ -1418,6 +1418,7 @@ mod tests {
             omitted_bytes: 0,
             error: None,
             image: None,
+            computer: None,
         }
     }
 

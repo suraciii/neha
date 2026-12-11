@@ -483,10 +483,7 @@ fn write_trace(out: &mut impl Write, trace: &Trace, raw: bool, reasoning: bool) 
             // target is not the Home Computer, so the label marks the extra
             // machine without repeating the default on every line.
             match action.computer {
-                Some(computer) => writeln!(
-                    out,
-                    "    {tool} on {computer} ({status})  {summary}"
-                )?,
+                Some(computer) => writeln!(out, "    {tool} on {computer} ({status})  {summary}")?,
                 None => writeln!(out, "    {tool} ({status})  {summary}")?,
             }
             if raw {
@@ -687,6 +684,7 @@ mod tests {
             truncated: false,
             omitted_bytes: 0,
             image: None,
+            computer: None,
         }
     }
 

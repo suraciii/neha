@@ -471,6 +471,7 @@ async fn discover_server_tool(
 /// Reads what the projection holds about the rule: the skill or server it
 /// names, whether the caller owns the Bot and where the Bot works, and the
 /// same rule when the caller already made it.
+#[allow(clippy::too_many_arguments)]
 fn resolve_rule(
     state: &State,
     bot: Id,

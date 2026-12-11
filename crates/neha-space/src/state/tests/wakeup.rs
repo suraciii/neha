@@ -1871,6 +1871,8 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::ComputerUpdated
             | EventKind::ComputerRenamed
             | EventKind::ComputerDeleted
+            | EventKind::ComputerGrantAdded
+            | EventKind::ComputerGrantRemoved
             | EventKind::GroupMemberAdded
             | EventKind::GroupBotSubscriptionSet
             | EventKind::GroupStateChanged

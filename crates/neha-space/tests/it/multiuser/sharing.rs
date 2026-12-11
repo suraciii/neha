@@ -221,6 +221,7 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
     let update = |picture| request(picture, None);
@@ -500,6 +501,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
 
                 instructions: None,
                 clear_instructions: false,
+                computer: None,
             }),
         )
         .await

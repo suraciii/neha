@@ -12,6 +12,10 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 4. Where Neha cannot set up an isolated environment, a Space has no Hosted Computer.
 5. A worker-backed Hosted Computer MAY be asleep, and work or its User wakes it.
 6. A worker-backed Hosted Computer runs only while [Billing](../billing/product.md#admission) admits its Hosted Compute.
+7. Every Bot has exactly one Home Computer. An action that names no Computer runs there, and so does every Watcher.
+8. A Computer Grant applies only in the Computer owner's own private Chat, during a Run that owner started.
+9. Revoking a Computer Grant takes effect at the next admission check; an approval that is already waiting no longer runs.
+10. An exclusive Computer is used by one Bot counted across its Home Bots and its granted Bots.
 
 ## Kinds
 
@@ -51,11 +55,39 @@ A User owns the Hosted Computers they create or receive. They can create a Hoste
 | Sharing | Who MAY use it |
 | --- | --- |
 | Shared | Any of the owner's Bots |
-| Exclusive | One Bot; another Bot MAY use it only after the owner makes it shared |
+| Exclusive | One Bot, counted across Home and granted use; another Bot MAY use it only after the owner makes it shared |
 
 The owner creates a Bot on a Computer they own, and can move a Bot between their Computers. Moving works between Hosted and Local Computers in either direction. [Bot](../bot/product.md#moving-a-bot) covers what the Bot takes with it and what stays on the old Computer.
 
 Several Bots can be assigned to one shared Computer, and share its files and logins. On a Local Computer they also share the machine's processes. The Computer Workspace is shared either way.
+
+## Using a Bot on another Computer
+
+A Computer's owner MAY give one of their own Bots a **Computer Grant**, so that Bot MAY run actions on that Computer in addition to its Home Computer. A Grant changes no Bot's Home Computer: the Bot still lives there, keeps its Watchers there, and still starts there.
+
+A Grant applies only while all of these hold:
+
+1. the Bot belongs to the Acting User;
+2. the Computer belongs to the Acting User;
+3. a Grant names that `(Computer, Bot)` pair;
+4. the Conversation is that User's own 1:1 Chat, not a Group or Board Task;
+5. the Run came from that User, not from an Automation or a Subagent.
+
+A Run MAY reach a granted Computer only when its Action names that Computer. A granted Computer never blocks a Message and is never woken because a Run started.
+
+A Local Computer that is offline answers with a readable error before any approval card. A worker-backed Hosted Computer wakes when an Action first names it, under [Billing](../billing/product.md#admission).
+
+Each Computer carries its own folders, full access, Approval rules, and screen generation. A lasting Allow on the Home Computer never covers a granted Computer, and a record written before Grants existed covers the Home Computer only.
+
+A Run that read from outside a granted Local Computer (an MCP result, an Action on another Computer) MUST ask once before it executes or writes there. The actions are `shell`, `write_file`, `run_skill_script`, an `app_*` write, or a file written by `transfer_file`.
+
+That card cannot be skipped by Minimal prompts or Auto review and never writes a lasting rule. Reads and commands on the target Computer itself do not taint the Run.
+
+`transfer_file` copies one file between two Computers after checking read access at the source and write access at the destination. It accepts no file larger than 16 MiB.
+
+The copy asks once for the cross-Computer move. A refusal at either end writes nothing.
+
+Revoking a Grant stops the next Action that names the Computer; it leaves the Bot's Home Computer, memory, and Chats untouched.
 
 A process-local Hosted Computer gives each Run's shell its own process namespace. A worker-backed one runs its shells in its Worker, so they share that container's process namespace. The Bots on one Computer are not isolated from each other.
 

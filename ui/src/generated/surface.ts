@@ -144,6 +144,13 @@ export type BotUpdate = {
  */
 bot: string, 
 /**
+ * The Computer whose file access this update changes.
+ *
+ * Absent names the Bot's Home Computer. The Bot's owner may name a
+ * Computer the Bot has a Computer Grant for.
+ */
+computer?: string | null, 
+/**
  * Its new name.
  *
  * The Space trims it and refuses an empty name; absent leaves the name
@@ -234,6 +241,10 @@ clear_instructions?: boolean, };
 
 /**
  * A frame a client sends.
+ *
+ * The command payload is the largest variant by design: a frame is decoded
+ * once per Message, so boxing it would add an indirection to every client
+ * and server frame for no runtime benefit.
  */
 export type ClientFrame = { "type": "hello", 
 /**
@@ -388,7 +399,23 @@ computer: string, } } | { "name": "computer_revoke", "args": {
 /**
  * The Local Computer to revoke.
  */
-computer: string, } } | { "name": "computer_capabilities" } | { "name": "computer_wake", "args": { 
+computer: string, } } | { "name": "computer_grant_add", "args": { 
+/**
+ * The Computer the Bot may use.
+ */
+computer: string, 
+/**
+ * The Bot that may use it.
+ */
+bot: string, } } | { "name": "computer_grant_remove", "args": { 
+/**
+ * The Computer the Bot may no longer use.
+ */
+computer: string, 
+/**
+ * The Bot that may no longer use it.
+ */
+bot: string, } } | { "name": "computer_capabilities" } | { "name": "computer_wake", "args": { 
 /**
  * The Desktop.
  */
@@ -750,6 +777,13 @@ bot?: string | null, } } | { "name": "rule_add", "args": {
  * The Bot it constrains.
  */
 bot: string, 
+/**
+ * The Computer whose actions the rule covers.
+ *
+ * Absent covers the Bot's Home Computer only. A Computer tool rule
+ * never crosses to another Computer.
+ */
+computer?: string | null, 
 /**
  * Whether matching actions ask or run without asking.
  */
@@ -2754,6 +2788,10 @@ export type TraceAction = {
  */
 action: string, 
 /**
+ * The Computer the action ran on, when it is a Computer action.
+ */
+computer?: string, 
+/**
  * The tool's name.
  */
 tool: string, 
@@ -2933,4 +2971,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 28;
+export const PROTOCOL_VERSION = 29;

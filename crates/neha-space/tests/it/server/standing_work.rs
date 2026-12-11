@@ -3241,6 +3241,7 @@ async fn enable_management(local: &mut LocalBot) {
             manage_bots: Some(true),
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;

@@ -153,6 +153,7 @@ fn bot_model_update(bot: Id, model: Id) -> CommandCall {
         manage_bots: None,
         instructions: None,
         clear_instructions: false,
+        computer: None,
     })
 }
 

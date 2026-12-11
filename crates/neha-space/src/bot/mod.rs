@@ -11,8 +11,8 @@
 
 pub(crate) mod approval;
 pub(crate) mod automation;
-pub(crate) mod computer_access;
 pub(crate) mod commands;
+pub(crate) mod computer_access;
 pub(crate) mod expiry;
 pub(crate) mod management;
 pub(crate) mod memory;

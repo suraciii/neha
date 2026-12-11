@@ -2031,10 +2031,11 @@ pub struct ComputerDeleteResult {
 #[ts(export_to = "commands.ts")]
 pub struct ComputerGrantResult {
     /// The Computer as its owner reads it, with its Bot roster.
-    #[serde(flatten)]
     pub computer: ComputerView,
     /// The Bot the grant names.
     pub bot: Id,
+    /// The Computer's owner, which a replayed command reads.
+    pub owner: Id,
 }
 
 /// One skill a library holds.
@@ -3201,8 +3202,7 @@ mod tests {
                     "computer_revoke"
                 }
                 CommandCall::ComputerGrantAdd { .. } => {
-                    result_type("computer_grant_add")
-                        .expect("the map answers computer_grant_add");
+                    result_type("computer_grant_add").expect("the map answers computer_grant_add");
                     "computer_grant_add"
                 }
                 CommandCall::ComputerGrantRemove { .. } => {

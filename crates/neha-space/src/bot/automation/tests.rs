@@ -77,6 +77,8 @@ fn base_state() -> (crate::state::SharedState, Id, Id, Id) {
             usage: Default::default(),
 
             instructions: None,
+            computer_access: Default::default(),
+            granted_computers: Vec::new(),
         },
     );
     state.chats.insert(
@@ -192,6 +194,7 @@ fn quiet_shell_run(
         omitted_bytes: 0,
         error: None,
         image: None,
+        computer: None,
     });
     run
 }
@@ -705,6 +708,8 @@ async fn a_group_automation_never_records_the_computer_owners_amounts() {
             supports_cwd: true,
             path_style: Default::default(),
             sandboxed: None,
+            granted_bots: Vec::new(),
+            home_bots: Vec::new(),
         },
     );
     // A zero monthly limit refuses admission and names the owner's amounts to
@@ -835,6 +840,8 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
                 supports_cwd: true,
                 path_style: Default::default(),
                 sandboxed: None,
+                granted_bots: Vec::new(),
+                home_bots: Vec::new(),
             },
         );
         let (events, _) = tokio::sync::broadcast::channel(64);

@@ -317,11 +317,17 @@ On the Space's own machine it finds the startup ticket under Neha's configuratio
 
 A worker-backed Hosted Computer shows `awake 14m`, `asleep`, or `starting` and a `draining` mark, with the rate when it is above zero. A process-local Hosted Computer shows `online` and carries no `[default]` mark.
 
+A Computer with Bots shows a `home:` line listing the Bots that live there, and a `granted:` line listing the Bots a Computer Grant lets use it. A line with no Bots is omitted. Only the Computer's owner reads either line.
+
 `neha computer reset <computer>` clears a Hosted Computer's Workspace: every Bot's directory and every file inside it are deleted, and the Workspace root stays.
 
 Only the Computer's owner resets it, and only a Hosted Computer is reset. A Computer with a Bot whose run is queued, running, or waiting refuses a reset until that run ends, and a second reset of an empty Workspace succeeds.
 
 `neha computer revoke <computer>` withdraws a Local Computer's credential and disconnects its Computer process. Only the Computer's owner revokes it, and a Hosted Computer is withdrawn by its Worker instead. The record stays listed offline, and pairing the machine again creates a new Computer.
+
+`neha computer grant <computer> <bot>` lets one of the User's own Bots use one of their own Computers beside its Home Computer, and `neha computer ungrant <computer> <bot>` revokes that use. Both are idempotent and name only the caller's Computer and Bot.
+
+Neither command touches the machine's pairing credential. A grant that would put a second Bot on an exclusive Computer is refused with the reason, and a revoke takes effect at the next action that names that Computer.
 
 `neha computer create` makes a Hosted Computer. `--name` names it, and `--shared` or `--exclusive` chooses who MAY use it; exclusive is the default. `neha computer update <computer> --shared` makes an exclusive Computer shared; `--exclusive` is refused while more than one Bot uses it.
 
@@ -342,6 +348,10 @@ Without the option, a new Bot starts on its owner's Default Computer. A machine 
 `neha bot show` prints the same lines for the owner and `file access: the owner's` for another User. It also prints the Bot's [sharing](#sharing-a-bot), its own Model and thinking level when set, its instructions when set, and `manage Bots and Groups: on` or `off`.
 
 A Bot on a Hosted Computer has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
+
+`neha bot grant`, `neha bot revoke`, and `neha bot full-access` take `--computer <computer>` to change the access of a Computer the Bot has a Grant for. Without it they change the Home Computer.
+
+`neha bot access` and `neha bot show` print one block per Computer when the Bot has a Grant: the Home Computer first, then each granted Computer. A grant, a read-only grant, and full access on one Computer mean nothing on another.
 
 A Bot cannot be created on, or changed to, a paused Model or a Model from a paused Provider.
 
@@ -428,6 +438,8 @@ A non-empty error follows the line as ` — <summary>`. Line breaks and control 
 `neha run show <run> [--step <N>] [--reasoning] [--raw] [--json]` reads a Run's trace. The first line is `Run <run>: <status>`.
 
 The header prints `position` for a queued Run, `approval` or `question` for a waiting Run, and `reply` when present.
+
+An action that ran on a granted Computer prints its Computer id after the tool name (`shell on <computer>`). An action on the Home Computer keeps the line it always had.
 
 The next lines show the working directory when set, then the duration and total tokens:
 

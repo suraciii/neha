@@ -14,7 +14,7 @@
 use neha::id::Id;
 use neha::record::RunOrigin;
 
-use crate::state::{BotView, ComputerView, RunView, State};
+use crate::state::{BotView, RunView, State};
 
 /// How a Run reaches one Computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,11 +97,7 @@ pub(crate) fn home_computer(run: &RunView, bot: &BotView) -> Id {
 /// An empty answer is the ordinary single-Computer Run: its prompt and tools
 /// stay exactly what they always were.
 #[must_use]
-pub(crate) fn eligible_granted_computers(
-    state: &State,
-    run: &RunView,
-    bot: &BotView,
-) -> Vec<Id> {
+pub(crate) fn eligible_granted_computers(state: &State, run: &RunView, bot: &BotView) -> Vec<Id> {
     if run.acting != bot.owner
         || run.origin != RunOrigin::User
         || state.groups.contains_key(&run.chat)
@@ -112,9 +108,10 @@ pub(crate) fn eligible_granted_computers(
         .granted_computers(bot.id)
         .into_iter()
         .filter(|computer| {
-            state.computers.get(computer).is_some_and(|view| {
-                view.owner == run.acting && view.id != home_computer(run, bot)
-            })
+            state
+                .computers
+                .get(computer)
+                .is_some_and(|view| view.owner == run.acting && view.id != home_computer(run, bot))
         })
         .collect()
 }
@@ -181,10 +178,7 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
         return false;
     };
     view.actions.iter().any(|action| {
-        action.server.is_some()
-            || action
-                .computer
-                .is_some_and(|computer| computer != target)
+        action.server.is_some() || action.computer.is_some_and(|computer| computer != target)
     })
 }
 
@@ -200,8 +194,20 @@ pub(crate) fn is_execution_or_write(tool: &str) -> bool {
     ) || tool.starts_with("app_")
 }
 
-/// Returns the Computer view a Run's target names.
+/// Whether one call must raise the one-time cross-boundary card.
+///
+/// A granted Local Computer is the only target that asks: the Run must have
+/// read from outside it, and the call must be able to change the machine. A
+/// file copy between two filesystems always asks, whatever the Run read.
 #[must_use]
-pub(crate) fn computer_view(state: &State, target: Id) -> Option<&ComputerView> {
-    state.computers.get(&target)
+pub(crate) fn requires_cross_boundary_card(
+    tool: &str,
+    granted: bool,
+    local: bool,
+    tainted: bool,
+) -> bool {
+    tool == "transfer_file" || (granted && local && tainted && is_execution_or_write(tool))
 }
+
+#[cfg(test)]
+mod tests;

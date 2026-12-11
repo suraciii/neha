@@ -54,6 +54,7 @@ fn rule(id: Id, bot: Id, user: Id) -> RuleView {
         screen: false,
         app_computer: None,
         seq: seq(1),
+        computer: None,
     }
 }
 
@@ -143,6 +144,7 @@ fn run(id: Id) -> RunView {
             full_access: true,
             grants: vec!["/tmp".to_owned()],
             cwd_writable: true,
+            computers: Vec::new(),
         }),
         steps: vec![StepView {
             index: 1,
@@ -177,6 +179,7 @@ fn run(id: Id) -> RunView {
             omitted_bytes: 0,
             error: None,
             image: None,
+            computer: None,
         }],
         plan: Vec::new(),
         waiting: Some(crate::state::RunWaitView {
@@ -184,6 +187,7 @@ fn run(id: Id) -> RunView {
             text: Some("screen".to_owned()),
             answer: None,
             request: Some(Id::new()),
+            computer: None,
         }),
     }
 }
@@ -466,6 +470,8 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         supports_cwd: true,
         path_style: neha::folder::PathStyle::Posix,
         sandboxed: Some(false),
+        granted_bots: Vec::new(),
+        home_bots: Vec::new(),
     };
     let payload = EntityPayload::Computer(ComputerDto::from(&computer));
     let encoded = payload.encode(&id.to_string()).unwrap();
@@ -510,6 +516,8 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         picture: None,
         response_mode: neha::surface::BotResponseMode::Mentions,
         usage: Default::default(),
+        computer_access: Default::default(),
+        granted_computers: Vec::new(),
     };
     let encoded = EntityPayload::Bot(BotDto::from(&bot))
         .encode(&id.to_string())

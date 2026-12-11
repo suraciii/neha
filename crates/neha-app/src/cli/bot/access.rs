@@ -222,6 +222,7 @@ mod tests {
                         bot: shown,
                         path,
                         read_only,
+                        ..
                     },
             } => {
                 assert_eq!(shown, bot);
@@ -237,6 +238,7 @@ mod tests {
                         bot: shown,
                         path,
                         read_only,
+                        ..
                     },
             } => {
                 assert_eq!(shown, bot);
@@ -294,6 +296,7 @@ mod tests {
                         bot: shown,
                         full_access,
                         yes,
+                        ..
                     },
             } => {
                 assert_eq!(shown, bot);
@@ -317,6 +320,53 @@ mod tests {
             let refused = Cli::try_parse_from(std::iter::once("neha").chain(line.iter().copied()));
             assert!(refused.is_err(), "{line:?} must be refused");
         }
+    }
+
+    #[test]
+    fn an_access_command_may_name_a_computer() {
+        let bot = Id::new();
+        let computer = Id::new();
+        let bot_text = bot.to_string();
+        let computer_text = computer.to_string();
+        match parse(&[
+            "bot",
+            "grant",
+            bot_text.as_str(),
+            "/data/shared",
+            "--computer",
+            computer_text.as_str(),
+        ]) {
+            Top::Bot {
+                command:
+                    BotCommand::Grant {
+                        bot: shown,
+                        path,
+                        computer: Some(named),
+                    },
+            } => {
+                assert_eq!(shown, bot);
+                assert_eq!(path, std::path::Path::new("/data/shared"));
+                assert_eq!(named, computer);
+            }
+            _ => panic!("bot grant --computer did not parse"),
+        }
+        assert!(matches!(
+            parse(&[
+                "bot",
+                "full-access",
+                bot_text.as_str(),
+                "off",
+                "--computer",
+                computer_text.as_str(),
+            ]),
+            Top::Bot {
+                command: BotCommand::FullAccess {
+                    computer: Some(named),
+                    full_access: false,
+                    ..
+                },
+            } if named == computer
+        ));
     }
 
     #[test]
@@ -406,6 +456,8 @@ mod tests {
             picture: None,
             response_mode: Default::default(),
             usage: BotUsage::default(),
+            computer_access: Default::default(),
+            granted_computers: Vec::new(),
         }
     }
 

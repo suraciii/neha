@@ -655,6 +655,7 @@ fn a_run_access_is_pinned_when_it_starts() {
             full_access: false,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: false,
+            computers: Vec::new(),
         }),
         "the run keeps the access it started with"
     );

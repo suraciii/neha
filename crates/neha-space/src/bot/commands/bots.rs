@@ -2008,11 +2008,7 @@ fn plan_update(
                 read_grants: bot.read_grants.clone(),
             },
         );
-        let home_access = bot
-            .computer_access
-            .get(&home)
-            .cloned()
-            .unwrap_or_default();
+        let home_access = bot.computer_access.get(&home).cloned().unwrap_or_default();
         bot.full_access = home_access.full_access;
         bot.grants = home_access.grants;
         bot.read_grants = home_access.read_grants;
@@ -2318,6 +2314,7 @@ mod tests {
             manage_bots: None,
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }
     }
 

@@ -222,6 +222,11 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
 }
 
 /// A frame a client sends.
+///
+/// The command payload is the largest variant by design: a frame is decoded
+/// once per Message, so boxing it would add an indirection to every client
+/// and server frame for no runtime benefit.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 #[serde(tag = "type", rename_all = "snake_case")]

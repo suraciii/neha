@@ -1243,8 +1243,10 @@ pub fn multi_computer_specs() -> Vec<ToolSpec> {
 /// argument when the Run has more than one Computer.
 #[must_use]
 pub fn offers_computer_parameter(name: &str) -> bool {
-    matches!(name, SHELL | READ_FILE | WRITE_FILE | LIST_FILES | RUN_SKILL_SCRIPT)
-        || APP_NAMES.contains(&name)
+    matches!(
+        name,
+        SHELL | READ_FILE | WRITE_FILE | LIST_FILES | RUN_SKILL_SCRIPT
+    ) || APP_NAMES.contains(&name)
 }
 
 /// Adds the optional `computer` argument to one Computer tool.

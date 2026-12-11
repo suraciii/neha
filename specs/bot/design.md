@@ -53,6 +53,14 @@ Every Bot runs Neha's built-in loop. Board dispatch admits only Bots on that loo
 
 The Bot's Computer can change, and a move changes only where its actions run.
 
+A Run MAY act on more than its Home Computer. A Computer Grant adds one target the owner allows. The Run resolves the target from the call's optional `computer` argument, checks the five grant conditions, and binds that Computer's runtime on first use.
+
+The Home Computer is always bound. A granted Local Computer is used only while its channel is up. A worker-backed granted Computer is woken on first use through Hosted Compute admission.
+
+The target is resolved before approval and re-checked after it, so a revoked grant cannot run.
+
+Every Computer keeps its own file access, Approval rules, and screen generation. The record names the Computer on `BotUpdated`, on each `RunAccess` entry, and on `ActionStarted`. A lasting rule without a Computer covers the Home Computer only.
+
 ## Built-in tools
 
 A capability enters the built-in tool table only when it changes Run state, reads or writes Space-authoritative Record state without requiring a live Computer, handles secrets that MUST NOT enter a Computer's shell environment, or provides a high-frequency Computer primitive. External SaaS integrations SHOULD use MCP servers; domain workflows and CLI-backed tools SHOULD use Skills with `shell`.
@@ -65,11 +73,19 @@ High-frequency primitives, turn-control verbs, and actions whose container prefi
 
 High-frequency multi-step operations SHOULD consolidate into a bounded batch tool rather than mirroring thin single-step endpoints. Tool inputs SHOULD accept human-readable unique names alongside ids where the Model sees names, and every refusal MUST name the violated bound or valid candidates so the Model can fix the call on the next step.
 
+`list_computers` is a read-only Space tool: it reads the projection and live links, asks nothing, and taints nothing. `transfer_file` is a bounded write: it copies at most 16 MiB, both paths are checked against the target Computers' access, and the copy asks once for the cross-Computer move.
+
+A tool that takes the optional `computer` argument MUST resolve an exact id first, then a name that names exactly one Computer the Run MAY use. An ambiguous name MUST fail with the candidates named.
+
+A tool the target Computer cannot serve MUST refuse with that reason instead of asking for an approval. A pixel screen tool on a Local Computer and app control on a Hosted one are such tools.
+
 A Run's declared tool list MUST be append-only across steps: dynamically loaded tools MUST append without reordering or removing earlier declarations, preserving prompt-prefix cache stability. Tool outputs returned to the Model MUST carry concise, Model-readable facts without UI-only formatting.
 
 ## State
 
 The record holds a run: its requests, its steps, the actions the Bot took, and what the Bot saw. A demonstration holds what the User did and saw while in control, and never holds a credential.
+
+`BotView` keeps `computer_access` per Computer, `RunAccess` keeps one entry per Computer a Run MAY use, and `RuleView` names the Computer a rule covers. A record written before these fields existed replays onto the Run's one Computer: the top-level access and a rule with no Computer cover the Home Computer only.
 
 The record stores one subscription per `(Group, Bot)` as `mentions` or `new_threads`, defaulting to `mentions`. A User with Group `Manage` changes it, and the update is idempotent like the Bot's other settings.
 

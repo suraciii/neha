@@ -2559,6 +2559,8 @@ mod tests {
                 response_mode: neha::surface::BotResponseMode::Mentions,
                 usage: Default::default(),
                 instructions: None,
+                computer_access: Default::default(),
+                granted_computers: Vec::new(),
             },
         );
         base.chats.insert(

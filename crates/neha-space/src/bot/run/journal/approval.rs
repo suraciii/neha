@@ -91,11 +91,14 @@ pub(super) fn plan_approval(
         Ok(computer) => computer,
         Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
     };
-    let granted = crate::bot::computer_access::resolve_run_computer_use(
-        state, &run, &bot, computer,
-    )
-    .map_err(|error| LoopError::Record(error.message().to_owned()))?
-        == crate::bot::computer_access::ComputerUseKind::Granted;
+    let granted =
+        match crate::bot::computer_access::resolve_run_computer_use(state, &run, &bot, computer) {
+            Ok(crate::bot::computer_access::ComputerUseKind::Granted) => true,
+            Ok(crate::bot::computer_access::ComputerUseKind::Home) => false,
+            Err(error) => {
+                return Ok(ApprovalPlan::Refuse(error.message().to_owned()));
+            }
+        };
     let access = run
         .access
         .as_ref()
@@ -168,12 +171,9 @@ pub(super) fn plan_approval(
     // a screen tool's name is no consent.
     let app_allowed = app_tool
         && (state.app_control_runs.contains(&log.run)
-            || matching
-                .iter()
-                .any(|r| {
-                    r.computer.or(r.app_computer) == Some(computer)
-                        && r.effect == RuleEffect::Allow
-                }));
+            || matching.iter().any(|r| {
+                r.computer.or(r.app_computer) == Some(computer) && r.effect == RuleEffect::Allow
+            }));
     let identity = script.as_ref().map(ScriptCall::identity);
     if app_allowed && !explicit_ask && !ambiguous_form {
         // An answer to this run's first app control covers the rest of the
@@ -253,11 +253,13 @@ pub(super) fn plan_approval(
         .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
     // A Run that read from outside this Computer asks once before it executes
     // or writes here, whatever rules or prompt mode would otherwise decide.
-    let cross_boundary = granted
-        && local
-        && crate::bot::computer_access::is_execution_or_write(&call.tool)
-        && crate::bot::computer_access::tainted_outside_computer(state, &run, computer);
-    let (reason, rule, ambiguous) = if cross_boundary || forced_transfer {
+    let cross_boundary = crate::bot::computer_access::requires_cross_boundary_card(
+        &call.tool,
+        granted,
+        local,
+        crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
+    );
+    let (reason, rule, ambiguous) = if cross_boundary {
         (ApprovalReason::CrossComputerPivot, None, false)
     } else if read.is_some() {
         (ApprovalReason::ReadGrant, None, false)
@@ -316,9 +318,7 @@ pub(super) fn plan_approval(
         && match reason {
             // Routine inside the file sandbox, unless the Bot may write
             // anywhere: then nothing fences the first command or script.
-            ApprovalReason::FirstUseLocal | ApprovalReason::FirstScriptRun => {
-                !access.full_access
-            }
+            ApprovalReason::FirstUseLocal | ApprovalReason::FirstScriptRun => !access.full_access,
             // App control drives a desktop app outside the file sandbox, so no
             // mode skips its first confirmation.
             _ => false,

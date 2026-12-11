@@ -390,11 +390,7 @@ fn truncated(text: &str, max: usize) -> String {
 ///
 /// It names topology only, never live online state: a laptop that closes and
 /// opens again must not move the prompt prefix the model cached.
-fn multi_computer_prompt(
-    state: crate::state::StateRef<'_>,
-    run: Id,
-    bot: Id,
-) -> Option<String> {
+fn multi_computer_prompt(state: crate::state::StateRef<'_>, run: Id, bot: Id) -> Option<String> {
     let state = state.read().ok()?;
     let run = state.runs.get(&run)?;
     let bot = state.bots.get(&bot)?;

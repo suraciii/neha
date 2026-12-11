@@ -3411,6 +3411,7 @@ fn add_rule_to_server(
         skill: None,
         script: None,
         server: Some(server.to_owned()),
+        computer: None,
     }
 }
 
@@ -3430,6 +3431,7 @@ fn add_rule(
         skill: None,
         script: None,
         server: None,
+        computer: None,
     }
 }
 
@@ -3463,6 +3465,7 @@ fn bot_update(
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     })
 }
 
@@ -4568,6 +4571,7 @@ fn add_script_rule(
         skill: Some(skill.to_owned()),
         script: Some(script.to_owned()),
         server: None,
+        computer: None,
     }
 }
 

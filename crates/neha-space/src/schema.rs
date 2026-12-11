@@ -688,10 +688,9 @@ const VERSION_FORTY_STATEMENTS: [&str; 6] = [
 
 /// Version 41 records the target Computer of every projected action.
 ///
-/// A row written before the column existed keeps NULL, and a replay names the
-/// Run's Computer: the only one such an action could have used.
-const VERSION_FORTY_ONE_STATEMENTS: [&str; 1] =
-    ["ALTER TABLE proj_run_actions ADD COLUMN computer_id TEXT"];
+/// The column is added by [`ensure_v41_action_column`], which both a fresh
+/// database and an upgraded one pass through, so the migration list is empty.
+const VERSION_FORTY_ONE_STATEMENTS: [&str; 0] = [];
 
 /// The statements for each schema version, in upgrade order.
 ///
@@ -866,6 +865,9 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_message_automation_column(connection).await?;
     ensure_v38_billing_tables(connection).await?;
     ensure_v40_billing_tables(connection).await?;
+    // A database created before version 41 keeps NULL for an action that ran
+    // before the column existed; a replay names the Run's Computer.
+    ensure_v41_action_column(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -992,6 +994,28 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .execute(&mut *connection)
             .await?;
         sqlx::query(V38_STANDING_QUIET_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the target Computer to an action table created before version 41.
+async fn ensure_v41_action_column(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_run_actions'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_run_actions')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !columns.iter().any(|column| column == "computer_id") {
+        sqlx::query("ALTER TABLE proj_run_actions ADD COLUMN computer_id TEXT")
             .execute(&mut *connection)
             .await?;
     }

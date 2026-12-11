@@ -44,6 +44,7 @@ fn a_run_without_a_pinned_access_resumes_granted() {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         }
     );
     assert_eq!(
@@ -52,12 +53,14 @@ fn a_run_without_a_pinned_access_resumes_granted() {
             full_access: true,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: true,
+            computers: Vec::new(),
         }))),
         AccessView {
             read_grants: Vec::new(),
             full_access: true,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: true,
+            computers: Vec::new(),
         },
         "a pinned access is never replaced by the fallback"
     );
@@ -91,6 +94,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: true,
+            computers: Vec::new(),
         }
     );
 
@@ -101,6 +105,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
         full_access: false,
         grants: vec!["/data/shared".to_owned()],
         cwd_writable: true,
+        computers: Vec::new(),
     }));
     pinned.cwd = Some("/var/tmp/logs ".to_owned());
     assert_eq!(
@@ -110,6 +115,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
             full_access: false,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: true,
+            computers: Vec::new(),
         }
     );
     assert_eq!(
@@ -119,6 +125,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         }
     );
 }
@@ -270,6 +277,7 @@ fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
         full_access: false,
         grants: vec![r"C:\Work".to_owned()],
         cwd_writable: true,
+        computers: Vec::new(),
     };
     let write = |path: &str| call(neha_loop::tools::WRITE_FILE, json!({"path": path}));
     let unicode_rule = ask(neha_loop::tools::WRITE_FILE, None, Some(r"C:\ÄWork"));
@@ -1998,6 +2006,8 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         supports_cwd: false,
         path_style: Default::default(),
         sandboxed: None,
+        granted_bots: Vec::new(),
+        home_bots: Vec::new(),
     };
 
     let workers = ComputerLinks::with_hosted_workers();
@@ -2634,6 +2644,7 @@ fn a_servers_write_is_not_verified_from_the_computers_disk() {
         omitted_bytes: 0,
         error: None,
         image: None,
+        computer: None,
     };
     assert!(super::super::a_write_can_be_verified(&action(
         "write_file",
@@ -2686,6 +2697,7 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
         omitted_bytes: 0,
         error: None,
         image: None,
+        computer: None,
     };
     let mut history = Vec::new();
     super::super::append_replay(
@@ -2785,6 +2797,7 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
         omitted_bytes: 0,
         error: None,
         image: None,
+        computer: None,
     };
     let mut history = Vec::new();
     super::super::append_replay(
@@ -2863,6 +2876,7 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
         omitted_bytes: 0,
         error: None,
         image: None,
+        computer: None,
     };
     let skipped = vec![
         neha::record::SkippedCall {
@@ -2951,6 +2965,7 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
         omitted_bytes: 0,
         error: Some("the tool \"plan\" is not offered".to_owned()),
         image: None,
+        computer: None,
     };
     let mut history = Vec::new();
     super::super::append_replay(
@@ -3758,6 +3773,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         },
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -6089,6 +6105,7 @@ mod read_details {
             omitted_bytes: 0,
             error: None,
             image: None,
+            computer: None,
         }
     }
 

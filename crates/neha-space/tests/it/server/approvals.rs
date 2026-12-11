@@ -1271,6 +1271,7 @@ async fn a_rule_only_asks_for_its_own_tool_and_path() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -2159,6 +2160,7 @@ async fn an_always_allow_of_a_bare_relative_file_covers_relative_paths() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;

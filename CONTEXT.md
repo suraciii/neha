@@ -152,7 +152,7 @@ How many Spaces one Account may own at once on a multi-Space deployment. Zero me
 _Avoid_: max Spaces, plan limit
 
 **Grant**:
-A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. An Approval rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
+A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to use a Computer, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. An Approval rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
 _Avoid_: access (as the term), share (as the term)
 
 **Account invitation**:
@@ -188,8 +188,16 @@ The Bot a User opens first: the Bot the User chose among the Bots they own, or t
 _Avoid_: first bot (the Space setting is First Bot), main bot, default bot
 
 **Computer**:
-Where a Bot's computer operations run, Hosted or Local. A Bot's Record remains in its Space; only its computer operations run on its Computer. A Bot has one Computer at a time, chosen by its owner. A Computer is either shared by several Bots or exclusive to one.
+Where a Bot's computer operations run, Hosted or Local. A Bot's Record remains in its Space; only its computer operations run on its Computer. Every Bot has exactly one Home Computer, chosen by its owner. A Computer is either shared by several Bots or exclusive to one; a Computer's owner may also grant one of their Bots use of it beside that Bot's Home Computer.
 _Avoid_: host, sandbox (as the umbrella), VM, device
+
+**Home Computer**:
+The one Computer a Bot lives on: its default Workspace, default computer actions, and Watchers run there. Moving a Bot changes its Home Computer.
+_Avoid_: primary computer, main computer, resident computer, host computer
+
+**Computer Grant**:
+A lasting permission a Computer's owner gives one of their Bots to run actions on that Computer in addition to the Bot's Home Computer. Each Computer owns its Grants, and its owner may revoke one at any time. A Computer Grant applies only when the Bot acts for that owner in their own private Chat during an attended Run.
+_Avoid_: attached device, remote node, linked computer, secondary computer, paired bot
 
 **Local Computer**:
 A shared Computer provided by a machine a User controls. It runs Neha's Computer process and connects out to a Space; the machine may be the one running the Space or another machine the User controls. One machine may serve several Spaces, holding a separate Local Computer in each.

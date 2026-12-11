@@ -10,6 +10,8 @@ A Bot on a Local Computer asks before its first action there, once for each Bot,
 
 A Bot asks before the first run of a skill's script on a Local Computer, once for each acting User, skill, and script; a Hosted Computer asks only for an Ask rule. [Skills](skills.md#scripts) covers that action.
 
+A Run that may use a granted Computer asks a one-time cross-machine card when it is about to execute or write on a granted Local Computer after it read from outside that machine: an MCP answer, a command or file on the Home Computer, or another Computer's action taints it. The card names the target machine, offers only Allow once and Deny, and cannot be skipped by Minimal prompts or Auto review. Reads and commands on the granted machine itself do not raise it, and a new message starts a clean run. [Computers](computer.md#let-a-bot-use-a-second-computer) covers granting the machine.
+
 An MCP server's tool asks only when it writes. A tool the server declares read-only, whose name the Space also reads as a read, runs without asking; every other tool asks until you Always allow it. Always allow covers that server's tool for every Bot you own that has the server enabled. [MCP servers](mcp.md) covers the connection and the tools.
 
 A Bot can also send a Control request asking you to take control of its Screen. That request is not an Approval: it shows as a Control request Card in the Chat with its two answers. A terminal answers Not now with `neha chat send`, while Take control needs the browser panel. [Watch and control a Bot's Screen](screen.md#take-control) covers it.

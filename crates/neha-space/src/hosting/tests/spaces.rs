@@ -708,6 +708,8 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 supports_cwd: true,
                 path_style: Default::default(),
                 sandboxed: None,
+                granted_bots: Vec::new(),
+                home_bots: Vec::new(),
             },
         );
 

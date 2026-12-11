@@ -1212,6 +1212,7 @@ async fn a_rule_add_asks_for_a_scripts_pair() {
             skill: Some("hello".to_owned()),
             script: Some("hello.sh".to_owned()),
             server: None,
+            computer: None,
         },
     )
     .await

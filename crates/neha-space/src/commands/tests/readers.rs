@@ -3797,6 +3797,7 @@ async fn run_contract(fixture: &Fixture) {
             omitted_bytes: 0,
             error: None,
             image: Some(active_image),
+            computer: None,
         });
     }
     assert!(

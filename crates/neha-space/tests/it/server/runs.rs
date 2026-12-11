@@ -2141,6 +2141,7 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
 
                 instructions: None,
                 clear_instructions: false,
+                computer: None,
             }),
         )
         .await

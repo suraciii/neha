@@ -885,9 +885,7 @@ impl RedactingRuntime<'_> {
                 let Some(bot) = state.bots.get(&run.bot) else {
                     return neha_computer::ActionResult::failed("the Bot is gone");
                 };
-                crate::bot::computer_access::resolve_run_computer_use(
-                    &state, run, bot, target,
-                )
+                crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target)
             };
             if verdict != Ok(crate::bot::computer_access::ComputerUseKind::Granted) {
                 return neha_computer::ActionResult::failed(
@@ -924,13 +922,12 @@ impl RedactingRuntime<'_> {
             &action,
             neha_computer::Action::Screen { command } if command.is_input()
         );
-        if screen_input && target == self.computer
+        if screen_input
+            && target == self.computer
             && self.screen_input_is_refused(screen_generation).await
         {
             self.require_observation();
-            return neha_computer::ActionResult::failed(
-                neha_computer::SCREEN_CHANGED_WHILE_READY,
-            );
+            return neha_computer::ActionResult::failed(neha_computer::SCREEN_CHANGED_WHILE_READY);
         }
         if self.is_closed() {
             return neha_computer::ActionResult::failed("the Space is closed");
@@ -1002,6 +999,37 @@ impl RedactingRuntime<'_> {
         {
             return Err("the Computer is resetting".to_owned());
         }
+        // A Hosted Computer this process runs has no channel of its own: it is
+        // a sandbox directory, and its runtime is built like the Home
+        // Computer's.
+        if kind == "hosted" && !plane.links.hosted_workers() {
+            let local = plane
+                .local_hosted
+                .as_ref()
+                .ok_or_else(|| "this Space has no local sandbox root".to_owned())?;
+            let workspace = plane
+                .runtime
+                .lock()
+                .ok()
+                .and_then(|runtime| runtime.hosted_workspace(computer).cloned())
+                .unwrap_or_else(|| local.workspace_dir(computer));
+            let bot_dir = local.bot_workspace_dir(computer, self.bot);
+            std::fs::create_dir_all(&bot_dir).map_err(|error| error.to_string())?;
+            let bot_path = bot_dir.to_string_lossy().into_owned();
+            let runtime = neha_computer::LocalRuntime::hosted_with_hidden(
+                &workspace,
+                vec![local.root().to_path_buf()],
+            )
+            .and_then(|runtime| runtime.with_working_dir(&bot_path))
+            .map_err(|error| error.to_string())?
+            .with_timeout(self.deps.map(|deps| deps.tool_timeout).unwrap_or_default())
+            .with_env(self.system_env.clone());
+            let runtime = Arc::new(RunRuntime::Managed(runtime));
+            if let Ok(mut granted) = self.granted.lock() {
+                granted.insert(computer, Arc::clone(&runtime));
+            }
+            return Ok(runtime);
+        }
         if kind == "hosted" && !plane.links.online(computer) {
             wake_granted_hosted(&plane, computer, owner, self.acting).await?;
         }
@@ -1020,14 +1048,9 @@ impl RedactingRuntime<'_> {
             .unwrap_or_default()
             .saturating_add(crate::remote::TIMEOUT_GRACE);
         let runtime = Arc::new(RunRuntime::Remote(
-            crate::remote::RemoteRuntime::new(
-                link,
-                self.bot,
-                plane.links.ids(),
-                timeout,
-            )
-            .with_access(crate::bot::run::run_access(&access, None))
-            .with_env(self.system_env.clone()),
+            crate::remote::RemoteRuntime::new(link, self.bot, plane.links.ids(), timeout)
+                .with_access(crate::bot::run::run_access(&access, None))
+                .with_env(self.system_env.clone()),
         ));
         if let Ok(mut granted) = self.granted.lock() {
             granted.insert(computer, Arc::clone(&runtime));
@@ -1146,16 +1169,10 @@ impl RedactingRuntime<'_> {
                     Some(named) => json!({ "computer": named }),
                     None => json!({}),
                 };
-                crate::bot::computer_access::resolve_tool_target(
-                    &state,
-                    run,
-                    bot,
-                    &arguments,
-                )
+                crate::bot::computer_access::resolve_tool_target(&state, run, bot, &arguments)
             };
-            let from = resolve(&call.from_computer)
-                .map_err(|error| LoopError::Record(error))?;
-            let to = resolve(&call.to_computer).map_err(|error| LoopError::Record(error))?;
+            let from = resolve(&call.from_computer).map_err(LoopError::Record)?;
+            let to = resolve(&call.to_computer).map_err(LoopError::Record)?;
             for target in [from, to] {
                 crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target)
                     .map_err(|error| LoopError::Record(error.message().to_owned()))?;

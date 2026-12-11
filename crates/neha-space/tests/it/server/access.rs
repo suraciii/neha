@@ -1551,6 +1551,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let first = command(&mut socket, command_id, update.clone()).await;
     assert_eq!(first["full_access"], json!(true));
@@ -1607,6 +1608,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -1675,6 +1677,7 @@ async fn turning_full_access_on_needs_the_current_answer() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
 
@@ -1772,6 +1775,7 @@ async fn a_read_only_grant_is_recorded_apart_from_write_grants() {
             manage_bots: None,
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
 
@@ -1808,6 +1812,7 @@ async fn a_read_only_grant_is_recorded_apart_from_write_grants() {
         manage_bots: None,
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let refused = try_command(&mut local.socket, Id::new(), write_add).await;
     assert!(
@@ -1859,6 +1864,7 @@ async fn a_bot_owner_renames_its_bot() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
 
@@ -1944,6 +1950,7 @@ async fn a_bot_owner_renames_its_bot() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -2029,6 +2036,7 @@ async fn only_a_bots_owner_renames_it() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -2070,6 +2078,7 @@ async fn only_a_bots_owner_renames_it() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;

@@ -57,6 +57,7 @@ mod runs;
 
 mod computers;
 mod files;
+mod grants;
 mod groups;
 mod mcp;
 mod messages;

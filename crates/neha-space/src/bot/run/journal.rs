@@ -1865,13 +1865,11 @@ impl Recorder for RunRecorder<'_> {
         let Some(skill) = approval.skill else {
             // A card for a Computer action carries no identity: the recorded
             // action runs the call the record already names.
-            return Ok(neha_loop::Authorization::Allow(
-                neha_loop::Dispatched {
-                    script: None,
-                    mcp: None,
-                    computer: dispatched_computer,
-                },
-            ));
+            return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
+                script: None,
+                mcp: None,
+                computer: dispatched_computer,
+            }));
         };
         let trusted = |value: Option<&String>, what: &'static str| {
             value

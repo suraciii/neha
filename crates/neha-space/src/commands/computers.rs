@@ -440,7 +440,7 @@ pub(crate) fn fresh_hosted(
 }
 
 /// How many Desktops a worker's limits allow, and how many are taken.
-pub(super) struct DesktopUsage {
+pub(crate) struct DesktopUsage {
     pub(super) user_limit: u32,
     pub(super) space_limit: u32,
     pub(super) user_used: u32,
@@ -1249,7 +1249,16 @@ pub(crate) async fn computer_grant_add(
     computer: Id,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
-    computer_grant(context, account, command_id, fingerprint, computer, bot, true).await
+    computer_grant(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        computer,
+        bot,
+        true,
+    )
+    .await
 }
 
 /// Revokes one of the caller's Bots' use of one of their Computers.
@@ -1261,7 +1270,16 @@ pub(crate) async fn computer_grant_remove(
     computer: Id,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
-    computer_grant(context, account, command_id, fingerprint, computer, bot, false).await
+    computer_grant(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        computer,
+        bot,
+        false,
+    )
+    .await
 }
 
 /// Adds or removes one Computer Grant, idempotently.
@@ -1333,8 +1351,13 @@ async fn computer_grant(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let mut view =
-            viewed_computer(&view, context.runtime, context.links, context.worker, context.compute_meter());
+        let mut view = viewed_computer(
+            &view,
+            context.runtime,
+            context.links,
+            context.worker,
+            context.compute_meter(),
+        );
         fill_computer_roster(&state, &mut view, account.id);
         if granted && !view.granted_bots.contains(&bot) {
             view.granted_bots.push(bot);
@@ -1345,6 +1368,7 @@ async fn computer_grant(
         json!(crate::commands::responses::ComputerGrantResult {
             computer: view,
             bot,
+            owner: account.id,
         })
     };
     if !changed {

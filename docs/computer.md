@@ -432,6 +432,44 @@ For each platform, verify all of the following:
 7. Confirm that `app_control` can be true while `screen` is false when the native accessibility backend is ready but no pixel screen is available.
 8. Grant a permission after an initial denial, reconnect, and confirm that `supports_app_control` is renegotiated. Confirm that `first_app_control` covers only the six app tools for the same Bot, acting User, and Local Computer.
 
+## Let a Bot use a second Computer
+
+A Bot lives on one Home Computer. You can also let one of your own Bots use another Computer you own, without moving it: the Bot keeps its Home, its Watchers, and its memory, and reaches the second machine only when you ask it to.
+
+List the Computers you own and pick the two ends:
+
+```bash
+target/debug/neha computer list
+BOT_ID="<the Bot that should reach the other machine>"
+LAPTOP_ID="<the Local Computer>"
+target/debug/neha computer grant "$LAPTOP_ID" "$BOT_ID"
+```
+
+`neha computer ungrant "$LAPTOP_ID" "$BOT_ID"` revokes it, and revoking takes effect at the next action that names that machine. A grant works only when you own both the Bot and the Computer, and only in your own private Chat with that Bot: a Group, a Board Task, an Automation, or a Subagent cannot use it. An exclusive Computer still holds only one Bot, counting the Bot that lives on it and the Bot a grant lets use it; make it shared first or choose another Computer.
+
+Ask the Bot to work on the second machine by naming it:
+
+```bash
+target/debug/neha chat send --bot "$BOT_ID" "Read ~/Desktop/Q4.xlsx on my laptop and summarize it here"
+```
+
+The Bot sees both Computers in its prompt and can pass `computer` (a name or id) to `shell`, `read_file`, `write_file`, `list_files`, `run_skill_script`, and `app_*`. `list_computers` reports which are online, and `transfer_file` copies a file of at most 16 MiB between them. Omitting `computer` runs on the Home Computer, so a prompt that names no machine changes nothing.
+
+The two filesystems stay separate. Reading or writing a path names the Computer it is on, and a Bot never assumes a file from one machine exists on the other.
+
+A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card, and a worker-backed Hosted Computer wakes when an action first names it, under your billing admission. The grant never blocks a message and is never woken just because a run started.
+
+Each Computer keeps its own folder grants, full access, and approval rules. Use `--computer` to change the second machine's access without touching the Home Computer:
+
+```bash
+target/debug/neha bot grant "$BOT_ID" ~/Desktop --computer "$LAPTOP_ID"
+target/debug/neha bot full-access "$BOT_ID" on --computer "$LAPTOP_ID"
+```
+
+`neha bot access "$BOT_ID"` then prints one block per Computer. A Hosted Computer still serves no folder grants, so `--computer` applies only to a Local Computer.
+
+If a run read something outside the granted machine first, such as a web page through an MCP server or a command on the Home Computer, the next command or write on the laptop asks once before it runs. That card explains the cross-machine move, offers only Allow once or Deny, and cannot be skipped by Minimal prompts or Auto review; it never becomes a lasting rule. A new message starts a clean run.
+
 ## Moving a Bot
 
 Move a Bot between any Computers you own: Local to Local, Hosted to Hosted, and between the two kinds. The target is another Computer, so its id is not the `COMPUTER_ID` you created the Bot with:

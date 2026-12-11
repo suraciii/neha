@@ -958,7 +958,18 @@ pub(crate) fn resumed_access_with(
     }
     let home = run.computer.unwrap_or(bot.computer);
     let mut computers = Vec::new();
-    for computer in std::iter::once(home).chain(state.granted_computers(bot.id)) {
+    // Only an attended private Run gets the granted Computers. A Group, a
+    // Board Task, an Automation, or a Subagent never carries them, so its
+    // pinned access stays exactly the Home Computer's.
+    let granted = if run.acting == bot.owner
+        && run.origin == neha::record::RunOrigin::User
+        && !state.groups.contains_key(&run.chat)
+    {
+        state.granted_computers(bot.id)
+    } else {
+        Vec::new()
+    };
+    for computer in std::iter::once(home).chain(granted) {
         let entry = bot
             .computer_access
             .get(&computer)
@@ -1035,6 +1046,8 @@ mod tests {
                 usage: Default::default(),
 
                 instructions: None,
+                computer_access: Default::default(),
+                granted_computers: Vec::new(),
             },
             computer,
             acting: user,
@@ -1058,6 +1071,7 @@ mod tests {
                 grants: Vec::new(),
                 read_grants: Vec::new(),
                 cwd_writable: false,
+                computers: Vec::new(),
             },
             once_grant: None,
             once_read_grant: None,

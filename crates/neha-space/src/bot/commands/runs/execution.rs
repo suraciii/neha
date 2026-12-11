@@ -1023,7 +1023,9 @@ pub(crate) fn offer_multi_computer_tools(
             neha_loop::tools::with_computer_parameter(tool);
         }
     }
-    offered.tools.extend(neha_loop::tools::multi_computer_specs());
+    offered
+        .tools
+        .extend(neha_loop::tools::multi_computer_specs());
 }
 
 pub(crate) struct CommandMcp<'a> {

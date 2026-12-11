@@ -638,6 +638,8 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::ComputerUpdated
         | EventKind::ComputerRenamed
         | EventKind::ComputerDeleted
+        | EventKind::ComputerGrantAdded
+        | EventKind::ComputerGrantRemoved
         | EventKind::ChatCreated
         | EventKind::GroupStateChanged
         | EventKind::RuleRemoved
