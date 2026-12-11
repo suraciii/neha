@@ -277,7 +277,7 @@ Each row names the request id, its kind (`approval`, `question`, `credential`, o
 
 `neha attention --json` prints the same answer as JSON, with each item's full payload (the Approval card, Question, credential request, or screen wait). It is the same list the browser client uses for its roster rows, the count on a Space that is not open, and the number in the window title, so the terminal and the browser agree on what waits.
 
-Only what you may answer appears: your own Chat requests, a Group Approval or Question when you have `Post`, and your own Credential and takeover requests in every Conversation. A Group member's Credential request is never shown to anyone else.
+Only what you may answer appears: your own Chat requests, a Group Approval or Question when you have `Post`, and your own Credential and takeover requests in every Conversation. A Space management Approval (such as changing a Group grant or adding a person) is the exception: only the acting User or the Bot's owner answers it. A Group member's Credential request is never shown to anyone else. Losing access to the Conversation or its Bot, or losing `Post`, removes its items.
 
 The list is derived from the record's live state and records nothing. Answering, skipping, an expiry, or a stopped Run removes its row from the next read.
 

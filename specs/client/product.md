@@ -829,7 +829,9 @@ When a Chat has both active work and a waiting request, the waiting state takes 
 
 Opening the client calibrates one authoritative list from `attention_list`. A wait in a Chat or Group the reader has not opened therefore still counts: its roster row shows Waiting with the request's summary, even on the first paint after a reload. The list covers every kind — Approvals, Questions, Credential requests, and takeover requests — in Chats and in Groups.
 
-Only requests the User MAY answer are counted. In a Group, an Approval or Question counts for a member with `Post`; a Credential request counts only for the acting User and is never shown to another member, even in a Group.
+Only requests the User MAY answer are counted. In a Group, an Approval or Question counts for a member with `Post`, except a Space management Approval, which belongs only to the acting User or the Bot's owner. A Credential request counts only for the acting User and is never shown to another member, even in a Group.
+
+Every kind also needs the account's current access to the Conversation and its Bot.
 
 The roster's waiting-Bot count derives from that same list. So do the desktop shell's count for an unopened Space and the window title's `({n})` prefix. One Bot with several waiting requests counts once, and an entry the page cannot place still counts because its Bot is behind it.
 

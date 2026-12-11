@@ -744,7 +744,11 @@ Each row names the request id, its kind, the Bot, the Chat or Group, the waiting
 
 `neha attention --json` prints the typed `attention_list` answer as JSON, including each item's payload (the Approval card, Question, credential request, or Run wait), so a script reads the same shape the browser client receives.
 
-Only requests the User MAY answer appear. A Chat request belongs to its acting User; a Group Approval or Question appears for a member with `Post`; a Credential request and a takeover request stay private to the acting User even in a Group.
+Only requests the User MAY answer appear. A Chat request belongs to its acting User. A Group Approval or Question appears for a member with `Post`, except a Space management Approval, which only the acting User or the Bot's owner answers.
+
+A Credential request and a takeover request stay private to the acting User even in a Group.
+
+A lost Conversation or Bot access, or a lost `Post` role, removes the item.
 
 The list is live: answering, skipping, an expiry, or a Run ending removes the item from the next read, and no command records attention state.
 

@@ -122,10 +122,12 @@ An `AttentionItem` names the request `kind` (`approval`, `question`, `credential
 
 | Kind | What waits | Who reads it |
 | --- | --- | --- |
-| `approval` | An unanswered, unexpired Approval | The acting User in a Chat; any `Post` member in a Group, projected when they are not the acting User |
+| `approval` | An unanswered, unexpired Approval | The acting User in a Chat; any `Post` member in a Group, projected when they are not the acting User. A Space management Approval MAY be answered only by the acting User or the Bot's owner |
 | `question` | An open, unexpired, undecided Question | The acting User in a Chat; any `Post` member in a Group |
 | `credential` | An unanswered, unexpired credential request | Strictly the acting User, even in a Group |
 | `takeover` | A takeover request whose answer is not `Not now` | Strictly the acting User |
+
+Every item also requires the account's current access to its Conversation and Bot. Losing that access, the Bot's Group grant, or the `Post` role removes an Approval or Question; a Credential request and a takeover request remain the acting User's alone.
 
 The list is derived from live state and follows the access rules of the commands that answer each kind. This command adds no Event, table, or persisted state. An answer, skip, expiry, or Run end removes its item as soon as the record applies it, so a calibrating client that then follows Events reads the same set.
 
