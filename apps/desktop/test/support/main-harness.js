@@ -42,6 +42,14 @@ function loadMain(t, options = {}) {
   // A background pairing transaction can still write into the home while the
   // test ends; retry the removal instead of failing the test on that race.
   t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  // The shell starts the Local Space only after finding the three client
+  // entry points. A test must not depend on a built `ui/dist`, so it points
+  // the shell at its own minimal client directory.
+  const ui = fs.mkdtempSync(path.join(os.tmpdir(), "neha-ui-"));
+  for (const file of ["index.html", "desktop.html", "spaces.html"]) {
+    fs.writeFileSync(path.join(ui, file), "");
+  }
+  t.after(() => fs.rmSync(ui, { recursive: true, force: true }));
   const handlers = new Map();
   const ipc = new Map();
   const dialogs = [];
@@ -163,7 +171,11 @@ function loadMain(t, options = {}) {
       // The private pairing commands go through the bundled CLI. Tests that
       // intercept the daemon spawn still need those reads, which must not
       // depend on a locally built Rust binary.
-      env: { NEHA_DESKTOP_HOME: home, NEHA_BIN: path.join(__dirname, "fake-neha.js") },
+      env: {
+        NEHA_DESKTOP_HOME: home,
+        NEHA_BIN: path.join(__dirname, "fake-neha.js"),
+        NEHA_UI_DIR: ui,
+      },
       pid: process.pid,
       platform: process.platform,
       stdout: { write() {} },
