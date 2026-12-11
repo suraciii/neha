@@ -58,6 +58,9 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
   const [busy, setBusy] = createSignal(false);
   // The message a refused write showed; a dialog keeps it until it closes.
   const [error, setError] = createSignal<string | null>(null);
+  // Whether that refusal was a compare-and-set conflict, so the editor can
+  // offer to load the Bots another client moved.
+  const [conflict, setConflict] = createSignal(false);
   // The confirmation line after a successful write.
   const [note, setNote] = createSignal<MessageKey | null>(null);
   // The MCP servers that hold a credential. They are read-only here: Plugins
@@ -157,6 +160,7 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
   async function write(run: () => Promise<unknown>, done: MessageKey): Promise<boolean> {
     setBusy(true);
     setError(null);
+    setConflict(false);
     setNote(null);
     try {
       await run();
@@ -164,7 +168,10 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
       return true;
     } catch (reason) {
       const conflict = conflictMessage(reason);
-      if (conflict !== null) await deps.refresh();
+      if (conflict !== null) {
+        setConflict(true);
+        await deps.refresh();
+      }
       setError(conflict ?? messageFor(reason));
       return false;
     } finally {
@@ -223,8 +230,12 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     refreshMcp: readMcp,
     busy,
     error,
+    conflict,
     note,
-    clearError: () => setError(null),
+    clearError: () => {
+      setError(null);
+      setConflict(false);
+    },
     clearNote: () => setNote(null),
     createEntry,
     updateEntry,

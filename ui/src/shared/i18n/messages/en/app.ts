@@ -2036,6 +2036,10 @@ const app = {
   "vault.action.edit": "Edit",
   "vault.action.replace": "Replace value",
   "vault.add": "Add credential",
+  "vault.conflict.text":
+    "Another client changed this entry's Bots. Load the latest access, review it, then save again.",
+  "vault.conflict.recover": "Load latest access",
+  "vault.conflict.loaded": "Loaded the latest Bots. Review them and save again.",
   "vault.count": "Showing {shown} of {total}",
   "vault.create.submit": "Add credential",
   "vault.create.title": "Add credential",

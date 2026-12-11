@@ -182,6 +182,21 @@ export function createRoute(deps: RouteDeps) {
     showView("plugins");
   }
 
+  // Leaves one surface for another view. On a phone the surface's own history
+  // entry is consumed, so the page's Back runs the same step the system Back
+  // would and the system Back afterwards leaves the surface instead of
+  // reopening it. A screen with no step (a wide viewport, a window narrowed
+  // after the surface opened, a route the page did not write) switches
+  // directly.
+  function leaveView(from: ShellView, next: ShellView) {
+    const entry = screenOf(history.state);
+    if (isMobile() && entry.view === from && onPhoneStep()) {
+      history.back();
+      return;
+    }
+    selectView(next);
+  }
+
   // Puts one view on screen. A library view reads what it lists through the
   // library page, which follows the section the route names.
   function showView(next: ShellView) {
@@ -785,6 +800,7 @@ export function createRoute(deps: RouteDeps) {
     computerEvents,
     setComputerEvents,
     selectView,
+    leaveView,
     openPluginsTab,
     selectPluginsTab,
     showView,

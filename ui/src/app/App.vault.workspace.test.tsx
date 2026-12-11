@@ -575,7 +575,8 @@ describe("App Vault workspace", () => {
     expect(reads()).toBe(2);
   });
 
-  it("refreshes and shows the Space's message when an edit conflicts", async () => {
+  it("recovers a stale Bots conflict by loading the latest access and saving again", async () => {
+    threeBots();
     space.vaultEntries = [{ ...sshEntry }];
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(1));
@@ -590,14 +591,42 @@ describe("App Vault workspace", () => {
     flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Edit")));
     await waitFor(() => expect(dialog()).toBeTruthy());
     typed(dialog(), "vault_edit_label", "Prod bastion (new)");
-    // Another client changed the entry between the read and this write.
-    space.refuse.vault_update = new ProtocolError("conflict", "the entry changed elsewhere");
+    // The User narrows the entry to Quill and Sage, but another client moves
+    // the Bots to Sage alone before this write lands.
+    flush(() => fireEvent.click(field(dialog(), "vault_edit_all_bots")));
+    await waitFor(() => expect(field(dialog(), "vault_edit_bot_b1")).toBeTruthy());
+    flush(() => fireEvent.click(field(dialog(), "vault_edit_bot_b1")));
+    space.vaultEntries[0]!.bots = { chosen: ["b3"] };
     flush(() => fireEvent.click(dialogButton("Save changes")));
 
-    await waitFor(() => expect(dialog().textContent).toContain("the entry changed elsewhere"));
-    // The refusal read the listing again, so the form and rows agree.
+    await waitFor(() => expect(dialog().textContent).toContain("the Vault entry's Bots changed"));
+    // The refusal read the listing again and offered the latest access.
     await waitFor(() => expect(reads()).toBe(before + 1));
-    expect(space.vaultUpdates).toEqual([]);
+    expect(space.vaultUpdates).toHaveLength(1);
+    expect(dialog().textContent).toContain("Load latest access");
+
+    // Loading the latest adopts the other client's Bots without touching the
+    // label draft the User typed.
+    flush(() => fireEvent.click(dialogButton("Load latest access")));
+    await waitFor(() => expect(field(dialog(), "vault_edit_bot_b3").checked).toBe(true));
+    expect(field(dialog(), "vault_edit_bot_b1").checked).toBe(false);
+    expect(field(dialog(), "vault_edit_bot_b2").checked).toBe(false);
+    expect(field(dialog(), "vault_edit_label").value).toBe("Prod bastion (new)");
+
+    flush(() => fireEvent.click(dialogButton("Save changes")));
+    await waitFor(() => expect(space.vaultUpdates).toHaveLength(2));
+    // The second write is based on the latest list and changes no Bots, so the
+    // other client's change survives this save.
+    expect(space.vaultUpdates[1]).toEqual({
+      entry: "e1",
+      label: "Prod bastion (new)",
+      expected_bots: { chosen: ["b3"] },
+    });
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    expect(space.vaultEntries[0]?.label).toBe("Prod bastion (new)");
+    expect(space.vaultEntries[0]?.bots).toEqual({ chosen: ["b3"] });
+    // The conflict read and the saved entry's event each read the listing once.
+    await waitFor(() => expect(reads()).toBe(before + 2));
   });
 
   it("follows a delivered entry's last use without a second read", async () => {
@@ -620,6 +649,21 @@ describe("App Vault workspace", () => {
     expect(reads()).toBe(before + 1);
   });
 
+  it("leaves the Vault by consuming its history step, not by pushing one", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const view = await openVault();
+    const stack = history.length;
+    expect(history.state?.view).toBe("vault");
+
+    flush(() => fireEvent.click(element(view, ".vault__back")));
+    await waitFor(() => expect(view.container.querySelector(".vault__head")).toBeNull());
+    // Back lands on the Chat list entry and writes no new one; a system Back
+    // from here goes further back rather than reopening the Vault.
+    expect(history.state?.view ?? "chats").toBe("chats");
+    expect(history.length).toBe(stack);
+  });
+
   it("persists the open view across a reload and leaves it for a Chat", async () => {
     history.replaceState(null, "");
     mobile();
@@ -638,9 +682,15 @@ describe("App Vault workspace", () => {
     // is visible again and a Chat opens from it.
     const back = element(restored, ".vault__back");
     expect(back.getAttribute("aria-label")).toBe("Back");
+    const stack = history.length;
     flush(() => fireEvent.click(back));
     await waitFor(() => expect(restored.container.querySelector(".vault__head")).toBeNull());
-    expect(history.state?.view).toBe("chats");
+    // The entry before the Vault is the Chat list, which the page wrote no
+    // state for: Back lands there without a new entry of its own.
+    await waitFor(() => expect(history.state?.view ?? "chats").toBe("chats"));
+    // The page's Back consumed the Vault's entry rather than writing a new one:
+    // a system Back afterwards leaves the workspace instead of reopening it.
+    expect(history.length).toBe(stack);
     await waitFor(() => expect(rosterRow(restored, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(restored, "Scout")));
     await waitFor(() => expect(element(restored, ".chat__name-text").textContent).toBe("Scout"));

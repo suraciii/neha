@@ -182,6 +182,10 @@ export default function VaultPage(props: VaultPageProps) {
   // that changes the entry updates the row underneath but never resets the
   // draft the dialog holds; an entry that disappears closes the dialog.
   const [dialogEntry, setDialogEntry] = createSignal<VaultEntry | null>(null);
+  // The entry the list refreshed to after a conflict. The editor adopts only
+  // its Bots, so the User's draft survives and the next save carries the
+  // latest access.
+  const [latestEntry, setLatestEntry] = createSignal<VaultEntry | null>(null);
   const [armed, setArmed] = createSignal<string | null>(null);
 
   const entries = () => props.entries() ?? [];
@@ -209,6 +213,7 @@ export default function VaultPage(props: VaultPageProps) {
     workspace.clearNote();
     setArmed(null);
     setDialogEntry(null);
+    setLatestEntry(null);
     setDialog({ kind: "create" });
   }
 
@@ -217,6 +222,7 @@ export default function VaultPage(props: VaultPageProps) {
     workspace.clearNote();
     setArmed(null);
     setDialogEntry(entry);
+    setLatestEntry(null);
     setDialog({ kind: "edit", entry: entry.entry });
   }
 
@@ -225,13 +231,23 @@ export default function VaultPage(props: VaultPageProps) {
     workspace.clearNote();
     setArmed(null);
     setDialogEntry(entry);
+    setLatestEntry(null);
     setDialog({ kind: "replace", entry: entry.entry });
   }
 
   function closeDialog() {
     setDialog(null);
     setDialogEntry(null);
+    setLatestEntry(null);
     workspace.clearError();
+  }
+
+  // The conflict recovery the editor offers: the refreshed listing's entry,
+  // adopted by the still-open form.
+  function loadLatestAccess() {
+    const current = dialog();
+    if (current === null || current.kind !== "edit") return;
+    setLatestEntry(entries().find((entry) => entry.entry === current.entry) ?? null);
   }
 
   async function removeEntry(entry: string) {
@@ -492,9 +508,15 @@ export default function VaultPage(props: VaultPageProps) {
             bots={props.bots()}
             busy={workspace.busy()}
             error={workspace.error()}
+            conflict={workspace.conflict()}
+            latest={latestEntry()}
+            onLoadLatest={loadLatestAccess}
             onClose={closeDialog}
             onSave={(input: VaultUpdate) => workspace.updateEntry(input)}
-            onReplace={() => setDialog({ kind: "replace", entry: entry.entry })}
+            onReplace={() => {
+              setLatestEntry(null);
+              setDialog({ kind: "replace", entry: entry.entry });
+            }}
           />
         )}
       </Show>

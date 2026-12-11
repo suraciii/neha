@@ -398,6 +398,7 @@ export default function App() {
     providerEvents,
     computerEvents,
     selectView,
+    leaveView,
     openPluginsTab,
     selectPluginsTab,
     isAdmin,
@@ -1539,7 +1540,7 @@ export default function App() {
                               entries={() => settingsState.vault}
                               status={() => settingsState.vaultStatus}
                               onRefresh={refreshVault}
-                              onBack={() => selectView("chats")}
+                              onBack={() => leaveView("vault", "chats")}
                               onOpenPlugins={() => openPluginsTab("added")}
                             />
                             <Show when={showManage()}>

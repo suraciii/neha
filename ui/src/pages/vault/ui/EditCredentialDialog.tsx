@@ -3,8 +3,8 @@
 // changed, so an untouched field keeps its value. A write-only field is never
 // part of this form; it has its own Replace secret action.
 
-import { createSignal, Show } from "solid-js";
-import type { Bot, VaultEntry, VaultUpdate } from "@/shared/api";
+import { createEffect, createSignal, Show } from "solid-js";
+import type { Bot, VaultBots, VaultEntry, VaultUpdate } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { sameVaultBots, vaultTemplateLabel } from "@/shared/lib/vault";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -44,6 +44,11 @@ export default function EditCredentialDialog(props: {
   bots: Bot[];
   busy: boolean;
   error: string | null;
+  // Whether the last refusal was the Space's Bots compare-and-set conflict.
+  conflict?: boolean;
+  // The refreshed entry the User asked to adopt after that conflict.
+  latest?: VaultEntry | null;
+  onLoadLatest?: () => void;
   onClose: () => void;
   onSave: (input: VaultUpdate) => Promise<boolean>;
   onReplace: () => void;
@@ -62,16 +67,30 @@ export default function EditCredentialDialog(props: {
   }));
   const [fieldErrors, setFieldErrors] = createSignal<Record<string, string>>({});
   const [formErrors, setFormErrors] = createSignal<{ label?: string; hint?: string }>({});
+  // The Bots list the next write is based on. It starts at the entry the form
+  // opened with and moves only when the User loads the latest access after a
+  // conflict; the draft fields above never reset.
+  const [held, setHeld] = createSignal<VaultBots>(() => props.entry.bots);
+  const [recovered, setRecovered] = createSignal(false);
   const publicSchema = () => entrySchemaSide(props.entry, false);
   const structured = () => structuredEntry(props.entry);
 
-  // The held choice in the shape the editor writes: a Space written before the
-  // chosen list answers none, which is what the comparison reads.
-  function heldBots() {
-    return props.entry.bots === "all"
-      ? ("all" as const)
-      : { chosen: chosenBotIds(props.entry.bots) };
-  }
+  // A requested recovery adopts the refreshed Bots list as the displayed
+  // selection and the next write's precondition. Everything the User typed
+  // stays, so saving again keeps the other client's change and the draft.
+  createEffect(
+    () => props.latest ?? null,
+    (latest) => {
+      if (latest === null) return;
+      setHeld(latest.bots);
+      setEveryBot(latest.bots === "all");
+      setChosen(
+        latest.bots === "all" ? props.bots.map((bot) => bot.id) : chosenBotIds(latest.bots),
+      );
+      setFieldErrors({});
+      setRecovered(true);
+    },
+  );
 
   function nextBots() {
     return everyBot() ? ("all" as const) : { chosen: [...chosen()] };
@@ -81,10 +100,10 @@ export default function EditCredentialDialog(props: {
     // Every write names the Bots list the form was built from. The Space
     // refuses a write based on another client's edit, and the page refreshes
     // before showing that refusal.
-    const input: VaultUpdate = { entry: props.entry.entry, expected_bots: heldBots() };
+    const input: VaultUpdate = { entry: props.entry.entry, expected_bots: held() };
     if (label().trim() !== (props.entry.label ?? "").trim()) input.label = label().trim();
     if (hint().trim() !== (props.entry.hint ?? "").trim()) input.hint = hint().trim();
-    if (!sameVaultBots(nextBots(), heldBots())) input.bots = nextBots();
+    if (!sameVaultBots(nextBots(), held())) input.bots = nextBots();
     const values = changedValues(props.entry, publicValues());
     if (values) input.values = values;
     return input;
@@ -113,6 +132,7 @@ export default function EditCredentialDialog(props: {
     }
     setFormErrors({});
     setFieldErrors({});
+    setRecovered(false);
     const input = changed();
     if (await props.onSave(input)) props.onClose();
   }
@@ -252,6 +272,26 @@ export default function EditCredentialDialog(props: {
               {text()}
             </p>
           )}
+        </Show>
+
+        <Show when={props.conflict === true}>
+          <div class="vault-conflict">
+            <p class="vault-conflict__text">{t("vault.conflict.text")}</p>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.busy}
+              onClick={props.onLoadLatest}
+            >
+              {t("vault.conflict.recover")}
+            </button>
+          </div>
+        </Show>
+
+        <Show when={recovered()}>
+          <p class="field__hint" role="status">
+            {t("vault.conflict.loaded")}
+          </p>
         </Show>
       </div>
     </DialogShell>
