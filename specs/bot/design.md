@@ -251,9 +251,11 @@ A skill's script asks before its first run for the Acting User and that script o
 
 Space management writes use `ApprovalReason::SpaceManagement`. Read calls bypass the Approval gate after the same authority check. A write records its ordinary Action and Approval before any command handler runs.
 
-In an attended Run, a reversible management write runs without asking. That covers creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots.
+In an attended private Chat, a reversible management write runs without asking. That covers creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots.
 
-A destructive write, a change to instructions, a Group grant change, and adding another human User to a Group always ask. An unattended Run asks for every management write.
+An attended Group asks for every management write a lasting Allow rule does not already cover, whatever the approval mode. A destructive write, a change to instructions, a Group grant change, and adding or removing another human User to a Group always ask.
+
+An unattended Run asks for every management write, or lets a configured Auto review judge a routine one. The boundary actions above always ask.
 
 The management tools are conditional built-ins: `tools::specs()` keeps its ordinary default set, and an authorized Run extends that set once with the management schemas and the matching prompt guide. A Model call to an unoffered management tool is refused before dispatch.
 
@@ -263,7 +265,7 @@ A restart that lost `ActionFinished` records the committed result as the Action'
 
 The tools construct a `CommandContext` through the shared `CommandPlane` and call the same Bot and Group handlers as the command surface. They do not duplicate ownership checks, event validation, or lock ordering.
 
-A management Approval has no lasting scope for deletion, a Model or thinking change, an instructions change, a Group grant change, or adding another human User. The command handler and projection both refuse `lasting=true` for those cards.
+A management Approval has no lasting scope for deletion, a Model or thinking change, an instructions change, a Group grant change, or adding or removing another human User. The command handler and projection both refuse `lasting=true` for those cards.
 
 A card an Ask rule raises MAY derive a tool-only Allow rule. A User MAY add an Ask or Allow rule for a management tool, and an Allow rule never covers deletion, a Group grant change, an instructions change, a Model or thinking change, or a Run no User started.
 

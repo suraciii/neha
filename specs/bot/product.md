@@ -66,9 +66,11 @@ The read tools need no Approval. They return metadata only: they never return an
 
 Every write uses the ordinary Approval gate on Hosted and Local Computers. The card names the Bot or Group and the intended change. A Deny rejects that one action and writes no management event; the Run continues.
 
-In an attended private Chat, creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots run without asking. In a Group, and in a Run the User did not start, every management write asks.
+In an attended private Chat, creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots run without asking.
 
-Deleting a Bot, changing its instructions, changing a Group grant, and adding another person to a Group always require one Allow. The Space refuses a lasting answer for those actions.
+In an attended Group, every management write asks unless a lasting Allow rule the User wrote already covers it. In a Run the User did not start, every management write asks, or lets a configured Auto review judge a routine one.
+
+Deleting a Bot, changing its instructions, changing a Group grant, and adding or removing another person to a Group always require one Allow. The Space refuses a lasting answer for those actions.
 
 A card an Ask rule raises MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting Approval rule.
 
@@ -365,9 +367,11 @@ A Run is tainted once it reads text it did not write: a server's tool answer, sh
 
 A tainted Run MUST review a durable write before it runs: a memory write, a Standing Work write, and an MCP call no lasting Allow covers.
 
-Under Minimal prompts a tainted Standing Work creation or update still reaches a configured reviewer, or keeps its card when none is configured, in every Run. A tainted MCP write no lasting Allow covers reaches a reviewer only in an attended private Chat: an allow runs it, and any other answer keeps a card.
+Under Minimal prompts a tainted Standing Work creation or update still reaches a configured reviewer, or keeps its card when none is configured, in every Run.
 
-In a Group or an unattended Run that tainted MCP write MUST keep its human card and MUST NOT reach a review Model. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
+Under Minimal prompts, a tainted MCP write no lasting Allow covers reaches a reviewer only in an attended private Chat: an allow runs it, and any other answer keeps a card.
+
+Under Minimal prompts, in a Group or an unattended Run, that tainted MCP write MUST keep its human card and MUST NOT reach a review Model. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
 
 The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message.
 

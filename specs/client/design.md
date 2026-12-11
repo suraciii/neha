@@ -74,7 +74,7 @@ A Notification click focuses an existing client and navigates it to that URL; wi
 
 Turning notifications off removes this device's subscription.
 
-The Electron desktop shell uses native notifications instead of Web Push. Its page reports the completion and waiting events it receives, while the window is not focused, and the shell's main process draws one native notification.
+The Electron desktop shell uses native notifications instead of Web Push. Its page reports the completion, failure, and waiting events it receives, while the window is not focused, and the shell's main process draws one native notification.
 
 The payload carries the Bot name and what happened, never work content; the page applies the User's Bot, Group, and Space mutes first. Choosing the notification focuses the shell and opens the named Chat. This path sends no `@` address notice and keeps no lease, and the shell asks for no browser push permission.
 

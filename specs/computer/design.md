@@ -110,7 +110,9 @@ A protected path is refused by the file tools and by the sandbox even inside a g
 
 A folder grant records one level: read-write or read-only. A read-write grant is a write root and is readable; a read-only grant is readable and is never a write root. A run pins the levels it started with, like the grants themselves, and a lasting answer to a read request records a read-only grant.
 
-A granted Local Computer's greeting reports its read allowlist: the Workspace root, the machine user's home, the toolchain roots, the system roots, and the paths it refuses. The Space asks before a file tool reads outside that list, and refuses a reported protected path without a card.
+A granted Local Computer's greeting reports its read allowlist: the Workspace root, the toolchain roots, the system roots, and the paths it refuses. It also names the machine user's home, which the allowlist excludes: a read there asks, and no lasting grant can cover the home.
+
+The Space asks before a file tool reads outside that list, and refuses a reported protected path without a card.
 
 It also states whether the machine's file system folds ASCII case, so the Space compares a grant or a protected store under the spelling the machine itself uses.
 
@@ -151,6 +153,12 @@ On Windows, a granted Local Computer's shell runs under a read-and-write restric
 Windows PowerShell 5.1 cannot read its policy registry keys under the read-restricted token, so the startup probe fails closed rather than running it unfenced. The token's restricting SIDs are the logon SID, Everyone, Users, and one capability SID per folder the Bot MAY reach.
 
 Each standing read-only grant derives its own capability SID, and the token carries only the SIDs of the grants the action's current list still names. A restart or an offline revocation therefore builds a token that cannot read the revoked folder, even when an earlier run left its ACE behind.
+
+The previous Experimental build wrote a read ACE under the Workspace capability SID, which every token still carries for the Bot folder.
+
+Revoking such a grant on the upgraded Computer removes both ACEs, but only after at least one Local Action has reached that Computer on the upgraded build while the grant was still current. A grant changes only the Space record and sends no frame.
+
+With no such Action, only an `icacls` removal clears the ACE. Removal is best-effort over the grant's root and the entries the fence scanned (10,000 entries, depth 8). A folder already revoked while the old daemon was offline needs the same grant, one Local Action, and revoke sequence, or an `icacls` removal.
 
 The restricting check applies to reads as well as writes. The machine user's profile is therefore unreadable even though the daemon user owns it, while system directories and Program Files stay readable through the Users ACE they already carry.
 
