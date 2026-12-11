@@ -4,6 +4,7 @@ import { createRecordFeed } from "@/app/model/record";
 import type {
   Account,
   Approval,
+  AttentionItem,
   AttentionListResult,
   Chat,
   Commands,
@@ -252,4 +253,245 @@ describe("calibration", () => {
     expect(value.waitingBots()).toBe(2);
     expect(value.attentionEntries().map((entry) => entry.bot)).toEqual(["b2", "b1"]);
   });
+  it("re-reads attention when another member's Group Question arrives", async () => {
+    let include = false;
+    let seen = 0;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        seen += 1;
+        return {
+          items: include ? [groupQuestionItem()] : [],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, handlers } = runtimeWith(command);
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(seen).toBe(1));
+    // The owner asks the Bot a Question in the Group. A Post member receives
+    // the request, shows the Card, and asks the Space whether they may answer.
+    include = true;
+    value.handleRecordEvent(
+      event(
+        "neha.question.requested",
+        {
+          question: "q9",
+          message: "m9",
+          run: "r9",
+          chat: "g1",
+          bot: "b2",
+          acting: "u2",
+          step: 1,
+          index: 0,
+          call: "call-0",
+          input: { text: "Which channel?" },
+          expires_at: null,
+        },
+        "9",
+      ),
+    );
+    await vi.waitFor(
+      () => {
+        const entry = value.attentionEntries().find((known) => known.kind === "question");
+        expect(entry?.question.question).toBe("q9");
+        expect(entry?.question.answerable).toBe(true);
+      },
+      { timeout: 3000 },
+    );
+    expect(seen).toBeGreaterThanOrEqual(2);
+  });
+
+  it("keeps a read-only member's Group Question out of attention", async () => {
+    const include = false;
+    let seen = 0;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        seen += 1;
+        return {
+          items: include ? [groupQuestionItem()] : [],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(seen).toBe(1));
+    // The Space's answer is empty: a Read-only member may not answer.
+    value.handleRecordEvent(
+      event(
+        "neha.question.requested",
+        {
+          question: "q9",
+          message: "m9",
+          run: "r9",
+          chat: "g1",
+          bot: "b2",
+          acting: "u2",
+          step: 1,
+          index: 0,
+          call: "call-0",
+          input: { text: "Which channel?" },
+          expires_at: null,
+        },
+        "9",
+      ),
+    );
+    await vi.waitFor(() => expect(seen).toBeGreaterThanOrEqual(2));
+    expect(chatState.questions.q9?.answerable).not.toBe(true);
+    expect(value.attentionEntries().some((entry) => entry.kind === "question")).toBe(false);
+  });
+
+  it("retires Questions, credential requests, and takeover waits the Space no longer lists", async () => {
+    let listed = true;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return {
+          items: listed ? [groupQuestionItem(), groupCredentialItem(), groupTakeoverItem()] : [],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(3));
+    expect(chatState.questions.q9).toBeDefined();
+    expect(chatState.requests.v9).toBeDefined();
+    expect(chatState.waits.r9).toBeDefined();
+
+    // A later authoritative read names none of them: an answer, a decline, or
+    // a withdrawn request elsewhere settles them without a local guess.
+    listed = false;
+    handlers().onSnapshot?.([], "5", false);
+    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(0));
+    expect(chatState.questions.q9).toBeUndefined();
+    expect(chatState.requests.v9).toBeUndefined();
+    expect(chatState.waits.r9).toBeUndefined();
+  });
+
+  it("forgets a removed Group's attention projections", async () => {
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return groupsPresent ? [group] : [];
+      if (name === "attention_list") {
+        return {
+          items: groupsPresent
+            ? [groupQuestionItem(), groupCredentialItem(), groupTakeoverItem()]
+            : [],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    let groupsPresent = true;
+    const { value, chatState, handlers } = runtimeWith(command);
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(3));
+
+    // The Group is removed (leave, deletion, or the last access grant): its
+    // Questions, credential requests, and screen waits stop counting at once,
+    // before any read.
+    groupsPresent = false;
+    value.handleRecordEvent(
+      event("neha.group.deleted", { group: "g1", was_public: false, members: ["u1"] }, "11"),
+    );
+    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(0));
+    expect(chatState.questions.q9).toBeUndefined();
+    expect(chatState.requests.v9).toBeUndefined();
+    expect(chatState.waits.r9).toBeUndefined();
+  });
 });
+
+/// One other member's Group Question as the Space's attention list names it.
+function groupQuestionItem(): AttentionItem {
+  return {
+    kind: "question",
+    conversation: "g1",
+    conversation_kind: "group",
+    bot: "b2",
+    run: "r9",
+    id: "q9",
+    created_at: "2026-01-01T00:00:02.000Z",
+    waiting_on: "u2",
+    summary: "Which channel?",
+    question: {
+      question: "q9",
+      message: "m9",
+      run: "r9",
+      chat: "g1",
+      bot: "b2",
+      acting: "u2",
+      step: 1,
+      index: 0,
+      call: "call-0",
+      input: { text: "Which channel?" },
+      decision: null,
+      answer: null,
+      expired: false,
+      closed: false,
+      expires_at: null,
+      seq: "10",
+    },
+  };
+}
+
+function groupCredentialItem(): AttentionItem {
+  return {
+    kind: "credential",
+    conversation: "g1",
+    conversation_kind: "group",
+    bot: "b2",
+    run: "r9",
+    id: "v9",
+    created_at: "2026-01-01T00:00:03.000Z",
+    waiting_on: "u2",
+    summary: "Deploy key",
+    request: {
+      request: "v9",
+      run: "r9",
+      chat: "g1",
+      bot: "b2",
+      kind: "secret",
+      name: "deploy",
+      label: "Deploy key",
+      purpose: "Push the release",
+      saved: false,
+      declined: false,
+    },
+  };
+}
+
+function groupTakeoverItem(): AttentionItem {
+  return {
+    kind: "takeover",
+    conversation: "g1",
+    conversation_kind: "group",
+    bot: "b2",
+    run: "r9",
+    id: "t9",
+    created_at: "2026-01-01T00:00:04.000Z",
+    waiting_on: "u2",
+    summary: "Sign in",
+    wait: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
+  };
+}

@@ -1016,6 +1016,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       for (const [id, approval] of Object.entries(draft.pending)) {
         if (approval.chat === group) delete draft.pending[id];
       }
+      // The Conversation is gone: its Questions, credential requests, screen
+      // waits, and on-screen Cards stop counting even before calibration runs.
+      for (const [id, question] of Object.entries(draft.questions)) {
+        if (question.chat === group) delete draft.questions[id];
+      }
+      for (const [id, request] of Object.entries(draft.requests)) {
+        if (request.chat === group) delete draft.requests[id];
+      }
+      for (const run of runs) delete draft.waits[run];
+      draft.credentials = draft.credentials.filter((card) => card.chat !== group);
+      draft.approvals = draft.approvals.filter((card) => card.chat !== group);
     });
     for (const run of runs) {
       subagentRuns.delete(run);
@@ -1539,6 +1550,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // read here would reconnect the signed-out page before the stale-write
       // check below could stop it.
       if (session !== sessionGeneration) return;
+      // The read cannot answer for a request that landed while it was in
+      // flight. Only what the page held before the read is retired by it; an
+      // item a live event added meanwhile stays until a later read settles it.
+      const knownQuestions = new Set(Object.keys(chatState.questions));
+      const knownApprovals = new Set<string>([
+        ...Object.values(chatState.pending).map((approval) => approval.approval),
+        ...Object.values(chatState.groupApprovals)
+          .flat()
+          .filter(isWaitingApproval)
+          .map((card) => card.approval),
+      ]);
+      const knownTakeovers = new Set(
+        Object.entries(chatState.waits)
+          .filter(([, wait]) => wait.reason === "takeover" && wait.answer !== "not_now")
+          .map(([run]) => run),
+      );
       let attention: AttentionListResult;
       try {
         // One read names every request that waits for this User in every Chat
@@ -1634,23 +1661,53 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // ones. The listed Questions mark their answerability for the browser's
       // own entry filter, and a Question no longer listed stops counting.
       const listedQuestionIds = new Set(listedQuestions.map((question) => question.question));
+      const listedApprovalIds = new Set(
+        items.flatMap((item) => (item.approval ? [item.approval.approval] : [])),
+      );
+      const listedTakeoverRuns = new Set(items.flatMap((item) => (item.wait ? [item.run] : [])));
       setChatState((draft) => {
         for (const [id] of Object.entries(draft.pending)) {
-          if (!fullCards.some((known) => known.approval === id)) delete draft.pending[id];
+          if (fullCards.some((known) => known.approval === id)) continue;
+          if (knownApprovals.has(id)) delete draft.pending[id];
         }
         for (const approval of fullCards) draft.pending[approval.approval] = approval;
         for (const group of groups) {
+          // A Group keeps the Cards this page watched answer; a waiting Card
+          // the authoritative list no longer names stops counting, so an
+          // access or membership change closes it without a second read.
           draft.groupApprovals[group.id] = mergeGroupApprovals(
             groupCards.get(group.id) ?? [],
             draft.groupApprovals[group.id] ?? [],
+          ).filter(
+            (card) =>
+              !isWaitingApproval(card) ||
+              listedApprovalIds.has(card.approval) ||
+              !knownApprovals.has(card.approval),
           );
         }
-        for (const question of Object.values(draft.questions)) {
-          if (question.answerable === true && !listedQuestionIds.has(question.question)) {
-            question.answerable = false;
+        for (const [id, question] of Object.entries(draft.questions)) {
+          if (listedQuestionIds.has(id)) continue;
+          if (question.answerable === true) question.answerable = false;
+          // A Question the record answered, closed, expired, or made
+          // unanswerable leaves the page's projection; one that landed while
+          // the read was in flight keeps its place.
+          if (
+            knownQuestions.has(id) &&
+            !question.decision &&
+            !question.expired &&
+            question.closed !== true
+          ) {
+            delete draft.questions[id];
           }
         }
         draft.questions = mergeQuestions(listedQuestions, draft.questions);
+        // The Space's word about a screen wait is the authority: a takeover it
+        // no longer lists (answered, withdrawn, or no longer answerable) stops
+        // counting.
+        for (const [run, wait] of Object.entries(draft.waits)) {
+          if (wait.reason !== "takeover" || wait.answer === "not_now") continue;
+          if (knownTakeovers.has(run) && !listedTakeoverRuns.has(run)) delete draft.waits[run];
+        }
       });
       applyApprovalEvents();
       // Credential requests hydrate the same attention list: the Space names
@@ -1964,7 +2021,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
     const chat =
       "chat" in event.data && typeof event.data.chat === "string" ? event.data.chat : null;
-    if (applyGroupBoardEvent(groupEvents, event)) return;
+    if (applyGroupBoardEvent(groupEvents, event)) {
+      // A membership or grant change can take away (or grant) the right to
+      // answer what the Group holds: one debounced read of the authoritative
+      // list reconciles every attention projection.
+      if (
+        event.kind === "neha.group.grant_set" ||
+        event.kind === "neha.group.grant_revoked" ||
+        event.kind === "neha.group.member_added" ||
+        event.kind === "neha.group.member_removed" ||
+        event.kind === "neha.group.deleted"
+      ) {
+        queueAttentionRefresh();
+      }
+      return;
+    }
     if (event.kind === "neha.group.state_changed") {
       if (typeof event.data.group === "string") {
         void refreshGroups();
@@ -2452,6 +2523,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.question.requested") {
       const question = questionRequested(event);
       if (!question) return;
+      // A Group Question's request reaches every reader, but only the acting
+      // User owns the Run it waits on. Another member shows the Card and asks
+      // the Space whether they may answer; it never follows someone else's
+      // Run or derives a Group role rule.
+      if (question.acting !== account()?.id) {
+        showQuestion(setChatState, question);
+        queueAttentionRefresh();
+        return;
+      }
       if (!isSubagentRun(question.run) && isBackgroundRun(question.run)) {
         subagentRuns.add(question.run);
       }
@@ -3341,6 +3421,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     } catch {
       // A Run that is gone leaves the finish event to settle the Chat.
     }
+  }
+
+  // Coalesces the authoritative attention reads a Group Question or an
+  // authority change asks for. The Space decides who may answer; the browser
+  // never derives a Group's role rule.
+  let attentionRefreshTimer: number | null = null;
+  function queueAttentionRefresh() {
+    if (attentionRefreshTimer !== null) return;
+    attentionRefreshTimer = window.setTimeout(() => {
+      attentionRefreshTimer = null;
+      void calibrate();
+    }, 120);
   }
 
   // Coalesces the record reads a burst of events asks for.
@@ -4875,6 +4967,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (refreshTimer !== null) {
       window.clearTimeout(refreshTimer);
       refreshTimer = null;
+    }
+    if (attentionRefreshTimer !== null) {
+      window.clearTimeout(attentionRefreshTimer);
+      attentionRefreshTimer = null;
     }
     paneHandoff.dispose();
   }
