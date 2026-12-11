@@ -45,6 +45,9 @@ services:
   space:
     image: ${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-space:${NEHA_IMAGE_TAG:-latest}
     restart: unless-stopped
+    # The Space drains in-flight Runs and closes clients with 1012 before it
+    # exits; Docker must not SIGKILL it while that handover is in progress.
+    stop_grace_period: 150s
     depends_on:
       init:
         condition: service_completed_successfully

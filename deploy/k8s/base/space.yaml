@@ -38,7 +38,9 @@ spec:
         app.kubernetes.io/part-of: neha
     spec:
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 30
+      # The Space keeps serving in-flight work while draining; 150s covers the
+      # 120s Model/Action budget plus the preStop and shutdown margin.
+      terminationGracePeriodSeconds: 150
       securityContext:
         fsGroup: 10001
         runAsNonRoot: true
