@@ -748,7 +748,7 @@ Only requests the User MAY answer appear. A Chat request belongs to its acting U
 
 A Credential request and a takeover request stay private to the acting User even in a Group.
 
-A lost Conversation or Bot access, or a lost `Post` role, removes the item.
+A lost Conversation or Bot access removes the item. A lost `Post` role removes an ordinary Group Approval or Question; a Space management Approval keeps the acting-User-or-owner rule.
 
 The list is live: answering, skipping, an expiry, or a Run ending removes the item from the next read, and no command records attention state.
 
