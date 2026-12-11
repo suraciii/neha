@@ -51,7 +51,7 @@ pub(super) async fn anthropic_messages(
                 // to drop because this request sends none.
                 let rejected_cache = include_cache
                     && (rejects_named_field(&error, "cache_control")
-                        || (has_system && rejects_named_field(&error, "system")));
+                        || (has_system && rejects_system_field(&error)));
                 let rejected_tools =
                     include_disabled_tools && rejects_named_field(&error, "tool_choice");
                 if !rejected_cache && !rejected_tools {
@@ -80,6 +80,115 @@ fn system_text(request: &ChatRequest<'_>) -> String {
     }
 
     texts.join("\n\n")
+}
+
+/// Whether a 400 says the Anthropic `system` field itself is unacceptable.
+///
+/// A structured `param` names the field authoritatively. A prose error only
+/// matches when `system` stands alone as a field and the text names a type
+/// complaint or a refusal: a message that merely contains the substring
+/// (`system_prompt`, or another field's value) never costs a retry.
+fn rejects_system_field(error: &ModelError) -> bool {
+    let ModelError::Request { body, .. } = error else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return names_rejected_system(body);
+    };
+    for base in ["/error", "/response/error", ""] {
+        let Some(error) = value.pointer(base) else {
+            continue;
+        };
+        if let Some(param) = error.get("param").and_then(Value::as_str)
+            && !param.is_empty()
+        {
+            // A structured parameter is authoritative: the `system`
+            // fallback never answers for a sibling such as `messages`.
+            if param == "system" {
+                return true;
+            }
+            continue;
+        }
+        if ["message", "code", "type"]
+            .iter()
+            .filter_map(|name| error.get(*name).and_then(Value::as_str))
+            .any(names_rejected_system)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether one attempt text names `system` itself as a rejected field.
+///
+/// The word must stand on its own: `system_prompt` is a different field. A
+/// field-naming text either describes the type the field should have or
+/// refuses the field next to its name.
+fn names_rejected_system(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    for (at, _) in text.match_indices("system") {
+        let before = text.get(..at).unwrap_or_default();
+        let after = text.get(at + "system".len()..).unwrap_or_default();
+        let starts_a_token = before
+            .chars()
+            .next_back()
+            .is_none_or(|character| !is_field_character(character));
+        let ends_a_token = after
+            .chars()
+            .next()
+            .is_none_or(|character| !is_field_character(character));
+        if !starts_a_token || !ends_a_token {
+            continue;
+        }
+        let rest = after.trim_start_matches(['`', '\'', '"', ':', ' ', '=']);
+        let type_complaint = (rest.starts_with("must be")
+            || rest.starts_with("should be")
+            || rest.starts_with("expected "))
+            && (rest.contains("string") || rest.contains("array") || rest.contains("text block"));
+        let refusal = [
+            "is not supported",
+            "not supported",
+            "is unsupported",
+            "unsupported",
+            "is unknown",
+            "unknown parameter",
+            "unknown field",
+            "invalid parameter",
+            "invalid field",
+            "extra inputs",
+            "not permitted",
+        ]
+        .iter()
+        .any(|phrase| rest.starts_with(phrase));
+        let named_after_refusal = {
+            let head = before
+                .trim_end_matches(['`', '\'', '"', ':', ' ', '='])
+                .rsplit(['.', ';', ','])
+                .next()
+                .unwrap_or_default()
+                .trim();
+            [
+                "unsupported parameter",
+                "unknown parameter",
+                "invalid parameter",
+                "unsupported field",
+                "unknown field",
+                "invalid field",
+            ]
+            .iter()
+            .any(|phrase| head.ends_with(phrase))
+        };
+        if type_complaint || refusal || named_after_refusal {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether one character continues a field identifier.
+fn is_field_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
 }
 
 /// Whether an Anthropic error inside the stream is worth retrying.
