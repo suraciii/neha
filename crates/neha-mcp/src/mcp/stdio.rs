@@ -60,7 +60,7 @@ use macos as platform;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use platform::sandbox_command;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub(crate) use platform::{check_launch, sandbox_smoke, sandbox_unavailable_reason};
+pub use platform::{check_launch, sandbox_smoke, sandbox_unavailable_reason};
 #[cfg(windows)]
 use windows as platform;
 
@@ -227,7 +227,7 @@ pub struct StdioSpec {
     pub credential: Option<String>,
     /// The temporary package copy owned by this launch. It is dropped after
     /// the process, so the archive never becomes a persistent local install.
-    pub(crate) package_guard: Option<Arc<PackageExtraction>>,
+    pub package_guard: Option<Arc<PackageExtraction>>,
 }
 
 impl PartialEq for StdioSpec {
@@ -284,7 +284,7 @@ fn next_placeholder<'a>(
 /// literal. The package loader keeps a symbolic working directory, and an
 /// install and a launch resolve it against the Space's own roots through this
 /// function, so there is one rule for what is expanded.
-pub(crate) fn expand_placeholders(value: &str, plugin_root: &Path, plugin_data: &Path) -> String {
+pub fn expand_placeholders(value: &str, plugin_root: &Path, plugin_data: &Path) -> String {
     let mut expanded = String::with_capacity(value.len());
     let mut rest = value;
     while let Some((index, placeholder, path)) = next_placeholder(rest, plugin_root, plugin_data) {
@@ -329,7 +329,7 @@ enum LaunchPiece<'a> {
 /// Returns [`StdioError::Unusable`] when the expansion normalizes outside
 /// `root`, when a `..` would remove `root` itself, or when the recorded path
 /// holds text no path component may hold.
-pub(crate) fn resolve_launch_cwd(
+pub fn resolve_launch_cwd(
     root: &Path,
     symbolic_relative: &str,
     plugin_root: &Path,
@@ -584,7 +584,7 @@ pub struct StdioClient {
     /// The child's standard output: one JSON-RPC message per line.
     stdout: BufReader<ChildStdout>,
     /// The token the server may use, when the Space has one.
-    scrubber: crate::vault::SecretSet,
+    scrubber: crate::redact::SecretSet,
     /// The next JSON-RPC request id.
     next_id: u64,
     /// Whether the handshake completed.
@@ -634,8 +634,8 @@ impl StdioClient {
             .as_deref()
             .filter(|credential| !credential.is_empty())
             .map_or_else(
-                crate::vault::SecretSet::empty,
-                crate::vault::SecretSet::single,
+                crate::redact::SecretSet::empty,
+                crate::redact::SecretSet::single,
             );
         Ok(Self {
             process,
@@ -799,7 +799,7 @@ impl StdioClient {
         );
         let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
         if let Some(mut params) = params {
-            span.in_scope(|| crate::diagnostics::inject_json_meta(&mut params));
+            span.in_scope(|| crate::telemetry::inject_json_meta(&mut params));
             message["params"] = params;
         }
 
@@ -815,7 +815,7 @@ impl StdioClient {
                 Err(unreachable_error("the MCP server did not answer in time"))
             }
         };
-        crate::metrics::install().mcp_call(if result.is_ok() { "ok" } else { "failed" });
+        crate::telemetry::record_mcp_call(if result.is_ok() { "ok" } else { "failed" });
         span.in_scope(|| match &result {
             Ok(_) => tracing::debug!(target: "neha::mcp", event = "mcp.call", outcome = "ok", "an MCP stdio call answered"),
             Err(error) => tracing::warn!(target: "neha::mcp", event = "mcp.call", outcome = "failed", error_kind = stdio_error_kind(error), "an MCP stdio call failed"),
@@ -953,7 +953,7 @@ impl StdioClient {
     fn redact(&self, text: &str) -> String {
         let scrubbed = self.scrubber.scrub_text(text);
         if self.scrubber.contains_unredacted_in_text(&scrubbed) {
-            crate::vault::REDACTED.to_owned()
+            crate::redact::REDACTED.to_owned()
         } else {
             scrubbed
         }
@@ -1060,7 +1060,7 @@ pub fn sandbox_command(spec: &StdioSpec) -> Result<Command, StdioError> {
 
 /// This platform has no sandbox a listing can check a launch against.
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub(crate) fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
+pub fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
     validate_spec(spec)
 }
 
@@ -1068,13 +1068,13 @@ pub(crate) fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
 /// requires: bubblewrap on Linux, Seatbelt on macOS, or the administrator's
 /// explicit opt-in on Windows. Every other machine cannot launch one at all.
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub(crate) fn sandbox_available() -> bool {
+pub fn sandbox_available() -> bool {
     false
 }
 
 /// Whether this Space's sandbox can actually start a program.
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub(crate) fn sandbox_smoke() -> bool {
+pub fn sandbox_smoke() -> bool {
     static SMOKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
     *SMOKE.get_or_init(sandbox_available)
@@ -1082,7 +1082,7 @@ pub(crate) fn sandbox_smoke() -> bool {
 
 /// The fixed reason this machine cannot run a sandboxed stdio server.
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub(crate) fn sandbox_unavailable_reason() -> &'static str {
+pub fn sandbox_unavailable_reason() -> &'static str {
     NO_SANDBOX
 }
 

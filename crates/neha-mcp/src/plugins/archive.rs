@@ -18,7 +18,7 @@ use flate2::Compression;
 use super::{PluginError, extract_archive};
 
 /// Encodes one validated package deterministically.
-pub(crate) fn encode(
+pub fn encode(
     files: &BTreeMap<String, Vec<u8>>,
     executables: &BTreeSet<String>,
 ) -> Result<Vec<u8>, PluginError> {
@@ -53,12 +53,12 @@ pub(crate) fn encode(
 }
 
 /// Decodes one stored archive into the file map its digest names.
-pub(crate) fn decode(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
+pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
     extract_archive(bytes, &mut Vec::new())
 }
 
 /// Returns the package-relative commands a package's stdio servers name.
-pub(crate) fn executable_paths(servers: &[super::PackageServer]) -> BTreeSet<String> {
+pub fn executable_paths(servers: &[super::PackageServer]) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
     for server in servers {
         let super::PackageTransport::Stdio(stdio) = &server.transport else {
@@ -78,14 +78,14 @@ pub(crate) fn executable_paths(servers: &[super::PackageServer]) -> BTreeSet<Str
 /// A launch extracts under one fresh temporary-directory component and then
 /// `package`. The stand-in has the same component count, so `..` after a
 /// placeholder makes the same install-time and launch-time decision.
-pub(crate) fn planned_root() -> PathBuf {
+pub fn planned_root() -> PathBuf {
     std::env::temp_dir()
         .join("neha-plugin-staging")
         .join("package")
 }
 
 /// Extracts one verified package into a temporary directory owned by a launch.
-pub(crate) fn materialize(
+pub fn materialize(
     files: &BTreeMap<String, Vec<u8>>,
     executables: &BTreeSet<String>,
 ) -> Result<(PathBuf, Arc<PackageExtraction>), PluginError> {
@@ -111,7 +111,7 @@ pub(crate) fn materialize(
 
 /// A temporary package copy that lives exactly as long as its stdio client.
 #[derive(Debug)]
-pub(crate) struct PackageExtraction {
+pub struct PackageExtraction {
     directory: Option<tempfile::TempDir>,
 }
 

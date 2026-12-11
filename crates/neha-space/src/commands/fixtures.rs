@@ -73,6 +73,7 @@ impl TestSpace {
             CatalogStore::open(&home, &CatalogConfig::default(), SecurityPolicy::default());
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
+        crate::diagnostics::install_mcp_telemetry();
         let plane = Arc::new(crate::commands::plane::CommandPlane {
             store,
             state,
@@ -80,7 +81,7 @@ impl TestSpace {
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config: Arc::new(SpaceConfig::default()),
             local_hosted: Some(LocalSandboxRoot::from_home(&home)),
-            local_plugins: Some(LocalPluginRoot::from_home(&home)),
+            local_plugins: Some(crate::local::local_plugin_root(&home)),
             blobs: Arc::new(blobs),
             secrets: Arc::new(secrets),
             identity,

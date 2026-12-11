@@ -14,18 +14,6 @@ use super::{
 /// A digest an index may name.
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-#[test]
-fn the_legacy_module_path_keeps_the_package_index_api() {
-    let cache: crate::plugin_index::PluginIndexCache =
-        crate::package_index::PackageIndexCache::default();
-    let _: crate::plugin_index::PackageIndexCache = cache;
-    let _: crate::plugin_index::PackageBrowseView = crate::package_index::PackageBrowseView {
-        indexes: Vec::new(),
-        packages: Vec::new(),
-        truncated: false,
-    };
-}
-
 /// The validated form of one valid package entry.
 fn valid_package(name: &str) -> IndexDocument {
     parse_document(&document(1, vec![package(name)])).unwrap()
@@ -344,7 +332,7 @@ async fn a_fresh_cached_index_is_served_without_a_fetch() {
     let cache = cache_with(&[(base, document.clone(), Instant::now())]);
 
     let (served, fetched_at) = cache
-        .document(base, false, crate::config::SecurityPolicy::default())
+        .document(base, false, crate::SecurityPolicy::default())
         .await
         .unwrap();
 
@@ -365,7 +353,7 @@ async fn a_stale_cached_index_is_read_again() {
 
     assert!(
         cache
-            .document(base, false, crate::config::SecurityPolicy::default())
+            .document(base, false, crate::SecurityPolicy::default())
             .await
             .is_err()
     );
@@ -382,7 +370,7 @@ async fn a_refresh_reads_the_index_again() {
 
     assert!(
         cache
-            .document(base, true, crate::config::SecurityPolicy::default())
+            .document(base, true, crate::SecurityPolicy::default())
             .await
             .is_err(),
         "a refresh asks the index, and this base cannot be fetched"
@@ -411,7 +399,7 @@ async fn browsing_keeps_configured_order_and_merges_the_indexes_that_answered() 
         &installed,
         false,
         false,
-        crate::config::SecurityPolicy::default(),
+        crate::SecurityPolicy::default(),
     )
     .await;
 
@@ -457,7 +445,7 @@ async fn browsing_caps_the_packages_it_shows() {
         &[],
         true,
         false,
-        crate::config::SecurityPolicy::default(),
+        crate::SecurityPolicy::default(),
     )
     .await;
 
@@ -594,7 +582,7 @@ async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
         &installed,
         true,
         false,
-        crate::config::SecurityPolicy::default(),
+        crate::SecurityPolicy::default(),
     )
     .await;
 
@@ -727,7 +715,7 @@ async fn nested_indexes_do_not_share_an_update_identity() {
         &installed,
         false,
         false,
-        crate::config::SecurityPolicy::default(),
+        crate::SecurityPolicy::default(),
     )
     .await;
 
@@ -768,7 +756,7 @@ async fn repository_and_index_identities_do_not_cross_match() {
         std::slice::from_ref(&repository),
         false,
         false,
-        crate::config::SecurityPolicy::default(),
+        crate::SecurityPolicy::default(),
     )
     .await;
     assert!(
@@ -786,7 +774,7 @@ async fn repository_and_index_identities_do_not_cross_match() {
         std::slice::from_ref(&index),
         false,
         false,
-        crate::config::SecurityPolicy::default(),
+        crate::SecurityPolicy::default(),
     )
     .await;
     assert!(
@@ -805,7 +793,7 @@ async fn disabling_the_builtin_directory_leaves_remote_indexes_in_place() {
         &[],
         false,
         false,
-        crate::config::SecurityPolicy::default(),
+        crate::SecurityPolicy::default(),
     )
     .await;
 

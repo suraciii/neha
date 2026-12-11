@@ -1,0 +1,48 @@
+[package]
+name = "neha-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# What tests need from inside the crate; production builds leave it off.
+test-support = []
+
+[dependencies]
+aho-corasick = "1"
+base64.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+neha = { path = "../neha" }
+neha-computer = { path = "../neha-computer" }
+neha-space-api = { path = "../neha-space-api" }
+rand.workspace = true
+reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
+semver = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+serde_norway = "0.9.42"
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+# The stdio sandbox's working-directory walk binds each step to an opened
+# directory descriptor; this is the safe wrapper over the calls it needs.
+rustix.workspace = true
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "json", "tokio"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+# The workspace forbids unsafe code; this crate narrows that to Win32 Job
+# Object assignment in `mcp/stdio/windows.rs` and Unix test-only `libc` calls
+# (`umask` in `plugins/archive.rs` and `kill` in `mcp/stdio/macos/tests.rs`).
+[lints.rust]
+unsafe_code = "allow"

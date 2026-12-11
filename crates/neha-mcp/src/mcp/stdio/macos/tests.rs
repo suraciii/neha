@@ -16,7 +16,6 @@ use super::{
     Fenced, Process, ancestors_between, build_command, mentions_refusal, sandbox_available,
     sandbox_smoke, sandbox_unavailable_reason, seatbelt,
 };
-use crate::home::Home;
 use crate::local::LocalPluginRoot;
 use crate::mcp::stdio::StdioSpec;
 
@@ -282,14 +281,10 @@ async fn the_configuration_directory_stays_unreadable() {
     let ticket = ticket_folder.join("local-computer.ticket");
     std::fs::write(&ticket, b"owner pairing ticket").unwrap();
 
-    // The ticket directory is the deterministic test seam for the directory
-    // production resolves from `XDG_CONFIG_HOME`/`HOME`.
-    let home = Home::open_with_ticket_directory(
+    let root = LocalPluginRoot::from_space_home(
         fixture.space_home.clone(),
-        configuration.path().to_path_buf(),
-    )
-    .unwrap();
-    let root = LocalPluginRoot::from_home(&home);
+        Some(configuration.path().to_path_buf()),
+    );
     let configuration = std::fs::canonicalize(configuration.path()).unwrap();
     assert!(
         root.private_roots().contains(&configuration),
@@ -364,8 +359,8 @@ async fn the_cli_computer_configuration_stays_unreadable() {
 async fn assert_computer_directory_fenced(fixture: &Fixture, computer: PathBuf) {
     let sentinel = computer.join("computer.json");
     std::fs::write(&sentinel, b"computer channel token").unwrap();
-    let home = Home::resolve(fixture.space_home.clone()).unwrap();
-    let root = LocalPluginRoot::from_home(&home).with_private_roots([computer.clone()]);
+    let root = LocalPluginRoot::from_space_home(fixture.space_home.clone(), None)
+        .with_private_roots([computer.clone()]);
     let computer = std::fs::canonicalize(&computer).unwrap();
     assert!(
         root.private_roots().contains(&computer),

@@ -42,7 +42,7 @@ pub const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 pub const DEFAULT_APP_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'none'; object-src 'none'";
 
 /// The longest `ui://` resource URI this client accepts from one declaration.
-pub(crate) const MAX_UI_RESOURCE_URI: usize = 2048;
+pub const MAX_UI_RESOURCE_URI: usize = 2048;
 
 /// How a configured header name is treated.
 ///
@@ -102,7 +102,7 @@ pub fn header_class(name: &str) -> Option<HeaderClass> {
 }
 
 /// The largest answer this client reads for one request.
-pub(crate) const MAX_ANSWER_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_ANSWER_BYTES: usize = 8 * 1024 * 1024;
 
 /// The most pages one tool listing may follow.
 ///
@@ -280,9 +280,10 @@ impl McpContent {
     /// including `_meta`/`annotations`), `Resource` (`uri`, `mime_type`,
     /// `text`, `blob`, and `raw` including `_meta`/`annotations`), and `Other`
     /// (every string/key in the JSON value). Plain text occurrences in `Text`,
-    /// `Resource.text`, and JSON fields are handled by [`SecretSet::scrub_text`]
-    /// and [`SecretSet::scrub_json`].
-    pub(crate) fn carries_credential(&self, secrets: &crate::vault::SecretSet) -> bool {
+    /// `Resource.text`, and JSON fields are handled by
+    /// [`crate::redact::SecretSet::scrub_text`] and
+    /// [`crate::redact::SecretSet::scrub_json`].
+    pub fn carries_credential(&self, secrets: &crate::redact::SecretSet) -> bool {
         if secrets.is_empty() {
             return false;
         }
@@ -387,8 +388,8 @@ impl McpResource {
     #[must_use]
     pub fn content_security_policy(&self, credential: Option<&str>) -> String {
         let secrets = credential.map_or_else(
-            crate::vault::SecretSet::empty,
-            crate::vault::SecretSet::single,
+            crate::redact::SecretSet::empty,
+            crate::redact::SecretSet::single,
         );
         self.content_security_policy_for(&secrets)
     }
@@ -396,7 +397,7 @@ impl McpResource {
     /// The Content Security Policy a client applies to the app this resource
     /// holds, dropping any declared origin that carries any secret in `secrets`.
     #[must_use]
-    pub(crate) fn content_security_policy_for(&self, secrets: &crate::vault::SecretSet) -> String {
+    pub fn content_security_policy_for(&self, secrets: &crate::redact::SecretSet) -> String {
         let Some(csp) = &self.csp else {
             return DEFAULT_APP_CSP.to_owned();
         };
@@ -897,7 +898,7 @@ impl CspBudget {
 /// outgrew the budget: the caller falls back without building a directive.
 fn csp_origins(
     declared: &[String],
-    secrets: &crate::vault::SecretSet,
+    secrets: &crate::redact::SecretSet,
     copies: usize,
     budget: &mut CspBudget,
 ) -> Option<Vec<String>> {
@@ -953,7 +954,7 @@ fn with_sources(directive: &str, sources: &[String]) -> String {
 /// a wildcard, or another scheme is no origin: dropping it can only narrow the
 /// policy, never widen it. An origin whose text names the credential is
 /// dropped too, because the policy is stored in the record.
-fn csp_origin(source: &str, secrets: &crate::vault::SecretSet) -> Option<String> {
+fn csp_origin(source: &str, secrets: &crate::redact::SecretSet) -> Option<String> {
     let source = source.trim();
     if source.is_empty()
         || source.len() > 255
@@ -1024,7 +1025,7 @@ fn is_loopback_host(host: &str) -> bool {
 /// The Card's own policy is narrower; this is the proxy's own bound, so a
 /// policy this route is handed cannot turn one page's header into an unbounded
 /// source list.
-pub(crate) const MAX_FRAME_SOURCES: usize = 32;
+pub const MAX_FRAME_SOURCES: usize = 32;
 
 /// The frame sources one Card policy admits to the sandbox proxy.
 ///
@@ -1032,14 +1033,14 @@ pub(crate) const MAX_FRAME_SOURCES: usize = 32;
 /// Card's policy, which reaches the route as a query parameter, so it is
 /// untrusted: the page embedding the proxy chooses it. Only the `frame-src`
 /// directive is read; every other directive is ignored. Every source must be
-/// exactly an origin this Space accepts (see [`csp_origin`]), and the policy's
+/// exactly an origin this Space accepts (see `csp_origin`), and the policy's
 /// directive boundaries are the semicolons the Space's own policy format
 /// separates with, so a source carrying one is malformed rather than a
 /// directive boundary to trust. A policy that names no frame source, names a
 /// source that is no origin, or outgrows the bounds falls back to no source
 /// rather than to a directive built from text this Space cannot vouch for; a
 /// fallback only ever narrows where the app's frame may navigate.
-pub(crate) fn sandbox_frame_sources(policy: Option<&str>) -> Vec<String> {
+pub fn sandbox_frame_sources(policy: Option<&str>) -> Vec<String> {
     let Some(policy) = policy else {
         return Vec::new();
     };
@@ -1069,7 +1070,7 @@ pub(crate) fn sandbox_frame_sources(policy: Option<&str>) -> Vec<String> {
             if sources.len() == MAX_FRAME_SOURCES {
                 return Vec::new();
             }
-            let Some(origin) = csp_origin(source, &crate::vault::SecretSet::empty()) else {
+            let Some(origin) = csp_origin(source, &crate::redact::SecretSet::empty()) else {
                 return Vec::new();
             };
             sources.push(origin);
@@ -1263,7 +1264,7 @@ mod tests {
             ("http://localhost", Some("http://localhost")),
         ] {
             assert_eq!(
-                super::csp_origin(source, &crate::vault::SecretSet::empty()),
+                super::csp_origin(source, &crate::redact::SecretSet::empty()),
                 expected.map(str::to_owned),
                 "{source}"
             );
@@ -1295,7 +1296,7 @@ mod tests {
             "https://good.example:80/x",
         ] {
             assert_eq!(
-                super::csp_origin(source, &crate::vault::SecretSet::empty()),
+                super::csp_origin(source, &crate::redact::SecretSet::empty()),
                 None,
                 "{source}"
             );
@@ -1305,14 +1306,14 @@ mod tests {
         assert_eq!(
             super::csp_origin(
                 "https://token-1.example",
-                &crate::vault::SecretSet::single("token-1")
+                &crate::redact::SecretSet::single("token-1")
             ),
             None
         );
         assert_eq!(
             super::csp_origin(
                 "https://good.example:8443",
-                &crate::vault::SecretSet::single("8443")
+                &crate::redact::SecretSet::single("8443")
             ),
             None
         );
@@ -1504,7 +1505,7 @@ mod tests {
     #[test]
     fn an_embedded_block_hides_the_credential_only_in_decoded_bytes() {
         let resource = |value: Value| super::content_from_json(&value).unwrap();
-        let secrets = crate::vault::SecretSet::single("token-1");
+        let secrets = crate::redact::SecretSet::single("token-1");
 
         // A resource's text is plain text: redaction reaches it, so it is no
         // hidden credential.
@@ -1580,7 +1581,7 @@ mod tests {
 
     #[test]
     fn an_audio_block_hides_the_credential_in_its_decoded_bytes() {
-        let secrets = crate::vault::SecretSet::single("token-1");
+        let secrets = crate::redact::SecretSet::single("token-1");
         let audio = |value: &[u8]| {
             super::content_from_json(&json!({
                 "type": "audio",

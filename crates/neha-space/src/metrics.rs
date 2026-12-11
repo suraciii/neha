@@ -98,6 +98,7 @@ pub fn token_problem() -> Option<&'static str> {
 
 /// Installs the meter provider on first use and returns the instruments.
 pub fn install() -> &'static Metrics {
+    crate::diagnostics::install_mcp_telemetry();
     METRICS.get_or_init(|| {
         let registry = prometheus::Registry::new();
         let exporter = opentelemetry_prometheus::exporter()

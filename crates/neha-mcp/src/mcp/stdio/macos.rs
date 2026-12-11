@@ -533,7 +533,7 @@ pub(super) fn sandbox_temp_directory(spec: &StdioSpec) -> OsString {
 }
 
 /// Checks one macOS launch without creating its working directory.
-pub(crate) fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
+pub fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
     check_launch_spec(spec)?;
     fence(spec)?;
     Ok(())
@@ -545,7 +545,7 @@ pub(crate) fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
 /// This is the cheap check: it finds the sandbox launcher but starts nothing.
 /// [`sandbox_smoke`] is the answer a launch or a list row uses, because a
 /// launcher that is installed can still refuse to start a process.
-pub(crate) fn sandbox_available() -> bool {
+pub fn sandbox_available() -> bool {
     sandbox_executable().is_some()
 }
 
@@ -560,7 +560,7 @@ pub(crate) fn sandbox_available() -> bool {
 /// Only success is cached. A failure may be transient (resource pressure, a
 /// busy machine), so a later listing retries instead of pinning the answer for
 /// the life of the process.
-pub(crate) fn sandbox_smoke() -> bool {
+pub fn sandbox_smoke() -> bool {
     static SMOKE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
     if SMOKE.get().is_some() {
@@ -577,7 +577,7 @@ pub(crate) fn sandbox_smoke() -> bool {
 ///
 /// It names no package, path, or credential: a list row and a failed launch may
 /// both carry it.
-pub(crate) fn sandbox_unavailable_reason() -> &'static str {
+pub fn sandbox_unavailable_reason() -> &'static str {
     if sandbox_available() {
         SANDBOX_SMOKE_FAILED
     } else {

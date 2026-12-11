@@ -30,7 +30,7 @@ use reqwest::header::{ACCEPT, HeaderMap, HeaderName, HeaderValue, WWW_AUTHENTICA
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::config::SecurityPolicy;
+use crate::SecurityPolicy;
 use crate::net::{EgressResolver, destination_is_allowed};
 
 use super::{PROTOCOL_VERSION, header_class};
@@ -243,16 +243,13 @@ impl OAuthClient {
     /// it is called. A Local or single-Space Standalone deployment keeps the
     /// loopback reach a local MCP server needs.
     #[must_use]
-    pub(crate) fn with_policy(security: SecurityPolicy) -> Self {
+    pub fn with_policy(security: SecurityPolicy) -> Self {
         Self::with_http(std::sync::Arc::new(build_http_client(security)), security)
     }
 
     /// Builds OAuth state around an existing connection pool.
     #[must_use]
-    pub(crate) fn with_http(
-        http: std::sync::Arc<reqwest::Client>,
-        security: SecurityPolicy,
-    ) -> Self {
+    pub fn with_http(http: std::sync::Arc<reqwest::Client>, security: SecurityPolicy) -> Self {
         Self {
             http,
             allow_private_endpoints: security.allow_private_endpoints,
@@ -261,14 +258,19 @@ impl OAuthClient {
         }
     }
 
+    /// Replaces the transient nonce backend.
+    pub fn set_nonces(&mut self, nonces: std::sync::Arc<dyn crate::auth_state::AuthStateBackend>) {
+        self.nonces = nonces;
+    }
+
     /// Returns the shared pool for hosting structure tests.
-    #[cfg(test)]
-    pub(crate) fn http_for_test(&self) -> &std::sync::Arc<reqwest::Client> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn http_for_test(&self) -> &std::sync::Arc<reqwest::Client> {
         &self.http
     }
 
     /// Remembers the browser binding for one pending sign-in.
-    pub(crate) async fn remember_nonce(
+    pub async fn remember_nonce(
         &self,
         scope: &str,
         sign_in: neha::id::Id,
@@ -292,7 +294,7 @@ impl OAuthClient {
     }
 
     /// Returns one live browser binding.
-    pub(crate) async fn nonce(&self, scope: &str, sign_in: neha::id::Id) -> Option<String> {
+    pub async fn nonce(&self, scope: &str, sign_in: neha::id::Id) -> Option<String> {
         let bytes = self
             .nonces
             .get(&format!("oauth-nonce:{scope}"), &sign_in.to_string())
@@ -302,7 +304,7 @@ impl OAuthClient {
     }
 
     /// Forgets one browser binding after its flow settles.
-    pub(crate) async fn forget_nonce(&self, scope: &str, sign_in: neha::id::Id) {
+    pub async fn forget_nonce(&self, scope: &str, sign_in: neha::id::Id) {
         let _ = self
             .nonces
             .remove(&format!("oauth-nonce:{scope}"), &sign_in.to_string())
@@ -777,7 +779,7 @@ impl Default for OAuthClient {
 }
 
 /// Builds the OAuth pool under one deployment's egress policy.
-pub(crate) fn build_http_client(security: SecurityPolicy) -> reqwest::Client {
+pub fn build_http_client(security: SecurityPolicy) -> reqwest::Client {
     let mut builder = reqwest::Client::builder()
         // A redirect could leave the address rule behind; a server answers
         // where it was asked.

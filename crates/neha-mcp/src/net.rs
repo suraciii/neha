@@ -10,11 +10,11 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Resolves only public addresses, plus loopback when the destination itself
 /// is an explicit loopback literal or `localhost`.
-pub(crate) struct EgressResolver {
+pub struct EgressResolver {
     /// Whether an explicit loopback destination is allowed. A multi-Space
     /// deployment keeps this false: one tenant must not reach the host's
     /// loopback services.
-    pub(crate) allow_loopback: bool,
+    pub allow_loopback: bool,
 }
 
 impl reqwest::dns::Resolve for EgressResolver {
@@ -43,7 +43,7 @@ impl reqwest::dns::Resolve for EgressResolver {
 /// reqwest connects IP literals without calling its DNS resolver, so callers
 /// must refuse disallowed literals separately. Names are admitted here and
 /// must still pass [`EgressResolver`].
-pub(crate) fn destination_is_allowed(host: &str, allow_loopback: bool) -> bool {
+pub fn destination_is_allowed(host: &str, allow_loopback: bool) -> bool {
     match bare_host(host).parse::<IpAddr>() {
         Ok(address) => public_address(address) || (allow_loopback && address.is_loopback()),
         Err(_) => true,
@@ -116,6 +116,33 @@ fn public_ipv4(address: Ipv4Addr) -> bool {
         || documentation
         || relay
         || octets[0] >= 224)
+}
+
+/// Policy flags controlling private network egress, stdio MCP execution, and
+/// account sign-in identifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecurityPolicy {
+    /// Whether an Account signs in with an email address. Local deployments
+    /// sign in with a username instead.
+    pub require_email: bool,
+    /// Whether this deployment may install and launch a local stdio MCP
+    /// server. A containerized or multi-Space deployment keeps no supported
+    /// local-process sandbox, so neither may.
+    pub allow_stdio_mcp: bool,
+    /// Whether a Provider, MCP server, or package index may name a private or
+    /// loopback address. A multi-Space deployment reaches public addresses
+    /// only and follows no redirect.
+    pub allow_private_endpoints: bool,
+}
+
+impl Default for SecurityPolicy {
+    fn default() -> Self {
+        Self {
+            require_email: false,
+            allow_stdio_mcp: true,
+            allow_private_endpoints: true,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -9,12 +9,11 @@ publish.workspace = true
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
-test-support = ["neha-space-api/test-support"]
+test-support = ["neha-mcp/test-support", "neha-space-api/test-support"]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
 postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid"]
 
 [dependencies]
-aho-corasick = "1"
 aes-gcm = "0.11"
 argon2 = "0.6"
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
@@ -23,8 +22,7 @@ bytes.workspace = true
 data-encoding.workspace = true
 hmac.workspace = true
 eventsource-stream = "0.2"
-flate2 = "1"
-tar = "0.4"
+flate2.workspace = true
 tempfile.workspace = true
 futures-util.workspace = true
 libc.workspace = true
@@ -32,16 +30,15 @@ neha = { path = "../neha", features = ["cluster"] }
 neha-computer = { path = "../neha-computer" }
 neha-host-api = { path = "../neha-host-api" }
 neha-loop = { path = "../neha-loop" }
+neha-mcp = { path = "../neha-mcp" }
 neha-space-api = { path = "../neha-space-api" }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest"] }
 rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
 rustls.workspace = true
 serde = { workspace = true, features = ["derive"] }
-semver = "1"
 sha2.workspace = true
 serde_json.workspace = true
-serde_norway = "0.9.42"
 sha1.workspace = true
 sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 uuid = { workspace = true, optional = true, features = ["v7"] }
@@ -60,18 +57,15 @@ sad-web-push = { version = "0.12", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
 
-[target.'cfg(unix)'.dependencies]
-# The stdio sandbox's working-directory walk binds each step to an opened
-# directory descriptor; this is the safe wrapper over the calls it needs.
-rustix.workspace = true
-
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 [dev-dependencies]
 hkdf = "0.13"
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
+neha-mcp = { path = "../neha-mcp", features = ["test-support"] }
 neha-space-api = { path = "../neha-space-api", features = ["test-support"] }
+tar.workspace = true
 tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
@@ -92,7 +86,7 @@ harness = false
 test = false
 
 # The workspace forbids unsafe code; this crate narrows that to the Win32 file
-# locking calls in `home.rs`. Process-tree cleanup uses neha-computer's shared
-# Job Object; no code path on Linux, macOS, or any other platform uses unsafe.
+# locking calls in `home.rs`. No code path on Linux, macOS, or any other
+# platform uses unsafe.
 [lints.rust]
 unsafe_code = "allow"
