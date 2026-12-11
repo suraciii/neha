@@ -18,6 +18,7 @@ fn empty_add() -> ProviderAdd {
         vendor: None,
         discover: true,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         personal: false,
     }
 }
@@ -127,6 +128,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         vendor: None,
         discover: false,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         personal: false,
     };
     let context = space.context();

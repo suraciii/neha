@@ -1417,6 +1417,13 @@ pub struct ProviderAdd {
     /// refused rather than silently dropped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selected_models: Vec<String>,
+    /// The discovered Models to keep enabled; empty enables every discovered one.
+    ///
+    /// Unlike `selected_models`, unselected Models remain recorded as disabled
+    /// (`overrides.enabled = Some(false)`) so a later refresh preserves them and
+    /// an Admin can enable them in place. Mutually exclusive with `selected_models`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled_models: Vec<String>,
     /// Connect this Provider as a Personal Provider owned by the caller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal: bool,
@@ -1442,6 +1449,18 @@ pub struct ProviderConnect {
     /// The Space's default thinking level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<ThinkingLevel>,
+    /// Ask the vendor's `/models` endpoint for its live Model list, falling back
+    /// to the catalog only when the endpoint does not expose a readable listing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discover: bool,
+    /// The Models to keep enabled; empty enables every resolved Model.
+    ///
+    /// Any other resolved Model is recorded as disabled (`overrides.enabled = Some(false)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled_models: Vec<String>,
+    /// The Model the Space uses by default; absent chooses automatically from enabled Models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
     /// Connect this Provider as a Personal Provider owned by the caller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal: bool,
@@ -1500,10 +1519,15 @@ pub struct ProviderEdit {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct ProviderPreview {
-    /// The endpoint's base address.
+    /// A catalog vendor preset to preview; optional overrides still apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    /// The endpoint's base address; optional when `vendor` names a preset.
+    #[serde(default)]
     pub base_url: String,
-    /// The protocol the endpoint speaks.
-    pub protocol: ProviderProtocol,
+    /// The protocol the endpoint speaks; optional when `vendor` names a preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ProviderProtocol>,
     /// The API key, used only when `discover` asks the endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,

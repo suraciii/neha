@@ -21,10 +21,10 @@ use neha::usage::{ModelPricing, ProviderScope};
 use serde_json::{Value, json};
 
 use crate::identity::Account;
-use crate::model::catalog::Catalog;
+use crate::model::catalog::{Catalog, CatalogProvider};
 use crate::model::{
     DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
-    suggested_v1_base,
+    is_likely_chat_model, is_unsupported_listing, suggested_v1_base,
 };
 use crate::server::ApiError;
 use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
@@ -84,6 +84,7 @@ struct ProviderPlan {
     legacy_compat: bool,
     models: Vec<ResolvedModel>,
     default_model: Option<String>,
+    suggested_base_url: Option<String>,
 }
 
 /// The Provider and the values a write records beside its Models.
@@ -107,7 +108,23 @@ struct CustomPlan {
     legacy_models: Vec<ModelSpec>,
     discover: bool,
     selected_models: Vec<String>,
+    enabled_models: Vec<String>,
     default_model: Option<String>,
+    /// Previews allow a `/v1` sibling retry and a shorter timeout.
+    preview: bool,
+}
+
+/// The fields a catalog vendor connection or preview declares.
+#[derive(Clone, Debug)]
+struct VendorPlan {
+    vendor: String,
+    base_url: Option<String>,
+    protocol: Option<ProviderProtocol>,
+    api_key: String,
+    discover: bool,
+    enabled_models: Vec<String>,
+    default_model: Option<String>,
+    preview: bool,
 }
 
 pub(super) async fn provider_add(
@@ -153,12 +170,18 @@ pub(super) async fn provider_add(
         }
         let provider = Id::new();
         let plan = if let Some(vendor) = &arguments.vendor {
-            catalog_plan(
+            vendor_plan(
                 context,
-                provider,
-                vendor,
-                Some(arguments.base_url.clone()),
-                Some(arguments.protocol),
+                VendorPlan {
+                    vendor: vendor.clone(),
+                    base_url: Some(arguments.base_url.clone()),
+                    protocol: Some(arguments.protocol),
+                    api_key: arguments.api_key.clone(),
+                    discover: false,
+                    enabled_models: arguments.enabled_models,
+                    default_model: arguments.default_model,
+                    preview: false,
+                },
             )
             .await?
         } else {
@@ -174,7 +197,9 @@ pub(super) async fn provider_add(
                     legacy_models: arguments.models,
                     discover: arguments.discover,
                     selected_models: arguments.selected_models,
+                    enabled_models: arguments.enabled_models,
                     default_model: arguments.default_model,
+                    preview: false,
                 },
             )
             .await?
@@ -221,9 +246,9 @@ pub(super) async fn provider_connect(
         .filter(|name| !name.is_empty())
         .map(checked_provider_name)
         .transpose()?;
-    if arguments.personal && arguments.thinking.is_some() {
+    if arguments.personal && (arguments.thinking.is_some() || arguments.default_model.is_some()) {
         return Err(ApiError::invalid_argument(
-            "a Personal Provider cannot change the Space's default thinking level",
+            "a Personal Provider cannot set the Space's default Model or thinking level",
         ));
     }
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
@@ -237,12 +262,18 @@ pub(super) async fn provider_connect(
             return existing_outcome(context.store, command_id, record).await;
         }
         let provider = Id::new();
-        let plan = catalog_plan(
+        let plan = vendor_plan(
             context,
-            provider,
-            &arguments.vendor,
-            arguments.base_url,
-            arguments.protocol,
+            VendorPlan {
+                vendor: arguments.vendor,
+                base_url: arguments.base_url,
+                protocol: arguments.protocol,
+                api_key: arguments.api_key.clone(),
+                discover: arguments.discover,
+                enabled_models: arguments.enabled_models,
+                default_model: arguments.default_model,
+                preview: false,
+            },
         )
         .await?;
         record_provider(
@@ -346,6 +377,16 @@ fn validate_add(arguments: &ProviderAdd) -> Result<(), ApiError> {
     if !arguments.selected_models.is_empty() && !arguments.discover {
         return Err(ApiError::invalid_argument(
             "selected Models only apply to a discovered Provider",
+        ));
+    }
+    if !arguments.enabled_models.is_empty() && !arguments.discover && arguments.vendor.is_none() {
+        return Err(ApiError::invalid_argument(
+            "enabled Models only apply to a discovered or catalog Provider",
+        ));
+    }
+    if !arguments.selected_models.is_empty() && !arguments.enabled_models.is_empty() {
+        return Err(ApiError::invalid_argument(
+            "specify either selected_models or enabled_models, not both",
         ));
     }
     if arguments.vendor.is_some() && !arguments.selected_models.is_empty() {
@@ -497,28 +538,167 @@ fn resolve_model(
     })
 }
 
-/// Resolves every Model of a catalog vendor.
-async fn catalog_plan(
+/// Filters clear non-chat utility/media endpoints from a live `/models`
+/// response without dropping any Model the catalog knows can call tools.
+///
+/// If every entry on an unusual proxy would be filtered out, keeps the
+/// original list so discovery never turns a non-empty response empty.
+fn filter_discovered_chat_models(
+    discovered: Vec<DiscoveredModel>,
+    catalog_provider: Option<&CatalogProvider>,
+) -> Vec<DiscoveredModel> {
+    if discovered.is_empty() {
+        return discovered;
+    }
+    let filtered: Vec<DiscoveredModel> = discovered
+        .iter()
+        .filter(|model| {
+            let catalog_supports_tools = catalog_provider
+                .and_then(|provider| provider.models.get(&model.name))
+                .is_some_and(|entry| entry.tool_call);
+            catalog_supports_tools || is_likely_chat_model(&model.name)
+        })
+        .cloned()
+        .collect();
+    if filtered.is_empty() {
+        discovered
+    } else {
+        filtered
+    }
+}
+
+/// Discovers Models from an endpoint, optionally retrying the OpenAI `/v1`
+/// sibling during a read-only preview so the caller can offer to adopt it.
+async fn discover_for_plan(
+    base_url: &str,
+    api_key: &str,
+    protocol: ProviderProtocol,
+    security: crate::config::SecurityPolicy,
+    preview: bool,
+) -> Result<(Vec<DiscoveredModel>, Option<String>), DiscoveryError> {
+    let timeout = if preview {
+        std::time::Duration::from_secs(10)
+    } else {
+        std::time::Duration::from_secs(15)
+    };
+    match discover_models_with_timeout(base_url, api_key, protocol, security, timeout).await {
+        Ok(models) => Ok((models, None)),
+        Err(DiscoveryError::HttpStatus(404))
+            if preview
+                && matches!(
+                    protocol,
+                    ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
+                ) =>
+        {
+            if let Some(suggested) = suggested_v1_base(base_url) {
+                match discover_models_with_timeout(&suggested, api_key, protocol, security, timeout)
+                    .await
+                {
+                    Ok(models) => return Ok((models, Some(suggested))),
+                    Err(DiscoveryError::HttpStatus(code @ (401 | 403))) => {
+                        return Err(DiscoveryError::HttpStatus(code));
+                    }
+                    Err(_) => {}
+                }
+            }
+            Err(DiscoveryError::HttpStatus(404))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Marks every Model outside `enabled_models` as disabled via sparse overrides.
+///
+/// Refuses unknown names rather than dropping them silently.
+fn apply_enabled_models(
+    models: &mut [ResolvedModel],
+    enabled_models: &[String],
+) -> Result<(), ApiError> {
+    if enabled_models.is_empty() {
+        return Ok(());
+    }
+    let available: HashSet<&str> = models.iter().map(|model| model.name.as_str()).collect();
+    let missing: Vec<&str> = enabled_models
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !available.contains(name))
+        .collect();
+    if !missing.is_empty() {
+        return Err(ApiError::invalid_argument(format!(
+            "the Provider does not list {}",
+            missing.join(", ")
+        )));
+    }
+    let enabled: HashSet<&str> = enabled_models.iter().map(String::as_str).collect();
+    for model in models {
+        if !enabled.contains(model.name.as_str()) {
+            model.overrides.enabled = Some(false);
+        }
+    }
+    Ok(())
+}
+
+/// Chooses or validates a Provider's default Model from its enabled Models.
+fn resolve_default_model(
+    models: &[ResolvedModel],
+    requested: Option<String>,
+    legacy_compat: bool,
+) -> Result<Option<String>, ApiError> {
+    match requested {
+        Some(name) => {
+            if let Some(model) = models.iter().find(|model| model.name == name) {
+                if model.overrides.enabled == Some(false) {
+                    return Err(ApiError::invalid_argument(
+                        "the default Model cannot be paused",
+                    ));
+                }
+                if !model.tools {
+                    return Err(ApiError::invalid_argument(
+                        "the default Model cannot call tools, so a Bot cannot use it",
+                    ));
+                }
+                Ok(Some(name))
+            } else if legacy_compat {
+                // An older client always sent a name, often a stale one. Keep
+                // it usable by choosing the same way a fresh connection does;
+                // a current client's missing name is a mistake worth naming.
+                Ok(Some(choose_default(models)?))
+            } else {
+                Err(ApiError::invalid_argument(
+                    "the default Model is not declared",
+                ))
+            }
+        }
+        None => Ok(Some(choose_default(models)?)),
+    }
+}
+
+/// Resolves a catalog vendor connection or preview, using live `/models`
+/// discovery when requested and falling back to the vendor's catalog snapshot
+/// only when the endpoint exposes no readable listing.
+async fn vendor_plan(
     context: &CommandContext<'_>,
-    _provider: Id,
-    vendor: &str,
-    base_url: Option<String>,
-    protocol: Option<ProviderProtocol>,
+    input: VendorPlan,
 ) -> Result<ProviderPlan, ApiError> {
     let catalog = context
         .catalog
         .catalog()
         .await
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    let vendor = input.vendor.as_str();
     let provider = catalog.provider(vendor).ok_or_else(|| {
         ApiError::invalid_argument(format!("the catalog has no vendor {vendor:?}"))
     })?;
-    let protocol = protocol.or_else(|| provider.protocol()).ok_or_else(|| {
-        ApiError::invalid_argument(format!(
-            "the catalog vendor {vendor:?} speaks no protocol Neha implements"
-        ))
-    })?;
-    let base_url = base_url
+    let protocol = input
+        .protocol
+        .or_else(|| provider.protocol())
+        .ok_or_else(|| {
+            ApiError::invalid_argument(format!(
+                "the catalog vendor {vendor:?} speaks no protocol Neha implements"
+            ))
+        })?;
+    let base_url = input
+        .base_url
         .filter(|url| !url.trim().is_empty())
         .or_else(|| provider.base_url())
         .ok_or_else(|| {
@@ -531,40 +711,106 @@ async fn catalog_plan(
             "the base URL still contains a catalog template; pass the resolved --base-url",
         ));
     }
-    let models = provider
-        .models
-        .values()
-        .map(|model| {
-            resolve_model(
-                &model.id,
-                Some((vendor, model)),
+
+    let resolve_catalog_models = || -> Result<Vec<ResolvedModel>, ApiError> {
+        provider
+            .models
+            .values()
+            .map(|model| {
+                resolve_model(
+                    &model.id,
+                    Some((vendor, model)),
+                    None,
+                    &ModelOverrides::default(),
+                    protocol,
+                )
+            })
+            .collect()
+    };
+
+    let (mut models, discovery_mode, metadata_vendor, suggested_base_url) = if input.discover {
+        match discover_for_plan(
+            &base_url,
+            &input.api_key,
+            protocol,
+            context.config.policy.security,
+            input.preview,
+        )
+        .await
+        {
+            Ok((discovered, suggested)) => {
+                let discovered = filter_discovered_chat_models(discovered, Some(provider));
+                let resolved = discovered
+                    .iter()
+                    .map(|model| {
+                        let catalog_model = provider
+                            .models
+                            .get(&model.name)
+                            .map(|entry| (vendor, entry));
+                        resolve_model(
+                            &model.name,
+                            catalog_model,
+                            Some(model),
+                            &ModelOverrides::default(),
+                            protocol,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, ApiError>>()?;
+                (
+                    resolved,
+                    ProviderDiscoveryMode::Discover,
+                    Some(vendor.to_owned()),
+                    suggested,
+                )
+            }
+            Err(error) if is_unsupported_listing(&error) => (
+                resolve_catalog_models()?,
+                ProviderDiscoveryMode::Catalog,
                 None,
-                &ModelOverrides::default(),
-                protocol,
-            )
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
+                None,
+            ),
+            Err(error) => return Err(discovery_error(error)),
+        }
+    } else {
+        (
+            resolve_catalog_models()?,
+            ProviderDiscoveryMode::Catalog,
+            None,
+            None,
+        )
+    };
+
     if models.is_empty() {
         return Err(ApiError::invalid_argument(format!(
             "the catalog vendor {vendor:?} names no usable Models"
         )));
     }
-    let default_model = provider.default_model_name();
-    if default_model.is_none() {
-        return Err(ApiError::invalid_argument(format!(
-            "the catalog vendor {vendor:?} names no Model that can call tools"
-        )));
-    }
+    apply_enabled_models(&mut models, &input.enabled_models)?;
+    let default_model = if discovery_mode == ProviderDiscoveryMode::Catalog
+        && input.enabled_models.is_empty()
+        && input.default_model.is_none()
+    {
+        let chosen = provider.default_model_name();
+        if chosen.is_none() {
+            return Err(ApiError::invalid_argument(format!(
+                "the catalog vendor {vendor:?} names no Model that can call tools"
+            )));
+        }
+        chosen
+    } else {
+        resolve_default_model(&models, input.default_model, false)?
+    };
 
     Ok(ProviderPlan {
         protocol,
         base_url,
         vendor: Some(vendor.to_owned()),
-        metadata_vendor: None,
-        discovery_mode: ProviderDiscoveryMode::Catalog,
+        metadata_vendor,
+        discovery_mode,
         legacy_compat: false,
         models,
         default_model,
+        suggested_base_url,
     })
 }
 
@@ -590,17 +836,24 @@ async fn custom_plan(
         None
     };
 
+    let catalog_provider = input
+        .metadata_vendor
+        .as_deref()
+        .and_then(|vendor| catalog.as_deref().and_then(|cat| cat.provider(vendor)));
+
     let legacy_compat =
         !input.discover && input.declarations.is_empty() && !input.legacy_models.is_empty();
-    let (declarations, discovered, discovery_mode) = if input.discover {
-        let mut discovered = discover_models(
+    let (declarations, discovered, discovery_mode, suggested_base_url) = if input.discover {
+        let (discovered, suggested) = discover_for_plan(
             &input.base_url,
             &input.api_key,
             input.protocol,
             context.config.policy.security,
+            input.preview,
         )
         .await
         .map_err(discovery_error)?;
+        let mut discovered = filter_discovered_chat_models(discovered, catalog_provider);
         if !input.selected_models.is_empty() {
             let selected: HashSet<&str> =
                 input.selected_models.iter().map(String::as_str).collect();
@@ -629,9 +882,10 @@ async fn custom_plan(
             declarations,
             Some(discovered),
             ProviderDiscoveryMode::Discover,
+            suggested,
         )
     } else if !input.declarations.is_empty() {
-        (input.declarations, None, ProviderDiscoveryMode::Named)
+        (input.declarations, None, ProviderDiscoveryMode::Named, None)
     } else if !input.legacy_models.is_empty() {
         (
             input
@@ -647,6 +901,7 @@ async fn custom_plan(
             // keep that behavior so its manual declaration becomes overrides
             // on top of what the endpoint reports.
             ProviderDiscoveryMode::Discover,
+            None,
         )
     } else {
         return Err(ApiError::invalid_argument(
@@ -673,13 +928,11 @@ async fn custom_plan(
                 .collect()
         })
         .unwrap_or_default();
-    let models = declarations
+    let mut models = declarations
         .iter()
         .map(|declaration| {
             let catalog_model = input.metadata_vendor.as_deref().and_then(|vendor| {
-                catalog
-                    .as_deref()
-                    .and_then(|catalog| catalog.provider(vendor))
+                catalog_provider
                     .and_then(|provider| provider.models.get(&declaration.name))
                     .map(|model| (vendor, model))
             });
@@ -693,33 +946,8 @@ async fn custom_plan(
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
 
-    let default_model = match input.default_model {
-        Some(name) => {
-            if let Some(model) = models.iter().find(|model| model.name == name) {
-                if model.overrides.enabled == Some(false) {
-                    return Err(ApiError::invalid_argument(
-                        "the default Model cannot be paused",
-                    ));
-                }
-                if !model.tools {
-                    return Err(ApiError::invalid_argument(
-                        "the default Model cannot call tools, so a Bot cannot use it",
-                    ));
-                }
-                Some(name)
-            } else if legacy_compat {
-                // An older client always sent a name, often a stale one. Keep
-                // it usable by choosing the same way a fresh connection does;
-                // a current client's missing name is a mistake worth naming.
-                Some(choose_default(&models)?)
-            } else {
-                return Err(ApiError::invalid_argument(
-                    "the default Model is not declared",
-                ));
-            }
-        }
-        None => Some(choose_default(&models)?),
-    };
+    apply_enabled_models(&mut models, &input.enabled_models)?;
+    let default_model = resolve_default_model(&models, input.default_model, legacy_compat)?;
 
     Ok(ProviderPlan {
         protocol: input.protocol,
@@ -730,6 +958,7 @@ async fn custom_plan(
         legacy_compat,
         models,
         default_model,
+        suggested_base_url,
     })
 }
 
@@ -1110,6 +1339,9 @@ pub(super) async fn provider_refresh(
                 .collect::<Result<Vec<_>, ApiError>>()?
         }
         ProviderDiscoveryMode::Discover => {
+            let metadata_vendor = view.metadata_vendor.as_deref().or(view.vendor.as_deref());
+            let catalog_provider = metadata_vendor
+                .and_then(|vendor| catalog.as_deref().and_then(|cat| cat.provider(vendor)));
             let discovered = discover_models(
                 &view.base_url,
                 &api_key,
@@ -1118,6 +1350,7 @@ pub(super) async fn provider_refresh(
             )
             .await
             .map_err(discovery_error)?;
+            let discovered = filter_discovered_chat_models(discovered, catalog_provider);
             let mut models = discovered
                 .iter()
                 .map(|model| {
@@ -1130,10 +1363,8 @@ pub(super) async fn provider_refresh(
                         .get(model.name.as_str())
                         .and_then(|old| old.overrides.clone())
                         .unwrap_or_default();
-                    let catalog_model = view.metadata_vendor.as_deref().and_then(|vendor| {
-                        catalog
-                            .as_deref()
-                            .and_then(|catalog| catalog.provider(vendor))
+                    let catalog_model = metadata_vendor.and_then(|vendor| {
+                        catalog_provider
                             .and_then(|provider| provider.models.get(&model.name))
                             .map(|entry| (vendor, entry))
                     });
@@ -2395,7 +2626,7 @@ pub(super) async fn catalog_show(
     })
 }
 
-/// Resolves a custom connection without writing it.
+/// Resolves a catalog vendor or custom connection without writing it.
 pub(super) async fn provider_preview(
     context: &CommandContext<'_>,
     preview: ProviderPreview,
@@ -2405,32 +2636,72 @@ pub(super) async fn provider_preview(
             "a preview either names its Models or discovers them, not both",
         ));
     }
-    let plan = custom_plan(
-        context,
-        Id::new(),
-        CustomPlan {
-            protocol: preview.protocol,
-            base_url: preview.base_url,
-            api_key: preview.api_key.unwrap_or_default(),
-            metadata_vendor: preview.metadata_vendor,
-            declarations: preview.models,
-            legacy_models: Vec::new(),
-            discover: preview.discover,
-            selected_models: Vec::new(),
-            default_model: None,
-        },
-    )
-    .await?;
+    let plan = if let Some(vendor) = preview.vendor {
+        if !preview.models.is_empty() {
+            return Err(ApiError::invalid_argument(
+                "a catalog vendor preview cannot mix manual Models with a vendor preset",
+            ));
+        }
+        if preview.metadata_vendor.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a catalog vendor is already the metadata source",
+            ));
+        }
+        let base_url = Some(preview.base_url).filter(|url| !url.trim().is_empty());
+        vendor_plan(
+            context,
+            VendorPlan {
+                vendor,
+                base_url,
+                protocol: preview.protocol,
+                api_key: preview.api_key.unwrap_or_default(),
+                discover: preview.discover,
+                enabled_models: Vec::new(),
+                default_model: None,
+                preview: true,
+            },
+        )
+        .await?
+    } else {
+        let protocol = preview.protocol.ok_or_else(|| {
+            ApiError::invalid_argument("a custom Provider preview requires a protocol")
+        })?;
+        custom_plan(
+            context,
+            Id::new(),
+            CustomPlan {
+                protocol,
+                base_url: preview.base_url,
+                api_key: preview.api_key.unwrap_or_default(),
+                metadata_vendor: preview.metadata_vendor,
+                declarations: preview.models,
+                legacy_models: Vec::new(),
+                discover: preview.discover,
+                selected_models: Vec::new(),
+                enabled_models: Vec::new(),
+                default_model: None,
+                preview: true,
+            },
+        )
+        .await?
+    };
+    let mut result = json!({
+        "protocol": plan.protocol,
+        "base_url": plan.base_url,
+        "metadata_vendor": plan.metadata_vendor,
+        "discovery_mode": plan.discovery_mode,
+        "models": plan.models.iter().map(preview_model).collect::<Vec<Value>>(),
+        "default_model": plan.default_model,
+    });
+    if let Some(vendor) = plan.vendor {
+        result["vendor"] = json!(vendor);
+    }
+    if let Some(suggested) = plan.suggested_base_url {
+        result["suggested_base_url"] = json!(suggested);
+    }
     Ok(Outcome {
         committed: None,
-        result: json!({
-            "protocol": plan.protocol,
-            "base_url": plan.base_url,
-            "metadata_vendor": plan.metadata_vendor,
-            "discovery_mode": plan.discovery_mode,
-            "models": plan.models.iter().map(preview_model).collect::<Vec<Value>>(),
-            "default_model": plan.default_model,
-        }),
+        result,
         queued: Vec::new(),
         events: Vec::new(),
     })

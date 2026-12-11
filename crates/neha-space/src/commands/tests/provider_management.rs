@@ -86,6 +86,7 @@ async fn add_provider(
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         },
     )
@@ -125,6 +126,7 @@ async fn add_personal_provider(space: &TestSpace, admin: &Account) -> (Id, Vec<I
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: true,
         },
     )
@@ -990,6 +992,7 @@ async fn a_provider_add_cannot_declare_a_paused_default() {
                 vendor: None,
                 discover: false,
                 selected_models: Vec::new(),
+                enabled_models: Vec::new(),
                 personal: false,
             },
         )
@@ -1039,6 +1042,7 @@ async fn connecting_a_provider_ignores_an_unresolvable_deployment_default() {
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         },
     )
@@ -1112,6 +1116,7 @@ async fn add_provider_with_thinking(space: &TestSpace, admin: &Account) -> (Id, 
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         },
     )
@@ -1530,6 +1535,7 @@ async fn a_whitespace_name_is_no_name_and_adds_no_update_event() {
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         },
     )
@@ -1987,6 +1993,7 @@ async fn a_new_provider_records_the_name_the_connection_states() {
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         },
     )
@@ -2054,6 +2061,7 @@ async fn a_new_provider_records_the_name_the_connection_states() {
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         },
     )

@@ -1912,6 +1912,14 @@ discover?: boolean,
  */
 selected_models?: Array<string>, 
 /**
+ * The discovered Models to keep enabled; empty enables every discovered one.
+ *
+ * Unlike `selected_models`, unselected Models remain recorded as disabled
+ * (`overrides.enabled = Some(false)`) so a later refresh preserves them and
+ * an Admin can enable them in place. Mutually exclusive with `selected_models`.
+ */
+enabled_models?: Array<string>, 
+/**
  * Connect this Provider as a Personal Provider owned by the caller.
  */
 personal?: boolean, };
@@ -1944,6 +1952,21 @@ protocol?: ProviderProtocol | null,
  * The Space's default thinking level.
  */
 thinking?: ThinkingLevel | null, 
+/**
+ * Ask the vendor's `/models` endpoint for its live Model list, falling back
+ * to the catalog only when the endpoint does not expose a readable listing.
+ */
+discover?: boolean, 
+/**
+ * The Models to keep enabled; empty enables every resolved Model.
+ *
+ * Any other resolved Model is recorded as disabled (`overrides.enabled = Some(false)`).
+ */
+enabled_models?: Array<string>, 
+/**
+ * The Model the Space uses by default; absent chooses automatically from enabled Models.
+ */
+default_model?: string | null, 
 /**
  * Connect this Provider as a Personal Provider owned by the caller.
  */
@@ -2007,13 +2030,17 @@ remove_models?: Array<string>, };
  */
 export type ProviderPreview = { 
 /**
- * The endpoint's base address.
+ * A catalog vendor preset to preview; optional overrides still apply.
+ */
+vendor?: string | null, 
+/**
+ * The endpoint's base address; optional when `vendor` names a preset.
  */
 base_url: string, 
 /**
- * The protocol the endpoint speaks.
+ * The protocol the endpoint speaks; optional when `vendor` names a preset.
  */
-protocol: ProviderProtocol, 
+protocol?: ProviderProtocol | null, 
 /**
  * The API key, used only when `discover` asks the endpoint.
  */

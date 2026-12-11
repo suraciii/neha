@@ -1060,6 +1060,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -1579,6 +1580,9 @@ async fn provider_metadata_follows_the_readers_capability() {
             base_url: None,
             protocol: None,
             thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: None,
             personal: false,
         }),
     )

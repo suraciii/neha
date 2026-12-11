@@ -135,6 +135,10 @@ New clients send sparse `ModelDeclaration` values, each pairing a required `name
 
 `ProviderAdd.selected_models` is an optional name list used only with `discover`: the server filters the discovered Models to those names, refuses a name absent from the endpoint's answer, and resolves the subset by the same four layers. An empty list keeps every discovered Model.
 
+`ProviderConnect.discover` asks a Catalog vendor's live `/models` endpoint and records `discovery_mode = Discover` with `metadata_vendor = Some(vendor)`. It falls back to `Catalog` only on an unsupported listing (HTTP `404`, `405`, `501`, or non-listing JSON), never on auth or transport failures.
+
+Both `ProviderConnect` and `ProviderAdd` accept optional `enabled_models`, recording unselected Models with `overrides.enabled = Some(false)` so refreshes preserve the choice. `ProviderPreview` accepts an optional `vendor` preset and reports `suggested_base_url` when an OpenAI `/v1` sibling answers a `404` base.
+
 ## Discovery
 
 OpenAI Chat Completions and OpenAI Responses discovery sends `GET {base_url}/models` with Bearer authorization. It accepts a standard `data` array or an enhanced `models` object map; a map key is the Model `name`.

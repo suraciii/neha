@@ -253,6 +253,7 @@ fn provider_add_carries_its_models() {
     let command = CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         protocol: ProviderProtocol::ChatCompletions,
         base_url: "http://127.0.0.1:9000/v1".to_owned(),
         api_key: "secret".to_owned(),
@@ -289,6 +290,9 @@ fn provider_connect_names_its_vendor_and_overrides() {
         base_url: Some("http://127.0.0.1:9000/v1".to_owned()),
         protocol: Some(ProviderProtocol::OpenAiResponses),
         thinking: Some(ThinkingLevel::High),
+        discover: true,
+        enabled_models: vec!["gpt-5.4".to_owned()],
+        default_model: Some("gpt-5.4".to_owned()),
         personal: false,
     });
     let text = serde_json::to_string(&command).unwrap();

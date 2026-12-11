@@ -2306,6 +2306,10 @@ owner?: string, };
  */
 export type ProviderPreviewResult = { 
 /**
+ * The catalog vendor id, when a vendor preset was previewed.
+ */
+vendor?: string, 
+/**
  * The protocol the Space would speak.
  */
 protocol: ProviderProtocol, 
@@ -2328,7 +2332,11 @@ models: Array<PreviewModel>,
 /**
  * The default Model it would name.
  */
-default_model: string | null, };
+default_model: string | null, 
+/**
+ * A `/v1` sibling address that answered when the entered base returned 404.
+ */
+suggested_base_url?: string, };
 
 /**
  * The Provider and Models a refresh recorded.

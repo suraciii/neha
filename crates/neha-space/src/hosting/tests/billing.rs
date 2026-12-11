@@ -579,6 +579,7 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         }),
     )

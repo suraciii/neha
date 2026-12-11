@@ -918,6 +918,7 @@ async fn a_worker_is_created_and_started_on_demand() {
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
@@ -1769,6 +1770,7 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
@@ -1888,6 +1890,7 @@ async fn a_failed_reset_wakes_the_run_it_queued() {
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
@@ -4405,6 +4408,7 @@ async fn a_drained_always_on_computer_fails_new_queued_runs() {
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
@@ -4521,6 +4525,7 @@ async fn a_draining_computer_waits_for_its_pending_action() {
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,

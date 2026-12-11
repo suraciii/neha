@@ -177,20 +177,26 @@ describe("first run", () => {
     expect(declValue(head, "padding")).toContain("6px");
   });
 
-  it("picks a catalog vendor from its cards and previews one summary line", async () => {
+  it("picks a catalog vendor from its cards and previews live Models after entering a key", async () => {
     const view = page({
       vendors: [vendor()],
-      onPreviewCatalog: async () => catalogPreview(),
+      onPreviewProvider: async () => endpointPreview(),
     });
 
     click(view.getByRole("button", { name: /Acme/ }));
     expect(view.getByRole("button", { name: "Change Provider" })).toBeTruthy();
+    // No static catalog preview appears before an API key is provided.
+    expect(view.container.querySelector(".provider-preview")).toBeNull();
+    const key = view.container.querySelector<HTMLInputElement>('[name="api_key"]');
+    if (!key) throw new Error("no API key field");
+    input(key, "sk-test");
+    click(view.getByRole("button", { name: "Fetch available models" }));
     await waitFor(() =>
-      expect(view.container.textContent).toContain("Will connect 2 Models · Default: acme-chat"),
+      expect(view.container.textContent).toContain("Found 2 Models · Default: acme-chat"),
     );
-    // The read-only list stays a disclosure, not the default reading.
+    // The Model allowlist stays collapsed behind Choose Models by default.
     expect(view.container.querySelector(".provider-preview__list")).toBeNull();
-    click(view.getByRole("button", { name: "View Models" }));
+    click(view.getByRole("button", { name: "Choose Models" }));
     await waitFor(() =>
       expect(view.container.querySelector(".provider-preview__list")).not.toBeNull(),
     );
@@ -244,7 +250,7 @@ describe("first run", () => {
     expect((submitted as CustomProviderInput | null)?.model).toBe("alpha");
   });
 
-  it("connects the Models picked from a custom endpoint's discovery list", async () => {
+  it("connects the Models enabled from a custom endpoint's discovery list", async () => {
     let submitted: CustomProviderInput | null = null;
     const view = page({
       vendors: [vendor()],
@@ -264,13 +270,17 @@ describe("first run", () => {
     click(view.getByRole("button", { name: "Fetch available models" }));
 
     await waitFor(() =>
-      expect(view.container.querySelector('[name="discover_acme-chat"]')).toBeTruthy(),
+      expect(view.container.querySelector('[name="discover_acme-fast"]')).toBeTruthy(),
     );
-    click(view.getByRole("button", { name: "Select all" }));
+    const fastBox = view.container.querySelector<HTMLInputElement>('[name="discover_acme-fast"]');
+    if (!fastBox) throw new Error("no acme-fast checkbox");
+    expect(fastBox.checked).toBe(true);
+    click(fastBox);
     const submit = await waitFor(() =>
-      view.getByRole("button", { name: "Connect the 2 selected Models" }),
+      view.getByRole("button", { name: "Connect & enable 1 Models" }),
     );
     click(submit);
-    await waitFor(() => expect(submitted?.selectedModels).toEqual(["acme-chat", "acme-fast"]));
+    await waitFor(() => expect(submitted?.enabledModels).toEqual(["acme-chat"]));
+    expect((submitted as CustomProviderInput | null)?.discover).toBe(true);
   });
 });

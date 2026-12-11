@@ -80,7 +80,12 @@ import {
   windowIsWatched,
 } from "@/shared/lib/push";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
-import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
+import {
+  type CustomProviderInput,
+  customProviderArguments,
+  type ProviderConnectInput,
+  vendorConnectArguments,
+} from "@/shared/ui/ProviderConnectForm";
 import { appContextFor, appContextKey } from "./appContext";
 import {
   approvalAudience,
@@ -4227,24 +4232,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  async function connectVendor(input: {
-    vendor: string;
-    apiKey: string;
-    baseUrl: string | null;
-    protocol: ProviderProtocol | null;
-    thinking: ThinkingLevel | null;
-  }): Promise<boolean> {
+  async function connectVendor(input: ProviderConnectInput): Promise<boolean> {
     setProviderWriting(true);
     updateShell({ error: null });
     try {
-      const args: CommandArgs<"provider_connect"> = {
-        vendor: input.vendor,
-        api_key: input.apiKey,
-      };
-      if (input.baseUrl) args.base_url = input.baseUrl;
-      if (input.protocol) args.protocol = input.protocol;
-      if (input.thinking) args.thinking = input.thinking;
-      await commands.command("provider_connect", args);
+      await commands.command("provider_connect", vendorConnectArguments(input));
       await refreshWorkspaceAfterProviderWrite();
       return true;
     } catch (reason) {

@@ -33,6 +33,8 @@ import Popover from "@/shared/ui/Popover";
 import ProviderConnectForm, {
   type CustomProviderInput,
   POPULAR_VENDOR_ORDER,
+  type ProviderConnectInput,
+  type ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import type { SettingsReadStatus } from "../model/store";
@@ -86,15 +88,7 @@ export interface ModelSectionProps {
   onRefreshCatalog: () => Promise<void>;
   onRefreshProviders: () => Promise<void>;
   onNote: (note: MessageKey | null) => void;
-  onConnect: (input: {
-    vendor: string;
-    apiKey: string;
-    baseUrl: string | null;
-    protocol: ProviderProtocol | null;
-    thinking: ThinkingLevel | null;
-    name?: string;
-    personal?: boolean;
-  }) => Promise<boolean>;
+  onConnect: (input: ProviderConnectInput) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<"endpoint" | "metadata" | false>;
   onTest: (provider: string) => Promise<ProviderTestResult>;
@@ -124,12 +118,7 @@ export interface ModelSectionProps {
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
-  onPreviewProvider: (input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
-    metadataVendor: string | null;
-  }) => Promise<ProviderPreviewResult>;
+  onPreviewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
 }
 
 export default function ModelSection(props: ModelSectionProps) {
@@ -137,18 +126,26 @@ export default function ModelSection(props: ModelSectionProps) {
   const editProvider = props.onProviderEdit ?? (async () => false);
   // Where a new Provider comes from: null shows the quick grid, "catalog" and
   // "custom" open the shared form with that choice already made.
-  const [enabledOnly, setEnabledOnly] = createSignal<Set<string>>(new Set());
+  const [enabledOnly, setEnabledOnly] = createSignal<Map<string, boolean>>(new Map());
   const toggleEnabledOnly = (provider: string, enabled: boolean) =>
     setEnabledOnly((current) => {
-      const next = new Set(current);
-      if (enabled) next.add(provider);
-      else next.delete(provider);
+      const next = new Map(current);
+      next.set(provider, enabled);
       return next;
     });
+  const isOnlyEnabled = (provider: string) => enabledOnly().get(provider) === true;
   const [adding, setAdding] = createSignal<"catalog" | "custom" | null>(null);
   // Which connected Provider is open, kept here so a Provider write that
   // replaces the record object does not collapse the card under the reader.
   const [openProvider, setOpenProvider] = createSignal<string | null>(null);
+  const toggleOpenProvider = (provider: string | null) => {
+    if (provider !== null && !enabledOnly().has(provider)) {
+      const list = modelsOf(provider);
+      const active = list.filter((model) => modelEnabled(model)).length;
+      toggleEnabledOnly(provider, active > 0 && active < list.length);
+    }
+    setOpenProvider(provider);
+  };
   const [initialVendor, setInitialVendor] = createSignal("");
   const [quickQuery, setQuickQuery] = createSignal("");
   const [picking, setPicking] = createSignal(false);
@@ -655,7 +652,7 @@ export default function ModelSection(props: ModelSectionProps) {
           admin={props.admin}
           busy={props.busy}
           openProvider={openProvider()}
-          onToggleProvider={setOpenProvider}
+          onToggleProvider={toggleOpenProvider}
           armedRemove={armedRemove()}
           onArmRemove={setArmedRemove}
           onCancelRemove={() => setArmedRemove(null)}
@@ -674,7 +671,7 @@ export default function ModelSection(props: ModelSectionProps) {
           totalFor={(id) => modelsOf(id).length}
           enabledFor={(id) => modelsOf(id).filter((model) => modelEnabled(model)).length}
           defaultFor={(id) => modelsOf(id).some((model) => model.is_default)}
-          onlyEnabledFor={(id) => enabledOnly().has(id)}
+          onlyEnabledFor={isOnlyEnabled}
           onToggleOnlyEnabled={toggleEnabledOnly}
         />
       </Show>
@@ -810,9 +807,6 @@ function VendorCard(props: { vendor: CatalogVendor; onPick: (vendor: CatalogVend
     <button class="vendor-card" type="button" onClick={() => props.onPick(props.vendor)}>
       <ProviderMark name={props.vendor.name} />
       <span class="vendor-card__name">{props.vendor.name}</span>
-      <span class="vendor-card__meta">
-        {t("settings.models.providerModels", { count: props.vendor.model_count })}
-      </span>
     </button>
   );
 }

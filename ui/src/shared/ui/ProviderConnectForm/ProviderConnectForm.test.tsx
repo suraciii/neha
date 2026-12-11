@@ -364,4 +364,246 @@ describe("ProviderConnectForm", () => {
       ),
     );
   });
+
+  it("curates live vendor Models in a collapsed allowlist and sends enabledModels", async () => {
+    const onConnect = vi.fn(async () => true);
+    const preview: ProviderPreviewResult = {
+      vendor: "acme",
+      protocol: "chat_completions",
+      base_url: "https://api.acme.test/v1",
+      metadata_vendor: "acme",
+      discovery_mode: "discover",
+      default_model: "acme-pro",
+      models: Array.from({ length: 12 }, (_, index) => ({
+        name: index === 0 ? "acme-pro" : `acme-m${index}`,
+        context_limit: 128_000,
+        max_output: 8_192,
+        reads_images: true,
+        thinks: false,
+        tools: index !== 11,
+        thinking: null,
+        thinking_levels: [],
+        source: { kind: "discovered" as const },
+        overrides: {},
+        display_name: null,
+        status: null,
+        release_date: null,
+        metadata_unavailable: false,
+      })),
+    };
+    const onPreviewProvider = vi.fn(async () => preview);
+    const view = render(() => (
+      <ProviderConnectForm
+        vendors={vendors}
+        busy={false}
+        initialVendor="acme"
+        onConnect={onConnect}
+        onProvider={async () => true}
+        onCancel={() => undefined}
+        onPreviewProvider={onPreviewProvider}
+        submitLabel="Connect Provider"
+        showCancel={false}
+      />
+    ));
+
+    // Vendor card & picked header never claim misleading static catalog counts.
+    expect(view.container.textContent).not.toContain("1 Models");
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Found 12 Models · Default: acme-pro"),
+    );
+    expect(view.container.querySelector(".provider-preview__list")).toBeNull();
+
+    // Expand Choose Models (>10 models reveals search + hidden-selected indicator).
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Choose Models" })));
+    const search = view.container.querySelector<HTMLInputElement>('[name="discovery_search"]');
+    expect(search).not.toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Only default" })));
+    expect(view.getByRole("button", { name: "Connect & enable 1 Models" })).toBeTruthy();
+
+    // Searching away from the selected default surfaces the hidden-selected count.
+    input(view.container, "discovery_search", "acme-m5");
+    expect(view.container.textContent).toContain("1 selected hidden by search.");
+
+    submit(view.container);
+    await waitFor(() => expect(onConnect).toHaveBeenCalled());
+    expect(onConnect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        vendor: "acme",
+        apiKey: "sk-live-key-123",
+        discover: true,
+        enabledModels: ["acme-pro"],
+        defaultModel: "acme-pro",
+      }),
+    );
+  });
+
+  it("blocks submit when only non-tool Models remain enabled and discloses catalog fallback", async () => {
+    const preview: ProviderPreviewResult = {
+      vendor: "acme",
+      protocol: "chat_completions",
+      base_url: "https://api.acme.test/v1",
+      metadata_vendor: null,
+      discovery_mode: "catalog",
+      default_model: "acme-chat",
+      models: [
+        {
+          name: "acme-chat",
+          context_limit: 128_000,
+          max_output: 8_192,
+          reads_images: false,
+          thinks: false,
+          tools: true,
+          thinking: null,
+          thinking_levels: [],
+          source: { kind: "catalog", vendor: "acme", model: "acme-chat" },
+          overrides: {},
+          display_name: null,
+          status: null,
+          release_date: null,
+          metadata_unavailable: false,
+        },
+        {
+          name: "acme-text-only",
+          context_limit: 32_000,
+          max_output: 4_096,
+          reads_images: false,
+          thinks: false,
+          tools: false,
+          thinking: null,
+          thinking_levels: [],
+          source: { kind: "catalog", vendor: "acme", model: "acme-text-only" },
+          overrides: {},
+          display_name: null,
+          status: null,
+          release_date: null,
+          metadata_unavailable: false,
+        },
+      ],
+    };
+    const view = form({
+      initialVendor: "acme",
+      onPreviewProvider: async () => preview,
+    });
+    input(view.container, "api_key", "sk-test");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Endpoint has no Model listing"),
+    );
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Choose Models" })));
+    const chatBox = view.container.querySelector<HTMLInputElement>('[name="discover_acme-chat"]');
+    if (!chatBox) throw new Error("no acme-chat checkbox");
+    flush(() => fireEvent.click(chatBox));
+    expect(view.container.textContent).toContain("Keep at least one tool-capable Model enabled.");
+    expect(view.container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(
+      true,
+    );
+    // Only default stays enabled when a non-default model is selected so the user can recover in one click.
+    const onlyDefault = view.getByRole("button", { name: "Only default" }) as HTMLButtonElement;
+    expect(onlyDefault.disabled).toBe(false);
+    flush(() => fireEvent.click(onlyDefault));
+    expect(view.container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(
+      false,
+    );
+  });
+
+  it("auto-previews only preset vendors, cancels pending timers on manual fetch, and keeps selections after failed submit", async () => {
+    vi.useFakeTimers();
+    try {
+      const preview: ProviderPreviewResult = {
+        vendor: "acme",
+        protocol: "chat_completions",
+        base_url: "https://api.acme.test/v1",
+        metadata_vendor: "acme",
+        discovery_mode: "discover",
+        default_model: "acme-pro",
+        models: [
+          {
+            name: "acme-pro",
+            context_limit: 128_000,
+            max_output: 8_192,
+            reads_images: true,
+            thinks: false,
+            tools: true,
+            thinking: null,
+            thinking_levels: [],
+            source: { kind: "discovered" },
+            overrides: {},
+            display_name: null,
+            status: null,
+            release_date: null,
+            metadata_unavailable: false,
+          },
+          {
+            name: "acme-mini",
+            context_limit: 64_000,
+            max_output: 4_096,
+            reads_images: false,
+            thinks: false,
+            tools: true,
+            thinking: null,
+            thinking_levels: [],
+            source: { kind: "discovered" },
+            overrides: {},
+            display_name: null,
+            status: null,
+            release_date: null,
+            metadata_unavailable: false,
+          },
+        ],
+      };
+      const [busy, setBusy] = createSignal(false);
+      const onPreviewProvider = vi.fn(async () => preview);
+      const onConnect = vi.fn(async () => {
+        setBusy(true);
+        setBusy(false);
+        return false;
+      });
+      const view = render(() => (
+        <ProviderConnectForm
+          vendors={vendors}
+          busy={busy()}
+          initialVendor="acme"
+          onConnect={onConnect}
+          onProvider={async () => true}
+          onCancel={() => undefined}
+          onPreviewProvider={onPreviewProvider}
+          submitLabel="Connect Provider"
+          showCancel={false}
+        />
+      ));
+
+      // Entering a preset vendor key schedules a debounced preview; clicking Fetch
+      // immediately cancels the pending timer so only one probe runs.
+      input(view.container, "api_key", "sk-live-123456");
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(onPreviewProvider).toHaveBeenCalledTimes(1);
+
+      // Curate down to 1 model, submit and fail (busy true -> false): must NOT
+      // re-probe or wipe the curated allowlist.
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Choose Models" })));
+      const mini = view.container.querySelector<HTMLInputElement>('[name="discover_acme-mini"]');
+      if (!mini) throw new Error("no acme-mini checkbox");
+      flush(() => fireEvent.click(mini));
+      expect(view.getByRole("button", { name: "Connect & enable 1 Models" })).toBeTruthy();
+
+      submit(view.container);
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(onPreviewProvider).toHaveBeenCalledTimes(1);
+      expect(view.getByRole("button", { name: "Connect & enable 1 Models" })).toBeTruthy();
+
+      // Typing a Base URL override in Advanced never auto-transmits the API key.
+      flush(() => fireEvent.click(view.getByRole("button", { name: /Advanced/ })));
+      input(view.container, "connect_base_url", "https://my-proxy.co");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(onPreviewProvider).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

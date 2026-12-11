@@ -14,7 +14,11 @@ import type {
 import { t } from "@/shared/i18n";
 import { modelEnabled } from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
-import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
+import ProviderConnectForm, {
+  type CustomProviderInput,
+  type ProviderConnectInput,
+  type ProviderPreviewInput,
+} from "@/shared/ui/ProviderConnectForm";
 import type { SettingsReadStatus } from "../../model/store";
 import ConnectedProviderCards from "./ConnectedProviderCards";
 
@@ -33,15 +37,7 @@ export default function PersonalModelsSection(props: {
   busy: boolean;
   failure?: string | null;
   onRefreshProviders: () => Promise<void>;
-  onConnect: (input: {
-    vendor: string;
-    apiKey: string;
-    baseUrl: string | null;
-    protocol: ProviderProtocol | null;
-    thinking: ThinkingLevel | null;
-    name?: string;
-    personal?: boolean;
-  }) => Promise<boolean>;
+  onConnect: (input: ProviderConnectInput) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<"endpoint" | "metadata" | false>;
   onTest: (provider: string) => Promise<ProviderTestResult>;
@@ -70,24 +66,27 @@ export default function PersonalModelsSection(props: {
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
-  onPreviewProvider: (input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
-    metadataVendor: string | null;
-  }) => Promise<ProviderPreviewResult>;
+  onPreviewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
 }) {
-  const [enabledOnly, setEnabledOnly] = createSignal<Set<string>>(new Set());
+  const [enabledOnly, setEnabledOnly] = createSignal<Map<string, boolean>>(new Map());
   const toggleEnabledOnly = (provider: string, enabled: boolean) =>
     setEnabledOnly((current) => {
-      const next = new Set(current);
-      if (enabled) next.add(provider);
-      else next.delete(provider);
+      const next = new Map(current);
+      next.set(provider, enabled);
       return next;
     });
+  const isOnlyEnabled = (provider: string) => enabledOnly().get(provider) === true;
   const [adding, setAdding] = createSignal(false);
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
   const [openProvider, setOpenProvider] = createSignal<string | null>(null);
+  const toggleOpenProvider = (provider: string | null) => {
+    if (provider !== null && !enabledOnly().has(provider)) {
+      const list = modelsOf(provider);
+      const active = list.filter((model) => modelEnabled(model)).length;
+      toggleEnabledOnly(provider, active > 0 && active < list.length);
+    }
+    setOpenProvider(provider);
+  };
   const [note, setNote] = createSignal<string | null>(null);
 
   const personalProviders = createMemo(() =>
@@ -162,7 +161,7 @@ export default function PersonalModelsSection(props: {
           busy={props.busy}
           maintain={props.allowPersonalProviders}
           openProvider={openProvider()}
-          onToggleProvider={setOpenProvider}
+          onToggleProvider={toggleOpenProvider}
           armedRemove={armedRemove()}
           onArmRemove={setArmedRemove}
           onCancelRemove={() => setArmedRemove(null)}
@@ -179,7 +178,7 @@ export default function PersonalModelsSection(props: {
           modelsFor={(id) => modelsOf(id)}
           totalFor={(id) => modelsOf(id).length}
           enabledFor={(id) => modelsOf(id).filter((model) => modelEnabled(model)).length}
-          onlyEnabledFor={(id) => enabledOnly().has(id)}
+          onlyEnabledFor={isOnlyEnabled}
           onToggleOnlyEnabled={toggleEnabledOnly}
         />
       </Show>

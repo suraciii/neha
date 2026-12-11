@@ -852,7 +852,7 @@ describe("connected Providers", () => {
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
   });
 
-  it("filters disabled Models out of the list", () => {
+  it("defaults to enabled Models when some are disabled and switches to All on demand", () => {
     const withDisabled = models.map((entry) =>
       entry.id === "m3" ? { ...entry, overrides: { enabled: false } } : entry,
     );
@@ -861,6 +861,9 @@ describe("connected Providers", () => {
     if (!card) throw new Error("no Provider card");
     fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
     flush();
+    // Partially curated Providers open on Enabled so disabled Models stay out of the way.
+    expect(within(card).queryByText("o3")).toBeNull();
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: /^All/ })));
     expect(within(card).getByText("o3")).toBeTruthy();
     flush(() => fireEvent.click(within(card).getByRole("button", { name: /Enabled/ })));
     expect(within(card).queryByText("o3")).toBeNull();

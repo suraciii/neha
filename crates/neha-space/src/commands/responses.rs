@@ -1663,6 +1663,10 @@ pub struct CatalogPreview {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 pub struct ProviderPreviewResult {
+    /// The catalog vendor id, when a vendor preset was previewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vendor: Option<String>,
     /// The protocol the Space would speak.
     pub protocol: ProviderProtocol,
     /// The base address it would call.
@@ -1675,6 +1679,10 @@ pub struct ProviderPreviewResult {
     pub models: Vec<PreviewModel>,
     /// The default Model it would name.
     pub default_model: Option<String>,
+    /// A `/v1` sibling address that answered when the entered base returned 404.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suggested_base_url: Option<String>,
 }
 
 /// The result of one Provider probe.
