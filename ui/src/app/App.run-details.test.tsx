@@ -74,19 +74,23 @@ function parentAndChildTraces() {
 }
 
 describe("App Run details", () => {
-  it("places the browser-local preference after Sending and applies it at once", async () => {
+  it("places the browser-local preference with Appearance and Language and applies it at once", async () => {
     space.messages = [reply()];
     const view = await openChat();
     await openSettingsSection(view, "Preferences", "preferences");
     const input = element<HTMLInputElement>(view, 'input[name="run_details"]');
     const group = input.closest(".settings-preferences__group");
+    const language = view.container
+      .querySelector('select[name="language"]')
+      ?.closest(".settings-preferences__group");
     const sending = view.container
       .querySelector('[name="in_flight_mode"]')
       ?.closest(".settings-preferences__group");
-    expect(sending).toBeTruthy();
     expect(group).toBeTruthy();
+    expect(group).toBe(language);
+    expect(sending).toBeTruthy();
     expect(
-      (sending?.compareDocumentPosition(group as Element) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
+      (group?.compareDocumentPosition(sending as Element) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(input.getAttribute("role")).toBe("switch");
     expect(input.checked).toBe(false);

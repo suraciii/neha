@@ -19,6 +19,7 @@ import { providerTestMessage } from "@/shared/lib/providerTest";
 import Icon from "@/shared/ui/Icon";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import VendorPicker from "@/shared/ui/VendorPicker";
 import "./ProviderConnectForm.css";
 
 // How much thought a Model can give, cheapest first.
@@ -1577,7 +1578,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   <div class="provider-preview__list">
                     <For each={filteredDiscovery()}>
                       {(entry) => (
-                        <label class="provider-preview__row provider-preview__row--pick">
+                        <label class="check provider-preview__row provider-preview__row--pick">
                           <input
                             type="checkbox"
                             name={`discover_${entry.name}`}
@@ -1656,25 +1657,23 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </button>
         <Show when={customAdvanced()}>
           {providerNameField()}
-          <label class="field">
+          <div class="field">
             <span class="field__label">{t("settings.providers.metadataVendor")}</span>
-            <select
-              class="input"
+            <VendorPicker
               name="metadata_vendor"
+              ariaLabel={t("settings.providers.metadataVendor")}
+              emptyLabel={t("settings.providers.metadataVendor.none")}
+              searchPlaceholder={t("settings.models.quick.search")}
               value={metadataVendor()}
-              onChange={(event) => {
+              options={connectable().map((entry) => ({ value: entry.id, label: entry.name }))}
+              onChange={(value) => {
                 touchCustom();
-                setMetadataVendor(event.currentTarget.value);
+                setMetadataVendor(value);
                 invalidateDiscovery();
               }}
-            >
-              <option value="">{t("settings.providers.metadataVendor.none")}</option>
-              <For each={connectable()}>
-                {(entry) => <option value={entry.id}>{entry.name}</option>}
-              </For>
-            </select>
+            />
             <span class="field__hint">{t("settings.providers.metadataVendor.hint")}</span>
-          </label>
+          </div>
           <div class="field-row">
             <label class="field">
               <span class="field__label">{t("setup.contextLimit")}</span>
@@ -1683,6 +1682,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 name="context_limit"
                 type="number"
                 min="1"
+                placeholder={t("setup.inheritDefault")}
                 value={contextLimit()}
                 onInput={(event) => {
                   touchCustom();
@@ -1706,6 +1706,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 name="max_output"
                 type="number"
                 min="1"
+                placeholder={t("setup.inheritDefault")}
                 value={maxOutput()}
                 onInput={(event) => {
                   touchCustom();
@@ -1721,9 +1722,6 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               />
             </label>
           </div>
-          <p class="caption provider-connect__advanced-hint">
-            {t("settings.providers.manualOverrides.hint")}
-          </p>
         </Show>
       </Show>
 

@@ -418,14 +418,20 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
               </Show>
             </div>
 
-            <CheckRow
-              label={t("desktop.remoteAccess.preventSleep")}
-              note={view()?.quitOnClose === true ? t("desktop.remoteAccess.quitNote") : undefined}
-              name="remote_access_prevent_sleep"
-              checked={preventSleep()}
-              status=""
-              onChange={setPreventSleep}
-            />
+            <div class="field">
+              <label class="check">
+                <input
+                  type="checkbox"
+                  name="remote_access_prevent_sleep"
+                  checked={preventSleep()}
+                  onChange={(event) => setPreventSleep(event.currentTarget.checked)}
+                />
+                <span>{t("desktop.remoteAccess.preventSleep")}</span>
+              </label>
+              <Show when={view()?.quitOnClose === true}>
+                <span class="field__hint">{t("desktop.remoteAccess.quitNote")}</span>
+              </Show>
+            </div>
           </Show>
 
           <Show when={saveError()}>

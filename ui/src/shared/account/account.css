@@ -78,6 +78,24 @@
     letter-spacing: -0.01em;
   }
 
+  /* Every Settings pane opens with one anchored heading separated by a quiet
+     hairline, whether the section wraps its title in __head or renders it bare. */
+  .settings-section > .settings-section__title:first-child {
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .settings-section > .settings-section__title:first-child:has(+ .settings-section__meta) {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .settings-section > .settings-section__title:first-child + .settings-section__meta {
+    margin-top: calc(var(--sp-3) * -1);
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--line);
+  }
+
   .settings-section__meta {
     color: var(--ink-4);
     font-size: var(--text-sm);
