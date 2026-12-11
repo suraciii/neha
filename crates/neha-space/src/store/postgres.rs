@@ -775,12 +775,30 @@ impl PostgresStore {
             self.space_id,
             "INSERT INTO channel_inbound_messages \
              (connection_id, message_id, action, created_at) VALUES (?, ?, ?, ?) \
-             ON CONFLICT(space_id, connection_id, message_id) DO NOTHING",
+             ON CONFLICT(space_id, connection_id, message_id) DO UPDATE SET action = excluded.action",
         )
         .bind(connection.to_string())
         .bind(message_id)
         .bind(action)
         .bind(created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Forgets one routed-message receipt so a failed delivery retries.
+    pub(crate) async fn unmark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> Result<(), StoreError> {
+        space_query(
+            self.space_id,
+            "DELETE FROM channel_inbound_messages \
+             WHERE connection_id = ? AND message_id = ?",
+        )
+        .bind(connection.to_string())
+        .bind(message_id)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -7042,6 +7060,13 @@ impl RecordBackend for PostgresStore {
         created_at: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.mark_channel_inbound(connection, message_id, action, created_at))
+    }
+    fn unmark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.unmark_channel_inbound(connection, message_id))
     }
     fn delete_channel_inbound(&self, connection: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_channel_inbound(connection))

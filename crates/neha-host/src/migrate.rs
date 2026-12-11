@@ -1223,6 +1223,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "space_quota_policy" => &["policy_key"],
         "space_member_quotas" => &["user_id"],
         "channel_connections" => &["id"],
+        "channel_inbound_messages" => &["connection_id", "message_id"],
         "channel_run_origins" => &["run_id"],
         other => panic!("no primary key for {other}"),
     }

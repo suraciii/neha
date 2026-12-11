@@ -290,6 +290,30 @@ impl OfflineSpace {
         }
     }
 
+    /// Forgets one routed-message receipt so a failed delivery retries.
+    pub async fn unmark_inbound(&self, connection: Id, message_id: &str) -> Result<(), String> {
+        match &self.inner {
+            Inner::Sqlite(store) => store
+                .unmark_channel_inbound(connection, message_id.to_owned())
+                .await
+                .map_err(|error| error.to_string()),
+            #[cfg(feature = "postgres")]
+            Inner::Postgres { pool, space } => {
+                crate::postgres::space_query(
+                    *space,
+                    "DELETE FROM channel_inbound_messages \
+                     WHERE connection_id = ? AND message_id = ?",
+                )
+                .bind(connection.to_string())
+                .bind(message_id)
+                .execute(pool)
+                .await
+                .map_err(|error| error.to_string())?;
+                Ok(())
+            }
+        }
+    }
+
     /// Removes the routed-message records of one connection.
     pub async fn delete_inbound(&self, connection: Id) -> Result<(), String> {
         match &self.inner {

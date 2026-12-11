@@ -1656,6 +1656,28 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
     );
     fixture
         .store
+        .unmark_channel_inbound(connection.id, "message-1".to_owned())
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .store
+            .channel_inbound_seen(connection.id, "message-1".to_owned())
+            .await
+            .unwrap()
+    );
+    fixture
+        .store
+        .mark_channel_inbound(
+            connection.id,
+            "message-1".to_owned(),
+            "routed".to_owned(),
+            1,
+        )
+        .await
+        .unwrap();
+    fixture
+        .store
         .delete_channel_connection(connection.id)
         .await
         .unwrap();

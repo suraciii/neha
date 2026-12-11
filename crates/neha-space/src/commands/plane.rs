@@ -194,6 +194,7 @@ impl CommandPlane {
             local_plugins: self.local_plugins.as_ref(),
             blobs: &self.blobs,
             secrets: &self.secrets,
+            channels: None,
             identity: &self.identity,
             links: &self.links,
             screens: &self.screens,

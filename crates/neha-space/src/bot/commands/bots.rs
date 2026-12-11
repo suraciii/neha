@@ -1183,14 +1183,14 @@ pub(crate) async fn bot_delete_inner(
     }
     drop(guards);
 
-    // A deleted Bot must not stay a channel's target: clearing it here is what
-    // keeps a Channel from silently posting to a Bot the User meant to remove.
-    if let Err(error) = clear_channel_target(context, bot).await {
+    // A deleted Bot must not stay a channel's target: the connection is
+    // revoked here, credentials included, so nothing posts to a removed Bot.
+    if let Err(error) = revoke_channel_target(context, bot).await {
         tracing::warn!(
             target: "neha::channel",
-            event = "channel.target_clear_failed",
+            event = "channel.target_revoke_failed",
             error = %error,
-            "a deleted Bot's channel target could not be cleared"
+            "a deleted Bot's channel connection could not be revoked"
         );
     }
 
@@ -1202,17 +1202,32 @@ pub(crate) async fn bot_delete_inner(
     })
 }
 
-/// Clears one deleted Bot as every channel connection's target.
-async fn clear_channel_target(
+/// Revokes every channel connection whose target is one deleted Bot.
+async fn revoke_channel_target(
     context: &CommandContext<'_>,
     bot: Id,
 ) -> Result<(), crate::store::StoreError> {
     let store = context.store.record();
-    for mut row in store.channel_connections().await? {
-        if row.target_bot_id == Some(bot) {
-            row.target_bot_id = None;
-            row.updated_at = neha::time::Timestamp::now().as_microseconds();
-            store.save_channel_connection(row).await?;
+    for row in store.channel_connections().await? {
+        if row.target_bot_id != Some(bot) {
+            continue;
+        }
+        store.delete_channel_connection(row.id).await?;
+        if let Err(error) = context
+            .secrets
+            .delete_named_secret(&crate::channel::secret_name(row.id))
+            .await
+        {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.target_revoke_secret_failed",
+                connection = %row.id,
+                error = %error,
+                "a revoked channel token could not be removed"
+            );
+        }
+        if let Some(channels) = context.channels {
+            channels.forget_connection(row.id);
         }
     }
     Ok(())

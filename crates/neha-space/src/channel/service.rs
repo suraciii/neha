@@ -185,28 +185,34 @@ struct ChannelState {
 #[derive(Default)]
 struct TagState {
     next: HashMap<Id, u32>,
-    approval: HashMap<(Id, Id), String>,
-    tag: HashMap<(Id, String), Id>,
+    approval: HashMap<(Id, Id), (Id, String)>,
+    tag: HashMap<(Id, String), (Id, Id)>,
 }
 
 impl TagState {
-    fn tag_for(&mut self, chat: Id, approval: Id) -> String {
-        if let Some(tag) = self.approval.get(&(chat, approval)) {
+    /// Allocates one tag across every Chat of a connection.
+    ///
+    /// A User can bind one WeChat account to a Space where two Bots each have
+    /// a Chat. Reusing `#A1` per Chat would let a card from Bot B answer an
+    /// Approval of Bot A, so the tag space belongs to the connection.
+    fn tag_for(&mut self, connection: Id, chat: Id, approval: Id) -> String {
+        if let Some((_, tag)) = self.approval.get(&(connection, approval)) {
             return tag.clone();
         }
-        let next = self.next.entry(chat).or_insert(0);
+        let next = self.next.entry(connection).or_insert(0);
         *next = next.saturating_add(1);
         if *next == 0 {
             *next = 1;
         }
         let tag = format!("#A{next}");
-        self.approval.insert((chat, approval), tag.clone());
-        self.tag.insert((chat, tag.clone()), approval);
+        self.approval
+            .insert((connection, approval), (chat, tag.clone()));
+        self.tag.insert((connection, tag.clone()), (chat, approval));
         tag
     }
 
-    fn approval_for(&self, chat: Id, tag: &str) -> Option<Id> {
-        self.tag.get(&(chat, tag.to_owned())).copied()
+    fn approval_for(&self, connection: Id, tag: &str) -> Option<(Id, Id)> {
+        self.tag.get(&(connection, tag.to_owned())).copied()
     }
 }
 
@@ -554,6 +560,10 @@ impl Channels {
             updated_at: now,
             token: Some(credentials.bot_token.clone()),
         };
+        // A re-scan replaces the same secret row, so keep the previous sealed
+        // value: a failed row write restores it and never strands the old
+        // binding without a token.
+        let previous = self.store.secret(&secret_name(id)).await.ok().flatten();
         self.secrets
             .put_named_secret(&secret_name(id), credentials.bot_token.as_bytes())
             .await
@@ -564,8 +574,14 @@ impl Channels {
             .await
             .is_err()
         {
-            // Never leave a sealed token whose connection row was not stored.
-            let _ = self.secrets.delete_named_secret(&secret_name(id)).await;
+            match previous {
+                Some(sealed) => {
+                    let _ = self.store.put_secret(secret_name(id), sealed).await;
+                }
+                None => {
+                    let _ = self.secrets.delete_named_secret(&secret_name(id)).await;
+                }
+            }
             return Err(ApiError::internal(
                 "the channel connection could not be stored",
             ));
@@ -627,24 +643,16 @@ impl Channels {
         let Some(connection) = self.connection_for(user) else {
             return Ok(());
         };
-        if let Err(error) = self
-            .secrets
+        // Remove the sealed token first: a failed row delete retries safely,
+        // while an active row without a token cannot deliver.
+        self.secrets
             .delete_named_secret(&secret_name(connection.id))
             .await
-        {
-            tracing::warn!(
-                target: "neha::channel",
-                event = "channel.secret_delete_failed",
-                connection = %connection.id,
-                error_kind = secret_error_kind(&error),
-                "the channel token could not be removed"
-            );
-        }
+            .map_err(|_| ApiError::internal("the channel token could not be removed"))?;
         self.store
             .delete_channel_connection(connection.id)
             .await
             .map_err(|_| ApiError::internal("the channel connection could not be removed"))?;
-        let _ = self.store.delete_channel_run_origins(connection.id).await;
         if let Ok(mut state) = self.state.write() {
             state.connections.remove(&connection.id);
         }
@@ -654,28 +662,36 @@ impl Channels {
     /// Ends every connection of one Account after a freeze or departure.
     pub async fn disable_user(&self, user: Id) -> Result<Vec<Id>, ApiError> {
         let ids = self
+            .connections()
+            .into_iter()
+            .filter(|connection| connection.user_id == user)
+            .map(|connection| connection.id)
+            .collect::<Vec<_>>();
+        // A failed token delete leaves the rows active, so the retry sees them
+        // again; deleting the rows first would strand the token.
+        for id in &ids {
+            self.secrets
+                .delete_named_secret(&secret_name(*id))
+                .await
+                .map_err(|_| ApiError::internal("a channel token could not be removed"))?;
+        }
+        let disabled = self
             .store
             .disable_channel_connections_for_user(user)
             .await
             .map_err(|_| ApiError::internal("the channel connections could not be disabled"))?;
-        for id in &ids {
-            if let Err(error) = self.secrets.delete_named_secret(&secret_name(*id)).await {
-                tracing::warn!(
-                    target: "neha::channel",
-                    event = "channel.secret_delete_failed",
-                    connection = %id,
-                    error_kind = secret_error_kind(&error),
-                    "a disabled channel token could not be removed"
-                );
-            }
-            let _ = self.store.delete_channel_run_origins(*id).await;
+        for id in &disabled {
+            self.store
+                .delete_channel_run_origins(*id)
+                .await
+                .map_err(|_| ApiError::internal("the channel origins could not be removed"))?;
         }
         if let Ok(mut state) = self.state.write() {
-            for id in &ids {
+            for id in &disabled {
                 state.connections.remove(id);
             }
         }
-        Ok(ids)
+        Ok(disabled)
     }
 
     /// Records one inbound message's context and freshness.
@@ -740,19 +756,59 @@ impl Channels {
     }
 
     /// Returns the short tag of one Approval in a Chat, assigning it on first use.
-    pub(crate) fn tag_for_approval(&self, chat: Id, approval: Id) -> String {
+    pub fn tag_for_approval(&self, connection: Id, chat: Id, approval: Id) -> String {
         self.tags
             .lock()
-            .map(|mut tags| tags.tag_for(chat, approval))
+            .map(|mut tags| tags.tag_for(connection, chat, approval))
             .unwrap_or_default()
     }
 
-    /// Resolves a short tag back to its Approval.
-    pub(crate) fn approval_for_tag(&self, chat: Id, tag: &str) -> Option<Id> {
+    /// Resolves a short tag to the exact Chat and Approval of one connection.
+    pub fn approval_for_tag(&self, connection: Id, tag: &str) -> Option<(Id, Id)> {
         self.tags
             .lock()
             .ok()
-            .and_then(|tags| tags.approval_for(chat, tag))
+            .and_then(|tags| tags.approval_for(connection, tag))
+    }
+
+    /// Drops one connection from the open Space after its row was revoked.
+    pub fn forget_connection(&self, id: Id) {
+        if let Ok(mut state) = self.state.write() {
+            state.connections.remove(&id);
+        }
+    }
+
+    /// Resumes one paused connection because its User sent a message.
+    ///
+    /// A paused connection still receives replies; without this the owner
+    /// would answer `Ok` without delivering and the poller would advance past
+    /// the message.
+    pub(crate) async fn resume_for_inbound(&self, connection: Id, generation: i64) -> bool {
+        let written = matches!(
+            self.store
+                .update_channel_status(
+                    connection,
+                    generation,
+                    STATUS_ACTIVE.to_owned(),
+                    None,
+                    None,
+                )
+                .await,
+            Ok(true)
+        );
+        if !written {
+            return false;
+        }
+        if let Ok(mut state) = self.state.write()
+            && let Some(updated) = state.connections.get_mut(&connection)
+            && updated.token_generation == generation
+        {
+            updated.status = ChannelStatus::Active;
+            updated.paused_until = None;
+            updated.last_error = None;
+            updated.updated_at = now_micros();
+        }
+        true
     }
 
     /// Records a temporary pause on one connection of the given generation.

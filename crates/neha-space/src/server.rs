@@ -361,6 +361,7 @@ impl SpaceServer {
         context.run_wake = Some(Arc::clone(
             self.run_wake.get_or_init(|| Arc::new(self.run_deps())),
         ));
+        context.channels = Some(&self.channels);
         context
     }
 

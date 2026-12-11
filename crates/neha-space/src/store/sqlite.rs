@@ -162,6 +162,11 @@ enum WriteRequest {
         created_at: i64,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
+    UnmarkChannelInbound {
+        connection: Id,
+        message_id: String,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
     DeleteChannelInbound {
         connection: Id,
         reply: oneshot::Sender<Result<(), StoreError>>,
@@ -863,6 +868,24 @@ impl SqliteStore {
                 message_id,
                 action,
                 created_at,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Forgets one routed-message receipt so a failed delivery retries.
+    pub(crate) async fn unmark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::UnmarkChannelInbound {
+                connection,
+                message_id,
                 reply,
             })
             .await
@@ -2054,12 +2077,28 @@ async fn mark_channel_inbound(
     sqlx::query(
         "INSERT INTO channel_inbound_messages \
          (connection_id, message_id, action, created_at) VALUES (?, ?, ?, ?) \
-         ON CONFLICT(connection_id, message_id) DO NOTHING",
+         ON CONFLICT(connection_id, message_id) DO UPDATE SET action = excluded.action",
     )
     .bind(id.to_string())
     .bind(message_id)
     .bind(action)
     .bind(created_at)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+async fn unmark_channel_inbound(
+    connection: &mut SqliteConnection,
+    id: Id,
+    message_id: String,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "DELETE FROM channel_inbound_messages \
+         WHERE connection_id = ? AND message_id = ?",
+    )
+    .bind(id.to_string())
+    .bind(message_id)
     .execute(connection)
     .await?;
     Ok(())
@@ -2601,6 +2640,14 @@ fn spawn_writer(
                         mark_channel_inbound(&mut connection, id, message_id, action, created_at)
                             .await,
                     );
+                }
+                WriteRequest::UnmarkChannelInbound {
+                    connection: id,
+                    message_id,
+                    reply,
+                } => {
+                    let _ =
+                        reply.send(unmark_channel_inbound(&mut connection, id, message_id).await);
                 }
                 WriteRequest::DeleteChannelInbound {
                     connection: id,
@@ -7184,6 +7231,13 @@ impl RecordBackend for SqliteStore {
         created_at: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.mark_channel_inbound(connection, message_id, action, created_at))
+    }
+    fn unmark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.unmark_channel_inbound(connection, message_id))
     }
     fn delete_channel_inbound(&self, connection: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_channel_inbound(connection))

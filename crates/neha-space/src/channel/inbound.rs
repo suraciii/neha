@@ -120,7 +120,26 @@ pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Resul
         return Ok(());
     };
     if connection.status != ChannelStatus::Active {
-        return Ok(());
+        if connection.status == ChannelStatus::Paused {
+            // A user message resumes a rate-limit pause; answering keeps the
+            // poller from recording the message as handled and advancing.
+            if !server
+                .channels
+                .resume_for_inbound(connection.id, connection.token_generation)
+                .await
+            {
+                return Err(ApiError::unavailable(
+                    "the channel connection could not be resumed",
+                ));
+            }
+            connection.status = ChannelStatus::Active;
+        } else {
+            // Never report success without delivering: the poller would mark
+            // the message handled and skip it forever.
+            return Err(ApiError::unavailable(
+                "the channel connection is not active",
+            ));
+        }
     }
     if inbound.sender_id != connection.external_user_id {
         tracing::warn!(
@@ -269,6 +288,15 @@ async fn execute(
         call,
     )
     .await?;
+    // Persist the Run origins before waking a Bot: a failed write must make
+    // the poller retry, and the replay finds the command already recorded.
+    record_origins(server, inbound.connection, &outcome)
+        .await
+        .map_err(|error| {
+            ApiError::internal(format!(
+                "the channel Run origin could not be recorded: {error}"
+            ))
+        })?;
     // The command only queued work for the Bots: their pump starts the Run.
     // The socket and Bot HTTP paths wake it the same way, so dropping `queued`
     // here would leave a WeChat message's Run waiting for unrelated work.
@@ -360,7 +388,7 @@ async fn dispatch(
             return stop_run(server, connection, account, session, inbound, chat).await;
         }
         ControlText::Status => {
-            match status_summary(server, chat, bot) {
+            match status_summary(server, connection, chat, bot) {
                 Ok(summary) => reply(server, connection, &summary).await,
                 Err(error) => reply(server, connection, &format!("状态读取失败：{error}")).await,
             }
@@ -371,15 +399,11 @@ async fn dispatch(
             return Ok(());
         }
         ControlText::Tagged { kind, tag } => {
-            return decide_tagged(
-                server, connection, account, session, inbound, chat, kind, tag,
-            )
-            .await;
+            return decide_tagged(server, connection, account, session, inbound, kind, tag).await;
         }
-        ControlText::AllowAll => {
-            return allow_all(server, connection, account, session, inbound, chat).await;
-        }
-        ControlText::Skip | ControlText::Number(_) | ControlText::Text => {}
+        // `全部允许` is an answer to exactly one waiting Approval, so it is
+        // handled in the pending branch below instead of before a Question.
+        ControlText::AllowAll | ControlText::Skip | ControlText::Number(_) | ControlText::Text => {}
     }
     if !text.is_empty()
         && let Some((question, options)) = pending_question(server, chat)
@@ -402,6 +426,24 @@ async fn dispatch(
     {
         match pending {
             Pending::Approval { approval, .. } => {
+                if matches!(control, ControlText::AllowAll) {
+                    let call = CommandCall::ApprovalDecide {
+                        approval,
+                        allow: true,
+                        lasting: true,
+                    };
+                    return finish(
+                        server,
+                        connection,
+                        account,
+                        session,
+                        inbound,
+                        b"approval-allow-all",
+                        call,
+                        "已总是允许该操作。",
+                    )
+                    .await;
+                }
                 if let Some(kind) = exact_approval_word(text) {
                     return decide_approval(
                         server, connection, account, session, inbound, approval, kind,
@@ -506,12 +548,13 @@ async fn decide_tagged(
     account: &Account,
     session: &Session,
     inbound: &ChannelInbound,
-    chat: Id,
     kind: TagKind,
     tag: u32,
 ) -> Result<(), ApiError> {
     let tag_text = format!("#A{tag}");
-    let Some(approval) = server.channels.approval_for_tag(chat, &tag_text) else {
+    let Some((resolved_chat, approval)) =
+        server.channels.approval_for_tag(connection.id, &tag_text)
+    else {
         reply(
             server,
             connection,
@@ -520,7 +563,7 @@ async fn decide_tagged(
         .await;
         return Ok(());
     };
-    if !approval_pending(server, chat, approval) {
+    if !approval_pending(server, resolved_chat, approval) {
         reply(
             server,
             connection,
@@ -669,71 +712,6 @@ fn declines_vault(text: &str) -> bool {
 }
 
 /// Allows every pending Approval in this Chat, one command each.
-async fn allow_all(
-    server: &Arc<SpaceServer>,
-    connection: &ChannelConnection,
-    account: &Account,
-    session: &Session,
-    inbound: &ChannelInbound,
-    chat: Id,
-) -> Result<(), ApiError> {
-    let approvals = {
-        let state = server
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .approvals
-            .iter()
-            .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
-            .map(|view| view.approval)
-            .collect::<Vec<_>>()
-    };
-    if approvals.is_empty() {
-        reply(server, connection, "当前没有待批的操作。").await;
-        return Ok(());
-    }
-    let mut allowed = 0_usize;
-    let mut failed = 0_usize;
-    for approval in approvals {
-        let action = format!("approval-allow-all-{approval}");
-        let call = CommandCall::ApprovalDecide {
-            approval,
-            allow: true,
-            lasting: false,
-        };
-        match execute(server, account, session, inbound, action.as_bytes(), call).await {
-            Ok(_) => allowed += 1,
-            Err(error) => {
-                failed += 1;
-                tracing::warn!(
-                    target: "neha::channel",
-                    event = "channel.allow_all_failed",
-                    connection = %connection.id,
-                    error = %error,
-                    "one Approval could not be allowed"
-                );
-            }
-        }
-    }
-    if failed == 0 {
-        reply(
-            server,
-            connection,
-            &format!("已允许 {allowed} 个待批操作。"),
-        )
-        .await;
-    } else {
-        reply(
-            server,
-            connection,
-            &format!("已允许 {allowed} 个待批操作，{failed} 个未能完成。"),
-        )
-        .await;
-    }
-    Ok(())
-}
-
 /// Returns the Chat's waiting Question that any text may answer.
 fn pending_question(server: &SpaceServer, chat: Id) -> Option<(Id, Option<Vec<String>>)> {
     let state = server.state.read().ok()?;
@@ -824,7 +802,12 @@ fn active_run(server: &SpaceServer, chat: Id) -> Option<Id> {
 }
 
 /// Builds the `/status` answer from live state.
-fn status_summary(server: &SpaceServer, chat: Id, bot: Id) -> Result<String, ApiError> {
+fn status_summary(
+    server: &SpaceServer,
+    connection: &ChannelConnection,
+    chat: Id,
+    bot: Id,
+) -> Result<String, ApiError> {
     let attention = {
         let state = server
             .state
@@ -904,7 +887,9 @@ fn status_summary(server: &SpaceServer, chat: Id, bot: Id) -> Result<String, Api
     } else {
         lines.push(format!("待批操作：{} 个", attention.approvals.len()));
         for (approval, summary) in &attention.approvals {
-            let tag = server.channels.tag_for_approval(chat, *approval);
+            let tag = server
+                .channels
+                .tag_for_approval(connection.id, chat, *approval);
             lines.push(format!("{tag} {summary}"));
         }
     }
@@ -999,7 +984,7 @@ async fn send_message(
             Some(first),
             b"send",
         )
-        .await;
+        .await?;
         sent += 1;
         for (index, file) in files.iter().skip(1).enumerate() {
             let action = format!("send-file-{}", index + 2);
@@ -1014,14 +999,14 @@ async fn send_message(
                 Some(*file),
                 action.as_bytes(),
             )
-            .await;
+            .await?;
             sent += 1;
         }
     } else if !body.trim().is_empty() {
         send_one(
             server, connection, account, session, inbound, chat, body, None, b"send",
         )
-        .await;
+        .await?;
         sent += 1;
     }
     if sent == 0 {
@@ -1154,7 +1139,7 @@ async fn send_one(
     text: String,
     file: Option<Id>,
     action: &[u8],
-) {
+) -> Result<(), ApiError> {
     let call = CommandCall::MessageSend(MessageSend {
         chat,
         text,
@@ -1168,7 +1153,7 @@ async fn send_one(
         app_context: Vec::new(),
     });
     match execute(server, account, session, inbound, action, call).await {
-        Ok(outcome) => {
+        Ok(_) => {
             tracing::debug!(
                 target: "neha::channel",
                 event = "channel.inbound.sent",
@@ -1176,7 +1161,7 @@ async fn send_one(
                 message = %inbound.message_id,
                 "a channel message was recorded"
             );
-            record_origins(server, connection.id, &outcome).await;
+            Ok(())
         }
         Err(error) => {
             tracing::warn!(
@@ -1188,30 +1173,36 @@ async fn send_one(
                 "a channel message could not be recorded"
             );
             reply(server, connection, &format!("消息发送失败：{error}")).await;
+            // A storage or availability failure is retryable; a rejected
+            // command is not, so only the former fails the delivery.
+            if matches!(
+                error.code(),
+                neha::error::ErrorCode::Internal | neha::error::ErrorCode::Unavailable
+            ) {
+                Err(error)
+            } else {
+                Ok(())
+            }
         }
     }
 }
 
 /// Records every Run a channel Message started as channel-originated.
-async fn record_origins(server: &SpaceServer, connection: Id, outcome: &Outcome) {
+async fn record_origins(
+    server: &SpaceServer,
+    connection: Id,
+    outcome: &Outcome,
+) -> Result<(), crate::store::StoreError> {
     let Ok(result) = serde_json::from_value::<MessageSendResult>(outcome.result.clone()) else {
-        return;
+        return Ok(());
     };
     for target in &result.targets {
-        if let Err(error) = server
+        server
             .store
             .record_channel_run_origin(target.run(), connection)
-            .await
-        {
-            tracing::warn!(
-                target: "neha::channel",
-                event = "channel.run_origin_write_failed",
-                connection = %connection,
-                error = %error,
-                "a channel Run origin could not be recorded"
-            );
-        }
+            .await?;
     }
+    Ok(())
 }
 
 /// Maps one protocol media kind onto the channel-neutral kind.

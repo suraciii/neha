@@ -783,7 +783,10 @@ fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<(Id, Id, Id, I
             if !approval_pending(server, data.approval) {
                 return None;
             }
-            let tag = server.channels.tag_for_approval(data.chat, data.approval);
+            let connection = server.channels.connection_for(data.acting)?;
+            let tag = server
+                .channels
+                .tag_for_approval(connection.id, data.chat, data.approval);
             Some((
                 data.run,
                 data.chat,

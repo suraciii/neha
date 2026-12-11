@@ -911,6 +911,12 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         action: String,
         created_at: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Forgets one routed-message receipt so a failed delivery retries.
+    fn unmark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
     /// Removes the routed-message records of one connection.
     fn delete_channel_inbound(&self, connection: Id) -> BoxFuture<'_, Result<(), StoreError>>;
 
@@ -2027,6 +2033,17 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.backend
             .mark_channel_inbound(connection, message_id, action, created_at)
+            .await
+    }
+
+    /// Forgets one routed-message receipt so a failed delivery retries.
+    pub(crate) async fn unmark_channel_inbound(
+        &self,
+        connection: Id,
+        message_id: String,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .unmark_channel_inbound(connection, message_id)
             .await
     }
 

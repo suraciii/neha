@@ -9,7 +9,7 @@ Owned by channel. A Chat channel depends on [Space](../space/design.md) for stor
 ## Laws
 
 1. A Chat channel is a delivery layer: it adds no Event kind, projection, command, or protocol version.
-2. The Record holds no channel protocol state, and replay rebuilds neither auxiliary table.
+2. The Record holds no channel protocol state, and replay rebuilds none of the three auxiliary tables.
 3. The bot token exists only in `space_secrets`, sealed under the Space's master key.
 4. One poller holds one connection at a time, and a lease names it.
 5. A delivery failure never fails a Run.
@@ -21,7 +21,7 @@ Owned by channel. A Chat channel depends on [Space](../space/design.md) for stor
 | --- | --- |
 | `neha-channel` | The iLink Bot protocol, the AES-128-ECB+PKCS7 media codec, CDN download, Markdown downgrade and pagination, and the Session Guard |
 | `neha-space::channel` | Connection and QR state, inbound routing, the outbound delivery matrix, `/api/channels/*`, and offline cleanup |
-| The Hosting channel manager | Process-level long polling, poller leases, cold-Space wakeups, and token unsealing without a Space runtime |
+| The Hosting channel manager (`neha-host`) | Process-level long polling, poller leases, cold-Space wakeups, and token unsealing without a Space runtime |
 | `neha-app::cli::channel` | The six `neha channel` commands |
 
 `neha-channel` depends on no Neha runtime, Space, or Record type. `ChannelKind` is a closed enum with one value, `Weixin`; a new kind adds a variant and its own protocol module.
@@ -40,6 +40,8 @@ A Local or Standalone process polls every active connection. A Cluster process p
 
 The poller reads connection rows and unseals the token through the offline backend. It MUST NOT activate a cold Space to poll; the Space starts only when a message arrives.
 
+Before delivering one message, the poller records its receipt. A replayed message id is skipped instead of re-reading a changed waiting state. A crash between the receipt and delivery drops that message rather than acting twice.
+
 ## Storage
 
 Schema 42 adds `channel_connections`, `channel_inbound_messages`, and `channel_run_origins`. None is a projection: replay never rebuilds them, and no projection manifest certifies them.
@@ -47,13 +49,14 @@ Schema 42 adds `channel_connections`, `channel_inbound_messages`, and `channel_r
 | Table | Holds | Key |
 | --- | --- | --- |
 | `channel_connections` | One connection: the target Bot, external identities, cursor, context token, window, status, and poller lease | `(space_id, id)`, unique `(space_id, user_id, channel_kind)` |
+| `channel_inbound_messages` | One routed external message id and its delivery state | `(space_id, connection_id, message_id)` |
 | `channel_run_origins` | The connection that started a Run | `(space_id, run_id)` |
 
-[Space](../space/design.md#schema-version) owns the column list and the migration rules. PostgreSQL prefixes both tables with `space_id` and indexes `idx_channel_connections_poll(space_id, status, poller_lease_until)`.
+[Space](../space/design.md#schema-version) owns the column list and the migration rules. PostgreSQL prefixes all three tables with `space_id` and indexes `idx_channel_connections_poll(space_id, status, poller_lease_until)`.
 
 The bot token is a `space_secrets` row named from the connection id. Its associated data binds `space_scope` and the secret name, as [Space](../space/design.md#secrets) states.
 
-Deleting a connection deletes its sealed token and its origin rows in one transaction, so a later Run cannot answer to a removed connection.
+Deleting a connection deletes its row, origin rows, and routed-message receipts in one transaction, then removes the sealed token. An orphan token is safer than an active row without one.
 
 A Run origin row survives a process restart, so a long task that WeChat started still answers to WeChat. The origin row holds no Message text and no token.
 

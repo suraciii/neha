@@ -505,37 +505,12 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     let Some(inbound) = inbound_from_message(spec.connection, message) else {
                         continue;
                     };
-                    // One external message is routed at most once even when a
-                    // cursor write failed and WeChat returns the same page.
-                    if spec
-                        .offline
-                        .inbound_seen(spec.connection, &inbound.message_id)
-                        .await
-                        .unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    let Some(hosting) = spec.hosting.upgrade() else {
-                        return;
-                    };
-                    if let Err(error) = hosting
-                        .route_channel_inbound(spec.space, inbound.clone())
-                        .await
-                    {
-                        delivered = false;
-                        tracing::warn!(
-                            target: "neha::channel",
-                            event = "channel.manager.route_failed",
-                            space = %spec.space,
-                            connection = %spec.connection,
-                            error = %error,
-                            "an inbound channel message could not be delivered; the page is retried"
-                        );
-                        break;
-                    }
+                    // Record the receipt before delivery: a poller that dies
+                    // after the owner commits must skip the replay instead of
+                    // re-reading a changed waiting state.
                     if let Err(error) = spec
                         .offline
-                        .mark_inbound(spec.connection, &inbound.message_id, "routed")
+                        .mark_inbound(spec.connection, &inbound.message_id, "inflight")
                         .await
                     {
                         delivered = false;
@@ -545,9 +520,67 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                             space = %spec.space,
                             connection = %spec.connection,
                             error = %error,
-                            "a routed channel message could not be recorded; the page is retried"
+                            "an inbound channel receipt could not be recorded; the page is retried"
                         );
                         break;
+                    }
+                    let Some(hosting) = spec.hosting.upgrade() else {
+                        return;
+                    };
+                    // Keep the lease fresh while a slow cold wake or media
+                    // download runs; losing it aborts before any commit.
+                    let route = hosting.route_channel_inbound(spec.space, inbound.clone());
+                    tokio::pin!(route);
+                    let mut renew = tokio::time::interval(CLAIM_INTERVAL);
+                    let routed = loop {
+                        tokio::select! {
+                            _ = renew.tick() => {
+                                match spec
+                                    .offline
+                                    .claim(spec.connection, &spec.pod_id, POLLER_LEASE_US)
+                                    .await
+                                {
+                                    Ok(true) => {}
+                                    Ok(false) | Err(_) => return,
+                                }
+                            }
+                            routed = &mut route => break routed,
+                        }
+                    };
+                    match routed {
+                        Ok(()) => {
+                            if let Err(error) = spec
+                                .offline
+                                .mark_inbound(spec.connection, &inbound.message_id, "routed")
+                                .await
+                            {
+                                tracing::warn!(
+                                    target: "neha::channel",
+                                    event = "channel.manager.inbound_mark_failed",
+                                    space = %spec.space,
+                                    connection = %spec.connection,
+                                    error = %error,
+                                    "a routed channel receipt could not be finalized"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            // The owner did not commit; let the next poll retry.
+                            let _ = spec
+                                .offline
+                                .unmark_inbound(spec.connection, &inbound.message_id)
+                                .await;
+                            delivered = false;
+                            tracing::warn!(
+                                target: "neha::channel",
+                                event = "channel.manager.route_failed",
+                                space = %spec.space,
+                                connection = %spec.connection,
+                                error = %error,
+                                "an inbound channel message could not be delivered; the page is retried"
+                            );
+                            break;
+                        }
                     }
                 }
                 if !delivered {
@@ -890,11 +923,7 @@ fn this_pod_polls(
     let Some(winner) = rendezvous_winner(connection, pods) else {
         return true;
     };
-    if winner == pod_id || row.poller_pod_id.as_deref() == Some(pod_id) {
-        return true;
-    }
-    row.poller_lease_until
-        .is_none_or(|until| until <= now_micros())
+    winner == pod_id || row.poller_pod_id.as_deref() == Some(pod_id)
 }
 
 /// Returns the poller identity this Pod writes on a claimed connection.
@@ -985,28 +1014,46 @@ impl DeploymentRuntime {
             users.sort_unstable();
             users.dedup();
             for user in users {
-                if let Err(error) = runtime.server.channels.disable_user(user).await {
-                    tracing::warn!(
-                        target: "neha::channel",
-                        event = "channel.manager.space_disable_failed",
-                        space = %space,
-                        user = %user,
-                        error = %error,
-                        "a Space's channel connection could not be disabled"
-                    );
-                }
+                runtime
+                    .server
+                    .channels
+                    .disable_user(user)
+                    .await
+                    .map_err(|error| {
+                        HostingError::Message(format!(
+                            "the Space's channel connection could not be disabled: {error}"
+                        ))
+                    })?;
             }
             return Ok(());
         }
         let offline = self.offline_space(space).await?;
         let rows = offline.connections().await.map_err(HostingError::Message)?;
+        // Delete the credentials first; a failure leaves the rows active and
+        // the lifecycle retry finds them again.
+        for row in &rows {
+            offline
+                .delete_secret(&secret_name(row.id))
+                .await
+                .map_err(|error| {
+                    HostingError::Message(format!(
+                        "a Space channel token could not be removed: {error}"
+                    ))
+                })?;
+        }
         for row in rows {
-            let _ = offline.delete_secret(&secret_name(row.id)).await;
-            let _ = offline.delete_origins(row.id).await;
-            let _ = offline.delete_inbound(row.id).await;
-            let _ = offline
+            offline
+                .delete_origins(row.id)
+                .await
+                .map_err(HostingError::Message)?;
+            offline
+                .delete_inbound(row.id)
+                .await
+                .map_err(HostingError::Message)?;
+            offline
                 .set_status(row.id, row.token_generation, STATUS_DISABLED, None, None)
-                .await;
+                .await
+                .map_err(HostingError::Message)?;
         }
         Ok(())
     }
@@ -1031,23 +1078,30 @@ impl DeploymentRuntime {
             return Ok(());
         }
         let offline = self.offline_space(space).await?;
+        let rows = offline.connections().await.map_err(HostingError::Message)?;
+        for row in rows.iter().filter(|row| row.user_id == user) {
+            offline
+                .delete_secret(&secret_name(row.id))
+                .await
+                .map_err(|error| {
+                    HostingError::Message(format!(
+                        "a disabled channel token could not be removed: {error}"
+                    ))
+                })?;
+        }
         let ids = offline
             .disable_user(user)
             .await
             .map_err(HostingError::Message)?;
         for id in ids {
-            if let Err(error) = offline.delete_secret(&secret_name(id)).await {
-                tracing::warn!(
-                    target: "neha::channel",
-                    event = "channel.manager.secret_delete_failed",
-                    space = %space,
-                    connection = %id,
-                    error_kind = neha_space::channel::service::secret_error_kind(&error),
-                    "a disabled channel token could not be removed"
-                );
-            }
-            let _ = offline.delete_origins(id).await;
-            let _ = offline.delete_inbound(id).await;
+            offline
+                .delete_origins(id)
+                .await
+                .map_err(HostingError::Message)?;
+            offline
+                .delete_inbound(id)
+                .await
+                .map_err(HostingError::Message)?;
         }
         Ok(())
     }
@@ -1160,15 +1214,18 @@ impl DeploymentRuntime {
             .ok_or_else(|| {
                 HostingError::Message("the Gateway secret is not configured".to_owned())
             })?;
+        // The Owner may download media or wake a cold Space while handling the
+        // request; a short timeout would make the sender retry a delivery that
+        // is still running.
         let sent = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(120),
             self.cp
                 .mail_http
                 .post(url)
                 .header("host", host)
                 .header(neha::cluster::GATEWAY_SIGNATURE_HEADER, signature)
                 .json(inbound)
-                .timeout(Duration::from_secs(2))
+                .timeout(Duration::from_secs(110))
                 .send(),
         )
         .await
