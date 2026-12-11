@@ -1765,6 +1765,85 @@ async fn a_member_refreshes_when_a_package_is_removed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_builtin_fastmail_package_installs_its_inbox_manager_skill() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreviewIndex {
+            index: official.to_owned(),
+            name: "fastmail".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(preview["servers"][0]["name"], json!("fastmail-mcp"));
+    assert_eq!(
+        preview["servers"][0]["url"],
+        json!("https://api.fastmail.com/mcp")
+    );
+    assert_eq!(preview["skipped"], json!([]));
+    assert_eq!(preview["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["skills"][0]["name"], json!("inbox-manager"));
+    assert!(
+        preview["skills"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Triage a mailbox")
+    );
+
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "fastmail".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: None,
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    let detail = command(&mut socket, Id::new(), CommandCall::PluginDetail { plugin }).await;
+    assert_eq!(detail["source"], json!(official));
+    assert_eq!(detail["skipped"], json!([]));
+    assert_eq!(detail["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["skills"][0]["name"], json!("inbox-manager"));
+
+    let skill: Id = serde_json::from_value(detail["skills"][0]["skill"].clone()).unwrap();
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["name"], json!("inbox-manager"));
+    assert_eq!(shown["plugin"], json!(plugin));
+    assert!(shown["scripts"].as_array().unwrap().is_empty());
+    let body = shown["body"].as_str().unwrap();
+    for section in [
+        "Triage by priority",
+        "Draft replies first",
+        "Accept corrections as Guidelines",
+        "Daily briefing Schedule",
+    ] {
+        assert!(
+            body.contains(section),
+            "the installed Skill covers {section}"
+        );
+    }
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn members_read_the_official_directory_but_only_the_admin_installs_it() {
     let (_dir, running, invite) = running().await;
     let (mut admin_socket, _token) = admin(&running, &invite).await;

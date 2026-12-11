@@ -28,6 +28,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Automations](automations.md) — give a Bot one-time or repeating work, watch a command for changes, read the Automation badge in a Chat, and manage Firings from the top-level view.
 - [Skills](skills.md) — give a Bot a Skill, load its instructions, and run the scripts it carries.
 - [MCP servers](mcp.md) — connect an MCP server, give its tools to a Bot, and answer their first call.
+- [Email](email.md) — connect Fastmail or Gmail, manage mail with a Bot, and build a daily briefing.
 - [Plugins](plugins.md) — install a Plugin from an allowed source, and manage what it brought.
 - [Memory](memory.md) — what a Bot keeps as Guidelines and Notes, the scope each Memory entry applies in, and how to read or clear one.
 - [Vault](vault.md) — ask a Bot for a credential, answer the Card, and see, edit, replace, or remove your Vault entries.

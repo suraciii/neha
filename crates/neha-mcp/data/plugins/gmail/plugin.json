@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "gmail",
+  "version": "1.0.0",
+  "description": "Triage your Gmail inbox, draft replies, and send only after your approval.",
+  "author": { "name": "Neha" },
+  "homepage": "https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server",
+  "keywords": ["gmail", "google", "email", "inbox", "mail", "triage"],
+  "extensions": {
+    "ai.neha": {
+      "icon": "assets/icon.svg",
+      "engines": { "neha": ">=2026.12.0" }
+    }
+  }
+}

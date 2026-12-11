@@ -52,7 +52,7 @@ fn package(
     }
 }
 
-static PACKAGES: LazyLock<[BuiltinPackage; 5]> = LazyLock::new(|| {
+static PACKAGES: LazyLock<[BuiltinPackage; 7]> = LazyLock::new(|| {
     [
         package(
             "linear",
@@ -164,6 +164,55 @@ static PACKAGES: LazyLock<[BuiltinPackage; 5]> = LazyLock::new(|| {
                 ),
             ],
         ),
+        package(
+            "fastmail",
+            "1.0.0",
+            "Triage your Fastmail inbox, draft replies, and send only after your approval.",
+            "communication",
+            &["fastmail", "email", "inbox", "mail", "triage"],
+            include_bytes!("../data/plugins/fastmail/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/fastmail/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/fastmail/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/fastmail/assets/icon.svg"),
+                ),
+                (
+                    "skills/inbox-manager/SKILL.md",
+                    include_bytes!("../data/plugins/fastmail/skills/inbox-manager/SKILL.md"),
+                ),
+            ],
+        ),
+        package(
+            "gmail",
+            "1.0.0",
+            "Triage your Gmail inbox, draft replies, and send only after your approval.",
+            "communication",
+            &["gmail", "google", "email", "inbox", "mail", "triage"],
+            include_bytes!("../data/plugins/gmail/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/gmail/plugin.json"),
+                ),
+                ("mcp.json", include_bytes!("../data/plugins/gmail/mcp.json")),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/gmail/assets/icon.svg"),
+                ),
+                (
+                    "skills/inbox-manager/SKILL.md",
+                    include_bytes!("../data/plugins/gmail/skills/inbox-manager/SKILL.md"),
+                ),
+            ],
+        ),
     ]
 });
 
@@ -208,17 +257,29 @@ mod tests {
     #[test]
     fn every_official_package_is_valid_embeddable_package_data() {
         let mut names = BTreeSet::new();
+        let mut skill_bodies = BTreeSet::new();
         assert_eq!(find("no-such-package"), None);
         for package in entries() {
             assert!(names.insert(package.name), "duplicate {}", package.name);
             assert_eq!(find(package.name), Some(package));
             let package_files = files(package);
+            let mail = matches!(package.name, "fastmail" | "gmail");
+            let expected_files = if mail {
+                BTreeSet::from([
+                    "plugin.json",
+                    "mcp.json",
+                    "assets/icon.svg",
+                    "skills/inbox-manager/SKILL.md",
+                ])
+            } else {
+                BTreeSet::from(["plugin.json", "mcp.json", "assets/icon.svg"])
+            };
             assert_eq!(
                 package_files
                     .keys()
                     .map(String::as_str)
                     .collect::<BTreeSet<_>>(),
-                BTreeSet::from(["plugin.json", "mcp.json", "assets/icon.svg"])
+                expected_files
             );
 
             let loaded = validate(&package_files).expect("an official package validates");
@@ -289,13 +350,98 @@ mod tests {
                 manifest["extensions"]["ai.neha"]["engines"]["neha"],
                 json!(">=2026.12.0")
             );
+            if mail {
+                assert_eq!(
+                    loaded.skills.len(),
+                    1,
+                    "{} carries the Inbox Manager Skill",
+                    package.name
+                );
+                let skill = &loaded.skills[0];
+                assert_eq!(skill.directory, "inbox-manager");
+                assert_eq!(skill.name, "inbox-manager");
+                assert!(skill.body.contains("Draft replies first"));
+                assert!(skill.body.contains("Daily briefing Schedule"));
+                assert!(skill.scripts.is_empty());
+                skill_bodies.insert(skill.body.clone());
+            } else {
+                assert!(loaded.skills.is_empty(), "{} brings no Skill", package.name);
+            }
         }
         assert_eq!(
             names,
-            BTreeSet::from(["context7", "excalidraw", "linear", "notion", "sentry"])
+            BTreeSet::from([
+                "context7",
+                "excalidraw",
+                "fastmail",
+                "gmail",
+                "linear",
+                "notion",
+                "sentry",
+            ])
+        );
+        assert_eq!(
+            skill_bodies.len(),
+            1,
+            "both mail packages carry the same provider-neutral Inbox Manager Skill"
         );
         assert_eq!(find("github"), None);
         assert_eq!(find("figma"), None);
         assert_eq!(OFFICIAL, "builtin://official");
+    }
+
+    /// A package is data handed to a Space-wide Skill list, so no file may
+    /// carry a credential field or a URL with userinfo.
+    #[test]
+    fn no_official_package_carries_a_credential() {
+        for package in entries() {
+            for (path, bytes) in package.files {
+                if !path.ends_with(".json") {
+                    continue;
+                }
+                let value: Value =
+                    serde_json::from_slice(bytes).expect("an official JSON file parses");
+                assert_no_credential(&value, package.name, path);
+            }
+        }
+    }
+
+    fn assert_no_credential(value: &Value, package: &str, path: &str) {
+        const SHAPES: [&str; 8] = [
+            "token",
+            "secret",
+            "password",
+            "credential",
+            "authorization",
+            "cookie",
+            "api_key",
+            "apikey",
+        ];
+        match value {
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    let key = key.to_ascii_lowercase();
+                    assert!(
+                        !SHAPES.iter().any(|shape| key.contains(shape)),
+                        "{package}/{path}: credential-shaped field `{key}`"
+                    );
+                    assert_no_credential(value, package, path);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    assert_no_credential(item, package, path);
+                }
+            }
+            Value::String(text) => {
+                if let Ok(url) = reqwest::Url::parse(text) {
+                    assert!(
+                        url.username().is_empty() && url.password().is_none(),
+                        "{package}/{path}: a URL carries userinfo"
+                    );
+                }
+            }
+            _ => {}
+        }
     }
 }
