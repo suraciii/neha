@@ -15,6 +15,7 @@ use neha::record::{
     SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
+pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
 use neha::time::Timestamp;
 use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use neha_loop::tools;
@@ -123,6 +124,13 @@ pub struct McpServerView {
     /// The fixed headers the package configures.
     #[serde(default)]
     pub headers: std::collections::BTreeMap<String, String>,
+    /// The OAuth client an Admin preconfigured for this server, when one is.
+    ///
+    /// Only the Space's own configuration is projected here; a Deployment
+    /// Operator's client lives in configuration, not in the record, and a
+    /// command merges it for display. Neither ever carries the secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client: Option<McpOAuthClientView>,
     /// The cursor of `mcp.server.added`.
     pub seq: Seq,
 }
@@ -1583,6 +1591,8 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::McpServerAdded(data) => mcp::apply_added(state, event, data)?,
             EventData::McpServerUpdated(data) => mcp::apply_updated(state, event, data)?,
             EventData::McpServerRemoved(data) => mcp::apply_removed(state, data)?,
+            EventData::McpOAuthClientSet(data) => mcp::apply_oauth_client_set(state, event, data)?,
+            EventData::McpOAuthClientCleared(data) => mcp::apply_oauth_client_cleared(state, data)?,
             EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(state, data)?,
             EventData::BotMcpDisabled(data) => mcp::apply_bot_disabled(state, data)?,
             EventData::PluginInstalled(data) => plugins::apply_installed(state, event, data)?,

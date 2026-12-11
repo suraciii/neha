@@ -87,6 +87,7 @@ mod mcp_tools;
 #[doc(hidden)]
 pub mod member_leave;
 mod notifications;
+mod oauth_client;
 mod oauth_sign_in;
 pub mod plane;
 pub mod responses;
@@ -1158,6 +1159,41 @@ async fn execute_inner(
             path,
             iss,
         } => mcp_sign_in_finish(context, account, sign_in, code, state, path, iss).await,
+        CommandCall::McpOAuthClientSet {
+            server,
+            client_id,
+            client_secret,
+            scopes,
+        } => {
+            oauth_client::mcp_oauth_client_set(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                server,
+                client_id,
+                client_secret,
+                scopes,
+            )
+            .await
+        }
+        CommandCall::McpOAuthClientClear { server } => {
+            oauth_client::mcp_oauth_client_clear(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                server,
+            )
+            .await
+        }
+        CommandCall::McpOAuthInfo { server } => {
+            oauth_client::mcp_oauth_info(context, account, server).await
+        }
         CommandCall::BotMcpEnable { bot, server } | CommandCall::BotMcpDisable { bot, server } => {
             let enabled = matches!(command, CommandCall::BotMcpEnable { .. });
             bot_mcp(

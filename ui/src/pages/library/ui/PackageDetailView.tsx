@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
+import type { ServerOAuthInfo } from "../model/library";
 import { ownedBots } from "../model/selectors";
 import { packageDescription } from "../model/text";
 import PluginBotControls from "./PluginBotControls";
@@ -28,6 +29,14 @@ export interface PackageDetailViewProps {
   onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
   onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onRetry: (server: string) => Promise<void>;
+  onOAuthInfo: (server: string, refresh?: boolean) => Promise<ServerOAuthInfo | null>;
+  onOAuthClientSet: (
+    server: string,
+    clientId: string,
+    clientSecret: string | null,
+    scopes: string | null,
+  ) => Promise<boolean>;
+  onOAuthClientClear: (server: string) => Promise<boolean>;
   onBot: (bot: string, enabled: boolean) => Promise<boolean>;
   onInstall?: () => Promise<void>;
   installBusy?: boolean;
@@ -309,6 +318,9 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             onSignIn={props.onSignIn}
             onConnect={props.onConnect}
             onRetry={props.onRetry}
+            onOAuthInfo={props.onOAuthInfo}
+            onOAuthClientSet={props.onOAuthClientSet}
+            onOAuthClientClear={props.onOAuthClientClear}
           />
         </section>
       </Show>

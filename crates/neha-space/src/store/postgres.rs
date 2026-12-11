@@ -319,6 +319,31 @@ impl PostgresStore {
         Ok(())
     }
 
+    /// Replaces one sealed secret only while it still holds `expected`.
+    pub(crate) async fn replace_secret(
+        &self,
+        name: &str,
+        expected: &[u8],
+        ciphertext: Vec<u8>,
+    ) -> Result<bool, StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        let updated = space_query(
+            self.space_id,
+            "UPDATE space_secrets SET ciphertext = ?, updated_at = ? \
+             WHERE name = ? AND ciphertext = ?",
+        )
+        .bind(ciphertext)
+        .bind(Timestamp::now().as_microseconds())
+        .bind(name)
+        .bind(expected)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(updated.rows_affected() == 1)
+    }
+
     /// Returns the stored ciphertext for one auxiliary secret.
     pub(crate) async fn secret(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
         Ok(space_query_scalar(
@@ -6537,13 +6562,20 @@ impl RecordBackend for PostgresStore {
         Some(self.space_lease())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn put_secret(
         &self,
         name: String,
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.put_secret(name, ciphertext))
+    }
+    fn replace_secret<'a>(
+        &'a self,
+        name: &'a str,
+        expected: &'a [u8],
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(self.replace_secret(name, expected, ciphertext))
     }
 
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {

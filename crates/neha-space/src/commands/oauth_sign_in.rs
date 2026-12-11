@@ -18,8 +18,8 @@ use neha::surface::McpSignInStart;
 use rand::Rng as _;
 use serde_json::{Value, json};
 
-use crate::oauth::{OAuthClient, SignInPlan};
-use crate::secrets::Secrets;
+use crate::oauth::{OAuthClient, OAuthClientChoice, OAuthTokenResponse, SignInPlan};
+use crate::secrets::{OAuthCredential, Secrets, StoredMcpCredential};
 use crate::store::{ProjectedStore, SecretWrite};
 
 use super::{
@@ -154,7 +154,7 @@ pub(crate) enum SignInCommit {
 pub(crate) async fn commit_executing_sign_in(
     signins: &tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
     pending: &PendingExchange,
-    token: &str,
+    response: &OAuthTokenResponse,
     writes: SignInWrites<'_>,
 ) -> SignInCommit {
     let mut signins = signins.lock().await;
@@ -169,7 +169,7 @@ pub(crate) async fn commit_executing_sign_in(
     if !owns {
         return SignInCommit::Discarded;
     }
-    match complete_sign_in(writes, pending, token).await {
+    match complete_sign_in(writes, pending, response).await {
         Ok((server, events)) => {
             if let Some(pending) = signins.get_mut(&pending.sign_in) {
                 pending.status = SignInStatus::Finished { server };
@@ -360,7 +360,7 @@ pub(crate) struct SignInWrites<'a> {
 pub(crate) async fn complete_sign_in(
     writes: SignInWrites<'_>,
     pending: &PendingExchange,
-    token: &str,
+    response: &OAuthTokenResponse,
 ) -> Result<(Id, Vec<Event>), String> {
     // A connection changes what the Space holds, so it takes the same lock a
     // library change takes: the checks below and the append are one decision.
@@ -375,6 +375,34 @@ pub(crate) async fn complete_sign_in(
             let Some(found) = found else {
                 return Err("the MCP server is no longer connected".to_owned());
             };
+            if let Some(snapshot) = &pending.plan.space_client {
+                let unchanged = found.oauth_client.as_ref().is_some_and(|view| {
+                    view.generation == snapshot.generation
+                        && view.client_id == snapshot.client_id
+                        && view.auth_method == snapshot.auth_method
+                        && view.scopes == snapshot.scopes
+                        && view.has_secret == snapshot.has_secret
+                });
+                if !unchanged {
+                    return Err("the MCP server's OAuth client changed while signing in".to_owned());
+                }
+                if snapshot.has_secret {
+                    let identity = writes
+                        .secrets
+                        .mcp_oauth_client_secret(existing)
+                        .await
+                        .map_err(|_| "the Space cannot read the OAuth client secret".to_owned())?;
+                    let matches = identity.is_some_and(|client| {
+                        client.client_id == snapshot.client_id
+                            && client.auth_method == snapshot.auth_method
+                    });
+                    if !matches {
+                        return Err(
+                            "the MCP server's OAuth client changed while signing in".to_owned()
+                        );
+                    }
+                }
+            }
             let user = match pending.scope {
                 neha::record::McpScope::Space if found.scope != neha::record::McpScope::Space => {
                     return Err("the Space does not hold this MCP server".to_owned());
@@ -425,9 +453,34 @@ pub(crate) async fn complete_sign_in(
             (Id::new(), user, pending.scope)
         }
     };
-    let secret_write = writes
+    // The envelope carries everything a later refresh needs, so a stale access
+    // token is renewed without rediscovering the authorization server. A
+    // lifetime the server did not name stays unknown: the token is then
+    // refreshed only after it is refused.
+    let expires_at = response
+        .expires_in
+        .map(|seconds| (crate::auth_state::unix_micros_now() / 1_000_000).saturating_add(seconds));
+    let credential = StoredMcpCredential::OAuth(OAuthCredential {
+        v: 1,
+        authorization: Id::new(),
+        client_source: pending.plan.client_source,
+        access_token: response.access_token.clone(),
+        refresh_token: response.refresh_token.clone(),
+        expires_at,
+        token_endpoint: pending.plan.token_endpoint.to_string(),
+        client_id: pending.plan.client_id.clone(),
+        resource: pending.plan.resource.clone(),
+        send_resource: pending.plan.send_resource,
+        scope: response
+            .scope
+            .clone()
+            .or_else(|| pending.plan.scope.clone()),
+        auth_method: pending.plan.auth_method,
+        refresh_failed: false,
+    });
+    let secret_writes = writes
         .secrets
-        .seal_mcp_credential_write(server_id, user, token)
+        .seal_oauth_mcp_credential_writes(server_id, user, &credential)
         .map_err(|_| "the Space cannot store the credential".to_owned())?;
     let Some(draft) = (match pending.server {
         Some(_) => Some(mcp_sign_in_updated(server_id, pending.account, scope)),
@@ -437,7 +490,7 @@ pub(crate) async fn complete_sign_in(
     }) else {
         return Err("the sign-in named no MCP server".to_owned());
     };
-    match record_sign_in(writes.store, vec![draft], vec![secret_write]).await {
+    match record_sign_in(writes.store, vec![draft], secret_writes).await {
         Ok(events) => {
             writes.mcp_tools.invalidate();
             Ok((server_id, events))
@@ -468,18 +521,21 @@ pub(crate) async fn exchange_and_commit(
     code: &str,
     writes: SignInWrites<'_>,
 ) -> Result<SignInCommit, ExchangeFailure> {
-    let token = match oauth.finish(&pending.plan, code).await {
-        Ok(token) => token,
+    let response = match oauth.finish(&pending.plan, code).await {
+        Ok(response) => response,
         Err(_) => {
             let owned = fail_executing_sign_in(signins, pending.sign_in).await;
             return Err(ExchangeFailure { owned });
         }
     };
-    if !neha::record::McpServerAdded::valid_credential(&token) {
+    // The access token is stored inside the envelope, so it must still be one a
+    // record may hold: a token a text search could not scrub is refused before
+    // anything is written.
+    if !neha::record::McpServerAdded::valid_credential(&response.access_token) {
         let owned = fail_executing_sign_in(signins, pending.sign_in).await;
         return Err(ExchangeFailure { owned });
     }
-    Ok(commit_executing_sign_in(signins, pending, &token, writes).await)
+    Ok(commit_executing_sign_in(signins, pending, &response, writes).await)
 }
 
 /// Starts a browser sign-in for an MCP server.
@@ -529,7 +585,7 @@ pub(super) async fn mcp_sign_in_start(
     // takes the caller's own credential unless the Admin asks for the Space's.
     // A new server is named and addressed here and enters the record only when
     // its sign-in finishes.
-    let (target, name, url, scope, headers) = match server {
+    let (target, name, url, scope, headers, space_client) = match server {
         Some(server) => {
             if name.is_some() || url.is_some() {
                 return Err(ApiError::invalid_argument(
@@ -574,7 +630,14 @@ pub(super) async fn mcp_sign_in_start(
                     "a stdio MCP server has no address to sign in to",
                 ));
             };
-            (Some(server), None, url, scope, existing.headers)
+            (
+                Some(server),
+                None,
+                url,
+                scope,
+                existing.headers,
+                existing.oauth_client,
+            )
         }
         None => {
             let (Some(name), Some(url)) = (name, url) else {
@@ -639,6 +702,7 @@ pub(super) async fn mcp_sign_in_start(
                 url,
                 scope,
                 std::collections::BTreeMap::new(),
+                None,
             )
         }
     };
@@ -666,9 +730,10 @@ pub(super) async fn mcp_sign_in_start(
             false,
         ),
     };
+    let choice = sign_in_client(context, target, &url, space_client.as_ref()).await?;
     let plan = context
         .oauth
-        .begin(&url, &redirect_base, &headers)
+        .begin(&url, &redirect_base, &headers, &choice)
         .await
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
     // The browser opens a first-party URL on the Space's origin, so the nonce
@@ -861,6 +926,89 @@ pub(super) fn loopback_redirect_base(redirect: &str) -> Option<String> {
     Some(url.origin().ascii_serialization())
 }
 
+/// Resolves the OAuth client one sign-in uses.
+///
+/// The Space's own preconfigured client wins, then the Deployment Operator's
+/// client registered for the server's address, and only then dynamic
+/// registration. A Space Admin's client keeps its secret in the Vault, so the
+/// choice reads the slot rather than the record; a new server has no Space
+/// client yet and uses the deployment's or a registered one.
+pub(super) async fn sign_in_client(
+    context: &CommandContext<'_>,
+    server: Option<Id>,
+    url: &str,
+    space: Option<&crate::state::McpOAuthClientView>,
+) -> Result<OAuthClientChoice, ApiError> {
+    if let Some(space) = space {
+        let client_secret = if space.has_secret {
+            let Some(server) = server else {
+                return Err(ApiError::internal(
+                    "a preconfigured OAuth client names no MCP server",
+                ));
+            };
+            let stored = context
+                .secrets
+                .mcp_oauth_client_secret(server)
+                .await
+                .map_err(|_| {
+                    ApiError::internal("the MCP server's OAuth client secret cannot be read")
+                })?;
+            // A record that says the client has a secret but a Vault that holds
+            // none describes a connection no sign-in can use: it is refused
+            // instead of silently falling back to another client. A secret
+            // that belongs to another identity is refused the same way.
+            let stored = stored.ok_or_else(|| {
+                ApiError::invalid_argument("the MCP server's OAuth client secret is not stored")
+            })?;
+            if stored.client_id != space.client_id || stored.auth_method != space.auth_method {
+                return Err(ApiError::invalid_argument(
+                    "the MCP server's OAuth client secret belongs to another client",
+                ));
+            }
+            Some(stored.secret)
+        } else {
+            None
+        };
+
+        return Ok(OAuthClientChoice {
+            client_id: Some(space.client_id.clone()),
+            client_secret,
+            auth_method: space.auth_method,
+            scopes: space.scopes.clone(),
+            // A Space-configured client follows the MCP standard, which binds
+            // the token to the resource.
+            send_resource: true,
+            client_source: crate::secrets::OAuthClientSource::Space,
+            space_client: Some(crate::oauth::SignInSpaceClient {
+                client_id: space.client_id.clone(),
+                auth_method: space.auth_method,
+                scopes: space.scopes.clone(),
+                has_secret: space.has_secret,
+                generation: space.generation,
+            }),
+        });
+    }
+    if let Some(client) = context
+        .config
+        .mcp
+        .oauth_clients
+        .iter()
+        .find(|client| client.matches(url))
+    {
+        return Ok(OAuthClientChoice {
+            client_id: Some(client.client_id.clone()),
+            client_secret: client.client_secret.clone(),
+            auth_method: client.auth_method,
+            scopes: client.scopes.clone(),
+            send_resource: client.send_resource,
+            space_client: None,
+            client_source: crate::secrets::OAuthClientSource::Deployment,
+        });
+    }
+
+    Ok(OAuthClientChoice::dynamic())
+}
+
 /// A fresh nonce for one browser flow: 32 random bytes, base64url without
 /// padding.
 fn random_nonce() -> String {
@@ -946,6 +1094,8 @@ async fn sign_in_status_result(
 /// line's finish read this one rule.
 pub(crate) fn accepts_response_issuer(plan: &crate::oauth::SignInPlan, iss: Option<&str>) -> bool {
     match iss {
+        // The plan carries the authorization server metadata's canonical
+        // issuer, so the callback compares it as RFC 9207 requires: exactly.
         Some(iss) => iss == plan.issuer,
         None => !plan.iss_required,
     }

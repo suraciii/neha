@@ -198,9 +198,43 @@ A call finds the server's credential by the server's id: the Acting User's when 
 
 For an HTTP server with neither credential, Neha sends the handshake without one. A successful handshake marks the server connected and needs no Vault entry.
 
+An OAuth credential is one versioned envelope in its own `mcp:{server}:oauth-token-{scope}` row. A static bearer token stays in the row every earlier release reads, so an earlier reader finds no credential for an OAuth server instead of forwarding the envelope as a bearer.
+
+A stored envelope MUST decode as version 1, and a row written for a static token holds no envelope.
+
 Neha reports HTTP 401 or 403 as `auth_required`. Network and protocol failures use fixed safe reasons that omit URLs, headers, and credentials.
 
 A `stdio` server's call launches without the server's credential. A server credential attached to it reaches the process as `NEHA_MCP_TOKEN`.
+
+## OAuth
+
+An MCP server MAY name an authorization server in its protected resource metadata. The Space runs the authorization code flow with PKCE S256 and binds the code to the server's canonical URL as the RFC 8707 resource.
+
+The Space MUST derive the scope before it registers a client: a preconfigured client's scope, the challenge's scope, then the protected resource's `scopes_supported`. It MUST append `offline_access` when the authorization server advertises it. A Google authorization request MUST carry `access_type=offline` and `prompt=consent`.
+
+A dynamic registration MUST name the derived scope and MUST use no client authentication. The registration cache key MUST include the scope.
+
+A preconfigured client that carries a secret is confidential. It MUST authenticate with `client_secret_basic` or `client_secret_post`, and the secret MUST stay in the `mcp:{server}:oauth-client` Vault slot together with the client identifier and auth method it belongs to. A refresh MUST use that secret only when both match the envelope; otherwise it fails without sending it.
+
+An envelope MUST record where its client came from: the Space, the Deployment, or dynamic registration. A refresh MUST use the credential of that source. Setting a Space client after a dynamic or Deployment sign-in MUST NOT replace the client those existing sessions refresh with.
+
+Replacing or removing a configured Space client MUST delete every stored envelope for that server. Clearing a server that never had a Space client MUST be idempotent and MUST leave dynamic-registration and Deployment-issued credentials alone.
+
+The Space resolves a client in this order: the Space's client, the Deployment's client for the same URL, dynamic registration. A server with no usable client MUST fail with a fixed reason that tells an Admin to configure one.
+
+The protected resource metadata and the authorization server metadata MAY differ by exactly one origin-level trailing slash, the spelling Google publishes. The plan MUST keep the authorization server metadata's issuer as canonical, and a callback's `iss` MUST equal it byte for byte. Any other difference MUST name another issuer.
+
+An authorization endpoint and a token endpoint MUST satisfy the same transport policy as the MCP server.
+
+A refresh MUST be single-flight per server and credential scope. A rotated refresh token MUST replace the stored one only while its row still holds the value the refresh read, so a concurrent sign-in, replacement, or removal wins. An answer without a refresh token MUST keep the previous value.
+
+An envelope MUST record the sign-in it descends from; a rotation keeps that value and a new sign-in mints one. A retry after 401 MAY reuse a rotation of the same sign-in and MUST NOT run the refused call under a different sign-in, a static replacement, or a removed slot.
+
+A pending browser sign-in MUST be bound to the OAuth client configuration write it started under. Clearing or replacing that client MUST make its callback refuse to write a credential, even when a later write restores the same public fields.
+
+`invalid_grant` and `unauthorized_client` MUST mark the credential failed. Later calls MUST report `auth_required` without another token request until a sign-in replaces the credential.
+
+A call that the server refuses with 401 SHOULD refresh once and retry once when a refresh token exists. A 403 MUST NOT retry. A temporary token endpoint failure MAY use an access token that has not expired.
 
 ## Record
 
@@ -209,6 +243,8 @@ An installed Plugin holds no Record. Its calls enter the Record as Actions, and 
 | Kind | What it records |
 | --- | --- |
 | `neha.mcp.server.added`, `neha.mcp.server.updated`, `neha.mcp.server.removed` | An MCP server, its scope, and the Account that connected it |
+| `neha.mcp.oauth_client.set`, `neha.mcp.oauth_client.cleared` | The Space's OAuth client for an MCP server, its public metadata, and one generation for the write; never its secret |
+
 | `neha.plugin.installed`, `neha.plugin.updated`, `neha.plugin.removed` | A Plugin, its version, digest, commit, and components |
 | `neha.plugin.reported` | The parts one install skipped, one line each |
 | `neha.plugin.enabled`, `neha.plugin.disabled` | Whether the Space offers a Plugin |
@@ -216,7 +252,9 @@ An installed Plugin holds no Record. Its calls enter the Record as Actions, and 
 | `neha.skill.added`, `neha.skill.updated`, `neha.skill.removed` | A Skill, its content, the Space or Bot it is kept for, and the Plugin that brought it when one did |
 | `neha.bot.skill.enabled`, `neha.bot.skill.disabled` | Whether a Bot can use a Skill |
 
-Each is an Authority Event, except the install's report: its lines only state what the detail view shows, so a reader that does not know the kind skips it and reads on. An installed Plugin declares no Event kind.
+Each is an Authority Event, except the install's report and the two OAuth client kinds, which are Presentation. An installed Plugin declares no Event kind.
+
+The report's lines only state what the detail view shows, so a reader that does not know the kind skips it and reads on. The OAuth client kinds are admitted by the `mcp_oauth_client` capability, so a reader that does not name it reads on without the configuration and never stops on an unknown Authority kind.
 
 ## Skills
 
@@ -271,3 +309,5 @@ A Plugin declares its supported versions in `engines.neha`. The Space refuses to
 One Plugin's failure does not prevent another Plugin from contributing its valid components.
 
 A server that fails to connect or to answer leaves the other servers and the Skills of its Plugin usable.
+
+A Run MUST receive an enabled server that discovery could not reach as its name and one fixed reason: `auth_required`, `unreachable`, `failed`, or a deployment refusal. It MUST NOT receive an address, header, token, or upstream error text.

@@ -7,6 +7,7 @@ import { createEffect, createSignal, onCleanup } from "solid-js";
 import type {
   Bot,
   CommandArgs,
+  CommandResultMap,
   IndexEntryView,
   InstalledPackage,
   McpServer,
@@ -28,6 +29,10 @@ const SIGN_IN_WINDOW_MS = 5 * 60 * 1_000;
 const SIGN_IN_START_TIMEOUT_MS = 60_000;
 const BROWSE_TIMEOUT_MS = 90_000;
 const INDEX_PACKAGE_TIMEOUT_MS = 120_000;
+
+// What `mcp_oauth_info` answers: the client a sign-in would use and the
+// redirect URI an Admin registers at its authorization server.
+export type ServerOAuthInfo = CommandResultMap["mcp_oauth_info"];
 
 function skillDocument(name: string, description: string, body: string): string {
   const instructions = body.trim();
@@ -72,6 +77,7 @@ export function createLibrary(deps: LibraryDeps) {
   const [libraryBusy, setLibraryBusy] = createSignal(false);
   const [libraryError, setLibraryError] = createSignal<string | null>(null);
   const [signInFallback, setSignInFallback] = createSignal<string | null>(null);
+  const [serverOAuthInfos, setServerOAuthInfos] = createSignal<Record<string, ServerOAuthInfo>>({});
 
   let packageDetailToken = 0;
   let packageDetailList: InstalledPackage[] | null = null;
@@ -395,6 +401,59 @@ export function createLibrary(deps: LibraryDeps) {
     } finally {
       endLibraryWork();
     }
+  }
+
+  function forgetServerOAuthInfo(server: string): void {
+    setServerOAuthInfos((current) => {
+      if (!(server in current)) return current;
+      const next = { ...current };
+      delete next[server];
+      return next;
+    });
+  }
+
+  // The client a server would sign in with is read only when an Admin opens
+  // its settings, then cached until a write makes it stale.
+  async function serverOAuthInfo(server: string, refresh = false): Promise<ServerOAuthInfo | null> {
+    const cached = serverOAuthInfos()[server];
+    if (!refresh && cached !== undefined) return cached;
+    setLibraryError(null);
+    try {
+      const info = await commands.command("mcp_oauth_info", { server });
+      setServerOAuthInfos((current) => ({ ...current, [server]: info }));
+      return info;
+    } catch (reason) {
+      forgetServerOAuthInfo(server);
+      setLibraryError(messageFor(reason));
+      return null;
+    }
+  }
+
+  function setServerOAuthClient(
+    server: string,
+    clientId: string,
+    clientSecret: string | null,
+    scopes: string | null,
+  ): Promise<boolean> {
+    const args: CommandArgs<"mcp_oauth_client_set"> = {
+      server,
+      client_id: clientId,
+      client_secret: clientSecret,
+      scopes,
+    };
+    return libraryCommand(() => commands.command("mcp_oauth_client_set", args)).then((accepted) => {
+      if (accepted) forgetServerOAuthInfo(server);
+      return accepted;
+    });
+  }
+
+  function clearServerOAuthClient(server: string): Promise<boolean> {
+    return libraryCommand(() => commands.command("mcp_oauth_client_clear", { server })).then(
+      (accepted) => {
+        if (accepted) forgetServerOAuthInfo(server);
+        return accepted;
+      },
+    );
   }
 
   function removeIntegration(server: string): Promise<boolean> {
@@ -1041,6 +1100,9 @@ export function createLibrary(deps: LibraryDeps) {
       addIntegration,
       connectServer,
       retryServer,
+      serverOAuthInfo,
+      setServerOAuthClient,
+      clearServerOAuthClient,
       removeIntegration,
       setBotIntegration,
       setPackageForBot,

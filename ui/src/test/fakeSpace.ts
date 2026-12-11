@@ -1246,6 +1246,12 @@ export function bindUrl(signIn: string): string {
   return `${window.location.origin}/api/mcp/signin/bind?sign_in=${signIn}`;
 }
 
+// The browser callback an Admin registers with an authorization server. The
+// Space derives it from the origin the browser reached it at.
+export function oauthRedirectUri(): string {
+  return `${window.location.origin}/api/mcp/signin`;
+}
+
 // The fixed explanation the Space's poll reports for a browser sign-in a newer
 // one replaced: an account keeps one pending browser sign-in at a time, so a
 // second start fails the first. Mirrors the Space's own constant.
@@ -1546,6 +1552,10 @@ export const space = {
   // The MCP servers the Space lists, the packages the Admin installed, and the
   // Space's skills. The commands that change them answer from these.
   servers: [searchServer, reportServer, stdioServer] as McpServer[],
+  // The OAuth facts `mcp_oauth_info` answers with, keyed by server and merged
+  // over the defaults. A test names the redirect URI or the effective client
+  // when the defaults are not what it exercises.
+  oauthInfo: {} as Record<string, Partial<CommandResultMap["mcp_oauth_info"]>>,
   packages: [installedPackage] as InstalledPackage[],
   skills: [spaceSkill] as Skill[],
   // The slower capability reads. A test names exact answers when the default
@@ -1987,6 +1997,7 @@ export const space = {
     space.runBots = {};
     space.extraBots = [];
     space.servers = [searchServer, reportServer, stdioServer];
+    space.oauthInfo = {};
     space.packages = [installedPackage];
     space.skills = [spaceSkill];
     space.mcpTools = {};
@@ -4294,6 +4305,93 @@ export class FakeCommands {
           connected: true,
           user: account.id,
         } satisfies CommandResultMap["mcp_connect"];
+      }
+      case "mcp_oauth_info": {
+        const asked = args as { server: string };
+        const known = space.servers.find((server) => server.server === asked.server);
+        if (!known) throw refuseCommand("not_found", "no such MCP server");
+        if (known.url === null) {
+          throw refuseCommand("invalid_argument", "only an HTTP MCP server uses an OAuth client");
+        }
+        const override = space.oauthInfo[known.server];
+        const oauth_client = override?.oauth_client ?? known.oauth_client;
+        const registration_supported = override?.registration_supported ?? false;
+        const sign_in_ready =
+          override?.sign_in_ready ?? (registration_supported || oauth_client !== undefined);
+        const reason =
+          override?.reason ?? (sign_in_ready ? undefined : ("client_required" as const));
+        return {
+          server: known.server,
+          url: known.url,
+          issuer: override?.issuer ?? "https://auth.example.com",
+          redirect_uri: override?.redirect_uri ?? oauthRedirectUri(),
+          registration_supported,
+          scopes_supported: override?.scopes_supported ?? ["read", "write"],
+          ...(oauth_client === undefined ? {} : { oauth_client }),
+          sign_in_ready,
+          ...(reason === undefined ? {} : { reason }),
+        } satisfies CommandResultMap["mcp_oauth_info"];
+      }
+      case "mcp_oauth_client_set": {
+        const asked = args as {
+          server: string;
+          client_id: string;
+          client_secret?: string | null;
+          scopes?: string | null;
+        };
+        space.sent.push(asked);
+        if (!space.account.is_admin) {
+          throw refuseCommand("forbidden", "only an Admin configures an OAuth client");
+        }
+        const known = space.servers.find((server) => server.server === asked.server);
+        if (!known) throw refuseCommand("not_found", "no such MCP server");
+        if (known.url === null) {
+          throw refuseCommand("invalid_argument", "only an HTTP MCP server uses an OAuth client");
+        }
+        const has_secret =
+          asked.client_secret !== null &&
+          asked.client_secret !== undefined &&
+          asked.client_secret !== "";
+        const client: NonNullable<McpServer["oauth_client"]> = {
+          client_id: asked.client_id,
+          has_secret,
+          auth_method: has_secret ? "client_secret_basic" : "none",
+          source: "space",
+          ...(asked.scopes === null || asked.scopes === undefined || asked.scopes === ""
+            ? {}
+            : { scopes: asked.scopes }),
+        };
+        space.servers = space.servers.map((server) =>
+          server.server === known.server ? { ...server, oauth_client: client } : server,
+        );
+        return {
+          server: known.server,
+          client_id: client.client_id,
+          has_secret,
+          auth_method: client.auth_method,
+          ...(client.scopes === undefined ? {} : { scopes: client.scopes }),
+          source: "space",
+          cleared: false,
+          user: account.id,
+        } satisfies CommandResultMap["mcp_oauth_client_set"];
+      }
+      case "mcp_oauth_client_clear": {
+        const asked = args as { server: string };
+        space.sent.push(asked);
+        if (!space.account.is_admin) {
+          throw refuseCommand("forbidden", "only an Admin clears an OAuth client");
+        }
+        const known = space.servers.find((server) => server.server === asked.server);
+        if (!known) throw refuseCommand("not_found", "no such MCP server");
+        space.servers = space.servers.map((server) =>
+          server.server === known.server ? { ...server, oauth_client: undefined } : server,
+        );
+        return {
+          server: known.server,
+          has_secret: false,
+          cleared: true,
+          user: account.id,
+        } satisfies CommandResultMap["mcp_oauth_client_clear"];
       }
       case "mcp_remove": {
         const asked = args as { server: string };

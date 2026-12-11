@@ -171,6 +171,8 @@ fn main() {
         neha::record::McpServerAdded,
         neha::record::McpServerUpdated,
         neha::record::McpServerRemoved,
+        neha::record::McpOAuthClientSet,
+        neha::record::McpOAuthClientCleared,
         neha::record::BotMcpEnabled,
         neha::record::BotMcpDisabled,
         neha::record::PluginInstalled,

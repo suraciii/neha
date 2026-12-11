@@ -25,6 +25,7 @@ mod lifecycle;
 mod mcp;
 mod mcp_apps;
 mod mcp_auth;
+mod mcp_refresh;
 mod memory;
 mod operations;
 mod packages;

@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import type { createInstallFlow } from "../model/installFlow";
+import type { ServerOAuthInfo } from "../model/library";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
 
@@ -11,6 +12,14 @@ export interface AddFlowViewProps {
   isAdmin: boolean;
   members: number;
   busy: boolean;
+  onOAuthInfo: (server: string, refresh?: boolean) => Promise<ServerOAuthInfo | null>;
+  onOAuthClientSet: (
+    server: string,
+    clientId: string,
+    clientSecret: string | null,
+    scopes: string | null,
+  ) => Promise<boolean>;
+  onOAuthClientClear: (server: string) => Promise<boolean>;
   onViewDetails: (plugin: string) => void;
 }
 
@@ -73,6 +82,9 @@ export default function AddFlowView(props: AddFlowViewProps) {
           onSignIn={async (server) => props.flow.actions.signIn(server)}
           onConnect={props.flow.actions.connect}
           onRetry={props.flow.actions.retry}
+          onOAuthInfo={props.onOAuthInfo}
+          onOAuthClientSet={props.onOAuthClientSet}
+          onOAuthClientClear={props.onOAuthClientClear}
         />
       </Show>
 

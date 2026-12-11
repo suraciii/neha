@@ -9,8 +9,6 @@ use std::collections::HashMap;
 
 mod collect;
 
-pub(crate) use collect::connection as mcp_connection;
-
 /// Returns the value rows one Run's end deletes: its one-off entries.
 ///
 /// The record's `RunFinished` drops the entries from the projection; the

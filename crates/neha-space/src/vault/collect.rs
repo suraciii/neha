@@ -1,25 +1,8 @@
 //! Space-side secret set constructors backed by [`neha_mcp::redact`].
 
-use crate::state::McpServerView;
-
-use super::{SecretSet, add_connection};
-
-/// Builds the set covering one MCP server's credential, address, and headers.
-pub(crate) fn connection(credential: Option<&str>, server: &McpServerView) -> SecretSet {
-    let mut builder = SecretSet::builder();
-    add_connection(
-        &mut builder,
-        credential,
-        server.url.as_deref(),
-        server.headers.values().map(String::as_str),
-    );
-    builder.build()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::vault::run_scope;
+    use crate::vault::{SecretSet, add_connection, run_scope};
 
     #[test]
     fn a_connection_set_scrubs_its_credential_address_and_headers() {
