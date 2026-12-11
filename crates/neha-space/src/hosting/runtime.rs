@@ -2247,11 +2247,7 @@ impl DeploymentRuntime {
         .expect("a test deployment policy");
         let proxy = ProxyConfig::from_env(crate::config::DeploymentMode::Local)
             .expect("the local proxy policy");
-        let mail_http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("a mail client");
+        let mail_http = mail::build_http_client().expect("a mail client");
         let shared_transport =
             Arc::new(SharedTransport::new(policy.security).expect("the shared HTTP pools"));
         let auth_state = auth_state::local();
@@ -2626,10 +2622,7 @@ impl DeploymentRuntime {
         };
         #[cfg(not(feature = "postgres"))]
         let auth_state = auth_state::local();
-        let mail_http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+        let mail_http = mail::build_http_client()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
         let shared_transport =
             Arc::new(SharedTransport::new(policy.security).map_err(|error| {
@@ -2862,10 +2855,7 @@ impl DeploymentRuntime {
         let space_backend: Arc<dyn SpaceBackend> = Arc::new(
             crate::space_backend::postgres::PgSpaceBackend::new(pool.clone(), control.clone()),
         );
-        let mail_http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+        let mail_http = mail::build_http_client()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
         let shared_transport =
             Arc::new(SharedTransport::new(policy.security).map_err(|error| {

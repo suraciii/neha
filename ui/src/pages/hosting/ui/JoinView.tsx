@@ -1,6 +1,7 @@
 //! The Host App's invitation join route.
 
-import { Show } from "solid-js";
+import { createEffect, Show } from "solid-js";
+import { createResendCooldown } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
 
 export interface JoinViewProps {
@@ -33,6 +34,26 @@ export interface JoinViewProps {
 }
 
 export default function JoinView(props: JoinViewProps) {
+  const cooldown = createResendCooldown(60);
+  // A new address is a new invitation, so it starts its own wait.
+  createEffect(
+    () => props.email,
+    () => cooldown.reset(),
+  );
+
+  function sendCode() {
+    cooldown.start();
+    props.sendInviteCode();
+  }
+
+  // Append the wait to the button's own words so both labels keep their
+  // translated wording and only the seconds change.
+  const sendCodeLabel = () => {
+    if (props.sendingCode === "invite") return t("host.join.sending_code");
+    const label = props.inviteCodeSent ? t("host.join.resend_code") : t("host.join.send_code");
+    return cooldown.active() ? `${label} (${cooldown.remaining()}s)` : label;
+  };
+
   return (
     <Show
       when={props.inviteToken}
@@ -117,15 +138,11 @@ export default function JoinView(props: JoinViewProps) {
                     <button
                       class="btn btn--quiet host__send-code"
                       type="button"
-                      onClick={props.sendInviteCode}
-                      disabled={props.busy}
+                      onClick={sendCode}
+                      disabled={props.busy || cooldown.active()}
                       aria-controls={props.inviteCodeSent ? "host-invite-code" : undefined}
                     >
-                      {props.sendingCode === "invite"
-                        ? t("host.join.sending_code")
-                        : props.inviteCodeSent
-                          ? t("host.join.resend_code")
-                          : t("host.join.send_code")}
+                      {sendCodeLabel()}
                     </button>
                   </Show>
                 </div>

@@ -24,6 +24,7 @@ use ts_rs::TS;
 
 use crate::identity::SessionClient;
 
+use super::mail::{MailLocale, MailTestError};
 use super::{
     AdminCatalogVendor, AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminModelView,
     AdminPreviewModelView, AdminProviderView, AdminSpaceCreditDetail, ControlPlane,
@@ -125,6 +126,7 @@ pub(super) fn router(hosting: Arc<ControlPlane>) -> Router {
             "/api/host/admin/admission",
             get(admin_get_admission).patch(admin_update_admission),
         )
+        .route("/api/host/admin/mail/test", post(admin_test_mail))
         .route("/api/host/admin/invitations", get(list_invitations))
         .route("/api/host/admin/catalog", get(admin_billing_catalog))
         .route(
@@ -317,6 +319,15 @@ impl HostApiError {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "unavailable",
+            message: message.into(),
+        }
+    }
+
+    /// The configured mail gateway refused the message.
+    fn bad_gateway(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "email_failed",
             message: message.into(),
         }
     }
@@ -728,6 +739,11 @@ struct AdminAdmissionPatch {
 }
 
 #[derive(Deserialize)]
+struct MailTestRequest {
+    to: String,
+}
+
+#[derive(Deserialize)]
 struct RequestPasswordReset {
     email: String,
 }
@@ -830,7 +846,12 @@ async fn verify_invitation(
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
-        .send_invitation_code(source, &request.token, &request.email)
+        .send_invitation_code(
+            source,
+            &request.token,
+            &request.email,
+            mail_locale(&headers),
+        )
         .await?;
     Ok(Json(json!({
         "verification_required": hosting.verification_required(),
@@ -852,6 +873,11 @@ pub struct DeploymentConfig {
     pub email_otp_enabled: bool,
     pub registration_mode: crate::config::RegistrationMode,
     pub default_space_quota: u32,
+    /// Whether the deployment grants a new Account an initial credit once it
+    /// verifies its email. Optional on the wire so an N-1 client still decodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub initial_credit_enabled: Option<bool>,
     pub passkey_enabled: bool,
     pub default_space_id: Option<Id>,
     /// The default Space's readable name, when one exists.
@@ -878,6 +904,14 @@ pub struct DeploymentConfig {
     pub connect_enabled: Option<bool>,
     pub email_verification: bool,
     pub account: Option<HostAccount>,
+}
+
+/// The answer to an Operator's mail-delivery test.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct MailTestResponse {
+    /// Whether the gateway accepted the message.
+    pub sent: bool,
 }
 
 /// The signed-in Account plus the security facts its account page reads.
@@ -1175,6 +1209,15 @@ pub(super) fn require_origin(
     ))
 }
 
+/// Reads the language an Account email should be written in.
+fn mail_locale(headers: &HeaderMap) -> MailLocale {
+    MailLocale::from_accept_language(
+        headers
+            .get(axum::http::header::ACCEPT_LANGUAGE)
+            .and_then(|value| value.to_str().ok()),
+    )
+}
+
 async fn config(
     State(hosting): State<Arc<ControlPlane>>,
     headers: HeaderMap,
@@ -1217,6 +1260,7 @@ async fn config(
         .request_origin(&headers)
         .map(|origin| origin.origin)
         .unwrap_or_else(|| hosting.public_origin());
+    let billing = hosting.store().deployment_config().await?;
     Ok(Json(DeploymentConfig {
         initialized,
         ux_mode: ux_mode.to_owned(),
@@ -1227,6 +1271,9 @@ async fn config(
         email_otp_enabled: hosting.policy.security.require_email && email_delivery,
         registration_mode: admission.registration_mode,
         default_space_quota: admission.default_space_quota,
+        initial_credit_enabled: Some(
+            hosting.config.multi_space && billing.default_initial_credit_micro_usd > 0,
+        ),
         passkey_enabled: passkey_enabled(&request_origin),
         default_space_id,
         space_name,
@@ -1888,7 +1935,7 @@ async fn request_password_reset(
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
-        .request_password_reset(source, &request.email)
+        .request_password_reset(source, &request.email, mail_locale(&headers))
         .await?;
     Ok(Json(json!({"sent": true})))
 }
@@ -1944,7 +1991,7 @@ async fn request_account_email_verification(
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
-        .send_account_email_code(source, &authed.account)
+        .send_account_email_code(source, &authed.account, mail_locale(&headers))
         .await?;
     Ok(Json(json!({"sent": true})))
 }
@@ -2061,7 +2108,9 @@ async fn request_email_otp(
 ) -> Result<Json<Value>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
-    hosting.request_email_otp(source, &request.email).await?;
+    hosting
+        .request_email_otp(source, &request.email, mail_locale(&headers))
+        .await?;
     Ok(Json(json!({ "sent": true })))
 }
 
@@ -2170,6 +2219,34 @@ async fn admin_update_admission(
         )
         .await?;
     Ok(Json(settings))
+}
+
+async fn admin_test_mail(
+    State(hosting): State<Arc<ControlPlane>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    authed: HostAuthed,
+    Json(request): Json<MailTestRequest>,
+) -> Result<Json<MailTestResponse>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let operator = hosting
+        .require_fresh_operator(&authed.account, "only an Operator can test email delivery")
+        .await?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let locale = mail_locale(&headers);
+    match hosting
+        .send_test_mail(&operator, source, &request.to, locale)
+        .await
+    {
+        Ok(()) => Ok(Json(MailTestResponse { sent: true })),
+        Err(MailTestError::Unconfigured) => {
+            Err(HostingError::Message(super::EMAIL_UNCONFIGURED.to_owned()).into())
+        }
+        Err(MailTestError::Gateway { detail, .. }) => Err(HostApiError::bad_gateway(detail)),
+        Err(MailTestError::Hosting(error)) => Err(error.into()),
+    }
 }
 
 async fn admin_accounts(
@@ -2583,7 +2660,12 @@ async fn verify_space_invitation(
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     let verification_required = hosting
-        .request_space_invitation_code(source, &request.token, &request.email)
+        .request_space_invitation_code(
+            source,
+            &request.token,
+            &request.email,
+            mail_locale(&headers),
+        )
         .await?;
     Ok(Json(
         json!({"verification_required": verification_required}),

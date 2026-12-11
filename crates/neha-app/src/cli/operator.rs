@@ -55,6 +55,11 @@ pub(super) enum OperatorCommand {
         /// The invitation link or its token.
         link_or_token: String,
     },
+    /// Send a test message through the configured mail gateway.
+    Mail {
+        #[command(subcommand)]
+        command: OperatorMailCommand,
+    },
     /// Manage Deployment hosted Providers (multi-Space Operators only).
     Provider {
         #[command(subcommand)]
@@ -318,6 +323,18 @@ pub(super) enum AddressCommand {
     },
 }
 
+#[derive(Subcommand)]
+pub(super) enum OperatorMailCommand {
+    /// Send one test message to an address and report the upstream answer.
+    Test {
+        /// The recipient address that should receive the test message.
+        to: String,
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 pub(super) async fn run(command: OperatorCommand) -> Result<()> {
     match command {
         OperatorCommand::Accounts => accounts().await,
@@ -329,6 +346,7 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
         OperatorCommand::Invitations => invitations().await,
         OperatorCommand::Revoke { id } => revoke(&id).await,
         OperatorCommand::Accept { link_or_token } => accept(&link_or_token).await,
+        OperatorCommand::Mail { command } => operator_mail(command).await,
         OperatorCommand::Provider { command } => operator_provider(command).await,
         OperatorCommand::Model { command } => operator_model(command).await,
         OperatorCommand::Credit { command } => operator_credit(command).await,
@@ -571,6 +589,18 @@ async fn accept(link_or_token: &str) -> Result<()> {
             "The quota is already {}. The invitation was not used and remains valid.",
             credential.account.space_quota
         );
+    }
+    Ok(())
+}
+
+async fn operator_mail(command: OperatorMailCommand) -> Result<()> {
+    let OperatorMailCommand::Test { to, json } = command;
+    let credential = load_operator().await?;
+    let answer = host::mail_test(&credential, &to).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&answer)?);
+    } else {
+        println!("Sent a test email to {}.", escape_text(&to));
     }
     Ok(())
 }
@@ -1330,9 +1360,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AccountCommand, AddressCommand, OperatorCommand, OperatorComputeCommand, SpaceCommand,
-        credit_grant_row, hosted_compute_text, invitation_status, invitation_token,
-        operator_usage_text,
+        AccountCommand, AddressCommand, OperatorCommand, OperatorComputeCommand,
+        OperatorMailCommand, SpaceCommand, credit_grant_row, hosted_compute_text,
+        invitation_status, invitation_token, operator_usage_text,
     };
     use crate::cli::usage::UsageKind;
     use crate::cli::{Cli, Top};
@@ -1513,6 +1543,25 @@ mod tests {
             Top::Operator {
                 command: OperatorCommand::Accept { link_or_token }
             } if link_or_token == "token"
+        ));
+
+        let command = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "mail",
+            "test",
+            "ops@example.test",
+            "--json",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Top::Operator {
+                command: OperatorCommand::Mail {
+                    command: OperatorMailCommand::Test { to, json: true }
+                }
+            } if to == "ops@example.test"
         ));
     }
 

@@ -18,7 +18,7 @@ pub use neha_space::hosting::{
     AdmissionSettings, AuthenticatorSetup, BillingConfigResponse, ConnectPairResponse,
     ConnectPairState, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
     DeviceApprovalResponse, HostAccount, HostInvitation, HostSpace, InvitationsResponse,
-    SessionView, SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
+    MailTestResponse, SessionView, SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
 };
 use neha_space::server::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
@@ -1069,6 +1069,25 @@ pub async fn admin_update_admission(
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(patch)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Sends one Operator mail-delivery test through the deployment's gateway.
+pub async fn mail_test(credential: &HostCredential, to: &str) -> Result<MailTestResponse> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/admin/mail/test", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({ "to": to }))
         .send()
         .await
         .map_err(reqwest::Error::without_url)

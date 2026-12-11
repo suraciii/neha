@@ -401,6 +401,7 @@ fn main() {
         neha_space::hosting::HostSpaceInvitation,
         neha_space::hosting::HostSpaceInvitationSummary,
         neha_space::hosting::InvitationsResponse,
+        neha_space::hosting::MailTestResponse,
         neha_space::hosting::SessionView,
         neha_space::hosting::SpaceInvitationComplete,
         neha_space::hosting::SpaceInvitationInfo,

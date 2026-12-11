@@ -33,8 +33,7 @@ pub(crate) use crate::identity::{
     normalize_code as normalize_device_code, random_code as random_device_code,
 };
 pub(crate) use sqlite::{
-    canonical_invitation_token, hash_token, normalize_email, random_token,
-    space_invitation_code_purpose,
+    canonical_invitation_token, hash_token, random_token, space_invitation_code_purpose,
 };
 
 /// Makes a 16-byte URL-safe device identifier.
@@ -2035,6 +2034,59 @@ pub(crate) fn normalize_username(username: &str) -> Result<String, HostError> {
     Ok(username.to_ascii_lowercase())
 }
 
+/// Normalizes and checks an email address.
+pub(crate) fn normalize_email(email: &str) -> Result<String, HostError> {
+    let email = email.trim().to_ascii_lowercase();
+    if email.len() > 254
+        || email
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_ascii_control())
+    {
+        return Err(HostError::InvalidEmail);
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return Err(HostError::InvalidEmail);
+    };
+    if domain.contains('@') || !is_email_local(local) {
+        return Err(HostError::InvalidEmail);
+    }
+    let Some((labels, tld)) = domain.rsplit_once('.') else {
+        return Err(HostError::InvalidEmail);
+    };
+    if !is_email_label(tld)
+        || tld.len() < 2
+        || !tld.bytes().all(|byte| byte.is_ascii_alphabetic())
+        || !labels.split('.').all(is_email_label)
+    {
+        return Err(HostError::InvalidEmail);
+    }
+    Ok(email)
+}
+
+/// The RFC 5322 `atext` punctuation, plus the dot that separates local words.
+const EMAIL_LOCAL_PUNCTUATION: &str = "!#$%&'*+-/=?^_`{|}~.";
+
+fn is_email_local(local: &str) -> bool {
+    !local.is_empty()
+        && local.len() <= 64
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && local.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || EMAIL_LOCAL_PUNCTUATION.as_bytes().contains(&byte)
+        })
+}
+
+fn is_email_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
 /// Validates an optional Space invitation label before trimming spaces.
 pub(crate) fn normalize_invitation_label(label: Option<&str>) -> Result<Option<String>, HostError> {
     let Some(label) = label else {
@@ -2072,5 +2124,80 @@ impl Deref for HostStore {
 
     fn deref(&self) -> &Self::Target {
         self.backend.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod normalize_email_tests {
+    use super::{HostError, normalize_email};
+
+    fn assert_invalid(raw: &str) {
+        assert!(
+            matches!(normalize_email(raw), Err(HostError::InvalidEmail)),
+            "{raw:?} must be refused as an email address"
+        );
+    }
+
+    #[test]
+    fn accepts_addresses_with_a_plausible_local_part_and_domain() {
+        assert_eq!(
+            normalize_email("Alice+tag@Example.COM").expect("the address"),
+            "alice+tag@example.com",
+            "a sub-address survives normalization verbatim"
+        );
+        for raw in ["a.b@sub.example.test", "a@b.co", " user@example.com "] {
+            assert!(normalize_email(raw).is_ok(), "{raw:?} is a usable address");
+        }
+        assert_eq!(
+            normalize_email(" user@example.com ").expect("the address"),
+            "user@example.com",
+            "surrounding whitespace is trimmed"
+        );
+    }
+
+    #[test]
+    fn accepts_the_longest_address() {
+        let local = "x".repeat(64);
+        let domain = format!("{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(61));
+        let raw = format!("{local}@{domain}");
+        assert_eq!(
+            raw.len(),
+            254,
+            "the fixture is the longest accepted address"
+        );
+        assert!(normalize_email(&raw).is_ok());
+    }
+
+    #[test]
+    fn refuses_malformed_addresses() {
+        let too_long_domain = format!("{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(62));
+        let too_long_local = format!("{}@example.com", "a".repeat(65));
+        let too_long = format!("{}@{too_long_domain}", "x".repeat(64));
+        assert_eq!(too_long.len(), 255, "the fixture is one byte too long");
+        for raw in [
+            "a@b@c.com",
+            "user@localhost",
+            "example.com",
+            ".a@example.com",
+            "a.@example.com",
+            "a..b@example.com",
+            "a@-b.com",
+            "a@b-.com",
+            "a@b.c",
+            "a@b..com",
+            "a@.example.com",
+            "a@example.com.",
+            "a\u{7}b@example.com",
+            "a b@example.com",
+            "",
+            "@example.com",
+            "a@",
+            "a@b",
+            "a@b.com!",
+            &too_long_local,
+            &too_long,
+        ] {
+            assert_invalid(raw);
+        }
     }
 }
