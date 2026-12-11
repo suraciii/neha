@@ -23,7 +23,7 @@ Owned by space. Every other topic depends on a Space to hold its Record. The Con
 
 ## The listener
 
-A Local Space listens on loopback behind its stable `.localhost` origin. A Hosted Space listens behind its Deployment's origin: one origin in `SingleOrigin`, or `<address>.<domain>` in `Subdomain`.
+A Local Space listens on loopback behind its stable `.localhost` origin, and MAY also serve one external HTTPS origin in `SingleOrigin` mode. [Dual origin](#dual-origin) states both. A Hosted Space listens behind its Deployment's origin: one origin in `SingleOrigin`, or `<address>.<domain>` in `Subdomain`.
 
 A public origin names the TLS proxy in front; the Operator keeps the Space's listener off the public network. A SingleOrigin origin also serves `/api/host/*` for the Control Plane and shares one Host Session cookie with the default Space.
 
@@ -42,6 +42,45 @@ When `NEHA_GATEWAY_SECRET` is set, forwarded addresses and `/internal/*` routes 
 A Cluster TLS edge and Gateway MUST configure a WebSocket idle timeout of at least 300 seconds.
 
 It counts sign-in limits for that address; a request from any other peer is counted by its own address.
+
+## Dual origin
+
+A Local Space in `SingleOrigin` mode MAY serve one external HTTPS origin beside its loopback origin. A `Subdomain` deployment serves its configured origin alone and MUST NOT name an external origin, and every Hosted listener keeps the rules [The listener](#the-listener) states.
+
+The external origin is named by `--domain <host>` as `https://<host>`, or by `NEHA_PUBLIC_URL` as a full origin.
+
+It MUST be a canonical HTTPS origin with no path, query, fragment, or credentials, and it MUST differ from the loopback origin. A Local Space that names any other value refuses to start.
+
+The loopback origin stays `http://neha-<hash>.localhost:<port>` at the listener's current port. The external origin reaches the same listener through the User's TLS proxy, which MUST preserve the request's `Host` and terminate TLS.
+
+### Host routing
+
+| Request `Host` | Resolved origin | Response |
+| --- | --- | --- |
+| The loopback browser origin | `LocalLoopback` | Serves pages and APIs with the `neha_host` cookie and no HSTS. |
+| The configured external origin | `ExternalHttps` | Serves pages and APIs with the `__Host-neha_host` cookie and HSTS. |
+| A loopback alias: `127.0.0.1`, `localhost`, or `[::1]` with any port | `LocalAlias` | A browser navigation redirects with `307` to the loopback browser origin, preserving path and query. |
+| Any other value, including none | None | Refused before authentication. |
+
+A `LocalAlias` request owns no browser Session, so it sets and reads no session cookie.
+
+### Origin and cookie invariants
+
+A browser request that carries an `Origin` MUST name the request's resolved origin; an answer whose `Origin` names another site is refused with `403`. A top-level navigation MAY omit the header, and a request that carries a bearer token skips this check.
+
+The loopback origin sets `neha_host` without `Secure`. The external HTTPS origin sets `__Host-neha_host` with `HttpOnly`, `Secure`, and `SameSite=Strict`.
+
+A cookie from one origin MUST NOT authenticate the other. Ordinary sign-out ends the Session of the browser that asked. Sign-out everywhere ends every Session of the Account, and a password change ends every other Session, whichever origin holds it.
+
+HSTS MUST be sent only from the external HTTPS origin, and the loopback origin MUST NOT send it.
+
+The Content Security Policy's `connect-src` MUST name the request's resolved origin and its `ws://` or `wss://` form.
+
+The `Local Computer` ticket endpoint MUST answer only a direct loopback peer on a local authority with no forwarding marker. It MUST refuse an external-origin request, even one a same-host proxy forwards.
+
+A passkey ceremony takes the RP ID from the host of the request's resolved origin. The external origin therefore uses its own host, and the loopback origin uses its own host.
+
+The deployment configuration reports the external origin and the deployment mode; [Client](../client/design.md#settings-discovery) owns those fields.
 
 ## The deployment policy
 

@@ -29,7 +29,7 @@ Hosted single-Space and Hosted multi-Space Deployments share every Account, Sess
 
 | Deployment | Account identifier | UX and address | Bootstrap |
 | --- | --- | --- | --- |
-| Local | Username | Single; `SingleOrigin` on the computer's reachable origin | One-step setup creates the first Account and default Space |
+| Local | Username | Single; `SingleOrigin` on the loopback origin, plus one external origin when remote access is on | One-step setup creates the first Account and default Space |
 | Hosted single-Space | Email | Single; `SingleOrigin` on one Hosted origin | One-step setup creates the first Account and default Space |
 | Hosted multi-Space | Email | Multi; `Subdomain` with a root domain and Space subdomains | Operator token creates the first Operator Account |
 
@@ -48,6 +48,22 @@ The deployment mode changes where a Hosted Computer runs, not what a User sees: 
 A worker-backed Hosted Computer MAY be offline between runs while its Worker is asleep; a Message waits for it to wake, as it waits for an offline Local Computer.
 
 A client shows one Space at a time. The desktop app saves several Spaces on this computer and shows the one the User chooses. A multi-Space Deployment also offers Your Spaces; [Client](../client/product.md#the-desktop-entry) covers that choice.
+
+### Dual origins
+
+A Local Space in `SingleOrigin` mode MAY serve exactly one external HTTPS origin through a TLS proxy its User runs. A `Subdomain` deployment serves its configured origin alone.
+
+The loopback origin is `http://neha-<hash>.localhost:<port>` and MUST stay served. The external origin is the canonical `https://<host>` that `--domain` or `NEHA_PUBLIC_URL` names, and it MUST differ from the loopback origin.
+
+Both origins serve pages and APIs. A browser navigation to `127.0.0.1`, `localhost`, or `[::1]` redirects with `307` to the loopback origin, and any other `Host` is refused.
+
+The external origin MUST NOT displace or redirect the loopback origin. `Local Computer` pairing and the desktop app's origin discovery keep working on the loopback origin while the computer is offline.
+
+Each origin sets its own browser cookie, and a cookie from one origin MUST NOT authenticate the other. Ordinary sign-out ends the Session of the browser that asked. Sign-out everywhere ends every Session of the Account, and a password change ends every other Session.
+
+A browser request whose `Origin` does not equal the request's resolved origin is refused with `403`. A passkey ceremony uses the host of the request's origin, so each origin keeps its own passkeys.
+
+[Identity](../identity/product.md#browser-connect) states the browser connect ceremony that signs a phone in from the external origin. [Client](../client/product.md#account) states the Settings entry that opens it.
 
 ### A multi-Space deployment
 
@@ -92,7 +108,7 @@ A Deployment that keeps its state on disk uses `$NEHA_HOME/host/` for the Contro
 
 A new Space has no Provider. Connecting one is the first thing its Admin does, before any Bot can work; see [Model](../model/product.md).
 
-The phone app connects to a Space. A Hosted Space is reachable over the network; a Local Space is reachable when the computer that runs it exposes a reachable origin.
+The phone app connects to a Space. A Hosted Space is reachable over the network; a Local Space is reachable from another device when it serves an external HTTPS origin.
 
 ## Closing the desktop app
 

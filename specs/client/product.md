@@ -30,6 +30,16 @@ On a viewport 900 CSS pixels or narrower, the sign-in view is the reference's ce
 
 Bot pictures float above the mark and below the form as decoration hidden from assistive technology, and reduced motion stops them. A viewport too short to hold them drops the pictures, so the form keeps its room. The join and missing-invitation views keep their words and states.
 
+## Browser connect
+
+`/connect` is a signed-out page on the Space, like `/device`: one centred column without the workspace shell. It reads nothing from the workspace and appears before it loads, and a browser with a valid Host Session goes to `/` instead.
+
+The page shows one Connect action, then the eight-character code and a countdown. It polls while it waits, offers Retry when the request ends, and offers the `/login` path when the User wants a password instead.
+
+An approved phone finishes signed in on the Space. The client then offers a dismissible **Add to Home Screen** hint for full-screen use and notifications, including the iOS Share path, unless the page already runs as an installed app or notifications are granted.
+
+A page that cannot reach its Local Space shows the offline-or-asleep state that [the installed client](#the-installed-client) states.
+
 ## The deployment entry
 
 The Space entry point serves the browser client. In a SingleOrigin Deployment, the same origin and entry point also serve the Control Plane's setup, sign-in, invitation, device approval, and Account views.
@@ -414,7 +424,7 @@ The browser client installs from its Space's public origin as a web app. An inst
 
 An installed client respects the device's safe areas and keeps the composer above the on-screen keyboard. On a phone, the system Back action closes an open viewer or sheet before it closes an open Chat and leaves the client.
 
-An installed client keeps its shell when the Space cannot be reached and offers to retry. The shell holds no copy of the record.
+An installed client keeps its shell when the Space cannot be reached and offers to retry. A Local Space that cannot be reached says the computer MAY be offline or asleep rather than a network fault. The shell holds no copy of the record.
 
 An installed browser client can receive a system notification when a Bot finishes or fails a run or waits on a request Card; [Notification](../messaging/notification/product.md#what-starts-a-notification) lists those requests. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite.
 
@@ -1189,6 +1199,14 @@ address bar until a decision, then replaces it with `/device`.
 In a SingleOrigin Deployment, the Account section's quiet action opens that page in place: the dialog closes, no reload happens, and leaving returns to the workspace. In a Subdomain Deployment, it opens the root `/device` page.
 
 A signed-out browser shows sign-in with one line naming the pending code and returns to approval after sign-in. The Account section keeps the CommandSnippet and a quiet action that opens `/device`; it holds no code field or approval control.
+
+The Account section shows **Connect phone** while the Deployment reports that it can name a connect origin: a Local Space with an external origin, or a Hosted single-Space Deployment on its public origin.
+
+The dialog shows the QR code, the phone's name and code while one waits, and Approve and Deny controls. It also accepts a code the User types, for a phone that started without the QR link.
+
+A Local Deployment without an external origin says remote access is off and names `neha serve --domain <host>` and the desktop app as the ways to turn it on.
+
+After the phone connects, the dialog says the phone is signed in and points to the Sessions list.
 
 The Account security component lists the clients signed in as the User. Each Session shows its kind, name, sign-in time, last activity, and current-client marker. The list records no address, and revoking one closes its open Space sockets at once.
 

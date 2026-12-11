@@ -26,6 +26,7 @@ use super::{
 mod admin;
 mod admission;
 mod billing;
+mod dual_origin;
 mod identity;
 mod invitations;
 mod membership;
@@ -254,6 +255,7 @@ async fn two_hostings_keep_their_own_deployment_policy() {
             root: single_directory.path().to_path_buf(),
             domain: DOMAIN.to_owned(),
             origin: ORIGIN.to_owned(),
+            external_origin: None,
             ui: None,
             multi_space: false,
             storage: Storage::Local,
@@ -272,6 +274,7 @@ async fn two_hostings_keep_their_own_deployment_policy() {
             root: multi_directory.path().to_path_buf(),
             domain: DOMAIN.to_owned(),
             origin: ORIGIN.to_owned(),
+            external_origin: None,
             ui: None,
             multi_space: true,
             storage: Storage::Local,
@@ -521,6 +524,7 @@ impl Fixture {
             storage,
             domain: DOMAIN.to_owned(),
             origin: ORIGIN.to_owned(),
+            external_origin: None,
             ui: Some(ui),
             multi_space,
             worker_config,
@@ -661,7 +665,12 @@ impl Fixture {
             .issue_host_session(account.id, "browser", "")
             .await
             .expect("a session");
-        let cookie = self._running.hosting.cp.session_cookie(&token);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_static(DOMAIN),
+        );
+        let cookie = self._running.hosting.cp.session_cookie(&headers, &token);
         (account, cookie)
     }
 

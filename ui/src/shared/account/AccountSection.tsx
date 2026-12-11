@@ -16,6 +16,7 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import AccountAuthenticator from "./AccountAuthenticator";
 import AccountPasskeys from "./AccountPasskeys";
 import { roleLabel } from "./labels";
+import PhoneConnectSection from "./PhoneConnectSection";
 import type { createAccountSectionState, SessionsStatus } from "./state";
 import TerminalLoginSection from "./TerminalLoginSection";
 
@@ -500,6 +501,7 @@ export default function AccountSection(props: {
             <div class="panel__foot panel__foot--end">{signOutControls()}</div>
           </div>
           <div class="settings-account__block">
+            <PhoneConnectSection deployment={props.deployment} />
             <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
           </div>
         </Show>

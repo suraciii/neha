@@ -9,6 +9,7 @@
 mod audience;
 pub mod auth_state;
 pub mod authenticator;
+mod authority;
 pub mod billing;
 pub mod blobs;
 mod board;

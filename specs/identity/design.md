@@ -29,6 +29,8 @@ Every Deployment offers passkeys through its Control Plane when its authenticati
 
 A Local Space uses its stable loopback `.localhost` origin. A Space subdomain never hosts a passkey ceremony.
 
+A Local Space with an external origin selects the relying party from the request's origin; [Space](../space/design.md#dual-origin) owns the origin rule. A passkey therefore signs in only the origin that registered it.
+
 Each ceremony starts with a challenge the Control Plane holds for five minutes and binds to one Account and one purpose. A challenge authorizes one completion, so two responses with one challenge earn one result.
 
 | Ceremony | Starts with | Accepted when |
@@ -213,6 +215,26 @@ The Space issues a short-lived, one-use ticket that binds one User, one Space, a
 A Space with a Space Owner issues a ticket for the Space Owner, even with no signed-in client, as one file per Space under the machine's Neha configuration directory, with mode 0600. A Bot with granted folders cannot read it; [Computer](../computer/product.md#what-a-bot-can-do) states what full access reaches.
 
 A signed-in User MAY request a ticket from the Space, and it stays in the answer. The ticket's User owns the Computer it pairs, and a process that can read the startup ticket MAY pair the machine as the Space Owner.
+
+## Browser connect
+
+`POST /api/host/connect/pair` names the Deployment's connect origin in the QR link: a Local Space's external origin, or a Hosted `SingleOrigin` Deployment's public origin. A Deployment that names neither refuses the request with `400`.
+
+`POST /api/host/connect/start` creates one pending browser sign-in. It answers a normalized eight-character code, a poll device id, a fifteen-minute lifetime, and a two-second poll interval, and sets an `HttpOnly; SameSite=Strict; Path=/api/host/connect` binding cookie that names the device and a server-generated secret.
+
+The start accepts an optional pairing nonce. The first request that presents a live nonce binds it, and a missing or spent nonce leaves the request approvable by its typed code.
+
+`GET /api/host/connect/pair/{nonce}` answers `idle`, `waiting`, `approved`, `denied`, or `expired`. A `waiting` answer also names the client and the displayed code. Only the Account that created the nonce MUST observe it, and another Account is told the pairing does not exist.
+
+`POST /api/host/devices/{preview,approve,deny}` decide a pending browser request through the same code path as a command-line device login. The `/device` page and `neha device approve <code>` therefore work unchanged for browser connections.
+
+`POST /api/host/connect/{device}/poll` validates the binding secret in constant time and consumes the pending request atomically. A successful exchange creates an ordinary `kind=browser` Host Session named by the phone's derived client name, and returns its token only in an `HttpOnly` session cookie while clearing the binding cookie.
+
+A second exchange MUST fail. A missing or wrong binding, an unknown code, an expired or denied request, and a disabled Account MUST issue no Session.
+
+The browser MUST NOT create, read, store, or log a Session token. The pending request lives in the Control Plane's transient auth state and needs no database schema migration.
+
+A pairing nonce is an unprivileged correlation value, not a credential. A leaked nonce at most surfaces an attacker's request in the computer's dialog, and grants nothing without the User's approval.
 
 ## Cluster deployments
 

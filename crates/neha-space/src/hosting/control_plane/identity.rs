@@ -74,7 +74,7 @@ impl ControlPlane {
             .create_account_invitation(operator.id, quota, INVITATION_TTL)
             .await?;
         Ok((
-            format!("{}/invite#{}", self.config.origin, token),
+            format!("{}/invite#{}", self.sharing_origin(), token),
             invitation,
         ))
     }
@@ -1219,41 +1219,51 @@ impl ControlPlane {
         Ok(())
     }
 
-    /// Returns the cookie attributes a host session uses.
+    /// Returns the cookie attributes a host session uses for one request.
+    ///
+    /// The name and `Secure` attribute follow the origin the request reached:
+    /// a Local Space's loopback origin and its external HTTPS origin hold
+    /// separate cookies, so neither can borrow the other's session.
     #[must_use]
-    pub fn session_cookie(&self, token: &str) -> String {
-        let secure = if self.public_origin().starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
-        let same_site = if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
-            "Strict"
-        } else {
-            "Lax"
-        };
+    pub fn session_cookie(&self, headers: &axum::http::HeaderMap, token: &str) -> String {
+        let origin = self.request_origin(headers);
+        let secure = origin.as_ref().is_some_and(|origin| origin.secure);
+        let name = origin
+            .map(|origin| origin.cookie_name)
+            .unwrap_or_else(|| self.session_cookie_name());
         format!(
-            "{}={token}; Path=/; HttpOnly; SameSite={same_site}; Max-Age=34560000{secure}",
-            self.session_cookie_name()
+            "{}={token}; Path=/; HttpOnly; SameSite={}; Max-Age=34560000{}",
+            name,
+            self.cookie_same_site(secure),
+            if secure { "; Secure" } else { "" }
         )
     }
 
-    /// Returns the cookie that clears the root session.
+    /// Returns the cookie that clears the root session of one request.
     #[must_use]
-    pub fn clear_session_cookie(&self) -> String {
-        let secure = if self.public_origin().starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
-        let same_site = if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
-            "Strict"
-        } else {
-            "Lax"
-        };
+    pub fn clear_session_cookie(&self, headers: &axum::http::HeaderMap) -> String {
+        let origin = self.request_origin(headers);
+        let secure = origin.as_ref().is_some_and(|origin| origin.secure);
+        let name = origin
+            .map(|origin| origin.cookie_name)
+            .unwrap_or_else(|| self.session_cookie_name());
         format!(
-            "{}=; Path=/; HttpOnly; SameSite={same_site}; Max-Age=0{secure}",
-            self.session_cookie_name()
+            "{}=; Path=/; HttpOnly; SameSite={}; Max-Age=0{}",
+            name,
+            self.cookie_same_site(secure),
+            if secure { "; Secure" } else { "" }
         )
+    }
+
+    /// Returns the `SameSite` policy a root cookie uses.
+    fn cookie_same_site(&self, secure: bool) -> &'static str {
+        // A development HTTP deployment reaches its root from a Space
+        // subdomain as a different site, so Lax keeps the handoff return
+        // working; HTTPS deployments keep Strict.
+        if !secure && matches!(self.policy.address_mode, AddressMode::Subdomain { .. }) {
+            "Lax"
+        } else {
+            "Strict"
+        }
     }
 }

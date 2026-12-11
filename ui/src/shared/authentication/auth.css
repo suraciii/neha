@@ -203,4 +203,44 @@
     margin-top: var(--sp-3);
     margin-right: var(--sp-2);
   }
+
+  /* The phone's connect code is the page's one value: a large mono group under
+     the card heading, with its remaining lifetime below it. */
+  .connect__space {
+    margin: 0 0 var(--sp-4);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+
+  .connect__status {
+    display: grid;
+    justify-items: center;
+    gap: var(--sp-2);
+    margin: var(--sp-2) 0 var(--sp-5);
+  }
+
+  .connect__code {
+    width: fit-content;
+    max-width: 100%;
+    margin: 0 auto;
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    font-family: var(--font-mono);
+    font-size: 28px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
+  .connect__countdown {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
 }

@@ -88,6 +88,9 @@ const app: Record<AppKey, string> = {
   "boards.tagsHint": "留空表示显示附加群组中的全部任务。",
   "boards.tagsPlaceholder": "例如：前端, 重要",
   "boards.title": "看板",
+  "boot.offline.local.text":
+    "运行这个 Space 的计算机可能已离线或休眠。请唤醒它，确认 Neha 正在运行后重试。",
+  "boot.offline.local.title": "连不上这台计算机。",
   "boot.offline.text": "请确认连接后重试。",
   "boot.offline.title": "连不上这个 Space。",
   "boot.opening": "正在打开 Space…",

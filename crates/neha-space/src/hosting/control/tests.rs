@@ -54,6 +54,7 @@ impl Fixture {
                 storage: Storage::Local,
                 domain: "neha.test".to_owned(),
                 origin: "https://neha.test".to_owned(),
+                external_origin: None,
                 ui: None,
                 multi_space: false,
                 worker_config: None,

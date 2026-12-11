@@ -63,11 +63,25 @@ pub(super) fn passkeys(origin: &str, state: Arc<dyn AuthStateBackend>) -> Option
 }
 
 impl ControlPlane {
-    /// Returns the Host passkey service or the uniform unavailable answer.
-    pub(super) fn passkeys(&self) -> Result<&Passkeys, HostingError> {
-        self.passkeys
-            .as_ref()
-            .ok_or_else(|| HostingError::NotFound("this deployment offers no passkey"))
+    /// Returns the Host passkey service for the request's own origin, or the
+    /// uniform unavailable answer.
+    ///
+    /// A Local Space with remote access serves two origins, and a WebAuthn
+    /// credential is bound to the RP ID of the origin that created it. The
+    /// ceremony must therefore run under the origin the browser reached.
+    pub(super) fn passkeys(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<&Passkeys, HostingError> {
+        let external = self
+            .request_origin(headers)
+            .is_some_and(|origin| origin.kind == super::HostOriginKind::External);
+        let service = if external {
+            self.external_passkeys.as_ref()
+        } else {
+            self.passkeys.as_ref()
+        };
+        service.ok_or_else(|| HostingError::NotFound("this deployment offers no passkey"))
     }
 
     /// Normalizes the identifier selected by deployment policy.
@@ -201,6 +215,7 @@ impl ControlPlane {
     /// Starts adding a passkey to the signed-in Account.
     pub(super) async fn start_passkey_registration(
         &self,
+        headers: &axum::http::HeaderMap,
         account: &HostAccount,
         session: &HostSession,
     ) -> Result<(String, CreationChallengeResponse), HostingError> {
@@ -216,7 +231,7 @@ impl ControlPlane {
             display_name: account.display_name.clone(),
         };
         let client = SessionClient::new(&session.kind, &session.name);
-        self.passkeys()?
+        self.passkeys(headers)?
             .start_registration(&principal, &client, &existing)
             .await
             .map_err(Into::into)
@@ -225,6 +240,7 @@ impl ControlPlane {
     /// Stores a verified registration and returns its Account-facing view.
     pub(super) async fn finish_passkey_registration(
         &self,
+        headers: &axum::http::HeaderMap,
         account: &HostAccount,
         session: &HostSession,
         challenge: &str,
@@ -236,7 +252,7 @@ impl ControlPlane {
         })?;
         let client = SessionClient::new(&session.kind, &session.name);
         let passkey = self
-            .passkeys()?
+            .passkeys(headers)?
             .finish_registration(challenge, account.id, &client, credential)
             .await
             .map_err(HostingError::from)?;
@@ -312,12 +328,13 @@ impl ControlPlane {
     /// Starts passkey sign-in under the password login's shared budgets.
     pub(super) async fn start_passkey_login(
         &self,
+        headers: &axum::http::HeaderMap,
         source: IpAddr,
         identifier: &str,
     ) -> Result<Option<(String, RequestChallengeResponse)>, HostingError> {
         let identifier = self.normalize_identifier(identifier)?;
         let _budget = self.reserve_login_attempt(source, &identifier).await?;
-        let ceremonies = self.passkeys()?;
+        let ceremonies = self.passkeys(headers)?;
         let found = if self.policy.security.require_email {
             self.store.account_by_email(&identifier).await?
         } else {
@@ -362,11 +379,12 @@ impl ControlPlane {
     /// Finishes passkey sign-in and creates an ordinary Host Session.
     pub(super) async fn finish_passkey_login(
         &self,
+        headers: &axum::http::HeaderMap,
         source: IpAddr,
         challenge: &str,
         credential: &PublicKeyCredential,
     ) -> Result<Option<(HostAccount, String)>, HostingError> {
-        let Some(principal) = self.passkeys()?.peek(challenge).await else {
+        let Some(principal) = self.passkeys(headers)?.peek(challenge).await else {
             return Ok(None);
         };
         let Some(account) = self.store.account(principal.id).await? else {
@@ -376,7 +394,7 @@ impl ControlPlane {
         let budget = self.reserve_login_attempt(source, &identifier).await?;
         let client = SessionClient::new("browser", "");
         let result = self
-            .passkeys()?
+            .passkeys(headers)?
             .finish_authentication(challenge, account.id, &client, credential)
             .await;
         let result = match result {
@@ -790,7 +808,15 @@ impl ControlPlane {
                 self.refund_device_attempt(account, &permit).await?;
                 Ok(preview)
             }
-            None => Err(HostingError::NotFound("no such device login")),
+            // The code may name a browser connection instead of a command
+            // line login; the two share one approval surface.
+            None => match self.preview_browser_connect(code).await {
+                Some(preview) => {
+                    self.refund_device_attempt(account, &permit).await?;
+                    Ok(preview)
+                }
+                None => Err(HostingError::NotFound("no such device login")),
+            },
         }
     }
 
@@ -826,7 +852,19 @@ impl ControlPlane {
                 self.refund_device_attempt(account, &permit).await?;
                 Ok(approval)
             }
-            None => Err(HostingError::NotFound("no such device login")),
+            // The code named a browser connection: approve that request and
+            // let its own poll deliver the Session.
+            None => match self.approve_browser_connect(account, code).await {
+                Ok(Some(approval)) => {
+                    self.refund_device_attempt(account, &permit).await?;
+                    Ok(approval)
+                }
+                Ok(None) => Err(HostingError::NotFound("no such device login")),
+                Err(error) => {
+                    self.refund_device_attempt(account, &permit).await?;
+                    Err(error)
+                }
+            },
         }
     }
 
@@ -851,9 +889,19 @@ impl ControlPlane {
         self.release_device_source(code).await;
         if denied {
             self.refund_device_attempt(account, &permit).await?;
-            Ok(())
-        } else {
-            Err(HostingError::NotFound("no such device login"))
+            return Ok(());
+        }
+        // The code may name a browser connection; decline that request.
+        match self.deny_browser_connect(code).await {
+            Ok(true) => {
+                self.refund_device_attempt(account, &permit).await?;
+                Ok(())
+            }
+            Ok(false) => Err(HostingError::NotFound("no such device login")),
+            Err(error) => {
+                self.refund_device_attempt(account, &permit).await?;
+                Err(error)
+            }
         }
     }
 
