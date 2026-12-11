@@ -127,9 +127,7 @@ The Worker remains the isolation boundary. The Space MUST NOT mount the machine'
 
 Enabling the local Supervisor changes where a Hosted Computer's actions run. It does not change how a Local Computer pairs or which ticket a Local Space uses.
 
-The desktop app turns the local Supervisor on only through its explicit **Use isolated Hosted Computers** choice. A Local Space started without that choice starts no Supervisor and needs no container engine; [Client](../client/product.md#the-desktop-entry) owns the choice.
-
-A Supervisor that cannot start MUST NOT fail its Local Space. The desktop app says that isolated Hosted Computers are unavailable, and the Local Space runs as it does without a Supervisor.
+The desktop app does not start a local Supervisor; isolated worker-backed Hosted Computers are provided by server deployments (or started explicitly from the CLI with `neha supervisor`).
 
 A Local Space with a local Supervisor is worker-backed in every respect: its Hosted Computers have a Screen, and their Workers start and stop.
 

@@ -66,14 +66,6 @@ export type RemoteAccessSave =
     }
   | { ok: false; message: string };
 
-/** The two choices a saved Local Space remembers. */
-export interface LocalChoices {
-  // Whether its Bots may run commands on this computer's Local Computer.
-  localComputer: boolean;
-  // Whether its Hosted Computers run in containers through the local Supervisor.
-  isolatedComputers: boolean;
-}
-
 export interface SpacesPanelLayout {
   x: number;
   y: number;
@@ -106,19 +98,10 @@ export interface SpacesBridge {
 }
 
 // The trusted page's half of the shell: start a Space here, or connect one by
-// address. `connectRemote` opens the Space it adds. `platform` is the shell's
-// `process.platform`, so the launcher can say what the Local Computer enables
-// without guessing from the browser's user agent. `chooseLocal` starts the one
-// Local Space with the User's two choices: the Local Computer's consent, and
-// isolated Hosted Computers through the machine's local Supervisor, which
-// stays off unless the page says otherwise.
+// address. `connectRemote` opens the Space it adds. `chooseLocal` starts the
+// Local Space with this computer's fenced Local Computer enabled by default.
 export interface LauncherBridge {
-  chooseLocal(useLocalComputer: boolean, useIsolatedComputers?: boolean): Promise<BridgeResult>;
-  // A Local Space that is already saved is opened from the list, so it has no
-  // "This computer" action left. These carry the same choice for the next
-  // start; a shell from before they existed omits them.
-  localSettings?(): Promise<LocalChoices>;
-  setIsolatedComputers?(enabled: boolean): Promise<BridgeResult>;
+  chooseLocal(useLocalComputer?: boolean): Promise<BridgeResult>;
   connectRemote(url: string): Promise<BridgeResult>;
   // Remote Access is the shell's own Local Space setting. A shell from before
   // it existed omits these methods, and the launcher hides the section.

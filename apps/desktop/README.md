@@ -103,8 +103,8 @@ unchanged.
 
 ## Local Computer
 
-The **This computer** choice carries an explicit, unchecked Local Computer
-checkbox. Checking it gives the shell consent to start the bundled Local Computer.
+Choosing **This computer** starts the bundled Local Space and enables this
+computer's fenced Local Computer by default so Bots can work out of the box.
 
 The daemon starts only after the local Space has a signed-in session. The shell
 asks the Space for a one-use ticket with that session and pairs this machine.
@@ -138,30 +138,11 @@ On Windows a restricted token at Low integrity fences granted shell commands.
 The Bot folder, private temporary directory, and accepted grants and run directory
 are writable. See [the platform write fences](../../docs/computer.md#the-local-computers-workspace-and-the-write-fence).
 
-On macOS and Windows the Local Space starts no Hosted Computer. The launcher says
-that the Local Computer is what lets its Bots run commands and use files on this
-machine.
-
-### Isolated Hosted Computers
-
-**This computer** also offers **Use isolated Hosted Computers (Docker)**, off by
-default and saved with the Local Space. Turned on, the shell starts the bundled
-`neha supervisor` before the Space, points the Space at it
-(`NEHA_WORKER_SUPERVISOR_URL`, `NEHA_WORKER_SUPERVISOR_TOKEN`,
-`NEHA_BOT_SPACE_URL=http://host.docker.internal:<bridge_port>`, and
-`NEHA_BOT_HOST=localhost`), and registers the Space's port with
-`PUT /v1/local-space` once the Space listens. `NEHA_PUBLIC_URL` comes only from
-Remote Access below; the Supervisor never supplies one.
-The Bots then get Worker-backed Hosted Computers in containers; see
-[Run Hosted Computers in local containers](../../docs/computer.md#run-hosted-computers-in-local-containers).
-
-The Supervisor is a local service like the Space and the Local Computer: it
-stops after the Space when the Local Space stops, Neha quits, or an update
-installs, and a running Supervisor makes an update ask before it restarts. A
-Supervisor that cannot start, because no supported container engine answers,
-never fails the Local Space: the shell says so in a native dialog and the Space
-runs without isolated Hosted Computers. While the checkbox is off the shell
-starts no Supervisor and needs no container engine.
+On macOS and Windows the Local Space starts no Hosted Computer; the fenced
+Local Computer enabled by default in Local mode is what lets its Bots run
+commands and use files on this machine. Users who want isolated Docker-backed
+Hosted Computers run a server deployment (such as Docker Compose) and connect
+to it from the desktop app.
 
 ## Remote Access
 
