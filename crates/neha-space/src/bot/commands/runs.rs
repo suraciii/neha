@@ -235,7 +235,18 @@ pub(crate) async fn run_stop(
                 .active
                 .as_ref()
                 .ok_or_else(|| ApiError::invalid_argument("the run is no longer active"))?;
-            let (drafts, confirmation) = stop_end_events(context, active)?;
+            let (mut drafts, confirmation) = stop_end_events(context, active)?;
+            // Stopping a Board Task's Run also stops the Subagents its Task
+            // owns: the Task cannot settle while a child lane keeps working.
+            {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
+                    &state, active.id,
+                ));
+            }
             let appended = crate::commit::append(
                 context.store,
                 command_id,

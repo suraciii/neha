@@ -785,7 +785,7 @@ pub(super) async fn task_cancel(
         return Ok(outcome);
     }
     loop {
-        let run_id = {
+        let (run_id, group, thread, bot) = {
             let state = context
                 .state
                 .read()
@@ -796,9 +796,16 @@ pub(super) async fn task_cancel(
                     "only the Task owner or a Group manager changes it",
                 ));
             }
-            view.active_run
+            // The Bot comes from the Task's own claim: the bound Run may have
+            // ended and left Hot while its Subagents still work, and canceling
+            // the Task must still reach them.
+            let bot = view.claimed_by.or_else(|| {
+                view.active_run
+                    .and_then(|run| state.runs.get(&run).map(|run| run.bot))
+            });
+            (view.active_run, view.group, view.thread, bot)
         };
-        let Some(run_id) = run_id else {
+        let (Some(run_id), Some(bot)) = (run_id, bot) else {
             return task_state(
                 context,
                 account,
@@ -809,22 +816,11 @@ pub(super) async fn task_cancel(
             )
             .await;
         };
-        let run = {
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            state
-                .runs
-                .get(&run_id)
-                .cloned()
-                .ok_or_else(|| ApiError::not_found("no such run"))?
-        };
-        let _gate = context.runs.gate(run.bot).await;
+        let _gate = context.runs.gate(bot).await;
         // The Run writer holds the same gate, so this second read is the one
         // the append settles. A completion that won the race leaves nothing
         // to cancel and must not leave a canceled Task with a live Run.
-        let (owner, still_bound) = {
+        let (owner, still_bound, active) = {
             let state = context
                 .state
                 .read()
@@ -835,27 +831,38 @@ pub(super) async fn task_cancel(
                     "only the Task owner or a Group manager changes it",
                 ));
             }
-            let run = state
+            // A bound Run that already ended writes nothing more; its Task is
+            // canceled all the same, and the Subagents it spawned still stop.
+            let active = state
                 .runs
                 .get(&run_id)
-                .ok_or_else(|| ApiError::not_found("no such run"))?;
-            if !run.status.is_active() && run.status != crate::state::RunStatus::Cancelled {
-                return Err(ApiError::invalid_argument(
-                    "the Task's Run already finished; reopen or inspect the Task",
-                ));
-            }
-            (view.owner, view.active_run == Some(run_id))
+                .filter(|run| run.status.is_active())
+                .cloned();
+            (view.owner, view.active_run == Some(run_id), active)
         };
         if !still_bound {
             continue;
         }
         let result = json!({"task": task_id, "state": TaskState::Canceled});
-        let (mut drafts, confirmation) = if run.status == crate::state::RunStatus::Cancelled {
-            (Vec::new(), None)
+        let (mut drafts, confirmation) = if let Some(run) = &active {
+            let (drafts, confirmation) = crate::bot::commands::runs::stop_end_events(context, run)?;
+            (
+                drafts,
+                Some((run.settles_command, run.command, confirmation)),
+            )
         } else {
-            let (drafts, confirmation) =
-                crate::bot::commands::runs::stop_end_events(context, &run)?;
-            (drafts, Some(confirmation))
+            (Vec::new(), None)
+        };
+        // Cancel always stops the Task's Subagent lanes, even when the bound
+        // Run already ended and has no end left to write.
+        {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            drafts.extend(crate::bot::commands::subagents::cancel_thread_subagents(
+                &state, group, thread, bot,
+            ));
         };
         drafts.insert(
             0,
@@ -880,10 +887,10 @@ pub(super) async fn task_cancel(
             drafts,
             Some(result.clone()),
             confirmation
-                .map(|confirmation| {
+                .map(|(settles_command, command, confirmation)| {
                     crate::commands::maybe_settle_legacy_command(
-                        run.settles_command,
-                        run.command,
+                        settles_command,
+                        command,
                         confirmation,
                     )
                 })
@@ -896,7 +903,7 @@ pub(super) async fn task_cancel(
         return Ok(Outcome {
             committed: appended.events.last().map(|event| event.seq),
             result,
-            queued: vec![run.bot],
+            queued: vec![bot],
             events: appended.events,
         });
     }

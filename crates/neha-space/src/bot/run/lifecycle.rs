@@ -752,6 +752,14 @@ pub(crate) async fn fail_run_locked(
             .into_draft(),
         );
     }
+    // A failed Board Task Run leaves no child lane running: the Task fails in
+    // the same transaction, and a Subagent that kept working would be an
+    // orphan after settlement.
+    if let Ok(state) = state.read() {
+        drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
+            &state, run.id,
+        ));
+    }
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
