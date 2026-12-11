@@ -809,6 +809,7 @@ async fn an_offline_local_computer_does_not_block_another_bot() {
     let (base, script, provider_task) = scripted_provider().await;
     let directory = tempfile::tempdir().unwrap();
     let mut computer = local_computer(directory, &base, &script);
+    script.say("I can answer without my laptop.");
     script.say("The hosted Bot answered.");
 
     // A second Bot works on a Hosted Computer inside the Space.
@@ -819,31 +820,28 @@ async fn an_offline_local_computer_does_not_block_another_bot() {
     );
     let helper_chat = field(&created, "Chat:");
 
-    // The Local Computer leaves, so its Bot's Message waits in the record.
+    // The Local Computer leaves, but a purely textual Message still starts
+    // its Model turn instead of waiting in the record.
     computer.daemon.kill();
     wait_for_computer_offline(&computer.home, &computer.credential, &computer.computer);
-    let (mut waiting, stdout, _stderr) = spawn_cli(
+    let answered = run(
         &computer.home,
         &computer.credential,
         &["chat", "send", "--chat", &computer.chat, "are you there?"],
     );
-    let mut output = String::new();
-    read_until(&stdout, &mut output, "queued (position 1)");
+    assert!(
+        answered.contains("I can answer without my laptop."),
+        "{answered}"
+    );
 
-    // The unrelated Hosted Bot still answers while that run waits.
+    // The unrelated Hosted Bot still answers too.
     let answered = run(
         &computer.home,
         &computer.credential,
         &["chat", "send", "--chat", &helper_chat, "are you free?"],
     );
     assert!(answered.contains("The hosted Bot answered."), "{answered}");
-    assert!(
-        waiting.try_wait().unwrap().is_none(),
-        "the queued send must still wait behind the offline Computer:\n{output}"
-    );
 
-    let _ = waiting.kill();
-    let _ = waiting.wait();
     drop(computer);
     provider_task.abort();
 }

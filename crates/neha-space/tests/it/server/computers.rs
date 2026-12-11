@@ -246,47 +246,102 @@ async fn a_disconnected_computer_leaves_its_action_unknown_and_goes_offline() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_waits_for_an_offline_computer_and_starts_when_it_connects() {
+async fn a_run_does_not_wait_for_an_offline_computer() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task) = scripted_provider(vec![
-        tool("shell", json!({"command": "echo hi"})),
-        text("done"),
-    ])
-    .await;
+    let (base, provider_task, gates, _recorded) =
+        gated_provider(vec![hold("answered without the computer")]).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (computer, _machine) = paired_computer(&mut socket, &running).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
 
-    // No daemon is connected: the run must wait, not fail and not overtake.
-    let queued = submit(&mut socket, chat, "run echo", None).await;
+    // No daemon is connected, but an interactive Run no longer waits at the
+    // queue entry: it starts its Model turn at once.
+    let queued = submit(&mut socket, chat, "hello", None).await;
     let run = run_of(&queued);
-    assert_eq!(show_run(&mut socket, run).await["status"], "queued");
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let shown = wait_status(&mut socket, run, "running").await;
     assert_eq!(
-        show_run(&mut socket, run).await["status"],
-        "queued",
-        "an offline Computer holds its queue"
+        shown["status"], "running",
+        "the Run starts without a Computer"
+    );
+    gates[0].open();
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "answered without the computer"
     );
 
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut socket, computer).await;
-    allow_first_use(&mut socket, chat).await;
-    let (id, named, _action) = match next_host_frame(&mut device).await {
-        HostFrame::Action {
-            id, bot, action, ..
-        } => (id, bot, action),
-        other => panic!("expected an action frame, got {other:?}"),
-    };
-    assert_eq!(named, bot.to_string());
-    reply_action(&mut device, id, ActionStatus::Succeeded, "hi").await;
-
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
-    device.close(None).await.unwrap();
     provider_task.abort();
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_computer_that_is_offline_answers_without_a_card() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            text("hello from the offline chat"),
+            tool("shell", json!({"command": "pwd"})),
+            text("Your laptop is offline, so I did not run that"),
+        ],
+    )
+    .await;
+
+    // The Local Computer leaves before any request. A purely textual answer
+    // needs no machine and asks no approval.
+    local.device.close(None).await.unwrap();
+    wait_offline(&mut local.socket, local.computer).await;
+
+    let chat_run = run_of(&submit(&mut local.socket, local.chat, "hello", None).await);
+    assert_eq!(
+        wait_run(&mut local.socket, chat_run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        requested_approvals(&running, chat_run).await.is_empty(),
+        "an offline Local Computer asks no approval for a chat answer"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "hello from the offline chat"
+    );
+
+    // A Computer tool is refused before the card and recorded as a failed
+    // action; the Model then answers from the refusal.
+    let tool_run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    let finished = wait_run(&mut local.socket, tool_run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert!(finished["approval"].is_null(), "{finished}");
+    let actions = finished["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{finished}");
+    assert_eq!(actions[0]["status"], "failed", "{finished}");
+    assert!(
+        actions[0]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("offline")),
+        "the tool row records why it could not run: {finished}"
+    );
+    assert!(
+        requested_approvals(&running, tool_run).await.is_empty(),
+        "an offline Local Computer refuses before a card"
+    );
+    assert!(
+        approvals_in(&mut local.socket, Some(local.chat))
+            .await
+            .is_empty(),
+        "the Chat holds no approval card"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "Your laptop is offline, so I did not run that"
+    );
+
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 
@@ -1228,13 +1283,18 @@ async fn a_queued_run_follows_its_bot_to_another_computer() {
     let mut device = connect_computer(&running, &new_machine, new).await;
     wait_online(&mut socket, new).await;
 
-    // The old Computer is offline, so the run waits for it.
+    // Hold the Bot's pump before it takes the admit lock: the request waits
+    // in the queue and no Computer is chosen for it yet.
+    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
     let queued = submit(&mut socket, chat, "run pwd", None).await;
     let run = run_of(&queued);
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches its pre-admission pause");
+    assert_eq!(queued["status"], "queued");
     assert_eq!(show_run(&mut socket, run).await["status"], "queued");
 
-    // Moving the Bot wakes its pump: the waiting run starts on the new
+    // Moving the Bot wakes its pump: the queued run starts on the new
     // Computer without the old one ever connecting.
     let moved = command(
         &mut socket,
@@ -1243,6 +1303,7 @@ async fn a_queued_run_follows_its_bot_to_another_computer() {
     )
     .await;
     assert_eq!(moved["bot"]["computer"], json!(new));
+    release.notify_one();
     allow_first_use(&mut socket, chat).await;
     let (id, named, action) = match next_host_frame(&mut device).await {
         HostFrame::Action {
@@ -1684,26 +1745,22 @@ async fn a_waiting_run_on_an_offline_computer_resumes_when_the_computer_returns(
     wait_online(&mut socket, a).await;
     wait_online(&mut socket, b).await;
 
-    // A leaves before the queue forms, so both requests queue and then run
-    // on A when it returns. The first asks for its approval and the run behind
-    // it answers instead of waiting.
-    a_device.close(None).await.unwrap();
-    wait_offline(&mut socket, a).await;
+    // The first request asks before its action and waits. The request behind
+    // it answers while the first waits: a waiting run does not hold the queue.
     let waiting = submit(&mut socket, chat, "run pwd", None).await;
     let waiting = run_of(&waiting);
-    let later = submit(&mut socket, chat, "hello", None).await;
-    let later = run_of(&later);
-    let mut a_device = connect_computer(&running, &a_machine, a).await;
-    wait_online(&mut socket, a).await;
     let approval: Id =
         serde_json::from_value(approval_for_run(&mut socket, waiting).await["approval"].clone())
             .unwrap();
+    let later = submit(&mut socket, chat, "hello", None).await;
+    let later = run_of(&later);
     assert_eq!(wait_run(&mut socket, later).await["status"], "succeeded");
     assert_eq!(last_message(&mut socket, chat).await["text"], "done on b");
     assert_eq!(show_run(&mut socket, waiting).await["status"], "waiting");
 
-    // The Bot moves to B while its allowed run waits on A. The allowed run
-    // waits for A instead of failing, and A's return runs its action once.
+    // A leaves while its allowed Run waits, and the Bot moves to B. The Run
+    // keeps the Computer it started on, so its granted action waits for A
+    // instead of running on B or failing.
     a_device.close(None).await.unwrap();
     wait_offline(&mut socket, a).await;
     command(
@@ -1719,7 +1776,12 @@ async fn a_waiting_run_on_an_offline_computer_resumes_when_the_computer_returns(
         shown["error"].is_null(),
         "the allowed run just waits: {shown}"
     );
+    assert!(
+        started_actions(&running, waiting).await.is_empty(),
+        "the granted action does not reach the Computer that left"
+    );
 
+    // A's return runs the granted action once, on A.
     let mut a_device = connect_computer(&running, &a_machine, a).await;
     wait_online(&mut socket, a).await;
     let action = answer_next_action(&mut a_device, "out").await;

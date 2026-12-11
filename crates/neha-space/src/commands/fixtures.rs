@@ -51,15 +51,6 @@ impl TestSpace {
         Self::open_with(None).await
     }
 
-    /// Opens a Space whose command plane runs worker-backed Hosted Computers.
-    ///
-    /// A test that wakes a Hosted Computer supplies the Worker runtime, so the
-    /// plane takes the worker-backed branch and its links serve Hosted
-    /// Computer channels.
-    pub(crate) async fn open_with_worker(worker: Arc<crate::workers::WorkerRuntime>) -> Self {
-        Self::open_with(Some(worker)).await
-    }
-
     async fn open_with(worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>) -> Self {
         let hosted_workers = worker_runtime.is_some();
         let directory = tempfile::tempdir().unwrap();

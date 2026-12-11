@@ -105,9 +105,9 @@ stateDiagram-v2
     Stopped --> [*]: the final slice settles and the Workspace stays
 ```
 
-`WorkerPhase` keeps its three values, and draining is a runtime mark with a reason and an optional deadline. A draining Computer refuses every new Run, Step, Action, and Watch; a Worker that reconnects while draining stops before it serves.
+`WorkerPhase` keeps its three values, and draining is a runtime mark with a reason and an optional deadline. A draining Computer refuses every new Computer Action, Hosted Watcher check, and Watch; a purely textual Run is not refused. A Worker that reconnects while draining stops before it serves.
 
-A Model debit that spends the last credit or reaches the owner's limit marks the same drain at once, without waiting for the next slice.
+A Model debit that spends the last credit or reaches the owner's limit marks the same drain at once, without waiting for the next slice. A purely textual Run is not refused by that drain; its next Computer tool answers with the reason.
 
 ## Schema and compatibility
 

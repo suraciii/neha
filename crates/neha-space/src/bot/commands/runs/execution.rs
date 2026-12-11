@@ -33,13 +33,48 @@ use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::model::ModelClient;
-use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
+use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
 use crate::secrets::Secrets;
 use crate::state::RunStatus;
 use crate::store::ProjectedStore;
 
 use super::recovery::CommandRecovery;
 use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
+
+/// Builds the lazy Computer authority for one Run.
+///
+/// The connector owns the billing, Worker, queue, and cancel seams; the
+/// Runtime that wraps it binds only when a tool first needs the machine.
+fn lazy_connector(
+    deps: &RunDeps,
+    pending: &PendingRun,
+    computer: Id,
+    owner: Id,
+    hosted: bool,
+    reason: &'static str,
+) -> Arc<RemoteConnector> {
+    let budget = deps.plane.state.read().ok().and_then(|state| {
+        state
+            .runs
+            .get(&pending.run)
+            .and_then(|run| run.budget_deadline)
+    });
+    Arc::new(RemoteConnector::new(
+        computer,
+        owner,
+        pending.acting,
+        pending.run,
+        hosted,
+        reason,
+        Arc::clone(&deps.plane.links),
+        deps.plane.worker_runtime.clone(),
+        deps.plane.compute_meter.clone(),
+        Arc::clone(&deps.plane.runs),
+        deps.plane.state.clone(),
+        deps.plane.runs.stop_changes(),
+        budget,
+    ))
+}
 
 /// Runs one quiet Watcher check without calling the Model.
 ///
@@ -120,24 +155,18 @@ pub(crate) async fn finish_quiet_run(
         .ok()
         .and_then(|state| state.computers.get(&pending.computer).cloned());
     let kind = computer_view.as_ref().map(|view| view.kind.clone());
-    let shared =
-        computer_view.is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
+    let shared = computer_view
+        .as_ref()
+        .is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
     let inner = match (kind.as_deref(), links.hosted_workers()) {
         (Some("local"), _) | (Some("hosted"), true) => {
-            let Some(link) = links.link(pending.computer) else {
-                return finish_quiet_terminal(
-                    store,
-                    state,
-                    &pending,
-                    runs,
-                    false,
-                    "the Computer is offline",
-                )
-                .await;
-            };
+            let hosted = kind.as_deref() == Some("hosted");
+            let owner = computer_view
+                .as_ref()
+                .map_or(pending.acting, |view| view.owner);
             RunRuntime::Remote(
-                RemoteRuntime::new(
-                    link,
+                RemoteRuntime::lazy(
+                    lazy_connector(deps, &pending, pending.computer, owner, hosted, "watcher"),
                     pending.bot.id,
                     links.ids(),
                     tool_timeout.saturating_add(TIMEOUT_GRACE),
@@ -625,14 +654,11 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         if log.pod_draining() {
             return Err("the Pod is draining".to_owned());
         }
-        match log.draining_refusal() {
-            // A drained Computer pays for no more Model work: the compaction
-            // before the first step ends the Run with the drain reason instead.
-            Some(reason) => Err(reason),
-            None => match log.budget_exceeded() {
-                Some(budget) => Err(budget.message()),
-                None => Ok(()),
-            },
+        // Hosted Compute draining refuses Computer tools, not the compaction
+        // that prepares a textual step.
+        match log.budget_exceeded() {
+            Some(budget) => Err(budget.message()),
+            None => Ok(()),
         }
     };
     let meter = build_run_usage_meter(deps, &pending);
@@ -738,16 +764,17 @@ pub(crate) async fn finish_run_with(
         .find(|(key, _)| key == "NEHA_BOT_TOKEN")
         .map(|(_, value)| value.clone());
     // The Computer's kind picks the runtime: a hosted Computer runs inside
-    // the Space, a local one across its channel. The queue never starts a run
-    // whose local Computer is offline; starting one here anyway fails it the
-    // way a User would see a Computer that went away.
+    // the Space, a local one across its lazy channel. A purely textual Run
+    // never binds, so an offline Local Computer does not block the Model; the
+    // first Computer tool answers with the bind failure.
     let computer_view = state
         .read()
         .ok()
         .and_then(|state| state.computers.get(&computer).cloned());
     let kind = computer_view.as_ref().map(|view| view.kind.clone());
-    let shared =
-        computer_view.is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
+    let shared = computer_view
+        .as_ref()
+        .is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
     let runtime = match (kind.as_deref(), links.hosted_workers()) {
         (Some("local"), _) | (Some("hosted"), true) => {
             if kind.as_deref() == Some("hosted") && pending.cwd.is_some() {
@@ -759,17 +786,13 @@ pub(crate) async fn finish_run_with(
                 };
                 return finish_completion(store, state, &pending, outcome, runs).await;
             }
-            let Some(link) = links.link(computer) else {
-                let outcome = RunOutcome::Reply {
-                    text: "I could not start my Computer: it is offline.".to_owned(),
-                    usage: neha::usage::Usage::default(),
-                    succeeded: false,
-                };
-                return finish_completion(store, state, &pending, outcome, runs).await;
-            };
+            let hosted = kind.as_deref() == Some("hosted");
+            let owner = computer_view
+                .as_ref()
+                .map_or(pending.acting, |view| view.owner);
             RunRuntime::Remote({
-                let mut runtime = RemoteRuntime::new(
-                    link,
+                let mut runtime = RemoteRuntime::lazy(
+                    lazy_connector(deps, &pending, computer, owner, hosted, "action"),
                     pending.bot.id,
                     links.ids(),
                     tool_timeout.saturating_add(TIMEOUT_GRACE),

@@ -1604,13 +1604,6 @@ impl Recorder for RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
-        // Hosted Compute may have drained this Run's Computer since its last
-        // Action. The check comes before every approval path: Auto review must
-        // not spend a Model call and no Card may be written for work the
-        // Computer can no longer finish.
-        if let Some(reason) = self.log.draining_refusal() {
-            return Err(LoopError::Refused(reason));
-        }
         // Listing the Computers a Run may use reads the projection and wakes
         // nothing, so it asks nobody.
         if call.tool == neha_loop::tools::LIST_COMPUTERS {
@@ -1919,13 +1912,6 @@ impl Recorder for RunRecorder<'_> {
         dispatched: &neha_loop::Dispatched,
         skipped: &[neha::record::SkippedCall],
     ) -> Result<(), LoopError> {
-        // Hosted Compute may have drained this Run's Computer since its last
-        // step. The Worker behind it is going away, so nothing more of the Run
-        // may start: the refusal ends the Run instead of failing one Action
-        // that the next step would only retry.
-        if let Some(reason) = self.log.draining_refusal() {
-            return Err(LoopError::Refused(reason));
-        }
         if !self
             .log
             .plane
@@ -2238,12 +2224,6 @@ impl Recorder for RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
-        // The same drain gate as `approve`: a durable memory write must not
-        // reach Auto review, a Card, or a wait once the Run's Computer is
-        // going away.
-        if let Some(reason) = self.log.draining_refusal() {
-            return Err(LoopError::Refused(reason));
-        }
         if !self.tainted
             || !matches!(
                 call.tool.as_str(),

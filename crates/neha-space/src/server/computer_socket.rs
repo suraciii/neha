@@ -1002,7 +1002,6 @@ async fn refuse_reconnecting_compute(
     session_id: Option<&str>,
 ) {
     runtime.mark_draining_with_code(computer, reason, code);
-    crate::bot::run::fail_queued_runs_on_computer(server, computer, reason).await;
     // Close the channel before the stop: no Action can leave after the refusal
     // and every pending request fails instead of waiting for a Worker that is
     // about to go away.

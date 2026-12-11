@@ -103,7 +103,7 @@ The machine keeps its pairings in one protected configuration file, `~/.config/n
 
 ## Revoke a machine
 
-`neha computer revoke <computer-id>` withdraws a Local Computer's access. The owner runs it from any signed-in client; the machine's daemon drops that Space's connection and its next reconnect is refused, so it stops retrying for that Space. Revocation is per Space: the daemon keeps serving the machine's other Spaces and exits only when every paired Space has revoked it or the User stops it. The Computer stays listed as offline, and its Bots wait.
+`neha computer revoke <computer-id>` withdraws a Local Computer's access. The owner runs it from any signed-in client; the machine's daemon drops that Space's connection and its next reconnect is refused, so it stops retrying for that Space. Revocation is per Space: the daemon keeps serving the machine's other Spaces and exits only when every paired Space has revoked it or the User stops it. The Computer stays listed as offline. Its Bots keep chatting, and each Computer tool answers offline.
 
 Revocation is not deletion: the Computer record and its Workspace stay. Pair the machine again to use it, which creates a new Computer; move Bots to it with `neha bot move`.
 
@@ -490,15 +490,15 @@ The command prints the Computer the Bot now works on. The Bot's memory, its Chat
 
 Files do not move. The old Computer keeps its Workspace, so work the Bot did not deliver stays there. The new Computer gives the Bot a directory of its own inside its Workspace; the first action there creates the directory when it does not exist, and a directory that already exists keeps its files. A Bot moved to a Local Computer asks for approval on its first action there; a Hosted Computer asks nothing.
 
-A run already under way finishes on the old Computer. A run that starts after the move uses the new Computer, including a request that was still waiting in the queue.
+A run already under way finishes on the old Computer. A run that starts after the move uses the new Computer, including a request that was still waiting in the queue for a reset or for Local Standing Work.
 
-The old Computer may be offline when you move the Bot. If the new Computer is offline too, the move is still recorded, and waiting work runs when it comes back.
+The old Computer may be offline when you move the Bot. If the new Computer is offline too, the move is still recorded; a purely textual Run still answers, and its Computer tools answer offline until the new machine is back.
 
 ## While the machine is offline
 
-A Local Computer is online while its daemon holds the channel to the Space. A process-local Hosted Computer is always online because it runs in the Space process. A worker-backed Hosted Computer is online only while its worker's channel is up; it may be asleep between runs. If a Computer is offline, `neha computer list` says so, and a Message sent to one of its Bots waits in the record until the Computer is online again.
+A Local Computer is online while its daemon holds the channel to the Space. A process-local Hosted Computer is always online because it runs in the Space process. A worker-backed Hosted Computer is online only while its worker's channel is up; it may be asleep between runs. If a Computer is offline, `neha computer list` says so. A Message still reaches the Model; a Local Computer tool answers offline, and a worker-backed Hosted Computer wakes on the first Computer tool.
 
-A worker-backed Hosted Computer wakes when it has queued work and stops after an idle period. The operator chooses the idle period and whether a Computer stays awake; [Run a Space in containers](container.md#hosted-computers) covers the settings. A run already in flight when the worker stops is recorded as failed or unknown, as for any Computer whose channel goes away.
+A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check, Watch, or Wake needs it, and stops after an idle period with no such demand. The operator chooses the idle period and whether a Computer stays awake; [Run a Space in containers](container.md#hosted-computers) covers the settings. A Computer Action already in flight when the worker stops is recorded as failed or unknown; a purely textual Run continues, and its next Computer tool wakes the worker again.
 
 On a worker-backed deployment, a worker-backed Hosted Computer may be renamed, woken, or stopped from the browser client's Settings → Personal → Personal Computers list, and an empty Hosted Computer may be deleted there. Choosing a Bot's chip on a Hosted Computer opens that Bot's Chat and Screen. Deleting a Hosted Computer that holds a Bot is refused until its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
@@ -506,7 +506,7 @@ The channel speaks version 12, and a Space accepts versions 11 and 12 during an 
 
 `neha chat send` waits up to 180 seconds for the run to end. If the run is still queued, the command stops with `the run did not end within 180s`, and the Message and its run stay in the record.
 
-When the daemon starts again with `neha computer run`, it reconnects and queued runs start. Read the Chat later for the reply; do not send the same Message again. `neha chat list` names the Chats, and `neha chat read <chat-id>` shows their Messages.
+When the daemon starts again with `neha computer run`, it reconnects; a Computer tool that was waiting for it can bind, and an already approved Local action resumes. Read the Chat later for the reply; do not send the same Message again. `neha chat list` names the Chats, and `neha chat read <chat-id>` shows their Messages.
 
 If the connection drops while an action runs, the Space records that action as unknown and fails the run. The Bot tells the Chat that it lost its Computer. The run does not resume.
 
@@ -555,7 +555,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - One machine may serve several Spaces. Each has its own pairing entry, Local Computer, and Workspace root; `neha computer unpair --space <url>` forgets one entry, and one Space's revocation leaves the others serving.
 - Moving a Bot does not carry its files: the old Computer keeps its Workspace, and the new one gives the Bot a directory of its own. Saving and restoring a Workspace are not available.
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
-- There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes and stops from its work and idle settings; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.
+- There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes on its first Computer tool and stops from its idle setting; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.
 - A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
 - A Hosted Computer runs its sandbox actions without asking unless an Ask rule names one; [Approvals](approvals.md) covers the gate for an action it runs.
 - An independent reviewer of approvals is not available.

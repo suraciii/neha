@@ -2007,16 +2007,12 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         if log.pod_draining() {
             return Err("the Pod is draining".to_owned());
         }
-        match log.draining_refusal() {
-            // Hosted Compute may have drained this Run's Computer since the
-            // last step. The next Provider attempt would be paid for on a
-            // Worker that is going away, so the Run ends before the request.
-            Some(reason) => Err(reason),
-            None => match log.budget_exceeded() {
-                Some(budget) => Err(budget.message()),
-                None if log.is_closed() => Err("the Space is closed".to_owned()),
-                None => Ok(()),
-            },
+        // Hosted Compute draining refuses Computer tools, not the Model. A
+        // textual step keeps its run alive; the next tool answers the refusal.
+        match log.budget_exceeded() {
+            Some(budget) => Err(budget.message()),
+            None if log.is_closed() => Err("the Space is closed".to_owned()),
+            None => Ok(()),
         }
     };
     let mut space_model = SpaceModel::new(
@@ -2214,16 +2210,11 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use neha::id::Id;
-    use neha::surface::ProviderProtocol;
     use serde_json::json;
 
     use super::settle_completion;
-    use crate::config::SecurityPolicy;
-    use crate::model::{ModelClient, SpaceModel};
-    use crate::state::{HotControlState, RunStatus, RunView, SharedState, State};
+    use crate::state::{RunView, SharedState, State};
 
     fn run_view(run: Id) -> RunView {
         let mut view: RunView = serde_json::from_value(json!({
@@ -2473,71 +2464,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["mcp__docs__child"],
             "a child Run rebuilds its loader answer and not a Memory answer"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_draining_computer_stops_the_next_model_step_before_the_provider() {
-        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
-            "http://127.0.0.1:1",
-            "secret",
-            false,
-            Duration::from_secs(60),
-        ))
-        .unwrap();
-        let computer = Id::new();
-        let mut run = crate::commands::fixtures::run_view(None);
-        run.computer = Some(computer);
-        run.status = RunStatus::Running;
-        let state = SharedState::from_state(HotControlState::default());
-        state.write().unwrap().runs.insert(run.id, run.clone());
-        worker.mark_draining(
-            computer,
-            "this Hosted Computer reached your monthly Space spending limit",
-        );
-
-        let guard = || match crate::bot::run::journal::draining_refusal(
-            Some(worker.as_ref()),
-            &state,
-            run.id,
-        ) {
-            Some(reason) => Err(reason),
-            None => Ok(()),
-        };
-        let client = ModelClient::new(SecurityPolicy::default()).unwrap();
-        // The address has no listener: a request that reached the Provider
-        // would fail as a transport error instead of the drain refusal.
-        let model = SpaceModel::new(
-            &client,
-            "http://127.0.0.1:9",
-            "",
-            "test-model",
-            "test-provider",
-            ProviderProtocol::ChatCompletions,
-            None,
-        )
-        .with_budget_guard(&guard);
-        let request = neha_loop::ModelRequest {
-            messages: vec![neha_loop::Message::user("go")],
-            tools: Vec::new(),
-            max_output: 64,
-            thinking: None,
-            continuation: None,
-            allow_empty: false,
-            disable_tools: false,
-        };
-
-        let failure = neha_loop::Model::complete(&model, request)
-            .await
-            .expect_err("the drained Computer refuses the next step");
-
-        assert!(
-            failure.budget_exceeded,
-            "the step ends before any Provider attempt: {failure:?}"
-        );
-        assert_eq!(
-            failure.detail,
-            "this Hosted Computer reached your monthly Space spending limit"
         );
     }
 }
