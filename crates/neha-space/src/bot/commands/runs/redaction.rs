@@ -63,6 +63,31 @@ impl crate::bot::run::ActionScrubber for Scrubbed {
     }
 }
 
+impl crate::bot::process_sessions::PrefixScrubber for Scrubbed {
+    fn scrub_prefix(&self, raw: &str, limit: usize) -> (String, usize) {
+        // Every match is replaced with the same marker `scrub_text` writes, so
+        // a window and a whole-result scrub agree on the final text.
+        let limit = limit.min(raw.len());
+        let mut text = String::new();
+        let mut cursor = 0;
+        for (start, end) in self.secrets.match_spans(raw) {
+            if start >= limit {
+                break;
+            }
+            if end > limit {
+                // This match crosses the answer's end. It is not emitted at
+                // all: the next read answers it once the whole match is known.
+                break;
+            }
+            text.push_str(&raw[cursor..start]);
+            text.push_str(crate::vault::REDACTED);
+            cursor = end;
+        }
+        text.push_str(&raw[cursor..limit]);
+        (text, limit)
+    }
+}
+
 /// Builds the bounded row stored for one normalized Provider capture.
 ///
 /// This entry point is for text that has already been redacted. A Run uses

@@ -129,6 +129,18 @@ impl CommandPlane {
         )
     }
 
+    /// Returns the managed process sessions this process knows about.
+    #[must_use]
+    pub(crate) fn process_sessions(&self) -> Arc<crate::bot::process_sessions::ProcessSessions> {
+        Arc::clone(
+            &self
+                .runtime
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .process_sessions,
+        )
+    }
+
     /// Returns whether the owning Space has stopped accepting work.
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
