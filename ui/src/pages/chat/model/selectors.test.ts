@@ -433,21 +433,21 @@ describe("chat selectors", () => {
         setup({
           groups: [group("g1")],
           questions: {
-            "q-other": question("q-other", { chat: "g1", acting: "u2" }),
-            "q-mine": question("q-mine", { chat: "g1", acting: "u1" }),
+            "q-a-other": question("q-a-other", { chat: "g1", acting: "u2" }),
+            "q-z-mine": question("q-z-mine", { chat: "g1", acting: "u1" }),
           },
           attention: {
-            questions: { "q-other": "g1", "q-mine": "g1" },
+            questions: { "q-a-other": "g1", "q-z-mine": "g1" },
             approvals: {},
             requests: {},
             takeovers: {},
           },
         }),
       ({ selectors }) => {
+        // The other member's wait sorts first; the old first-entry rule would
+        // report it, while the row must prefer this User's own wait.
+        expect(selectors.attentionEntries().map(attentionId)).toEqual(["q-a-other", "q-z-mine"]);
         expect(selectors.groupWaitingOn(group("g1"))).toBe("u1");
-        // The entry list itself keeps the Space's order; only the row's hint
-        // gives this User's own wait precedence.
-        expect(selectors.attentionEntries().map(attentionId)).toEqual(["q-mine", "q-other"]);
       },
     );
   });

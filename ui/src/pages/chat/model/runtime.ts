@@ -1349,6 +1349,20 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setActivity(null);
   }
 
+  // A Group's bounded Cards name no Run, so a Run's end cannot match them by
+  // id. Only the Space's attention answer can say whether one closed; both the
+  // ordinary and the Subagent end paths ask for that read.
+  function reconcileGroupAudience(run: string) {
+    const owner = runChats.get(run);
+    if (
+      owner !== undefined &&
+      chatState.groups.some((group) => group.id === owner) &&
+      (chatState.groupApprovals[owner] ?? []).some(isAudienceApproval)
+    ) {
+      queueAttentionRefresh();
+    }
+  }
+
   // The record says this Run ended. Only the Run still followed may settle the
   // Chat: a late answer about an earlier Run must not drop a newer one.
   function finishFollowing(
@@ -1856,23 +1870,27 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // still the best answer it can give: approvals and credential requests stay
   // authoritative, while Questions and takeovers keep their event state.
   async function calibrateLegacy(groups: Group[], session: number): Promise<void> {
-    let approvals: GroupApproval[] = [];
+    // Each read commits on its own. A failed read leaves that class's old
+    // projections and identities alone; only an answer, including an empty
+    // one, is authoritative.
+    let approvals: GroupApproval[] | null = null;
     try {
       approvals = await commands.command("approval_list", {});
     } catch {
-      // The read failed: the events remain the page's answer.
+      // The read failed: the events and the last answer remain the page's word.
     }
     if (session !== sessionGeneration) return;
-    const fullCards = approvals.filter((card): card is Approval => !isAudienceApproval(card));
+    const fullCards =
+      approvals?.filter((card): card is Approval => !isAudienceApproval(card)) ?? [];
     const groupCards = new Map<string, GroupApproval[]>();
-    for (const card of approvals) {
+    for (const card of approvals ?? []) {
       if (!isAudienceApproval(card)) continue;
       const conversation = approvalConversation(card);
       const cards = groupCards.get(conversation) ?? [];
       cards.push(card);
       groupCards.set(conversation, cards);
     }
-    rememberApprovalSeqs(setChatState, fullCards);
+    if (approvals !== null) rememberApprovalSeqs(setChatState, fullCards);
     const sentRequestRevisions = new Map(
       Object.keys(chatState.requests).map((id) => [id, vaultRequestRevisions.get(id) ?? 0]),
     );
@@ -1883,29 +1901,31 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         (request) => !isRequestAnswered(request) && !answeredRequests.has(request.request),
       ) ?? [];
     setChatState((draft) => {
-      for (const id of Object.keys(draft.pending)) {
-        if (!fullCards.some((card) => card.approval === id)) delete draft.pending[id];
-      }
-      for (const card of fullCards) draft.pending[card.approval] = card;
-      for (const group of groups) {
-        draft.groupApprovals[group.id] = mergeGroupApprovals(
-          groupCards.get(group.id) ?? [],
-          draft.groupApprovals[group.id] ?? [],
+      if (approvals !== null) {
+        for (const id of Object.keys(draft.pending)) {
+          if (!fullCards.some((card) => card.approval === id)) delete draft.pending[id];
+        }
+        for (const card of fullCards) draft.pending[card.approval] = card;
+        for (const group of groups) {
+          draft.groupApprovals[group.id] = mergeGroupApprovals(
+            groupCards.get(group.id) ?? [],
+            draft.groupApprovals[group.id] ?? [],
+          );
+        }
+        draft.attention.approvals = Object.fromEntries(
+          approvals
+            .filter((card) => !isAudienceApproval(card) || card.can_answer === true)
+            .map((card) => [card.approval, approvalConversation(card)]),
         );
       }
-      draft.attention.approvals = Object.fromEntries(
-        approvals
-          .filter((card) => !isAudienceApproval(card) || card.can_answer === true)
-          .map((card) => [card.approval, approvalConversation(card)]),
-      );
-      if (vault) {
+      if (vault !== null) {
         draft.attention.requests = Object.fromEntries(
           waitingRequests.map((request) => [request.request, request.chat]),
         );
       }
     });
     applyApprovalEvents();
-    if (vault) {
+    if (vault !== null) {
       adoptVault(vault);
       pruneCalibrationRequests(
         waitingRequests.map((request) => request.request),
@@ -2620,20 +2640,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // A Subagent's end takes the waits it asked for with it: its Card and
         // its identity leave before the background line does.
         forgetRunAttention(setChatState, run);
+        reconcileGroupAudience(run);
         forgetSubagentRun(run);
         forgetPlan(run);
         return;
       }
-      // A Group's bounded Cards name no Run, so only the Space's list can say
-      // whether this Run's end closed one. The debounced read reconciles them.
-      const ownerChat = runChats.get(run);
-      if (
-        ownerChat !== undefined &&
-        chatState.groups.some((group) => group.id === ownerChat) &&
-        (chatState.groupApprovals[ownerChat] ?? []).some(isAudienceApproval)
-      ) {
-        queueAttentionRefresh();
-      }
+      reconcileGroupAudience(run);
       // A Standing Work history row keeps its Run's later result. Refresh any
       // loaded history that contains this Run, including a quiet Watcher check.
       for (const [work, history] of Object.entries(chatState.standing.history)) {
@@ -3270,7 +3282,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     for (const request of waiting) noteVaultRequest(request);
     adoptVaultEntries(list.entries);
     setChatState((draft) => {
-      for (const request of waiting) draft.requests[request.request] = { ...request };
+      for (const request of waiting) {
+        draft.requests[request.request] = { ...request };
+        // This read is authoritative for the acting User's own requests; a
+        // calibration already in flight must not prune what it added.
+        draft.attention.requests[request.request] = request.chat;
+      }
     });
     applyRequestEvents();
   }
