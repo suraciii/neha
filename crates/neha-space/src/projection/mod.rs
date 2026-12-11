@@ -270,61 +270,7 @@ impl ProjectionRowKey {
     }
 }
 
-/// The Runs one cascade event removes, as a predicate the SQL writers apply
-/// without a Run view from Hot State.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum RunScope {
-    /// Every Run of one Bot, and every Run in a private Chat that Bot owns.
-    ///
-    /// The reducer removes `run.bot == bot || bot_chats.contains(run.chat)`.
-    /// An older `RunStarted` may name a Bot that differs from its Chat's Bot,
-    /// so the owned Chats are part of the exact scope rather than implied by
-    /// the Bot id.
-    Bot { bot: Id, chats: Vec<Id> },
-    /// Every Run in the listed private Chats of a removed User.
-    Chats(Vec<Id>),
-}
-
-impl RunScope {
-    /// Whether a Run of `bot` in `chat` belongs to this scope.
-    pub(crate) fn covers(&self, bot: Id, chat: Id) -> bool {
-        match self {
-            Self::Bot { bot: scope, chats } => *scope == bot || chats.contains(&chat),
-            Self::Chats(chats) => chats.contains(&chat),
-        }
-    }
-
-    /// The private Chats whose Messages and Files this cascade removes.
-    pub(crate) fn chats(&self) -> &[Id] {
-        match self {
-            Self::Bot { chats, .. } | Self::Chats(chats) => chats,
-        }
-    }
-
-    /// A stable identity for coalescing the mutation and naming its entity
-    /// delete. Owned Chats arrive sorted and deduplicated, so equal scopes
-    /// name equal keys.
-    pub(crate) fn key(&self) -> String {
-        match self {
-            Self::Bot { bot, chats } => format!(
-                "bot:{bot}:{}",
-                chats
-                    .iter()
-                    .map(Id::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            Self::Chats(chats) => format!(
-                "chats:{}",
-                chats
-                    .iter()
-                    .map(Id::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-        }
-    }
-}
+pub(crate) use crate::state::RunScope;
 
 /// A cascade event whose data could not be decoded into a Run scope.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]

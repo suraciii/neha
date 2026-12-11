@@ -24,6 +24,24 @@ use crate::state::{StandingWorkView, State, StateCollections};
 const MAX_OCCURRENCE_INTERVALS: usize = 256;
 const MAX_ORPHAN_QUIET_OCCURRENCES: usize = 256;
 
+/// One quiet Standing Work check Run needed to seed `WakeupState` occurrence
+/// logs and orphan-quiet tracking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WakeupQuietRun {
+    pub(crate) run: Id,
+    pub(crate) work: Id,
+    pub(crate) bot: Id,
+    pub(crate) chat: Id,
+    pub(crate) scheduled_at: Timestamp,
+}
+
+/// Bounded projection rows used by [`WakeupState::from_hot_and_projections`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WakeupHydration {
+    pub(crate) standing_firings: HashMap<Id, Vec<Timestamp>>,
+    pub(crate) quiet_runs: Vec<WakeupQuietRun>,
+}
+
 /// Non-Hot Standing Work scheduling history paired with Hot [`State`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WakeupState {
@@ -123,14 +141,14 @@ impl WakeupState {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn from_hot_and_projections(
         state: &State,
-        hydration: &crate::store::read::WakeupHydration,
+        hydration: &WakeupHydration,
     ) -> Result<Self, String> {
         Self::from_state_with_hydration(state, Some(hydration))
     }
 
     fn from_state_with_hydration(
         state: &State,
-        hydration: Option<&crate::store::read::WakeupHydration>,
+        hydration: Option<&WakeupHydration>,
     ) -> Result<Self, String> {
         let mut wakeup = Self::default();
         for (id, work) in &state.standing_work {

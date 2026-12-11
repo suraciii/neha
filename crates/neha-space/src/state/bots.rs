@@ -11,7 +11,7 @@ use neha::record::{
 };
 use std::collections::{BTreeSet, HashSet};
 
-use crate::projection::RunScope;
+use super::RunScope;
 
 use super::*;
 

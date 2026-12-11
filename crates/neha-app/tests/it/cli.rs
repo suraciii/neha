@@ -617,7 +617,7 @@ fn space_port(url: &str) -> u16 {
 fn canonical_local_origin(home: &Path, url: &str) -> String {
     format!(
         "http://{}:{}",
-        neha_host::hosting::local_domain(home),
+        neha_host::local_domain(home),
         space_port(url)
     )
 }

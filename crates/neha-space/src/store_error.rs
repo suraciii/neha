@@ -1,0 +1,70 @@
+//! The backend-neutral storage error type shared by storage primitives and
+//! Record backends.
+
+use neha::id::Id;
+use thiserror::Error;
+
+use crate::schema::SchemaError;
+
+/// The record cannot be read or written.
+#[derive(Debug, Error)]
+pub enum StoreError {
+    /// SQLite failed.
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+    /// The home could not be used.
+    #[error("home error: {0}")]
+    Home(#[from] crate::home::HomeError),
+    /// A command identifier was reused with different parameters.
+    #[error("command {0} was reused with different parameters")]
+    IdempotencyConflict(Id),
+    /// The record holds an authority event this version does not know.
+    #[error("this version must understand the recorded event kind {kind}")]
+    UpgradeRequired {
+        /// The unknown kind.
+        kind: String,
+    },
+    /// A stored value does not decode.
+    #[error("record is corrupt: {0}")]
+    Corrupt(String),
+    /// The writer task is gone.
+    #[error("record writer is gone")]
+    WriterGone,
+    /// Another process owns this PostgreSQL Space.
+    #[error("another process owns this Space")]
+    AlreadyOwned,
+    /// A command wrote no events.
+    #[error("a command must write at least one event")]
+    EmptyCommand,
+    /// A command was not claimed before its result was settled.
+    #[error("command {0} was not claimed")]
+    UnclaimedCommand(Id),
+    /// An event does not fit its kind's schema.
+    #[error("invalid event: {0}")]
+    InvalidEvent(String),
+    /// The commit plan refused the batch before anything was written.
+    #[error("the event batch was refused before commit: {0}")]
+    ProjectionRejected(String),
+    /// The committed batch could not be applied to the live projection.
+    #[error("the committed event batch could not be applied: {0}")]
+    FatalProjection(String),
+    /// COMMIT failed and the database outcome is unknown.
+    #[error("the commit outcome is unknown: {0}")]
+    CommitUnknown(String),
+    /// The Space no longer accepts appends.
+    #[error("this Space is closed")]
+    Closed,
+    /// The database schema cannot be created or is newer than this build.
+    #[error("schema error: {0}")]
+    Schema(#[from] SchemaError),
+}
+
+impl StoreError {
+    /// Whether callers must not compensate external effects for this failure.
+    pub(crate) const fn is_fatal(&self) -> bool {
+        matches!(
+            self,
+            Self::FatalProjection(_) | Self::CommitUnknown(_) | Self::Closed
+        )
+    }
+}

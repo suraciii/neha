@@ -1,20 +1,69 @@
-//! The Control Plane: Accounts, Host Sessions, passkeys, Authenticators,
-//! Space directory, Deployment Providers, credits, and database migration.
+//! The Control Plane and Deployment runtime: Accounts, Host Sessions, passkeys,
+//! Authenticators, Space directory, Deployment Providers, credits, live Space
+//! lifecycle, and database migration.
 //!
 //! `neha-host` sits strictly above [`neha_space`]: it implements the narrow
 //! Control Plane seams declared in [`neha_space::seam`] and manages Space
 //! lifecycle without [`neha_space`] depending on `neha-host`, `neha-host-api`,
 //! `webauthn-rs`, or `argon2`.
 
-pub mod auth_state;
-pub mod authenticator;
-pub mod hosting;
+pub mod auth;
+pub(crate) mod control_plane;
 #[cfg(feature = "postgres")]
 pub mod migrate;
-pub mod passkey;
-pub(crate) mod password;
 #[cfg(feature = "postgres")]
 pub mod postgres;
+pub(crate) mod runtime;
+pub(crate) mod store;
+pub(crate) mod types;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) use auth::password;
+pub use auth::state as auth_state;
+pub use auth::{authenticator, passkey};
+pub use control_plane::address;
+pub use control_plane::credits::{
+    AdminBillingConfigPatch, AdminComputerUsageRow, AdminCreditAdjustmentResponse,
+    AdminCreditBalanceView, AdminCreditsOverview, AdminDailyUsage, AdminModelUsageRow,
+    AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUsageSummary,
+};
+pub use control_plane::providers::{
+    AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
+    AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderView, AdminUpdateModelRequest,
+};
+pub use control_plane::recovery::{
+    RecoveredAccount, RecoveryError, recover_authenticator, recover_password,
+};
+#[cfg(feature = "postgres")]
+pub use control_plane::recovery::{recover_authenticator_postgres, recover_password_postgres};
+pub use control_plane::routes::{
+    AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
+    AdminModelUpdatedResponse, AdminModelsResponse, AdminPreviewModelsResponse,
+    AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
+    AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
+    BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
+    EmailChangeResponse, HostMe, HostSpaceMemberView, HostSpaceMembersResponse,
+    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete,
+    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+};
+pub use control_plane::security::HostLogin;
+pub use runtime::{DeploymentRuntime, DrainPolicy, Hosting, RunningHosting, local_domain};
+pub use store::{
+    DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
+    DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAccount, HostDeploymentConfig,
+    HostError, HostInvitation, HostModelRecord, HostProviderRecord, HostSession, HostSpace,
+    HostSpaceCreditGrant, HostSpaceCreditRecord, HostSpaceInvitation, HostSpaceInvitationSummary,
+    HostSpaceMember, HostStore, MAX_SPACE_INVITATION_MAX_USES, SessionRevocation,
+    SpaceInvitationStatus, SpaceLeave, invalidate_restored_host_credentials,
+};
+pub use types::{
+    AdmissionSettings, Config, EmailOtpOutcome, HostingError, MailTransport, Mailer,
+    OpenRegistration, Role, SPACE_RETENTION, SmtpScheme, SmtpUrl, SpaceInvitationInfo,
+    SpaceInvitationRegistration, reject_legacy_home,
+};
 
 /// Offline deployment migration entry points.
 pub mod deployment {
@@ -26,9 +75,9 @@ pub mod deployment {
 /// The Control Plane Host schema version this build writes.
 pub const HOST_SCHEMA_VERSION: i64 = 12;
 
+pub use auth::passkey::MAX_PASSKEYS;
+pub use auth::password::MIN_PASSWORD_BYTES;
 pub use neha_host_api::RegistrationMode;
-pub use passkey::MAX_PASSKEYS;
-pub use password::MIN_PASSWORD_BYTES;
 
 #[cfg(feature = "postgres")]
 pub use migrate::{MigrationError, MigrationReport, migrate_database};
@@ -51,8 +100,9 @@ pub fn registration_mode_from_env() -> Result<RegistrationMode, neha_space::Conf
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
-    pub use super::authenticator::test_support as authenticator;
-    pub use super::hosting::test_support as hosting;
+    pub use super::auth::authenticator::test_support as authenticator;
+    pub use super::runtime::test_support as hosting;
+    pub use super::runtime::{pause_unfreeze_cleanup_for_test, unfreeze_done_for_test};
 
     /// PostgreSQL fixtures covering both Space and Host schemas.
     #[cfg(feature = "postgres")]
@@ -70,6 +120,6 @@ pub mod test_support {
 
     /// Hashes a password with Argon2id for fixtures that seed a legacy account row.
     pub fn password_hash(password: &str) -> String {
-        super::password::hash_password(password).expect("the test password hash")
+        super::auth::password::hash_password(password).expect("the test password hash")
     }
 }

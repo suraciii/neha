@@ -47,7 +47,7 @@ pub use crate::authority::{canonical_authority, same_authority};
 #[doc(hidden)]
 pub const DEFAULT_TOOL_TIMEOUT: Duration = neha_computer::local::DEFAULT_TIMEOUT;
 use crate::secrets::SecretsError;
-pub use crate::space::Running;
+use crate::space::Running;
 use crate::state::State as SpaceState;
 use crate::store::StoreError;
 use crate::ticket::{PairLimiter, TicketError};

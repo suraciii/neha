@@ -9,7 +9,7 @@ use sqlx::postgres::PgConnection;
 
 use super::*;
 use crate::postgres::{PgQuery, space_raw_query, space_raw_query_scalar};
-use crate::store::StoreError;
+use crate::store_error::StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_BINDS: usize = 65_535;
