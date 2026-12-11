@@ -227,6 +227,33 @@ fn normalize_rule(
     if tool.is_empty() {
         return Err(ApiError::invalid_argument("a rule needs a tool"));
     }
+    let plain_rule = server.is_none() && skill.is_none() && script.is_none();
+    // A managed start is a shell command under the same fence, so the lasting
+    // rule a User writes for it is the `shell` rule the approval path reads.
+    // Stored under the tool's own name it could never match, and the command
+    // would run without the ask the User wrote.
+    let tool = if plain_rule {
+        neha_loop::tools::approval_tool(&tool).to_owned()
+    } else {
+        tool
+    };
+    // Reading, writing, stopping, or listing a session the Run already started
+    // asks no approval and reads no rule: the Computer refuses any request
+    // that does not name this Run's own session. A lasting rule for one of
+    // them could therefore never match, so it is refused instead of recorded.
+    if plain_rule
+        && matches!(
+            tool.as_str(),
+            neha_loop::tools::PROCESS_READ
+                | neha_loop::tools::PROCESS_WRITE
+                | neha_loop::tools::PROCESS_STOP
+                | neha_loop::tools::PROCESS_LIST
+        )
+    {
+        return Err(ApiError::invalid_argument(format!(
+            "the {tool} tool asks no approval, so a lasting rule could never match; a managed start is covered by a shell rule, and the rest of a session is steered without one"
+        )));
+    }
     // A lasting rule covers a Computer action; a record tool is an operation
     // the rules never see. A Vault tool is one too: its call never asks the
     // approvals, so a rule about it could never match. A management tool is a
