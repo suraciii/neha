@@ -1459,6 +1459,16 @@ pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
     /// Binds the Deployment key used to populate `space_members.subject` on writes.
     fn set_subject_key(&self, _key: [u8; 32]) {}
 
+    /// Returns the PostgreSQL control pool, when this backend has one.
+    ///
+    /// The channel manager opens a Space's Record outside a runtime on a Pod
+    /// that may not own it; a PostgreSQL Space then needs the same control
+    /// pool the Host store uses for leases and envelopes.
+    #[cfg(feature = "postgres")]
+    fn control_pool(&self) -> Option<sqlx::PgPool> {
+        None
+    }
+
     /// Invalidates a Space's old owner before a lifecycle action.
     fn bump_space_fencing(&self, _space_id: Id) -> BoxFuture<'_, Result<u64, HostError>> {
         Box::pin(async { Ok(0) })
@@ -1628,6 +1638,12 @@ impl HostStore {
         &self,
     ) -> Result<Option<HostMaintenanceLock>, HostError> {
         self.backend.try_maintenance_lock().await
+    }
+
+    /// Returns the PostgreSQL control pool, when this deployment has one.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn control_pool(&self) -> Option<sqlx::PgPool> {
+        self.backend.control_pool()
     }
 
     /// Takes the cross-process transfer/departure serialization lock for one Space.

@@ -801,6 +801,31 @@ A lost Conversation or Bot access removes the item. A lost `Post` role removes a
 
 The list is live: answering, skipping, an expiry, or a Run ending removes the item from the next read, and no command records attention state.
 
+## Chat channels
+
+[Chat channel](../channel/product.md) owns what a bound WeChat account does in a Chat. The CLI connects, inspects, retargets, and disconnects the signed-in User's connection.
+
+| Command | What it does |
+| --- | --- |
+| `neha channel list` | Prints each channel kind, whether the caller is connected, its state, sync mode, target Bot, and whether the proactive window is open |
+| `neha channel connect wechat [--bot <bot>]` | Starts a QR login and waits for the scan; `--bot` names the target |
+| `neha channel status [wechat]` | Prints one connection's state, target Bot, external account, and last error |
+| `neha channel target wechat <bot>` | Sets the target Bot without a new scan |
+| `neha channel set wechat --sync smart\|wechat-only` | Sets the sync mode, where `smart` is the default |
+| `neha channel disconnect wechat` | Removes the connection and its sealed token after confirmation |
+
+A `<bot>` reads a Bot name first, then an id the caller MAY use, and `--bot` accepts the same value.
+
+`neha channel connect wechat` is refused before WeChat 8.0.70. It prints the QR code and the `qrcode_content` as text, then waits until the scan confirms, the code expires, or five minutes pass.
+
+The command prints the connection's state and target when it confirms. A refused scan or an expired code exits non-zero and changes no connection.
+
+`neha channel status wechat` reads `GET /api/channels`; without a kind it prints every connection of the selected Space.
+
+`neha channel list` prints `enabled: off` when the Operator turned the channel off. Every other `neha channel` command then refuses because the channel is unavailable.
+
+A disconnect needs the connected kind and confirmation. `neha channel disconnect wechat` removes the connection, its token, and its record of which Runs came from WeChat.
+
 ## Automations
 
 [Bot](../bot/product.md#automations) owns what an Automation does and who MAY manage it. The CLI lists and manages the same Automations as the Bot's details panel.

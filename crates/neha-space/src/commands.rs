@@ -374,6 +374,9 @@ pub struct CommandContext<'a> {
     pub blobs: &'a Blobs,
     /// The Provider keys.
     pub secrets: &'a Secrets,
+    /// The Space's external chat connections, when this command runs in a
+    /// Space server (tests and fixtures may not build the channel state).
+    pub(crate) channels: Option<&'a crate::channel::Channels>,
     /// Accounts, device tokens, and pairings.
     pub identity: &'a Identity,
     /// The live Computer channels.

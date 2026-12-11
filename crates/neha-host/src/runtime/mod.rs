@@ -1495,6 +1495,10 @@ impl DeploymentRuntime {
             }))
         };
 
+        // The channel manager polls this deployment's Spaces from one process
+        // task. It holds only a Weak runtime and is deliberately detached.
+        drop(crate::channel::spawn(Arc::downgrade(&self)));
+
         Ok(RunningHosting {
             addr,
             hosting: Arc::clone(&self),

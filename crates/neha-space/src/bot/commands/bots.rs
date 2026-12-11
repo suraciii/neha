@@ -1184,12 +1184,43 @@ pub(crate) async fn bot_delete_inner(
     }
     drop(guards);
 
+    // A deleted Bot must not stay a channel's target: the connection is
+    // revoked here, credentials included, so nothing posts to a removed Bot.
+    if let Err(error) = revoke_channel_target(context, bot).await {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.target_revoke_failed",
+            error = %error,
+            "a deleted Bot's channel connection could not be revoked"
+        );
+    }
+
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
         queued,
         events: appended.events,
     })
+}
+
+/// Revokes every channel connection whose target is one deleted Bot.
+async fn revoke_channel_target(
+    context: &CommandContext<'_>,
+    bot: Id,
+) -> Result<(), crate::store::StoreError> {
+    let store = context.store.record();
+    for row in store.channel_connections().await? {
+        if row.target_bot_id != Some(bot) {
+            continue;
+        }
+        store
+            .delete_channel_connection_with_secret(row.id, crate::channel::secret_name(row.id))
+            .await?;
+        if let Some(channels) = context.channels {
+            channels.forget_connection(row.id);
+        }
+    }
+    Ok(())
 }
 
 /// Changes who else may use a Bot.

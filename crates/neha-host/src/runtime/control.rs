@@ -523,11 +523,6 @@ impl Hosting {
                 Ok(StatusCode::NO_CONTENT)
             }
             ControlRequest::AccountFreeze { account_id, .. } => {
-                if !self.cp.proxy.deployment().is_cluster()
-                    && self.spaces.lock().await.get(&space_id).is_none()
-                {
-                    return Ok(StatusCode::NO_CONTENT);
-                }
                 let account = self
                     .cp
                     .store
@@ -536,6 +531,23 @@ impl Hosting {
                     .ok_or_else(|| HostingError::NotFound("no such Account"))?;
                 if account.status != "disabled" {
                     return Ok(StatusCode::CONFLICT);
+                }
+                // A frozen Account keeps no channel credential, whether or not
+                // this Pod still has the Space open.
+                if let Err(error) = self.disable_user_channels(space_id, *account_id).await {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.user_disable_failed",
+                        space = %space_id,
+                        account = %account_id,
+                        error = %error,
+                        "a frozen Account's channel connection could not be disabled"
+                    );
+                }
+                if !self.cp.proxy.deployment().is_cluster()
+                    && self.spaces.lock().await.get(&space_id).is_none()
+                {
+                    return Ok(StatusCode::NO_CONTENT);
                 }
                 let runtime = self.local_runtime(space_id).await?;
                 runtime

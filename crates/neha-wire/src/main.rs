@@ -360,6 +360,11 @@ fn main() {
         neha_space_api::state::ThreadSummary,
         neha_space_api::state::ThreadView,
         neha_space_api::state::UserView,
+        // The external chat channel's management DTOs.
+        neha_space_api::channel::ChannelAuthPoll,
+        neha_space_api::channel::ChannelAuthStarted,
+        neha_space_api::channel::ChannelSummary,
+        neha_space_api::channel::ChannelsResponse,
         // The Control Plane's host DTOs.
         neha_host_api::RegistrationMode,
         neha_space_api::directory::DepartureImpact,

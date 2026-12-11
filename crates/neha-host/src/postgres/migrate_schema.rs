@@ -8,7 +8,7 @@ use neha_space::postgres::schema::{
     OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, column_exists, configured_runtime_role,
     event_guard_finalized, expand_space_in_tx, finalize_event_delete_guard,
     preserve_finalized_event_delete_guard, quote_pg_identifier, table_exists, v37_tables_present,
-    v38_tables_present, v40_tables_present,
+    v38_tables_present, v40_tables_present, v42_tables_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -329,11 +329,12 @@ async fn verify_contract_objects_present(
     if !v37_tables_present(connection).await?
         || !v38_tables_present(connection).await?
         || !v40_tables_present(connection).await?
+        || !v42_tables_present(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, schema 38, schema 40, and Host schema 11/12 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, and Host schema 11/12 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -913,13 +914,22 @@ mod tests {
             .await
             .unwrap();
         let refused = verify_schema_versions(&runtime).await.unwrap_err();
-        assert!(refused.to_string().contains("older than 39"), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("older than {}", SCHEMA_VERSION - 2)),
+            "{refused}"
+        );
         let mut transaction = admin.begin().await.unwrap();
         let refused = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap_err();
         assert!(
-            refused.to_string().contains("Space 39 through 41"),
+            refused.to_string().contains(&format!(
+                "Space {} through {}",
+                SCHEMA_VERSION - 2,
+                SCHEMA_VERSION
+            )),
             "{refused}"
         );
         transaction.rollback().await.unwrap();

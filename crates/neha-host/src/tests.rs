@@ -27,6 +27,7 @@ use super::{Config, HostAccount, HostStore, Hosting, Mailer, RunningHosting};
 mod admin;
 mod admission;
 mod billing;
+mod channel;
 mod dual_origin;
 mod email_change;
 mod identity;

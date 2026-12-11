@@ -1,0 +1,197 @@
+//! The HTTP surface a browser or the CLI uses to manage its channel.
+//!
+//! Every route is scoped to the signed-in User: a Space Member reads and
+//! changes only their own connection. The bot token never crosses this
+//! boundary.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use neha::id::Id;
+use serde::Deserialize;
+
+use super::service::{ChannelConnection, SyncMode, bot_name, bot_usable};
+use super::{WEIXIN, now_micros};
+use crate::error::ApiError;
+use crate::server::{Authed, SpaceServer};
+
+pub use neha_space_api::channel::{
+    ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse,
+};
+
+#[derive(Deserialize)]
+pub(crate) struct ChannelAuthStartBody {
+    #[serde(default)]
+    pub target_bot_id: Option<Id>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ChannelPatchBody {
+    #[serde(default)]
+    pub target_bot_id: Option<Id>,
+    #[serde(default)]
+    pub sync_mode: Option<String>,
+}
+
+/// Lists the signed-in User's channel connections.
+pub(crate) async fn list(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+) -> Result<Json<ChannelsResponse>, ApiError> {
+    let registered = server.channels.connection_for(account.id);
+    Ok(Json(ChannelsResponse {
+        enabled: server.channels.enabled(),
+        channels: registered
+            .iter()
+            .map(|connection| summary(&server, connection))
+            .collect(),
+    }))
+}
+
+/// Starts one QR login.
+pub(crate) async fn auth_start(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    Json(body): Json<ChannelAuthStartBody>,
+) -> Result<Json<ChannelAuthStarted>, ApiError> {
+    if let Some(bot) = body.target_bot_id {
+        ensure_target(&server, account.id, bot)?;
+    }
+    // A re-scan keeps the User's chosen target; only a first connection may
+    // fall back to the Space's Primary Bot.
+    let existing_target = server
+        .channels
+        .connection_for(account.id)
+        .and_then(|connection| connection.target_bot_id);
+    let started = server
+        .channels
+        .auth_start(account.id, body.target_bot_id.or(existing_target))
+        .await?;
+    Ok(Json(ChannelAuthStarted {
+        auth_id: started.auth_id,
+        qrcode_content: started.qrcode_content,
+        expires_in: started.expires_in_ms,
+    }))
+}
+
+/// Polls one QR login.
+pub(crate) async fn auth_poll(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    Path(auth): Path<Id>,
+) -> Result<Json<ChannelAuthPoll>, ApiError> {
+    let default_bot = if server.channels.connection_for(account.id).is_some() {
+        None
+    } else {
+        default_target(&server, account.id)
+    };
+    let polled = server
+        .channels
+        .auth_poll(account.id, auth, default_bot)
+        .await?;
+    Ok(Json(ChannelAuthPoll {
+        status: polled.status.to_owned(),
+        connection: polled
+            .connection
+            .as_ref()
+            .map(|connection| summary(&server, connection)),
+    }))
+}
+
+/// Changes the target Bot or the sync mode of one connection.
+pub(crate) async fn patch(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    Path(kind): Path<String>,
+    Json(body): Json<ChannelPatchBody>,
+) -> Result<Json<ChannelSummary>, ApiError> {
+    ensure_kind(&kind)?;
+    if body.target_bot_id.is_none() && body.sync_mode.is_none() {
+        return Err(ApiError::invalid_argument("no channel setting named"));
+    }
+    // Validate the whole request before the first write, so an invalid mode
+    // cannot leave a half-applied patch.
+    let mode = match body.sync_mode.as_deref() {
+        Some(mode) => Some(
+            SyncMode::parse(mode).ok_or_else(|| ApiError::invalid_argument("no such sync mode"))?,
+        ),
+        None => None,
+    };
+    if let Some(bot) = body.target_bot_id {
+        ensure_target(&server, account.id, bot)?;
+    }
+    let mut connection = server
+        .channels
+        .connection_for(account.id)
+        .ok_or_else(|| ApiError::not_found("no WeChat connection"))?;
+    if let Some(bot) = body.target_bot_id {
+        connection = server.channels.set_target(account.id, Some(bot)).await?;
+    }
+    if let Some(mode) = mode {
+        connection = server.channels.set_sync_mode(account.id, mode).await?;
+    }
+    Ok(Json(summary(&server, &connection)))
+}
+
+/// Disconnects the signed-in User's channel.
+pub(crate) async fn disconnect(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    Path(kind): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    ensure_kind(&kind)?;
+    server.channels.disconnect(account.id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn ensure_kind(kind: &str) -> Result<(), ApiError> {
+    if kind == WEIXIN {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("no such channel kind"))
+    }
+}
+
+fn ensure_target(server: &Arc<SpaceServer>, user: Id, bot: Id) -> Result<(), ApiError> {
+    let state = server
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    if bot_usable(&state, user, bot) {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("no such Bot"))
+    }
+}
+
+/// The User's Primary Bot when they may still use it.
+fn default_target(server: &Arc<SpaceServer>, user: Id) -> Option<Id> {
+    let state = server.state.read().ok()?;
+    let bot = state.primary_bots.get(&user).copied()?;
+    bot_usable(&state, user, bot).then_some(bot)
+}
+
+fn summary(server: &Arc<SpaceServer>, connection: &ChannelConnection) -> ChannelSummary {
+    let (target_bot_name, now) = match server.state.read() {
+        Ok(state) => (
+            connection
+                .target_bot_id
+                .and_then(|bot| bot_name(&state, bot)),
+            now_micros(),
+        ),
+        Err(_) => (None, now_micros()),
+    };
+    ChannelSummary {
+        kind: connection.kind.as_str().to_owned(),
+        connected: true,
+        status: connection.status.as_str().to_owned(),
+        sync_mode: connection.sync_mode.as_str().to_owned(),
+        target_bot_id: connection.target_bot_id,
+        target_bot_name,
+        proactive_window_active: connection.proactive_window_open(now),
+        last_inbound_at: connection.last_inbound_at,
+        last_error: connection.last_error.clone(),
+    }
+}

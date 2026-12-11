@@ -302,6 +302,10 @@ impl OpeningSpace {
             },
             cursor,
         ));
+        self.tasks.track(crate::channel::outbound::spawn(
+            Arc::clone(&self.server),
+            cursor,
+        ));
         self.tasks.track(
             crate::bot::expiry::spawn_with_halt(
                 Arc::clone(&self.server.plane),
@@ -759,6 +763,10 @@ impl Running {
                 events: server.events.clone(),
                 host: Arc::clone(&server) as Arc<dyn crate::push::PushHost>,
             },
+            push_cursor,
+        ));
+        tasks.track(crate::channel::outbound::spawn(
+            Arc::clone(&server),
             push_cursor,
         ));
         let expiry_task = match crate::bot::expiry::spawn(

@@ -468,6 +468,9 @@ pub enum HostingError {
     /// The captured Owner no longer owns the Space.
     #[error("the Space Owner moved")]
     OwnerMoved,
+    /// A channel request reached the Owner but its commit outcome is unknown.
+    #[error("the channel delivery outcome is unknown")]
+    ChannelUnknown,
     /// A cold Space directory could not be verified before a privileged act.
     #[error("the Space directory is unavailable")]
     DirectoryUnavailable,

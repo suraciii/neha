@@ -12,7 +12,7 @@ use sqlx::{Connection, PgConnection};
 
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    V40_TABLES,
+    V40_TABLES, V42_TABLES,
 };
 
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
@@ -64,6 +64,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V38_TABLES.len()
     + V38_PROJECTION_TABLES.len()
     + V40_TABLES.len()
+    + V42_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -91,6 +92,12 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = version_base;
     while index < version_base + V40_TABLES.len() {
         tables[index] = V40_TABLES[index - version_base];
+        index += 1;
+    }
+    let channel_base = version_base + V40_TABLES.len();
+    let mut index = channel_base;
+    while index < channel_base + V42_TABLES.len() {
+        tables[index] = V42_TABLES[index - channel_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -221,6 +228,24 @@ const V40_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS compute_usage_unsynced_deployment ON compute_usage_records(space_id, created_at ASC) WHERE billing_scope = 'deployment' AND deployment_synced = 0",
 ];
 
+/// The additive schema 42 external channel tables, also used by `--expand`.
+///
+/// `channel_connections` keeps one connection per `(space, user, channel kind)`
+/// and the poll index serves the reconciliation scan. `channel_run_origins`
+/// maps a Run back to the connection that started it, so deleting a connection
+/// deletes its origin rows explicitly rather than through a foreign key.
+const V42_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS channel_connections (space_id UUID NOT NULL, id TEXT NOT NULL, user_id TEXT NOT NULL, channel_kind TEXT NOT NULL, target_bot_id TEXT, external_bot_id TEXT NOT NULL, external_user_id TEXT NOT NULL, base_url TEXT NOT NULL, sync_cursor TEXT NOT NULL DEFAULT '', last_context_token TEXT NOT NULL DEFAULT '', last_inbound_at BIGINT, sync_mode TEXT NOT NULL DEFAULT 'smart', status TEXT NOT NULL DEFAULT 'active', token_generation BIGINT NOT NULL DEFAULT 1, paused_until BIGINT, last_error TEXT, poller_pod_id TEXT, poller_lease_until BIGINT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY(space_id, id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS channel_connections_user_kind ON channel_connections(space_id, user_id, channel_kind)",
+    "CREATE INDEX IF NOT EXISTS idx_channel_connections_poll ON channel_connections(space_id, status, poller_lease_until)",
+    "CREATE TABLE IF NOT EXISTS channel_run_origins (space_id UUID NOT NULL, run_id TEXT NOT NULL, connection_id TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, run_id))",
+    "CREATE INDEX IF NOT EXISTS idx_channel_run_origins_connection ON channel_run_origins(space_id, connection_id)",
+    "CREATE TABLE IF NOT EXISTS channel_inbound_messages (space_id UUID NOT NULL, connection_id TEXT NOT NULL, message_id TEXT NOT NULL, action TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, connection_id, message_id))",
+    "CREATE INDEX IF NOT EXISTS idx_channel_inbound_messages_created ON channel_inbound_messages(space_id, created_at)",
+    "CREATE TABLE IF NOT EXISTS channel_approval_tags (space_id UUID NOT NULL, connection_id TEXT NOT NULL, approval_id TEXT NOT NULL, tag TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, connection_id, approval_id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS channel_approval_tags_tag ON channel_approval_tags(space_id, connection_id, tag)",
+];
+
 const V38_RUN_SEQ_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(space_id, seq DESC)";
 
@@ -280,6 +305,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(V37_SCHEMA)
         .chain(V38_SCHEMA)
         .chain(V40_SCHEMA)
+        .chain(V42_SCHEMA)
     {
         push(statement);
     }
@@ -574,6 +600,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v37_schema(connection).await?;
     ensure_v38_schema(connection).await?;
     ensure_v40_schema(connection).await?;
+    ensure_v42_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -592,6 +619,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v37_entity_index(connection).await?;
     ensure_v38_schema(connection).await?;
     ensure_v40_schema(connection).await?;
+    ensure_v42_schema(connection).await?;
     ensure_cluster_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
@@ -835,6 +863,23 @@ pub async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), Sche
         )))
         .execute(&mut *connection)
         .await?;
+    }
+    Ok(())
+}
+
+/// Creates the additive schema 41 external channel tables without changing
+/// either baseline.
+///
+/// The channel tables extend a database that already reached the schema 40
+/// Hosted Compute ledger, so a database that has not reached schema 40 is left
+/// for the normal expand path instead of being given a half-installed channel
+/// schema.
+pub(super) async fn ensure_v42_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "compute_usage_records").await? {
+        return Ok(());
+    }
+    for statement in V42_SCHEMA {
+        sqlx::query(*statement).execute(&mut *connection).await?;
     }
     Ok(())
 }
@@ -1446,6 +1491,25 @@ pub async fn v40_tables_present(connection: &mut PgConnection) -> Result<bool, S
         == 5)
 }
 
+pub async fn v42_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V42_TABLES).await? != V42_TABLES.len() {
+        return Ok(false);
+    }
+    Ok(existing_column_count(
+        connection,
+        "channel_connections",
+        &[
+            "space_id",
+            "id",
+            "user_id",
+            "channel_kind",
+            "poller_lease_until",
+        ],
+    )
+    .await?
+        == 5)
+}
+
 pub async fn check_version(
     connection: &mut PgConnection,
     table: &str,
@@ -1843,10 +1907,10 @@ mod tests {
         V38_ACTIVE_SUBAGENT_INDEX, V38_PENDING_DELIVERY_INDEX, V38_RUN_HISTORY_INDEX,
         V38_RUN_SEQ_INDEX, V38_SCHEMA, V38_STANDING_ACTIVE_INDEX, V38_STANDING_BASELINE_INDEX,
         V38_STANDING_QUIET_INDEX, V38_SUBAGENT_HISTORY_INDEX, V38_SUBAGENT_THREAD_INDEX,
-        V38_TASK_READY_INDEX, V40_SCHEMA,
+        V38_TASK_READY_INDEX, V40_SCHEMA, V42_SCHEMA,
     };
     use crate::schema::{
-        SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
+        SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
     };
 
     async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -1901,7 +1965,12 @@ mod tests {
             &SPACE_TABLES[v38_proj_start..v40_start],
             V38_PROJECTION_TABLES
         );
-        assert_eq!(&SPACE_TABLES[v40_start..SPACE_TABLES.len() - 1], V40_TABLES);
+        assert_eq!(
+            &SPACE_TABLES[v40_start..v40_start + V40_TABLES.len()],
+            V40_TABLES
+        );
+        let v42_start = v40_start + V40_TABLES.len();
+        assert_eq!(&SPACE_TABLES[v42_start..SPACE_TABLES.len() - 1], V42_TABLES);
         assert!(
             SPACE_SCHEMA
                 .iter()
@@ -1913,6 +1982,7 @@ mod tests {
                 .chain(V37_SCHEMA)
                 .chain(V38_SCHEMA)
                 .chain(V40_SCHEMA)
+                .chain(V42_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -2054,6 +2124,7 @@ mod tests {
             .chain(V37_SCHEMA)
             .chain(V38_SCHEMA)
             .chain(V40_SCHEMA)
+            .chain(V42_SCHEMA)
             .copied()
             .collect();
         let mut postgres_space_tables = postgres_tables(&pg_table_statements);
@@ -2572,6 +2643,12 @@ mod tests {
                 .await
                 .unwrap();
         }
+        for table in V42_TABLES {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
         drop(connection);
         let error = crate::postgres::verify_schema_versions(&_pool)
             .await
@@ -2642,6 +2719,7 @@ mod tests {
             .into_iter()
             .chain(V38_PROJECTION_TABLES)
             .chain(V40_TABLES)
+            .chain(V42_TABLES)
         {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)

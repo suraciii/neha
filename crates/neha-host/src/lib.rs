@@ -8,6 +8,7 @@
 //! `webauthn-rs`, or `argon2`.
 
 pub mod auth;
+pub(crate) mod channel;
 pub(crate) mod control_plane;
 #[cfg(feature = "postgres")]
 pub mod migrate;

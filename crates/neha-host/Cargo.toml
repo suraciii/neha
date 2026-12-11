@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
-test-support = ["neha-space/test-support"]
+test-support = ["neha-channel/test-support", "neha-space/test-support"]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
 postgres = ["neha-space/postgres", "sqlx/postgres", "sqlx/uuid", "dep:uuid"]
 
@@ -23,6 +23,7 @@ futures-util.workspace = true
 hmac.workspace = true
 lettre.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
+neha-channel = { path = "../neha-channel" }
 neha-host-api = { path = "../neha-host-api" }
 neha-space = { path = "../neha-space" }
 rand.workspace = true

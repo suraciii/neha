@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/neha",
     "crates/neha-app",
+    "crates/neha-channel",
     "crates/neha-computer",
     "crates/neha-gateway",
     "crates/neha-host",

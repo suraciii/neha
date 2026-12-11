@@ -5970,6 +5970,10 @@ impl HostBackendInternal for PostgresHostStore {
         self.set_subject_key(key);
     }
 
+    fn control_pool(&self) -> Option<sqlx::PgPool> {
+        Some(self.control_pool.clone())
+    }
+
     fn bump_space_fencing(&self, space_id: Id) -> BoxFuture<'_, Result<u64, HostError>> {
         Box::pin(async move {
             neha_space::postgres::cluster::bump_fencing_token(&self.control_pool, space_id)

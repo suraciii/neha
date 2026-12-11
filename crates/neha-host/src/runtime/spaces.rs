@@ -301,6 +301,7 @@ impl DeploymentRuntime {
         let _lifecycle = lifecycle.lock().await;
         let _space = self.cp.space_change_lock(id).await?;
 
+        self.disable_space_channels(id).await?;
         let deleted = self
             .cp
             .store
@@ -636,6 +637,7 @@ impl DeploymentRuntime {
             let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
             let was_active = space.status == "active";
             if was_active {
+                self.disable_space_channels(id).await?;
                 {
                     let _spaces = self.spaces.lock().await;
                     if !self.cp.store.set_space_status(id, "disabled").await? {

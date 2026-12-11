@@ -60,6 +60,7 @@ pub mod transport;
 // Tier 2 (upstream contexts): Messaging, Computer, Model access, Billing, Vault, and MCP/Plugins.
 pub mod billing;
 pub use neha_mcp::builtin_plugins;
+pub mod channel;
 pub mod compute_meter;
 pub(crate) mod computer;
 pub mod computer_link;
