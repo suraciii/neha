@@ -349,12 +349,26 @@ impl ControlPlane {
                 return Err(Self::invalid_email_code());
             }
             if !account.email_verified {
-                self.store.mark_email_verified(account.id).await?;
+                // The code proves the address it was sent to; a concurrent
+                // change makes that proof stale.
+                if !self
+                    .store
+                    .mark_email_verified_for(account.id, &email)
+                    .await?
+                {
+                    return Err(Self::invalid_email_code());
+                }
                 account.email_verified = true;
                 self.grant_initial_credit_if_eligible(&account).await;
             }
             let token = match self
-                .issue_host_session_checked(account.id, &password_hash, &client.kind, &client.name)
+                .issue_host_session_checked(
+                    account.id,
+                    &password_hash,
+                    Some(&email),
+                    &client.kind,
+                    &client.name,
+                )
                 .await
             {
                 Ok(token) => {
@@ -379,6 +393,7 @@ impl ControlPlane {
                             client,
                             password_hash,
                             stored.sealed_seed,
+                            Some(email.clone()),
                         )
                         .await;
                     return Ok(EmailOtpOutcome::Authenticator { challenge });
@@ -820,6 +835,54 @@ impl ControlPlane {
         Ok(())
     }
 
+    /// Bounds email-change attempts per Account and source before any proof.
+    ///
+    /// The Account bucket is reserved first and refunded when the source bucket
+    /// refuses, mirroring the shared code-request budget.
+    async fn reserve_email_change_attempt(
+        &self,
+        source: IpAddr,
+        account: Id,
+    ) -> Result<(), HostingError> {
+        let account_key = format!("account:{account}");
+        let source_key = format!("ip:{source}");
+        let account = self
+            .auth_state
+            .reserve_rate(
+                "email-change",
+                &account_key,
+                15 * 60,
+                5,
+                usize::MAX,
+                auth_state::unix_micros_now(),
+            )
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !account.allowed {
+            return Err(HostingError::RateLimited);
+        }
+        let source = self
+            .auth_state
+            .reserve_rate(
+                "email-change",
+                &source_key,
+                15 * 60,
+                10,
+                usize::MAX,
+                auth_state::unix_micros_now(),
+            )
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !source.allowed {
+            self.auth_state
+                .refund_rate("email-change", &account_key, account.window_start)
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            return Err(HostingError::RateLimited);
+        }
+        Ok(())
+    }
+
     /// Requests a password-reset code without revealing whether the Account
     /// exists.
     pub async fn request_password_reset(
@@ -1018,7 +1081,13 @@ impl ControlPlane {
             }
         };
         let token = match self
-            .issue_host_session_checked(account.id, &password_hash, &client.kind, &client.name)
+            .issue_host_session_checked(
+                account.id,
+                &password_hash,
+                None,
+                &client.kind,
+                &client.name,
+            )
             .await
         {
             Ok(token) => {
@@ -1043,6 +1112,10 @@ impl ControlPlane {
                         client,
                         password_hash,
                         stored.sealed_seed,
+                        self.policy
+                            .security
+                            .require_email
+                            .then(|| identifier.clone()),
                     )
                     .await;
                 return Ok(Some(HostLogin::Authenticator { challenge }));
@@ -1089,13 +1162,14 @@ impl ControlPlane {
         &self,
         account: Id,
         password_hash: &str,
+        expected_email: Option<&str>,
         kind: &str,
         name: &str,
     ) -> Result<String, HostingError> {
         let token = store::random_token();
         let hash = store::hash_token(&token);
         self.store
-            .create_session_checked(account, password_hash, kind, name, &hash)
+            .create_session_checked(account, password_hash, expected_email, kind, name, &hash)
             .await?;
         Ok(token)
     }
@@ -1212,7 +1286,9 @@ impl ControlPlane {
     ///
     /// A Deployment that delivers email sends a six-digit code to the new
     /// address and changes nothing yet. One that cannot deliver email refuses a
-    /// verified address and moves an unverified one at once.
+    /// verified address and moves an unverified one at once. Admission, the
+    /// password, and the Authenticator are checked before the answer reveals
+    /// whether another Account owns the address.
     #[allow(clippy::too_many_arguments)]
     pub async fn request_email_change(
         &self,
@@ -1235,11 +1311,10 @@ impl ControlPlane {
             .as_deref()
             .is_some_and(|current| current.eq_ignore_ascii_case(&email))
         {
-            return Err(HostError::Invalid("that is already your email".to_owned()).into());
+            return Err(HostingError::EmailUnchanged);
         }
-        if self.store.account_by_email(&email).await?.is_some() {
-            return Err(HostingError::EmailTaken);
-        }
+        self.reserve_email_change_attempt(source, account.id)
+            .await?;
         if self.has_password(account.id).await? {
             let password = password.ok_or(HostingError::InvalidCurrentPassword)?;
             self.confirm_current_password(account.id, password).await?;
@@ -1247,6 +1322,10 @@ impl ControlPlane {
         if self.has_authenticator(account.id).await? {
             let totp = totp.ok_or_else(Self::invalid_email_code)?;
             self.confirm_authenticator_step(account.id, totp).await?;
+        }
+        // Only a caller who passed every factor learns who owns the address.
+        if self.store.account_by_email(&email).await?.is_some() {
+            return Err(HostingError::EmailTaken);
         }
         if self.verification_required() {
             self.reserve_code_request(source, &email).await?;
@@ -1262,20 +1341,35 @@ impl ControlPlane {
                 .await?;
             return Ok(EmailChangeOutcome::CodeSent);
         }
-        if account.email_verified {
-            return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
-        }
         let space_ids = self.account_space_ids(account.id).await?;
-        let (changed, revoked) = self
+        let outcome = self
             .store
-            .change_email(account.id, caller, &email, false)
+            .change_email(account.id, caller, &email)
             .await
-            .map_err(email_change_store_error)?
-            .ok_or(HostingError::NotFound("no such Account"))?;
-        self.space_control()?
-            .notify_revoked_sessions(&space_ids, &revoked, false)
-            .await?;
-        Ok(EmailChangeOutcome::Changed(changed))
+            .map_err(email_change_store_error)?;
+        let Some((change, revoked)) = outcome else {
+            // The store accepted the snapshot only while the row was still
+            // unverified; the caller's own snapshot decides which answer fits.
+            return Err(if account.email_verified {
+                HostingError::Message(EMAIL_UNCONFIGURED.to_owned())
+            } else {
+                HostingError::Message("the email was verified concurrently; try again".to_owned())
+            });
+        };
+        // The change is committed. A Space notification failure only delays
+        // the closed sockets, so the answer stays the clean direct success.
+        match self.space_control() {
+            Ok(control) => {
+                if let Err(error) = control
+                    .notify_revoked_sessions(&space_ids, &revoked, false)
+                    .await
+                {
+                    Self::log_revoke_pending(&error);
+                }
+            }
+            Err(error) => Self::log_revoke_pending(&error),
+        }
+        Ok(EmailChangeOutcome::Changed(change.account))
     }
 
     /// Confirms one email-change code and replaces the Account address.
@@ -1298,34 +1392,40 @@ impl ControlPlane {
         }
         let email = store::normalize_email(email)?;
         let space_ids = self.account_space_ids(account.id).await?;
-        let (changed, revoked) = self
+        let outcome = self
             .store
-            .change_email_with_code(
-                account.id,
-                caller,
-                &email,
-                code,
-                self.verification_required(),
-            )
+            .change_email_with_code(account.id, caller, &email, code)
             .await
-            .map_err(email_change_store_error)?
-            .ok_or_else(Self::invalid_email_code)?;
+            .map_err(email_change_store_error)?;
+        let Some((change, revoked)) = outcome else {
+            return Err(Self::invalid_email_code());
+        };
         // The commit above is final: the previous address is informed in the
         // background, and a delivery failure only records its one event.
-        if account.email_verified {
+        if change.previous_verified {
             let hosting = Arc::clone(self);
-            let previous = account.email.clone().unwrap_or_default();
+            let previous = change.previous_email.clone();
             tokio::spawn(async move {
                 let _ = hosting.send_email_change_notice(&previous, locale).await;
             });
         }
-        if !account.email_verified && changed.email_verified {
-            self.grant_initial_credit_if_eligible(&changed).await;
+        if !change.previous_verified && change.account.email_verified {
+            self.grant_initial_credit_if_eligible(&change.account).await;
         }
         self.space_control()?
             .notify_revoked_sessions(&space_ids, &revoked, false)
             .await?;
-        Ok(changed)
+        Ok(change.account)
+    }
+
+    /// Records a committed change whose Space notification is still pending.
+    fn log_revoke_pending(error: &HostingError) {
+        tracing::warn!(
+            target: "neha::hosting",
+            event = "hosting.session.revoke_pending",
+            error = %error,
+            "an email change committed; a Space notification is pending"
+        );
     }
 
     /// Proves the caller's current password under the bounded hashing pool.
@@ -1346,7 +1446,7 @@ impl ControlPlane {
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let matched = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            crate::identity::password_matches(&hash, &password)
+            crate::password::password_matches(&hash, &password)
         })
         .await
         .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))?;

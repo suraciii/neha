@@ -2,14 +2,38 @@
 
 use super::super::{MailTransport, SmtpScheme, SmtpUrl};
 use super::*;
+use crate::hosting::mail::{self, MailFailure, MailLocale};
 
 const MAIL_TEST_PATH: &str = "/api/host/admin/mail/test";
 const RECIPIENT: &str = "ops@example.test";
 
+/// The mailer one deployment configures for one loopback endpoint.
+fn smtp_mailer_for(url: &str, from: &str) -> Mailer {
+    let relay = SmtpUrl::parse(url).expect("the loopback relay URL");
+    Mailer::new(MailTransport::Smtp(relay), from)
+}
+
 /// The mailer one deployment configures for the fake loopback relay.
 fn smtp_mailer(relay: &SmtpServer, from: &str) -> Mailer {
-    let relay = SmtpUrl::parse(&relay.url()).expect("the loopback relay URL");
-    Mailer::new(MailTransport::Smtp(relay), from)
+    smtp_mailer_for(&relay.url(), from)
+}
+
+/// The same relay with userinfo, as a deployment that authenticates does.
+fn authenticated_smtp_mailer(relay: &SmtpServer, from: &str) -> Mailer {
+    smtp_mailer_for(
+        &format!("smtp://relay-user:relay-secret@127.0.0.1:{}", relay.port),
+        from,
+    )
+}
+
+/// Delivers one message without the HTTP surface, so the failure itself is
+/// observable.
+async fn deliver_directly(mailer: &Mailer, to: &str) -> MailFailure {
+    let http = mail::build_http_client().expect("a mail client");
+    let message = mail::test_message(MailLocale::En, "neha.test");
+    mail::deliver(&http, mailer, to, &message)
+        .await
+        .expect_err("the delivery fails")
 }
 
 /// Signs the Operator in as the CLI does: one Host Session used as a Bearer token.
@@ -101,9 +125,13 @@ async fn a_code_message_reaches_the_relay_with_its_envelope_and_parts() {
 }
 
 #[tokio::test]
-async fn a_refused_recipient_is_a_sanitized_bad_gateway_with_the_smtp_code() {
+async fn a_relay_refusal_answers_only_the_generated_diagnostic() {
     let relay = SmtpServer::start_with(SmtpReply::RejectRecipient).await;
-    let fixture = Fixture::start_with_mailer(smtp_mailer(&relay, "no-reply@neha.test")).await;
+    // The relay is configured with a password and its 550 echo names a
+    // recipient, a code, and that password. Neither the operator answer nor
+    // the log line (which records the same detail) may keep any of them.
+    let fixture =
+        Fixture::start_with_mailer(authenticated_smtp_mailer(&relay, "no-reply@neha.test")).await;
     let root_cookie = fixture.set_up().await;
     let token = operator_token(&fixture, &root_cookie).await;
 
@@ -112,18 +140,97 @@ async fn a_refused_recipient_is_a_sanitized_bad_gateway_with_the_smtp_code() {
     let refused: Value = refused.json().await.expect("the refusal");
     assert_eq!(refused["code"], json!("email_failed"));
     let message = refused["message"].as_str().expect("a message");
-    assert!(
-        message.contains("550"),
-        "the SMTP code reaches the Operator: {message}"
+    assert_eq!(
+        message, "mail relay rejected the message with SMTP 550",
+        "only the relay's numeric reply code and the generated sentence survive"
     );
-    assert!(
-        !message.contains(RECIPIENT),
-        "the recipient is scrubbed: {message}"
+    for secret in ["owner@example.test", "123456", "relay-secret", RECIPIENT] {
+        assert!(
+            !message.contains(secret),
+            "the relay's own text leaked {secret}: {message}"
+        );
+    }
+    assert_eq!(
+        relay.attempts(),
+        2,
+        "a permanent SMTP reply is retried once"
     );
     assert!(
         relay.deliveries().is_empty(),
         "a refused envelope records no message"
     );
+}
+
+#[tokio::test]
+async fn a_deferred_reply_names_its_code_and_is_not_retried() {
+    let relay = SmtpServer::start_with(SmtpReply::DeferRecipient).await;
+    let fixture = Fixture::start_with_mailer(smtp_mailer(&relay, "no-reply@neha.test")).await;
+    let root_cookie = fixture.set_up().await;
+    let token = operator_token(&fixture, &root_cookie).await;
+
+    let deferred = post_mail_test(&fixture, &token, Some(ORIGIN), RECIPIENT).await;
+    assert_eq!(deferred.status(), StatusCode::BAD_GATEWAY);
+    let deferred: Value = deferred.json().await.expect("the refusal");
+    assert_eq!(deferred["code"], json!("email_failed"));
+    assert_eq!(
+        deferred["message"],
+        json!("mail relay deferred the message with SMTP 451"),
+        "the transient reply keeps its code and the generated outcome"
+    );
+    assert_eq!(
+        relay.attempts(),
+        1,
+        "a 4xx reply is terminal under the deployment's retry rule"
+    );
+    assert!(
+        relay.deliveries().is_empty(),
+        "a deferred envelope records no message"
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_relay_is_a_connection_failure_without_the_address() {
+    // Binding and releasing a loopback port leaves nothing listening there, so
+    // the connection is refused at once.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a loopback port")
+        .local_addr()
+        .expect("the loopback port")
+        .port();
+    let mailer = smtp_mailer_for(
+        &format!("smtp://relay-user:relay-secret@127.0.0.1:{port}"),
+        "no-reply@neha.test",
+    );
+
+    let failure = deliver_directly(&mailer, RECIPIENT).await;
+    let MailFailure::Transport(detail) = failure else {
+        panic!("a refused connection is a transport failure");
+    };
+    assert_eq!(detail, "the mail relay could not be reached (connection)");
+    for secret in [
+        RECIPIENT.to_owned(),
+        "relay-secret".to_owned(),
+        "127.0.0.1".to_owned(),
+        port.to_string(),
+    ] {
+        assert!(
+            !detail.contains(&secret),
+            "the diagnostic names {secret}: {detail}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_reset_connection_is_a_connection_failure_retried_once() {
+    let relay = SmtpServer::start_with(SmtpReply::Disconnect).await;
+    let mailer = smtp_mailer(&relay, "no-reply@neha.test");
+
+    let failure = deliver_directly(&mailer, RECIPIENT).await;
+    let MailFailure::Transport(detail) = failure else {
+        panic!("a reset connection is a transport failure");
+    };
+    assert_eq!(detail, "the mail relay could not be reached (connection)");
+    assert_eq!(relay.attempts(), 2, "a transport failure is retried once");
 }
 
 #[test]
@@ -134,6 +241,15 @@ fn an_smtp_url_states_its_scheme_defaults_and_decoded_credentials() {
     assert_eq!(relay.port, 465, "smtps defaults to implicit TLS");
     assert_eq!(relay.username.as_deref(), Some("AKIA/key"));
     assert_eq!(relay.password.as_deref(), Some("p@ss"));
+    let debug = format!("{relay:?}");
+    assert!(
+        !debug.contains("AKIA/key"),
+        "the Debug names no username: {debug}"
+    );
+    assert!(
+        !debug.contains("p@ss"),
+        "the Debug names no password: {debug}"
+    );
 
     let relay = SmtpUrl::parse("smtp://smtp.example.com").expect("a relay URL");
     assert_eq!(
@@ -150,25 +266,30 @@ fn an_smtp_url_states_its_scheme_defaults_and_decoded_credentials() {
 }
 
 #[test]
-fn only_a_local_relay_may_stay_plaintext() {
+fn only_a_loopback_relay_may_stay_plaintext() {
     for url in [
         "smtp://127.0.0.1:1025",
         "smtp://localhost:1025",
-        "smtp://10.1.2.3:25",
         "smtp://[::1]:1025",
     ] {
         assert_eq!(
-            SmtpUrl::parse(url).expect("a local relay").scheme,
+            SmtpUrl::parse(url).expect("a loopback relay").scheme,
             SmtpScheme::Plaintext,
             "{url}"
         );
     }
-    assert_eq!(
-        SmtpUrl::parse("smtp://mail.example.com:25")
-            .expect("a public relay")
-            .scheme,
-        SmtpScheme::StartTls
-    );
+    for url in [
+        "smtp://10.1.2.3:25",
+        "smtp://192.168.1.10:25",
+        "smtp://[fd00::1]:25",
+        "smtp://mail.example.com:25",
+    ] {
+        assert_eq!(
+            SmtpUrl::parse(url).expect("a non-loopback relay").scheme,
+            SmtpScheme::StartTls,
+            "only a loopback host may skip TLS: {url}"
+        );
+    }
 }
 
 #[test]

@@ -18,8 +18,8 @@ use neha_space::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 use neha_space::postgres::{pg_query, pg_query_as, pg_query_scalar};
 
 use super::{
-    DELETED_SPACE_RETENTION, Handoff, HostAccount, HostBackend, HostBackendInternal, HostError,
-    HostInvitation, HostMaintenanceLock, HostSession, HostSpace, HostSpaceDirectoryLock,
+    DELETED_SPACE_RETENTION, EmailChange, Handoff, HostAccount, HostBackend, HostBackendInternal,
+    HostError, HostInvitation, HostMaintenanceLock, HostSession, HostSpace, HostSpaceDirectoryLock,
     HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, OfflineRecovery,
     SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, email_change_code_purpose,
     normalize_email, normalize_invitation_label, normalize_username, pairwise_subject,
@@ -578,22 +578,29 @@ impl PostgresHostStore {
         let now = Timestamp::now().as_microseconds();
         let mut transaction = self.pool.begin().await?;
         let result = async {
-            let exists: Option<i64> =
-                pg_query_scalar("SELECT 1 FROM host_accounts WHERE id = ? AND email = ?")
-                    .bind(account_id.to_string())
-                    .bind(&email)
-                    .fetch_optional(&mut *transaction)
-                    .await?;
+            let exists: Option<i64> = pg_query_scalar(
+                "SELECT email_verified FROM host_accounts \
+                 WHERE id = ? AND email = ? FOR UPDATE",
+            )
+            .bind(account_id.to_string())
+            .bind(&email)
+            .fetch_optional(&mut *transaction)
+            .await?;
             if exists.is_none() {
                 return Ok(None);
             }
             if !verify_code_tx(&mut transaction, "account", &email, code, now).await? {
                 return Ok(None);
             }
-            pg_query("UPDATE host_accounts SET email_verified = 1 WHERE id = ?")
-                .bind(account_id.to_string())
-                .execute(&mut *transaction)
-                .await?;
+            let updated =
+                pg_query("UPDATE host_accounts SET email_verified = 1 WHERE id = ? AND email = ?")
+                    .bind(account_id.to_string())
+                    .bind(&email)
+                    .execute(&mut *transaction)
+                    .await?;
+            if updated.rows_affected() == 0 {
+                return Ok(None);
+            }
             let row = pg_query(&accounts_query("WHERE id = ?"))
                 .bind(account_id.to_string())
                 .fetch_one(&mut *transaction)
@@ -687,7 +694,8 @@ impl PostgresHostStore {
         let mut transaction = self.pool.begin().await?;
         let result = async {
             let verified: Option<i64> = pg_query_scalar(
-                "SELECT email_verified FROM host_accounts WHERE id = ? AND email = ?",
+                "SELECT email_verified FROM host_accounts \
+                 WHERE id = ? AND email = ? FOR UPDATE",
             )
             .bind(account_id.to_string())
             .bind(&email)
@@ -698,11 +706,13 @@ impl PostgresHostStore {
             {
                 return Ok(None);
             }
-            let updated = pg_query("UPDATE host_accounts SET password_hash = ? WHERE id = ?")
-                .bind(password_hash)
-                .bind(account_id.to_string())
-                .execute(&mut *transaction)
-                .await?;
+            let updated =
+                pg_query("UPDATE host_accounts SET password_hash = ? WHERE id = ? AND email = ?")
+                    .bind(password_hash)
+                    .bind(account_id.to_string())
+                    .bind(&email)
+                    .execute(&mut *transaction)
+                    .await?;
             if updated.rows_affected() == 0 {
                 return Ok(None);
             }
@@ -1123,11 +1133,13 @@ impl PostgresHostStore {
             .collect()
     }
 
-    /// Stores one host session only if the Account's password did not change.
+    /// Stores one host session only if the Account's password and expected
+    /// address did not change.
     pub async fn create_session_checked(
         &self,
         account: Id,
         password_hash: &str,
+        expected_email: Option<&str>,
         kind: &str,
         name: &str,
         token_hash: &[u8; 32],
@@ -1135,14 +1147,19 @@ impl PostgresHostStore {
         let id = Id::new();
         let now = Timestamp::now().as_microseconds();
         let mut transaction = self.pool.begin().await?;
-        let stored: Option<String> = pg_query_scalar(
-            "SELECT password_hash FROM host_accounts \
-                             WHERE id = ? AND status = 'active' FOR UPDATE",
+        let stored: Option<(String, Option<String>)> = pg_query_as(
+            "SELECT password_hash, email FROM host_accounts \
+             WHERE id = ? AND status = 'active' FOR UPDATE",
         )
         .bind(account.to_string())
         .fetch_optional(&mut *transaction)
         .await?;
-        if stored.as_deref() != Some(password_hash) {
+        let Some((stored, email)) = stored else {
+            return Err(HostError::AccountDisabled);
+        };
+        if stored != password_hash
+            || expected_email.is_some_and(|expected| email.as_deref() != Some(expected))
+        {
             return Err(HostError::AccountDisabled);
         }
         let confirmed: bool = pg_query_scalar(
@@ -1985,33 +2002,30 @@ impl PostgresHostStore {
         }
     }
 
-    /// Replaces one Account's email and ends every other Session of it.
+    /// Replaces an unverified Account's email and ends every other Session.
     ///
-    /// `verified` marks the new address as proven; an unverified Account on a
-    /// deployment without email delivery keeps its flag.
+    /// `None` means the stored row was already verified or gone, so nothing
+    /// changed.
     pub async fn change_email(
         &self,
         account: Id,
         caller: Id,
         email: &str,
-        verified: bool,
-    ) -> Result<Option<(HostAccount, SessionRevocation)>, HostError> {
-        self.replace_email_and_revoke(account, caller, email, None, verified)
+    ) -> Result<Option<(EmailChange, SessionRevocation)>, HostError> {
+        self.replace_email_and_revoke(account, caller, email, None)
             .await
     }
 
     /// Spends one `email-change:<account>` Email code and replaces the email in
-    /// the same transaction. `None` means the code, the Session, or the row no
-    /// longer matched, so nothing changed.
+    /// the same transaction. One accepted code verifies the new address.
     pub async fn change_email_with_code(
         &self,
         account: Id,
         caller: Id,
         email: &str,
         code: &str,
-        verified: bool,
-    ) -> Result<Option<(HostAccount, SessionRevocation)>, HostError> {
-        self.replace_email_and_revoke(account, caller, email, Some(code), verified)
+    ) -> Result<Option<(EmailChange, SessionRevocation)>, HostError> {
+        self.replace_email_and_revoke(account, caller, email, Some(code))
             .await
     }
 
@@ -2023,8 +2037,7 @@ impl PostgresHostStore {
         caller: Id,
         email: &str,
         code: Option<&str>,
-        verified: bool,
-    ) -> Result<Option<(HostAccount, SessionRevocation)>, HostError> {
+    ) -> Result<Option<(EmailChange, SessionRevocation)>, HostError> {
         let email = normalize_email(email)?;
         let now = Timestamp::now().as_microseconds();
         let mut transaction = self.pool.begin().await?;
@@ -2053,16 +2066,28 @@ impl PostgresHostStore {
                     return Ok(None);
                 }
             }
-            let changed = pg_query(
-                "UPDATE host_accounts SET email = ?, \
-                 email_verified = CASE WHEN ? THEN 1 ELSE email_verified END \
-                 WHERE id = ?",
-            )
-            .bind(&email)
-            .bind(verified)
-            .bind(account.to_string())
-            .execute(&mut *transaction)
-            .await;
+            let previous: Option<(Option<String>, i64)> =
+                pg_query_as("SELECT email, email_verified FROM host_accounts WHERE id = ?")
+                    .bind(account.to_string())
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            let Some((previous_email, previous_verified)) = previous else {
+                return Ok(None);
+            };
+            // The code proves the new address, so that path always verifies.
+            // A proof-free change applies only to a row that is still
+            // unverified, decided under this transaction's write lock.
+            let statement = if code.is_some() {
+                "UPDATE host_accounts SET email = ?, email_verified = 1 WHERE id = ?"
+            } else {
+                "UPDATE host_accounts SET email = ? \
+                 WHERE id = ? AND email_verified = 0"
+            };
+            let changed = pg_query(statement)
+                .bind(&email)
+                .bind(account.to_string())
+                .execute(&mut *transaction)
+                .await;
             match changed {
                 Ok(changed) if changed.rows_affected() == 1 => {}
                 Ok(_) => return Ok(None),
@@ -2101,7 +2126,11 @@ impl PostgresHostStore {
             .await?;
             let credentials = parse_revocation_credentials(rows)?;
             Ok(Some((
-                updated,
+                EmailChange {
+                    account: updated,
+                    previous_email: previous_email.unwrap_or_default(),
+                    previous_verified: previous_verified == 1,
+                },
                 SessionRevocation {
                     account_id: account,
                     sessions,
@@ -3738,6 +3767,22 @@ impl PostgresHostStore {
         Ok(())
     }
 
+    /// Marks one Account's address verified only while it still equals `email`.
+    pub async fn mark_email_verified_for(
+        &self,
+        account_id: Id,
+        email: &str,
+    ) -> Result<bool, HostError> {
+        let email = normalize_email(email)?;
+        let updated =
+            pg_query("UPDATE host_accounts SET email_verified = 1 WHERE id = ? AND email = ?")
+                .bind(account_id.to_string())
+                .bind(&email)
+                .execute(&self.pool)
+                .await?;
+        Ok(updated.rows_affected() == 1)
+    }
+
     /// Returns the Space one address names.
     pub async fn space_by_address(&self, address: &str) -> Result<Option<HostSpace>, HostError> {
         let row = pg_query(&spaces_query("WHERE address = ?"))
@@ -5010,11 +5055,19 @@ impl HostBackend for PostgresHostStore {
         &'a self,
         account: Id,
         password_hash: &'a str,
+        expected_email: Option<&'a str>,
         kind: &'a str,
         name: &'a str,
         token_hash: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<HostSession, HostError>> {
-        Box::pin(self.create_session_checked(account, password_hash, kind, name, token_hash))
+        Box::pin(self.create_session_checked(
+            account,
+            password_hash,
+            expected_email,
+            kind,
+            name,
+            token_hash,
+        ))
     }
     fn add_passkey<'a>(
         &'a self,
@@ -5113,6 +5166,7 @@ impl HostBackend for PostgresHostStore {
         password_hash: &'a str,
         sealed_seed: &'a [u8],
         step: u64,
+        expected_email: Option<&'a str>,
         kind: &'a str,
         name: &'a str,
         token_hash: &'a [u8; 32],
@@ -5122,10 +5176,19 @@ impl HostBackend for PostgresHostStore {
             password_hash,
             sealed_seed,
             step,
+            expected_email,
             kind,
             name,
             token_hash,
         ))
+    }
+    fn consume_authenticator_step<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: &'a [u8],
+        step: u64,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.consume_authenticator_step(account, sealed_seed, step))
     }
     fn begin_device_login<'a>(
         &'a self,
@@ -5342,9 +5405,8 @@ impl HostBackend for PostgresHostStore {
         account: Id,
         caller: Id,
         email: &'a str,
-        verified: bool,
-    ) -> BoxFuture<'a, Result<Option<(HostAccount, SessionRevocation)>, HostError>> {
-        Box::pin(self.change_email(account, caller, email, verified))
+    ) -> BoxFuture<'a, Result<Option<(EmailChange, SessionRevocation)>, HostError>> {
+        Box::pin(self.change_email(account, caller, email))
     }
     fn change_email_with_code<'a>(
         &'a self,
@@ -5352,9 +5414,8 @@ impl HostBackend for PostgresHostStore {
         caller: Id,
         email: &'a str,
         code: &'a str,
-        verified: bool,
-    ) -> BoxFuture<'a, Result<Option<(HostAccount, SessionRevocation)>, HostError>> {
-        Box::pin(self.change_email_with_code(account, caller, email, code, verified))
+    ) -> BoxFuture<'a, Result<Option<(EmailChange, SessionRevocation)>, HostError>> {
+        Box::pin(self.change_email_with_code(account, caller, email, code))
     }
     fn spaces_for_account(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>> {
         Box::pin(self.spaces_for_account(account))
@@ -5581,6 +5642,13 @@ impl HostBackend for PostgresHostStore {
     }
     fn mark_email_verified(&self, account_id: Id) -> BoxFuture<'_, Result<(), HostError>> {
         Box::pin(self.mark_email_verified(account_id))
+    }
+    fn mark_email_verified_for<'a>(
+        &'a self,
+        account_id: Id,
+        email: &'a str,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.mark_email_verified_for(account_id, email))
     }
     fn space_by_address<'a>(
         &'a self,

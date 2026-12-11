@@ -6,6 +6,7 @@ import type {
   ConnectPairState,
   DepartureImpact,
   DeviceApprovalResponse,
+  EmailChangeResponse,
   HostAccount,
   HostMe,
   RegistrationMode,
@@ -377,10 +378,11 @@ export const api = {
       body: JSON.stringify({ code }),
     }),
   // Asks for the Account's email to change. A deployment with email delivery
-  // answers `{sent: true}` and a code goes to the new address; a deployment
-  // without it answers the updated Account, because there is no code to send.
+  // answers `{sent: true, account: null}` and a code goes to the new address; a
+  // deployment without it changes the address at once and answers the updated
+  // Account with `sent: false`.
   requestEmailChange: (body: { email: string; password?: string; totp?: string }) =>
-    apiRequest<{ sent?: boolean; account?: HostAccount }>("/api/host/email/change/request", {
+    apiRequest<EmailChangeResponse>("/api/host/email/change/request", {
       method: "POST",
       body: JSON.stringify(body),
     }),

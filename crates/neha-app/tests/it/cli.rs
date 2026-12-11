@@ -143,9 +143,15 @@ fn refused_serve(environment: &[(&str, &str)]) -> String {
 
 /// Runs the real CLI with one home and asserts it never prints a listener.
 fn refused_serve_at(home: &Path, environment: &[(&str, &str)]) -> String {
+    refused_serve_on_port_at(home, 0, environment)
+}
+
+/// Runs the real CLI on one port and asserts it never prints a listener.
+fn refused_serve_on_port_at(home: &Path, port: u16, environment: &[(&str, &str)]) -> String {
+    let port = port.to_string();
     let mut command = Command::new(BIN);
     command
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", port.as_str()])
         .env("NEHA_HOME", home)
         .env("XDG_CONFIG_HOME", home.join("xdg"))
         .env_remove("NEHA_PUBLIC_URL")
@@ -239,6 +245,45 @@ fn two_mail_transports_refuse_to_start() {
     assert!(
         stderr.contains("set NEHA_MAIL_URL or NEHA_SMTP_URL, not both"),
         "unexpected refusal: {stderr}"
+    );
+}
+
+#[test]
+fn a_malformed_mail_transport_refuses_before_an_occupied_port_is_bound() {
+    let directory = tempfile::tempdir().unwrap();
+    // Occupy the port the CLI is asked to serve on: only a configuration
+    // check that runs before the bind can report the mail refusal.
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("an occupied port");
+    let port = occupied.local_addr().expect("the occupied port").port();
+    let stderr = refused_serve_on_port_at(
+        directory.path(),
+        port,
+        &[
+            ("NEHA_MAIL_URL", "https://api.resend.com/emails"),
+            ("NEHA_SMTP_URL", "smtp://127.0.0.1:1025"),
+        ],
+    );
+    assert!(
+        stderr.contains("set NEHA_MAIL_URL or NEHA_SMTP_URL, not both"),
+        "unexpected refusal: {stderr}"
+    );
+    assert!(
+        !stderr.contains("cannot bind"),
+        "the mail configuration is reported before the listener binds: {stderr}"
+    );
+
+    let stderr = refused_serve_on_port_at(
+        directory.path(),
+        port,
+        &[("NEHA_SMTP_URL", "https://relay.example.com:465")],
+    );
+    assert!(
+        stderr.contains("the SMTP URL must be an smtp or smtps URL"),
+        "unexpected refusal: {stderr}"
+    );
+    assert!(
+        !stderr.contains("cannot bind"),
+        "the mail configuration is reported before the listener binds: {stderr}"
     );
 }
 

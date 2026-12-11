@@ -113,7 +113,9 @@ a Resend configuration, the SMTP URL shape, and the `neha operator mail test`
 step. If the Host sends mail through `NEHA_MAIL_URL`, add an HTTPS egress
 allowance for `neha-host` in addition to the mail environment variables; with
 `NEHA_SMTP_URL`, allow the relay's submission port instead (TCP 465 for
-implicit TLS, TCP 587 for STARTTLS). Narrow the destination to the mail provider
+implicit TLS, TCP 587 for STARTTLS). A plaintext `smtp://` URL is accepted only
+for a loopback test relay, so a Hosted deployment never needs a plaintext SMTP
+egress allowance. Narrow the destination to the mail provider
 when it has a stable address range; the example below allows public TCP 443 and
 is not part of the default overlay:
 

@@ -154,6 +154,21 @@ export default function AccountSection(props: {
     },
   );
 
+  // Enrolling or removing the Authenticator changes which factors the email
+  // form must ask for. The page refreshing its own copy is not enough: this
+  // section reads its private identity, so it re-reads that too.
+  async function confirmAuthenticator(code: string): Promise<boolean> {
+    const confirmed = await props.onAuthenticatorConfirm(code);
+    if (confirmed) void refreshHostIdentity();
+    return confirmed;
+  }
+
+  async function removeAuthenticator(code: string): Promise<boolean> {
+    const removed = await props.onAuthenticatorRemove(code);
+    if (removed) void refreshHostIdentity();
+    return removed;
+  }
+
   async function requestEmailVerification(): Promise<void> {
     if (verifyBusy()) return;
     setVerifyBusy(true);
@@ -186,14 +201,17 @@ export default function AccountSection(props: {
   }
 
   // The refusal copy a failed email change carries, named the way the Account
-  // page already names these failures.
+  // page already names these failures. Only the dedicated `email_unchanged`
+  // code means the current address: another refusal that lands in
+  // `invalid_argument`, such as a mailer that could not deliver the code, is a
+  // failed change.
   function emailChangeError(reason: unknown): string {
     const failure = reason as { status?: number; code?: string } | null;
     if (failure?.code === "invalid_email") return t("settings.account.email.invalid");
     if (failure?.code === "invalid_current_password") return t("error.currentPassword");
     if (failure?.code === "email_taken") return t("settings.account.email.taken");
     if (failure?.code === "invalid_email_code") return t("host.verify.failed");
-    if (failure?.code === "invalid_argument") return t("settings.account.email.same");
+    if (failure?.code === "email_unchanged") return t("settings.account.email.same");
     if (failure?.status === 503) return t("settings.account.email.unavailable");
     if (failure?.status === 429) return t("error.rate");
     return t("settings.account.email.failed");
@@ -240,6 +258,9 @@ export default function AccountSection(props: {
     await refreshHostIdentity();
     const updated = hostIdentity();
     if (updated) props.onEmailChanged?.(updated);
+    // The change ends the Account's other Sessions, so the Sessions list this
+    // section shows is stale from here on.
+    void props.onRefreshSessions();
   }
 
   async function requestEmailChange(): Promise<void> {
@@ -257,13 +278,13 @@ export default function AccountSection(props: {
     }
     setEmailBusy(true);
     try {
-      const result = await api.requestEmailChange(emailChangeBody());
-      if (result.account) {
-        await settleEmailChange(result.account);
-      } else {
+      const answer = await api.requestEmailChange(emailChangeBody());
+      if (answer.sent) {
         setEmailCodeSent(true);
         setEmailCode("");
         emailCooldown.start();
+      } else if (answer.account) {
+        await settleEmailChange(answer.account);
       }
     } catch (reason) {
       setEmailError(emailChangeError(reason));
@@ -279,9 +300,9 @@ export default function AccountSection(props: {
     setEmailError(null);
     setEmailBusy(true);
     try {
-      const result = await api.requestEmailChange(emailChangeBody());
-      if (result.account) await settleEmailChange(result.account);
-      else emailCooldown.start();
+      const answer = await api.requestEmailChange(emailChangeBody());
+      if (answer.sent) emailCooldown.start();
+      else if (answer.account) await settleEmailChange(answer.account);
     } catch (reason) {
       setEmailError(emailChangeError(reason));
     } finally {
@@ -726,8 +747,8 @@ export default function AccountSection(props: {
             busy={props.busy}
             error={props.error}
             onStart={props.onAuthenticatorStart}
-            onConfirm={props.onAuthenticatorConfirm}
-            onRemove={props.onAuthenticatorRemove}
+            onConfirm={confirmAuthenticator}
+            onRemove={removeAuthenticator}
           />
         </Show>
 

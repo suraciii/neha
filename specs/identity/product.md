@@ -142,7 +142,7 @@ From then on a password signs the User in only with a code the app shows now. Th
 
 A code passes once: the Control Plane refuses it again within its thirty seconds and refuses any code older than the last one it accepted.
 
-A wrong code ends the sign-in attempt as a wrong password does. A challenge admits no one after five wrong codes, five minutes, or a password change, and the User starts again with the password.
+A wrong code ends the sign-in attempt as a wrong password does. A challenge admits no one after five wrong codes, five minutes, a password change, or an email address change, and the User starts again with the password.
 
 Only an Operator MAY remove another User's Authenticator without a code, and an Operator MUST NOT remove their own. A User who lost the app can then sign in with the password alone and add a new Authenticator.
 
@@ -162,9 +162,15 @@ Changing a password verifies the current password and ends the Account's other S
 
 A signed-in Account MAY change the email address it signs in with. The new address MUST pass the same email rules as registration, and an address another Account already owns MUST be refused.
 
-When the Deployment delivers email, a verified Account MUST prove the new address with an Email code sent there. A Deployment that cannot deliver email MUST refuse a verified address change, and MAY move an unverified one directly.
+A request MUST prove the current password and any confirmed Authenticator before it answers whether an address is taken. Wrong factors count against a bounded budget and reveal nothing about the address.
+
+When the Deployment delivers email, a verified Account MUST prove the new address with an Email code sent there. A confirmed Email code always verifies the new address, whatever the current mailer configuration.
+
+A Deployment that cannot deliver email MUST refuse a verified address change, and MAY move an unverified one directly.
 
 A change ends every other Host Session of the Account and keeps the Session that made it. When the previous address was verified, the Control Plane also sends it a notice naming the Deployment; that notice carries no code and never fails the change.
+
+An Authenticator code authorizes one change: the Control Plane consumes its step exactly as it does for a sign-in. A sign-in or password reset authorized by an address fails once that address changes.
 
 ## Inviting
 

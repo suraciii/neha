@@ -18,8 +18,8 @@ use sqlx::{Row, SqlitePool};
 use neha_space::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 
 use super::{
-    DATABASE_FILE, DELETED_SPACE_RETENTION, Handoff, HostAccount, HostBackend, HostBackendInternal,
-    HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
+    DATABASE_FILE, DELETED_SPACE_RETENTION, EmailChange, Handoff, HostAccount, HostBackend,
+    HostBackendInternal, HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
     HostSpaceInvitationSummary, HostSpaceMember, HostStore, OfflineRecovery, SCHEMA_VERSION,
     SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, email_change_code_purpose,
     normalize_email, normalize_invitation_label, normalize_username, pairwise_subject,
@@ -631,10 +631,15 @@ impl SqliteHostStore {
             if !verify_code_tx(&mut transaction, "account", &email, code, now).await? {
                 return Ok(None);
             }
-            sqlx::query("UPDATE accounts SET email_verified = 1 WHERE id = ?")
-                .bind(account_id.to_string())
-                .execute(&mut *transaction)
-                .await?;
+            let updated =
+                sqlx::query("UPDATE accounts SET email_verified = 1 WHERE id = ? AND email = ?")
+                    .bind(account_id.to_string())
+                    .bind(&email)
+                    .execute(&mut *transaction)
+                    .await?;
+            if updated.rows_affected() == 0 {
+                return Ok(None);
+            }
             let row = sqlx::query(accounts_query("WHERE id = ?"))
                 .bind(account_id.to_string())
                 .fetch_one(&mut *transaction)
@@ -745,11 +750,13 @@ impl SqliteHostStore {
             {
                 return Ok(None);
             }
-            let updated = sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
-                .bind(password_hash)
-                .bind(account_id.to_string())
-                .execute(&mut *transaction)
-                .await?;
+            let updated =
+                sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ? AND email = ?")
+                    .bind(password_hash)
+                    .bind(account_id.to_string())
+                    .bind(&email)
+                    .execute(&mut *transaction)
+                    .await?;
             if updated.rows_affected() == 0 {
                 return Ok(None);
             }
@@ -1184,11 +1191,13 @@ impl SqliteHostStore {
             .collect()
     }
 
-    /// Stores one host session only if the Account's password did not change.
+    /// Stores one host session only if the Account's password and expected
+    /// address did not change.
     pub async fn create_session_checked(
         &self,
         account: Id,
         password_hash: &str,
+        expected_email: Option<&str>,
         kind: &str,
         name: &str,
         token_hash: &[u8; 32],
@@ -1199,7 +1208,8 @@ impl SqliteHostStore {
             "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
              SELECT ?, ?, ?, ?, ?, ?, ? \
              WHERE EXISTS (SELECT 1 FROM accounts \
-                           WHERE id = ? AND status = 'active' AND password_hash = ?) \
+                           WHERE id = ? AND status = 'active' AND password_hash = ? \
+                             AND (? IS NULL OR email = ?)) \
                 AND NOT EXISTS (SELECT 1 FROM authenticators \
                                 WHERE account_id = ? AND confirmed = 1)",
         )
@@ -1212,20 +1222,29 @@ impl SqliteHostStore {
         .bind(now)
         .bind(account.to_string())
         .bind(password_hash)
+        .bind(expected_email)
+        .bind(expected_email)
         .bind(account.to_string())
         .execute(&self.pool)
         .await?;
         if inserted.rows_affected() == 0 {
-            let (matches, confirmed): (i64, i64) = sqlx::query_as(
+            let (matches, confirmed, email): (i64, i64, Option<String>) = sqlx::query_as(
                 "SELECT COUNT(*), \
-                   (SELECT COUNT(*) FROM authenticators WHERE account_id = ? AND confirmed = 1) \
+                   (SELECT COUNT(*) FROM authenticators WHERE account_id = ? AND confirmed = 1), \
+                   (SELECT email FROM accounts WHERE id = ?) \
                  FROM accounts WHERE id = ? AND status = 'active' AND password_hash = ?",
             )
+            .bind(account.to_string())
             .bind(account.to_string())
             .bind(account.to_string())
             .bind(password_hash)
             .fetch_one(&self.pool)
             .await?;
+            if matches == 1
+                && expected_email.is_some_and(|expected| email.as_deref() != Some(expected))
+            {
+                return Err(HostError::AccountDisabled);
+            }
             if matches == 1 && confirmed != 0 {
                 return Err(HostError::AuthenticatorRequired);
             }
@@ -2048,33 +2067,30 @@ impl SqliteHostStore {
         }
     }
 
-    /// Replaces one Account's email and ends every other Session of it.
+    /// Replaces an unverified Account's email and ends every other Session.
     ///
-    /// `verified` marks the new address as proven; an unverified Account on a
-    /// deployment without email delivery keeps its flag.
+    /// `None` means the stored row was already verified or gone, so nothing
+    /// changed.
     pub async fn change_email(
         &self,
         account: Id,
         caller: Id,
         email: &str,
-        verified: bool,
-    ) -> Result<Option<(HostAccount, SessionRevocation)>, HostError> {
-        self.replace_email_and_revoke(account, caller, email, None, verified)
+    ) -> Result<Option<(EmailChange, SessionRevocation)>, HostError> {
+        self.replace_email_and_revoke(account, caller, email, None)
             .await
     }
 
     /// Spends one `email-change:<account>` Email code and replaces the email in
-    /// the same transaction. `None` means the code, the Session, or the row no
-    /// longer matched, so nothing changed.
+    /// the same transaction. One accepted code verifies the new address.
     pub async fn change_email_with_code(
         &self,
         account: Id,
         caller: Id,
         email: &str,
         code: &str,
-        verified: bool,
-    ) -> Result<Option<(HostAccount, SessionRevocation)>, HostError> {
-        self.replace_email_and_revoke(account, caller, email, Some(code), verified)
+    ) -> Result<Option<(EmailChange, SessionRevocation)>, HostError> {
+        self.replace_email_and_revoke(account, caller, email, Some(code))
             .await
     }
 
@@ -2086,8 +2102,7 @@ impl SqliteHostStore {
         caller: Id,
         email: &str,
         code: Option<&str>,
-        verified: bool,
-    ) -> Result<Option<(HostAccount, SessionRevocation)>, HostError> {
+    ) -> Result<Option<(EmailChange, SessionRevocation)>, HostError> {
         let email = normalize_email(email)?;
         let now = Timestamp::now().as_microseconds();
         let mut transaction = self
@@ -2118,16 +2133,27 @@ impl SqliteHostStore {
                     return Ok(None);
                 }
             }
-            let changed = sqlx::query(
-                "UPDATE accounts SET email = ?, \
-                 email_verified = CASE WHEN ? THEN 1 ELSE email_verified END \
-                 WHERE id = ?",
-            )
-            .bind(&email)
-            .bind(verified)
-            .bind(account.to_string())
-            .execute(&mut *transaction)
-            .await;
+            let previous: Option<(Option<String>, i64)> =
+                sqlx::query_as("SELECT email, email_verified FROM accounts WHERE id = ?")
+                    .bind(account.to_string())
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            let Some((previous_email, previous_verified)) = previous else {
+                return Ok(None);
+            };
+            // The code proves the new address, so that path always verifies.
+            // A proof-free change applies only to a row that is still
+            // unverified, decided under this transaction's write lock.
+            let statement = if code.is_some() {
+                "UPDATE accounts SET email = ?, email_verified = 1 WHERE id = ?"
+            } else {
+                "UPDATE accounts SET email = ? WHERE id = ? AND email_verified = 0"
+            };
+            let changed = sqlx::query(statement)
+                .bind(&email)
+                .bind(account.to_string())
+                .execute(&mut *transaction)
+                .await;
             match changed {
                 Ok(changed) if changed.rows_affected() == 1 => {}
                 Ok(_) => return Ok(None),
@@ -2166,7 +2192,11 @@ impl SqliteHostStore {
             .await?;
             let credentials = parse_revocation_credentials(rows)?;
             Ok(Some((
-                updated,
+                EmailChange {
+                    account: updated,
+                    previous_email: previous_email.unwrap_or_default(),
+                    previous_verified: previous_verified == 1,
+                },
                 SessionRevocation {
                     account_id: account,
                     sessions,
@@ -3823,6 +3853,22 @@ impl SqliteHostStore {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Marks one Account's address verified only while it still equals `email`.
+    pub async fn mark_email_verified_for(
+        &self,
+        account_id: Id,
+        email: &str,
+    ) -> Result<bool, HostError> {
+        let email = normalize_email(email)?;
+        let updated =
+            sqlx::query("UPDATE accounts SET email_verified = 1 WHERE id = ? AND email = ?")
+                .bind(account_id.to_string())
+                .bind(&email)
+                .execute(&self.pool)
+                .await?;
+        Ok(updated.rows_affected() == 1)
     }
 
     /// Returns the Space one address names.
@@ -5537,11 +5583,19 @@ impl HostBackend for SqliteHostStore {
         &'a self,
         account: Id,
         password_hash: &'a str,
+        expected_email: Option<&'a str>,
         kind: &'a str,
         name: &'a str,
         token_hash: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<HostSession, HostError>> {
-        Box::pin(self.create_session_checked(account, password_hash, kind, name, token_hash))
+        Box::pin(self.create_session_checked(
+            account,
+            password_hash,
+            expected_email,
+            kind,
+            name,
+            token_hash,
+        ))
     }
     fn add_passkey<'a>(
         &'a self,
@@ -5640,6 +5694,7 @@ impl HostBackend for SqliteHostStore {
         password_hash: &'a str,
         sealed_seed: &'a [u8],
         step: u64,
+        expected_email: Option<&'a str>,
         kind: &'a str,
         name: &'a str,
         token_hash: &'a [u8; 32],
@@ -5649,10 +5704,19 @@ impl HostBackend for SqliteHostStore {
             password_hash,
             sealed_seed,
             step,
+            expected_email,
             kind,
             name,
             token_hash,
         ))
+    }
+    fn consume_authenticator_step<'a>(
+        &'a self,
+        account: Id,
+        sealed_seed: &'a [u8],
+        step: u64,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.consume_authenticator_step(account, sealed_seed, step))
     }
     fn begin_device_login<'a>(
         &'a self,
@@ -5869,9 +5933,8 @@ impl HostBackend for SqliteHostStore {
         account: Id,
         caller: Id,
         email: &'a str,
-        verified: bool,
-    ) -> BoxFuture<'a, Result<Option<(HostAccount, SessionRevocation)>, HostError>> {
-        Box::pin(self.change_email(account, caller, email, verified))
+    ) -> BoxFuture<'a, Result<Option<(EmailChange, SessionRevocation)>, HostError>> {
+        Box::pin(self.change_email(account, caller, email))
     }
     fn change_email_with_code<'a>(
         &'a self,
@@ -5879,9 +5942,8 @@ impl HostBackend for SqliteHostStore {
         caller: Id,
         email: &'a str,
         code: &'a str,
-        verified: bool,
-    ) -> BoxFuture<'a, Result<Option<(HostAccount, SessionRevocation)>, HostError>> {
-        Box::pin(self.change_email_with_code(account, caller, email, code, verified))
+    ) -> BoxFuture<'a, Result<Option<(EmailChange, SessionRevocation)>, HostError>> {
+        Box::pin(self.change_email_with_code(account, caller, email, code))
     }
     fn spaces_for_account(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>> {
         Box::pin(self.spaces_for_account(account))
@@ -6108,6 +6170,13 @@ impl HostBackend for SqliteHostStore {
     }
     fn mark_email_verified(&self, account_id: Id) -> BoxFuture<'_, Result<(), HostError>> {
         Box::pin(self.mark_email_verified(account_id))
+    }
+    fn mark_email_verified_for<'a>(
+        &'a self,
+        account_id: Id,
+        email: &'a str,
+    ) -> BoxFuture<'a, Result<bool, HostError>> {
+        Box::pin(self.mark_email_verified_for(account_id, email))
     }
     fn space_by_address<'a>(
         &'a self,

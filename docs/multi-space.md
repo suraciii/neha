@@ -278,16 +278,21 @@ relay, AWS SES SMTP, or Aliyun DirectMail:
 - `smtp://user:pass@smtp.example.com:587` starts in plaintext and requires a
   STARTTLS upgrade; port 587 is the default. A relay that does not upgrade is
   refused before any credential or message is sent.
-- `smtp://127.0.0.1:1025` may stay plaintext only when the host is a loopback
-  or private address, for a local test relay.
+- `smtp://127.0.0.1:1025` may stay plaintext only when the host is loopback
+  (`127.0.0.1`, `::1`, or `localhost`), for a local test relay; every other
+  host requires TLS.
 
 SMTP credentials live in the URL userinfo and are percent-decoded.
 `NEHA_MAIL_TOKEN` is used by the HTTP gateway only. A relay URL that carries a
-password never appears in an error message or a log line. The templates, the
-`hosting.email.failed` diagnostics, the retry rule, and
-`neha operator mail test` are identical for both transports; a failure detail
-names an SMTP reply code such as `550` where the HTTP gateway names a status
-such as `403`.
+password never appears in an error message or a log line. An SMTP diagnostic
+keeps only the relay's numeric reply code and a locally generated sentence: a
+rejected reply and a deferred reply name their code, and a failure without a
+reply names one class, `dns`, `connection`, `tls`, `timeout`, or `other`. The
+relay's own reply text is never kept, because it may echo the recipient, the
+code, or a credential. The templates, the `hosting.email.failed` diagnostics,
+the retry rule, and `neha operator mail test` are identical for both
+transports; a failure detail names an SMTP reply code such as `550` where the
+HTTP gateway names a status such as `403`.
 
 With a mailer configured, redeeming an Account invitation asks for a six-digit
 code that the page sends to the chosen email. Password reset and passwordless

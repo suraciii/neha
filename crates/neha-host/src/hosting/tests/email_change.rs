@@ -86,7 +86,7 @@ async fn an_unverified_account_changes_its_email_by_code_without_a_notice() {
     assert_eq!(requested.status(), StatusCode::OK);
     assert_eq!(
         requested.json::<Value>().await.expect("the request answer"),
-        json!({"sent": true})
+        json!({"sent": true, "account": null})
     );
     let messages = wait_for_messages(&mail, 1).await;
     assert_eq!(messages[0].body["to"], json!("new@example.com"));
@@ -185,7 +185,7 @@ async fn a_verified_account_changes_its_email_and_notifies_the_previous_address(
     assert_eq!(requested.status(), StatusCode::OK);
     assert_eq!(
         requested.json::<Value>().await.expect("the request answer"),
-        json!({"sent": true})
+        json!({"sent": true, "account": null})
     );
     let messages = wait_for_messages(&mail, 2).await;
     assert_eq!(messages[1].body["to"], json!("moved@example.com"));
@@ -368,12 +368,13 @@ async fn the_credentials_offered_at_request_must_hold() {
 
     // Both factors hold, so a deployment without email delivery moves the
     // address at once even though the Account was never verified.
+    let spent_step = totp_code(&secret, 1);
     let changed = fixture
         .post(
             REQUEST,
             DOMAIN,
             Some(&root_cookie),
-            json!({"email": "next@example.com", "password": PASSWORD, "totp": totp_code(&secret, 0)}),
+            json!({"email": "next@example.com", "password": PASSWORD, "totp": spent_step}),
         )
         .await;
     assert_eq!(changed.status(), StatusCode::OK);
@@ -381,6 +382,33 @@ async fn the_credentials_offered_at_request_must_hold() {
     assert_eq!(answer["sent"], json!(false));
     assert_eq!(answer["account"]["email"], json!("next@example.com"));
     assert_eq!(answer["account"]["email_verified"], json!(false));
+
+    // The code's step is spent: the same one cannot authorize another change.
+    let reused = fixture
+        .post(
+            REQUEST,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "email": "next-two@example.com",
+                "password": PASSWORD,
+                "totp": spent_step,
+            }),
+        )
+        .await;
+    refusal(reused, StatusCode::BAD_REQUEST, "invalid_email_code").await;
+
+    // The five attempts above consumed the Account's bounded budget, so the
+    // next request is refused before any proof work.
+    let exhausted = fixture
+        .post(
+            REQUEST,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"email": "next-three@example.com", "password": PASSWORD}),
+        )
+        .await;
+    refusal(exhausted, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
 }
 
 #[tokio::test]
@@ -449,7 +477,7 @@ async fn a_local_deployment_refuses_both_email_change_routes() {
         None,
         Storage::Local,
         false,
-        crate::config::DeploymentMode::Local,
+        neha_space::config::DeploymentMode::Local,
     )
     .await;
     let setup_url = fixture
@@ -510,7 +538,7 @@ async fn the_current_address_is_not_a_change() {
             json!({"email": "OWNER@Example.com", "password": PASSWORD}),
         )
         .await;
-    let body = refusal(refused, StatusCode::BAD_REQUEST, "invalid_argument").await;
+    let body = refusal(refused, StatusCode::BAD_REQUEST, "email_unchanged").await;
     assert_eq!(body["message"], json!("that is already your email"));
 }
 
@@ -535,4 +563,157 @@ async fn a_wrong_confirm_code_changes_nothing() {
         .await
         .expect("the unchanged Account");
     assert_eq!(me["email"], json!(OLD_ADDRESS));
+}
+
+#[tokio::test]
+async fn a_taken_address_is_hidden_until_the_factors_hold() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    fixture.account_cookie("taken@example.com", 1).await;
+
+    let wrong = fixture
+        .post(
+            REQUEST,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"email": "taken@example.com", "password": "wrong horse battery"}),
+        )
+        .await;
+    refusal(wrong, StatusCode::BAD_REQUEST, "invalid_current_password").await;
+
+    let missing = fixture
+        .post(
+            REQUEST,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"email": "taken@example.com"}),
+        )
+        .await;
+    refusal(missing, StatusCode::BAD_REQUEST, "invalid_current_password").await;
+
+    let proved = fixture
+        .post(
+            REQUEST,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"email": "taken@example.com", "password": PASSWORD}),
+        )
+        .await;
+    refusal(proved, StatusCode::CONFLICT, "email_taken").await;
+}
+
+/// A Space control seam that refuses every Session-revocation broadcast.
+struct FailingSpaceControl;
+
+impl crate::hosting::seam::SpaceControl for FailingSpaceControl {
+    fn sync_space_id(
+        &self,
+        _space_id: Id,
+    ) -> crate::hosting::seam::BoxFuture<'_, Result<(), crate::hosting::HostingError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn ensure_default_space<'a>(
+        &'a self,
+        _account: &'a crate::hosting::HostAccount,
+    ) -> crate::hosting::seam::BoxFuture<
+        'a,
+        Result<crate::hosting::HostSpace, crate::hosting::HostingError>,
+    > {
+        Box::pin(async { unreachable!("the failing seam only broadcasts") })
+    }
+
+    fn complete_open_onboarding<'a>(
+        &'a self,
+        _account: &'a crate::hosting::HostAccount,
+        _session: &'a crate::hosting::HostSession,
+    ) -> crate::hosting::seam::BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    fn enter_space_named<'a>(
+        &'a self,
+        _account: &'a crate::hosting::HostAccount,
+        _session: &'a crate::hosting::HostSession,
+        _space_id: Id,
+        _display_name: Option<&'a str>,
+    ) -> crate::hosting::seam::BoxFuture<'a, Result<String, crate::hosting::HostingError>> {
+        Box::pin(async { unreachable!("the failing seam only broadcasts") })
+    }
+
+    fn ensure_space_open<'a>(
+        &'a self,
+        _address: &'a str,
+    ) -> crate::hosting::seam::BoxFuture<'a, Result<(), crate::hosting::HostingError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn notify_account_frozen(
+        &self,
+        _account: Id,
+    ) -> crate::hosting::seam::BoxFuture<'_, Result<(), crate::hosting::HostingError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn notify_revoked_sessions<'a>(
+        &'a self,
+        _space_ids: &'a [Id],
+        _revoked: &'a crate::hosting::store::SessionRevocation,
+        _stop_work: bool,
+    ) -> crate::hosting::seam::BoxFuture<'a, Result<(), crate::hosting::HostingError>> {
+        Box::pin(async { Err(crate::hosting::HostingError::NotificationPending) })
+    }
+
+    fn record_invitation_changed<'a>(
+        &'a self,
+        _space_id: Id,
+        _caller: Id,
+        _command: &'a str,
+    ) -> crate::hosting::seam::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn directory_sync_lock(
+        &self,
+        _space_id: Id,
+    ) -> crate::hosting::seam::BoxFuture<'_, Arc<tokio::sync::Mutex<()>>> {
+        Box::pin(async { unreachable!("the failing seam only broadcasts") })
+    }
+
+    fn clear_directory_sync_pending(&self, _space_id: Id) {}
+}
+
+#[tokio::test]
+async fn a_committed_direct_change_survives_a_pending_space_notice() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    fixture
+        ._running
+        .hosting
+        .cp
+        .install_space_control(Arc::new(FailingSpaceControl));
+
+    let changed = fixture
+        .post(
+            REQUEST,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"email": "next@example.com", "password": PASSWORD}),
+        )
+        .await;
+    assert_eq!(
+        changed.status(),
+        StatusCode::OK,
+        "a committed direct change answers its clean success"
+    );
+    let answer: Value = changed.json().await.expect("the committed answer");
+    assert_eq!(answer["sent"], json!(false));
+    assert_eq!(answer["account"]["email"], json!("next@example.com"));
+    let me: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json()
+        .await
+        .expect("the changed Account");
+    assert_eq!(me["email"], json!("next@example.com"));
 }

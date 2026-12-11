@@ -117,10 +117,6 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     )
     .context("the deployment configuration is invalid")?;
     let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
-    let listener = TcpListener::bind((bind.as_str(), port))
-        .await
-        .context("the deployment listener cannot bind")?;
-    let addr = listener.local_addr()?;
     // A Local Space keeps its stable loopback origin and may gain one external
     // HTTPS origin in front of it; a Hosted deployment's public origin is the
     // one it serves.
@@ -156,6 +152,14 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             },
         }
     };
+    // Choose and validate the mail transport before the listener binds: a
+    // conflicting or malformed mail configuration must be reported even when
+    // the requested port is already taken.
+    let mailer = mailer_from_env(&host)?;
+    let listener = TcpListener::bind((bind.as_str(), port))
+        .await
+        .context("the deployment listener cannot bind")?;
+    let addr = listener.local_addr()?;
     let (origin, external_origin) =
         deployment_origins(dual_origin, requested_external, &host, addr.port());
     if deployment.is_cluster() && !multi_space {
@@ -165,7 +169,6 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             bail!("a Cluster SingleOrigin deployment needs a public domain and HTTPS");
         }
     }
-    let mailer = mailer_from_env(&host)?;
     let hosting_role = match role {
         Role::All => neha_host::hosting::Role::All,
         Role::Host => neha_host::hosting::Role::Host,
@@ -304,23 +307,29 @@ fn mailer_from_env(host: &str) -> Result<Option<neha_host::hosting::Mailer>> {
     let gateway_url = env_setting("NEHA_MAIL_URL");
     let smtp_url = env_setting("NEHA_SMTP_URL");
     let from = env_setting("NEHA_MAIL_FROM").unwrap_or_else(|| format!("no-reply@{host}"));
-    match (gateway_url, smtp_url) {
+    let mailer = match (gateway_url, smtp_url) {
         (Some(_), Some(_)) => bail!("set NEHA_MAIL_URL or NEHA_SMTP_URL, not both"),
-        (Some(url), None) => Ok(Some(neha_host::hosting::Mailer::http(
+        (Some(url), None) => Some(neha_host::hosting::Mailer::http(
             url,
             env_setting("NEHA_MAIL_TOKEN"),
             from,
-        ))),
+        )),
         (None, Some(url)) => {
             let relay = neha_host::hosting::SmtpUrl::parse(&url)
                 .map_err(|message| anyhow::anyhow!(message))?;
-            Ok(Some(neha_host::hosting::Mailer::new(
+            Some(neha_host::hosting::Mailer::new(
                 neha_host::hosting::MailTransport::Smtp(relay),
                 from,
-            )))
+            ))
         }
-        (None, None) => Ok(None),
+        (None, None) => None,
+    };
+    if let Some(mailer) = &mailer {
+        mailer
+            .validate()
+            .map_err(|message| anyhow::anyhow!(message))?;
     }
+    Ok(mailer)
 }
 
 /// Reads one trimmed, non-empty environment setting.

@@ -3078,21 +3078,7 @@ impl DeploymentRuntime {
             // The HTTP gateway takes the From value as it is; SMTP needs one
             // parseable mailbox, so an unusable value is refused before the
             // listener serves anything.
-            let from_is_valid = match &mailer.transport {
-                MailTransport::Http { .. } => {
-                    !mailer.from.is_empty()
-                        && !mailer
-                            .from
-                            .chars()
-                            .any(|character| matches!(character, '\r' | '\n'))
-                }
-                MailTransport::Smtp(_) => mail::smtp_from(&mailer.from).is_ok(),
-            };
-            if !from_is_valid {
-                return Err(HostingError::Message(
-                    "the email From address is not valid".to_owned(),
-                ));
-            }
+            mailer.validate().map_err(HostingError::Message)?;
         }
         config.origin = origin.origin().ascii_serialization();
         let addr = listener.local_addr()?;

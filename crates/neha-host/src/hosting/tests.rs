@@ -1223,17 +1223,23 @@ struct RecordedSmtp {
 enum SmtpReply {
     /// Accept the recipient and the message.
     Accept,
-    /// Refuse every recipient with a permanent 550.
+    /// Refuse every recipient with a permanent 550 whose text echoes fake
+    /// secrets: a diagnostic must keep none of them.
     RejectRecipient,
+    /// Refuse every recipient with a transient 451.
+    DeferRecipient,
+    /// Reset each connection before the greeting, as an unreachable relay does.
+    Disconnect,
 }
 
 /// A fake ESMTP relay over a loopback listener.
 ///
-/// It greets a client, answers `EHLO`, records the envelope, reads one DATA
-/// block up to `\r\n.\r\n`, and acknowledges it. No TLS and no AUTH: the
-/// delivery tests use the loopback-plaintext form of `smtp://`.
+/// It greets a client, answers `EHLO`, accepts any `AUTH` command, records the
+/// envelope, reads one DATA block up to `\r\n.\r\n`, and acknowledges it. No
+/// TLS: the delivery tests use the loopback-plaintext form of `smtp://`.
 struct SmtpServer {
     deliveries: Arc<Mutex<Vec<RecordedSmtp>>>,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
     task: tokio::task::JoinHandle<()>,
     port: u16,
 }
@@ -1246,6 +1252,8 @@ impl SmtpServer {
     async fn start_with(reply: SmtpReply) -> Self {
         let deliveries = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&deliveries);
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepted = Arc::clone(&attempts);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a mail relay listener");
@@ -1255,11 +1263,19 @@ impl SmtpServer {
                 let Ok((socket, _)) = listener.accept().await else {
                     return;
                 };
+                accepted.fetch_add(1, Ordering::SeqCst);
+                if reply == SmtpReply::Disconnect {
+                    // A zero linger makes the close a reset, so the client
+                    // fails before any greeting instead of reading an EOF.
+                    let _ = socket.set_zero_linger();
+                    continue;
+                }
                 serve_smtp(socket, reply, Arc::clone(&recorded)).await;
             }
         });
         Self {
             deliveries,
+            attempts,
             task,
             port,
         }
@@ -1272,6 +1288,11 @@ impl SmtpServer {
 
     fn deliveries(&self) -> Vec<RecordedSmtp> {
         self.deliveries.lock().unwrap().clone()
+    }
+
+    /// How many connections the relay accepted, retries included.
+    fn attempts(&self) -> usize {
+        self.attempts.load(Ordering::SeqCst)
     }
 }
 
@@ -1300,7 +1321,17 @@ async fn serve_smtp(
         let upper = command.to_ascii_uppercase();
         if upper.starts_with("EHLO") || upper.starts_with("HELO") {
             // The last line of a multiline answer separates the code with a space.
-            if smtp_answer(&mut socket, "250-neha.test\r\n250-8BITMIME\r\n250 OK\r\n")
+            if smtp_answer(
+                &mut socket,
+                "250-neha.test\r\n250-8BITMIME\r\n250-AUTH PLAIN LOGIN\r\n250 OK\r\n",
+            )
+            .await
+            .is_err()
+            {
+                return;
+            }
+        } else if upper.starts_with("AUTH ") {
+            if smtp_answer(&mut socket, "235 2.7.0 Authentication successful\r\n")
                 .await
                 .is_err()
             {
@@ -1313,10 +1344,24 @@ async fn serve_smtp(
             }
         } else if upper.starts_with("RCPT TO:") {
             if reply == SmtpReply::RejectRecipient {
-                // The rejected address is echoed on purpose: a diagnostic
-                // must still scrub it before any Operator sees it.
-                let answer = format!("550 5.1.1 <{}> mailbox unavailable\r\n", smtp_path(command));
-                if smtp_answer(&mut socket, &answer).await.is_err() {
+                // The reply echoes a recipient, a code, and the relay password
+                // on purpose: a diagnostic must keep none of them.
+                if smtp_answer(
+                    &mut socket,
+                    "550 5.1.1 recipient owner@example.test rejected with code 123456 password relay-secret\r\n",
+                )
+                .await
+                .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
+            if reply == SmtpReply::DeferRecipient {
+                if smtp_answer(&mut socket, "451 4.3.0 mailbox temporarily unavailable\r\n")
+                    .await
+                    .is_err()
+                {
                     return;
                 }
                 continue;

@@ -289,6 +289,30 @@ impl Mailer {
         )
     }
 
+    /// Checks the From address this transport will actually send with.
+    ///
+    /// Startup calls this before the listener binds, so a misconfigured From
+    /// is reported as a configuration error rather than a bind failure.
+    pub fn validate(&self) -> Result<(), String> {
+        let invalid = || "the email From address is not valid".to_owned();
+        match &self.transport {
+            MailTransport::Http { .. } => {
+                if self.from.is_empty()
+                    || self
+                        .from
+                        .chars()
+                        .any(|character| matches!(character, '\r' | '\n'))
+                {
+                    return Err(invalid());
+                }
+                Ok(())
+            }
+            MailTransport::Smtp(_) => mail::smtp_from(&self.from)
+                .map(|_| ())
+                .map_err(|_| invalid()),
+        }
+    }
+
     /// The secret no log line or Operator answer may carry: the HTTP gateway
     /// Bearer token, or the SMTP relay password.
     pub(crate) fn secret(&self) -> Option<&str> {
@@ -302,8 +326,6 @@ impl Mailer {
 /// One parsed `smtp://` or `smtps://` relay.
 #[derive(Clone)]
 pub struct SmtpUrl {
-    /// The configured URL. Never printed: its userinfo may carry the password.
-    pub raw: String,
     /// How the connection is secured.
     pub scheme: SmtpScheme,
     /// The relay host, lowercased.
@@ -324,7 +346,7 @@ pub enum SmtpScheme {
     /// Plaintext first, then a required STARTTLS upgrade, as `smtp://` and
     /// port 587 speak.
     StartTls,
-    /// No TLS at all, accepted only for a loopback or private relay.
+    /// No TLS at all, accepted only for a loopback relay.
     Plaintext,
 }
 
@@ -337,7 +359,7 @@ impl SmtpUrl {
     /// Parses one `smtp://` or `smtps://` relay URL.
     ///
     /// `smtps://` is implicit TLS; `smtp://` requires STARTTLS, except on a
-    /// loopback or private host where plaintext is allowed for local testing.
+    /// loopback host where plaintext is allowed for local testing.
     /// Credentials are percent-decoded from the URL userinfo. The returned
     /// error names no part of the URL: its userinfo may carry a password.
     pub fn parse(raw: &str) -> Result<Self, String> {
@@ -364,14 +386,13 @@ impl SmtpUrl {
             SmtpScheme::ImplicitTls => SMTP_IMPLICIT_TLS_PORT,
             _ => SMTP_STARTTLS_PORT,
         });
-        // A private relay may keep a plaintext SMTP connection for local
-        // testing; a public one never may.
+        // A loopback relay may keep a plaintext SMTP connection for local
+        // testing; every other host must upgrade before it sees anything.
         let scheme = match scheme {
-            SmtpScheme::StartTls if local_relay_host(&host) => SmtpScheme::Plaintext,
+            SmtpScheme::StartTls if loopback_relay_host(&host) => SmtpScheme::Plaintext,
             scheme => scheme,
         };
         Ok(Self {
-            raw: raw.to_owned(),
             scheme,
             host,
             port,
@@ -395,19 +416,14 @@ impl std::fmt::Debug for SmtpUrl {
     }
 }
 
-/// Whether a relay host is this machine or a private network address, the only
-/// places a plaintext SMTP connection is accepted.
-fn local_relay_host(host: &str) -> bool {
+/// Whether a relay host is this machine, the only place a plaintext SMTP
+/// connection is accepted.
+fn loopback_relay_host(host: &str) -> bool {
     if host == "localhost" {
         return true;
     }
-    match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(address)) => address.is_loopback() || address.is_private(),
-        Ok(std::net::IpAddr::V6(address)) => {
-            address.is_loopback() || (address.segments()[0] & 0xfe00) == 0xfc00
-        }
-        Err(_) => false,
-    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
 }
 
 /// Decodes the percent-encoded userinfo the URL parser keeps encoded.

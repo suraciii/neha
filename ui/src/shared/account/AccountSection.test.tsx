@@ -2,7 +2,14 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { AccountSection, createAccountSectionState } from "@/shared/account";
-import { ApiError, api, type DeploymentConfig, type HostAccount, type HostMe } from "@/shared/api";
+import {
+  ApiError,
+  type AuthenticatorSetup,
+  api,
+  type DeploymentConfig,
+  type HostMe,
+  type User,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 
 const deployment: DeploymentConfig = {
@@ -38,15 +45,16 @@ const identity: HostMe = {
   has_password: false,
 };
 
+type SectionProps = Parameters<typeof AccountSection>[0];
+
 function renderSection(
   overrides: Partial<DeploymentConfig> = {},
-  extra: { onEmailChanged?: (account: HostAccount) => void } = {},
+  extra: Partial<SectionProps> = {},
 ) {
   return render(() => (
     <AccountSection
       shown
       hideTitle
-      {...extra}
       state={createAccountSectionState()}
       account={{ id: "account-1", display_name: "Ada", is_admin: false, role: "member" }}
       identity="ada@example.test"
@@ -70,6 +78,7 @@ function renderSection(
       onSignOutEverywhere={async () => false}
       onChangePassword={async () => false}
       onNote={() => {}}
+      {...extra}
     />
   ));
 }
@@ -173,7 +182,9 @@ describe("AccountSection email change", () => {
 
   it("sends the current password and keeps the code to six digits", async () => {
     hostMe.mockResolvedValue({ ...identity, has_password: true });
-    const request = vi.spyOn(api, "requestEmailChange").mockResolvedValue({ sent: true });
+    const request = vi
+      .spyOn(api, "requestEmailChange")
+      .mockResolvedValue({ sent: true, account: null });
     const view = renderSection();
     const panel = await openEmailChange(view);
 
@@ -194,13 +205,14 @@ describe("AccountSection email change", () => {
   it("confirms the code and re-reads the Account", async () => {
     const current = { ...identity };
     const me = hostMe.mockImplementation(async () => current);
-    vi.spyOn(api, "requestEmailChange").mockResolvedValue({ sent: true });
+    vi.spyOn(api, "requestEmailChange").mockResolvedValue({ sent: true, account: null });
     const confirm = vi.spyOn(api, "confirmEmailChange").mockImplementation(async ({ email }) => {
       Object.assign(current, { email, email_verified: true });
       return current;
     });
     const changed = vi.fn();
-    const view = renderSection({}, { onEmailChanged: changed });
+    const refreshSessions = vi.fn(async () => {});
+    const view = renderSection({}, { onEmailChanged: changed, onRefreshSessions: refreshSessions });
     const panel = await openEmailChange(view);
 
     flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Send code" })));
@@ -217,6 +229,8 @@ describe("AccountSection email change", () => {
     // The page above the shared section reads this to refresh its own header.
     await waitFor(() => expect(changed).toHaveBeenCalled());
     expect(changed.mock.calls[0]?.[0]).toMatchObject({ email: "new@example.test" });
+    // The change ended the Account's other Sessions, so the list is re-read.
+    await waitFor(() => expect(refreshSessions).toHaveBeenCalledOnce());
   });
 
   it("names an email another Account already uses", async () => {
@@ -240,7 +254,7 @@ describe("AccountSection email change", () => {
     const request = vi.spyOn(api, "requestEmailChange").mockImplementation(async () => {
       const changed = { ...identity, email: "new@example.test", email_verified: true };
       Object.assign(current, changed);
-      return { account: changed };
+      return { sent: false, account: changed };
     });
     const view = renderSection({ email_delivery: false });
     const panel = await openEmailChange(view);
@@ -264,5 +278,126 @@ describe("AccountSection email change", () => {
     const second = renderSection();
     const secondPanel = await openEmailChange(second);
     expect(within(secondPanel).queryByLabelText("Authenticator code")).toBeNull();
+  });
+
+  it("asks for an Authenticator code after enrolling one on the same page", async () => {
+    let current: HostMe = { ...identity, email_verified: true, has_authenticator: false };
+    const me = hostMe.mockImplementation(async () => current);
+    const users: User[] = [
+      { id: "account-1", display_name: "Ada", role: "member", authenticator: false },
+    ];
+    const start = async (): Promise<AuthenticatorSetup> => ({
+      uri: "otpauth://totp/Neha:ada@example.test?secret=JBSWY3DPEHPK3PXP",
+      secret: "JBSWY3DPEHPK3PXP",
+      algorithm: "SHA1",
+      digits: 6,
+      period: 30,
+    });
+    const confirm = vi.fn(async (_code: string) => {
+      current = { ...current, has_authenticator: true };
+      return true;
+    });
+    const view = renderSection(
+      {},
+      { users, onAuthenticatorStart: start, onAuthenticatorConfirm: confirm },
+    );
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add an Authenticator" })));
+    const enrollment = (await view.findByLabelText(
+      "Enter the six-digit code to confirm",
+    )) as HTMLInputElement;
+    flush(() => fireEvent.input(enrollment, { target: { value: "123456" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm" })));
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith("123456"));
+    await waitFor(() => expect(me).toHaveBeenCalledTimes(2));
+
+    // The email form reads the section's own identity, so the enrollment must
+    // refresh it or the form would never ask for the factor the server requires.
+    const panel = await openEmailChange(view);
+    const code = (await within(panel).findByLabelText("Authenticator code")) as HTMLInputElement;
+    expect(code.maxLength).toBe(6);
+  });
+
+  it("stops asking for an Authenticator code after removing one on the same page", async () => {
+    let current: HostMe = { ...identity, email_verified: true, has_authenticator: true };
+    const me = hostMe.mockImplementation(async () => current);
+    const users: User[] = [
+      { id: "account-1", display_name: "Ada", role: "member", authenticator: true },
+    ];
+    const remove = vi.fn(async (_code: string) => {
+      current = { ...current, has_authenticator: false };
+      return true;
+    });
+    const view = renderSection({}, { users, onAuthenticatorRemove: remove });
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
+    const removal = (await view.findByLabelText(
+      "Enter a code to remove the Authenticator",
+    )) as HTMLInputElement;
+    flush(() => fireEvent.input(removal, { target: { value: "123456" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm" })));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("123456"));
+    await waitFor(() => expect(me).toHaveBeenCalledTimes(2));
+
+    const panel = await openEmailChange(view);
+    expect(within(panel).queryByLabelText("Authenticator code")).toBeNull();
+  });
+
+  it("waits for a code only when the answer says one was sent", async () => {
+    const request = vi.spyOn(api, "requestEmailChange");
+    request.mockResolvedValueOnce({ sent: true, account: null });
+    const view = renderSection();
+    const panel = await openEmailChange(view);
+
+    flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Send code" })));
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(await within(panel).findByLabelText("Verification code")).toBeTruthy();
+    expect(view.queryByText("Email changed.")).toBeNull();
+
+    cleanup();
+    const current = { ...identity };
+    hostMe.mockImplementation(async () => current);
+    request.mockImplementation(async () => {
+      const changed = { ...identity, email: "new@example.test", email_verified: true };
+      Object.assign(current, changed);
+      return { sent: false, account: changed };
+    });
+    const second = renderSection({ email_delivery: false });
+    const secondPanel = await openEmailChange(second);
+
+    flush(() => fireEvent.click(within(secondPanel).getByRole("button", { name: "Change email" })));
+    await waitFor(() => expect(second.container.textContent).toContain("new@example.test"));
+    expect(within(secondPanel).queryByLabelText("Verification code")).toBeNull();
+    expect(second.getByText("Email changed.")).toBeTruthy();
+  });
+
+  it("names the same address only for email_unchanged", async () => {
+    const request = vi.spyOn(api, "requestEmailChange");
+    request.mockRejectedValueOnce(
+      new ApiError(400, "email_unchanged", "that is already your email"),
+    );
+    const view = renderSection();
+    const panel = await openEmailChange(view);
+
+    flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Send code" })));
+    await waitFor(() =>
+      expect(within(panel).getByRole("alert").textContent).toBe("That is already your email."),
+    );
+
+    cleanup();
+    // Any other refusal, such as a mailer that could not deliver the code,
+    // reaches the form as invalid_argument and is a failed change.
+    request.mockRejectedValueOnce(
+      new ApiError(400, "invalid_argument", "the mailer refused the message"),
+    );
+    const second = renderSection();
+    const secondPanel = await openEmailChange(second);
+
+    flush(() => fireEvent.click(within(secondPanel).getByRole("button", { name: "Send code" })));
+    await waitFor(() =>
+      expect(within(secondPanel).getByRole("alert").textContent).toBe(
+        "The email could not be changed. Try again.",
+      ),
+    );
   });
 });

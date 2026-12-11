@@ -41,11 +41,11 @@ pub(crate) fn build_http_client() -> reqwest::Result<reqwest::Client> {
 
 /// Why one delivery attempt sequence failed.
 pub(crate) enum MailFailure {
-    /// The request never reached an answer: DNS, connect, TLS, or timeout.
+    /// No answered reply arrived: DNS, connect, TLS, timeout, or local setup.
     Transport(String),
-    /// The gateway answered a non-2xx status.
+    /// The gateway answered a non-2xx status, or the relay a negative reply.
     Status {
-        /// The answered HTTP status.
+        /// The answered HTTP status or SMTP reply code.
         status: u16,
         /// A one-line diagnostic, with the status repeated for self-contained logs.
         detail: String,
@@ -53,7 +53,7 @@ pub(crate) enum MailFailure {
 }
 
 impl MailFailure {
-    /// The gateway's status, or `None` when no HTTP answer arrived.
+    /// The answered status or reply code, or `None` when none arrived.
     pub(crate) fn status(&self) -> Option<u16> {
         match self {
             Self::Transport(_) => None,
@@ -279,37 +279,68 @@ fn smtp_tls_parameters(host: &str) -> Result<TlsParameters, String> {
     TlsParameters::new(host.to_owned()).map_err(|_| "the SMTP TLS setup is not valid".to_owned())
 }
 
-/// Maps one lettre failure onto the gateway's `MailFailure` shape.
+/// Maps one lettre failure onto the delivery failure shape.
 ///
-/// Only the relay's reply code and a scrubbed one-line message survive: the
-/// server's text may echo the recipient or the message, and neither may reach
-/// a log line or an Operator's answer.
+/// A relay reply keeps only its numeric code and an outcome this module picks:
+/// the reply's own text may echo the recipient, the code, or a credential, so
+/// no part of it survives. A failure without a reply names a local class drawn
+/// from the error chain and never the upstream sentence, the relay URL, the
+/// credentials, or the recipient.
 fn smtp_failure(error: &SmtpError) -> MailFailure {
     let Some(code) = error.status() else {
-        return MailFailure::Transport(smtp_detail(error));
+        return MailFailure::Transport(format!(
+            "the mail relay could not be reached ({})",
+            smtp_failure_class(error)
+        ));
     };
     let status = u16::from(code);
-    let summary = smtp_detail(error);
-    let detail = if summary.is_empty() {
-        format!("mail relay returned SMTP {status}")
+    let outcome = if error.is_transient() {
+        "deferred"
     } else {
-        format!("mail relay returned SMTP {status}: {summary}")
+        "rejected"
     };
     MailFailure::Status {
         status,
-        detail: truncate_detail(&detail),
+        detail: format!("mail relay {outcome} the message with SMTP {status}"),
     }
 }
 
-/// The relay's own one-line text, with no other part of the conversation.
-fn smtp_detail(error: &SmtpError) -> String {
-    let message = std::error::Error::source(error)
-        .map(std::string::ToString::to_string)
-        .unwrap_or_default();
-    if message.is_empty() {
-        return clean_detail(&error.to_string());
+/// The local class of an SMTP failure that arrived without a reply.
+///
+/// The class is the only thing a diagnostic may say about such a failure:
+/// `dns`, `connection`, `tls`, `timeout`, or `other`. A resolution failure has
+/// no stable `std::io::ErrorKind`, so it is recognized by the resolver's own
+/// wording; that wording is never kept.
+fn smtp_failure_class(error: &SmtpError) -> &'static str {
+    if error.is_timeout() {
+        return "timeout";
     }
-    clean_detail(&message)
+    if error.is_tls() {
+        return "tls";
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                std::io::ErrorKind::TimedOut => return "timeout",
+                std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::NotConnected
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::HostUnreachable
+                | std::io::ErrorKind::NetworkUnreachable
+                | std::io::ErrorKind::AddrNotAvailable => return "connection",
+                _ => {}
+            }
+        }
+        let text = cause.to_string().to_ascii_lowercase();
+        if text.contains("lookup address") || text.contains("resolve") || text.contains("dns") {
+            return "dns";
+        }
+        source = cause.source();
+    }
+    "other"
 }
 
 /// Records one failed delivery in the one shape every purpose shares.
