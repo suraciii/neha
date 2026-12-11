@@ -1340,3 +1340,83 @@ async fn never_ask_keeps_a_group_space_management_write() {
     );
     fixture.shutdown().await;
 }
+
+/// A routine management write runs without a card only in an attended private
+/// Chat. In a Group the same `space_create_bot` write raises its card even
+/// though the acting User owns the Bot and started the Run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_raises_the_routine_create_bot_card() {
+    let mut fixture = Fixture::new(vec![]).await;
+    fixture.set_manage(true).await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::GroupCreate(GroupCreate {
+                name: "Work".to_owned(),
+                users: Vec::new(),
+                bots: vec![fixture.bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    fixture
+        .reprovide(vec![
+            tool(SPACE_CREATE_BOT, json!({"name":"Researcher"})),
+            text("done"),
+        ])
+        .await;
+
+    let run = run_of(
+        &command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::MessageSend(MessageSend {
+                chat: group,
+                text: "make Researcher".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![fixture.bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(
+        approval["reason"], "space_management",
+        "a Group keeps the routine management card"
+    );
+    assert!(
+        approval["summary"].as_str().unwrap().contains("Researcher"),
+        "the card names the Bot it creates: {approval}"
+    );
+    decide_approval(
+        &mut fixture.socket,
+        id_of(&approval["approval"]),
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let created = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
+    assert!(
+        created
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["name"] == "Researcher"),
+        "the allowed write creates the Bot"
+    );
+    fixture.shutdown().await;
+}

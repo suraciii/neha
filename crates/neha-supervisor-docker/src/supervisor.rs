@@ -621,6 +621,17 @@ impl Supervisor {
         if self.egress_guard() {
             self.ensure_egress_guard_image(container_image(&info)?)
                 .await?;
+            if !worker_has_egress_guard(&info) {
+                // A stopped Worker created under `open` never installed the
+                // guard, so starting it now would serve unguarded. Remove it;
+                // the Space's retry creates a guarded Worker instead.
+                self.remove_container(&id).await?;
+                return Err(Error::Docker(
+                    "the stopped Worker was created without the egress guard; it was removed so \
+                     the next create starts a guarded Worker"
+                        .to_owned(),
+                ));
+            }
         }
         self.container_action(&id, "start").await?;
         if self.egress_guard() {
@@ -4830,6 +4841,41 @@ mod tests {
             assert!(
                 matches!(&error, Error::Docker(message) if message.contains("same version")),
                 "{error:?}"
+            );
+        }
+
+        /// Starting a stopped Worker created under `open` is the other way an
+        /// unguarded container could be brought back. `auto` removes it before
+        /// start and asks the Space to create a guarded replacement.
+        #[tokio::test]
+        async fn standalone_auto_start_removes_a_stopped_worker_without_the_guard_env() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "sha256:current");
+            let mut unguarded = fx.bind_worker_info(COMPUTER, None, false, "sha256:current");
+            unguarded["Config"]["Env"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry.as_str() != Some(&format!("{WORKER_EGRESS_GUARD_ENV}=1")));
+            fx.fake.push_container(unguarded);
+            let sup = fx.bind_supervisor("neha-workers", None);
+
+            let error = sup.start_worker(COMPUTER, None).await.unwrap_err();
+            assert!(
+                matches!(&error, Error::Docker(message) if message.contains("without the egress guard")),
+                "{error:?}"
+            );
+            assert!(
+                fx.fake.calls_matching("/start").is_empty(),
+                "the unguarded Worker is never started"
+            );
+            assert_eq!(
+                fx.fake.calls_matching("force=1").len(),
+                1,
+                "the stopped unguarded container is removed"
+            );
+            assert!(
+                fx.fake.state.lock().unwrap().containers.is_empty(),
+                "the Space's retry starts from a fresh create"
             );
         }
 

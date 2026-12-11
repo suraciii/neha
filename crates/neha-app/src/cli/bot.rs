@@ -617,17 +617,7 @@ async fn grant(
     let granted = checked_grant(&path)?;
     // The Space adds the folder to its current list, so a grant that
     // arrives with another change cannot overwrite it.
-    let result = update_access(
-        credential,
-        BotUpdate {
-            grant_add: (!read_only).then(|| granted.clone()),
-            read_grants: None,
-            read_grant_add: read_only.then_some(granted),
-            read_grant_remove: None,
-            ..access_update(bot)
-        },
-    )
-    .await?;
+    let result = update_access(credential, grant_change(bot, granted, read_only)).await?;
     print_access(credential, &result)?;
 
     Ok(())
@@ -650,18 +640,31 @@ async fn revoke(
         &shown.bot.bot.grants
     };
     let revoked = revocable_grant(&path, recorded)?;
-    let result = update_access(
-        credential,
-        BotUpdate {
-            grant_remove: (!read_only).then(|| revoked.clone()),
-            read_grant_remove: read_only.then_some(revoked),
-            ..access_update(bot)
-        },
-    )
-    .await?;
+    let result = update_access(credential, revoke_change(bot, revoked, read_only)).await?;
     print_access(credential, &result)?;
 
     Ok(())
+}
+
+/// The one access change a grant writes.
+///
+/// A read-only grant lands in `read_grant_add`, a write grant in `grant_add`;
+/// the other list stays untouched so the two levels are independent.
+fn grant_change(bot: Id, granted: String, read_only: bool) -> BotUpdate {
+    BotUpdate {
+        grant_add: (!read_only).then(|| granted.clone()),
+        read_grant_add: read_only.then_some(granted),
+        ..access_update(bot)
+    }
+}
+
+/// The one access change a revoke writes, for the level it names.
+fn revoke_change(bot: Id, revoked: String, read_only: bool) -> BotUpdate {
+    BotUpdate {
+        grant_remove: (!read_only).then(|| revoked.clone()),
+        read_grant_remove: read_only.then_some(revoked),
+        ..access_update(bot)
+    }
 }
 
 /// Turns full access on or off, confirming first, and prints the file access.
@@ -1002,5 +1005,51 @@ pub(super) fn computer_kind_label(kind: &str) -> &str {
         "local" => "Local",
         "hosted" => "Hosted",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+
+    use super::{grant_change, revoke_change};
+
+    #[test]
+    fn a_grant_and_revoke_name_one_access_level() {
+        let bot = Id::new();
+
+        let read_grant = grant_change(bot, "/data/reference".to_owned(), true);
+        assert_eq!(
+            read_grant.read_grant_add.as_deref(),
+            Some("/data/reference"),
+            "a read-only grant lands in the read list"
+        );
+        assert!(
+            read_grant.grant_add.is_none(),
+            "a read-only grant never widens write access"
+        );
+
+        let write_grant = grant_change(bot, "/data/project".to_owned(), false);
+        assert_eq!(
+            write_grant.grant_add.as_deref(),
+            Some("/data/project"),
+            "a write grant lands in the write list"
+        );
+        assert!(write_grant.read_grant_add.is_none());
+
+        let read_revoke = revoke_change(bot, "/data/reference".to_owned(), true);
+        assert_eq!(
+            read_revoke.read_grant_remove.as_deref(),
+            Some("/data/reference"),
+            "a read-only revoke removes only the read level"
+        );
+        assert!(
+            read_revoke.grant_remove.is_none(),
+            "a read-only revoke leaves a write grant for the same folder alone"
+        );
+
+        let write_revoke = revoke_change(bot, "/data/project".to_owned(), false);
+        assert_eq!(write_revoke.grant_remove.as_deref(), Some("/data/project"));
+        assert!(write_revoke.read_grant_remove.is_none());
     }
 }

@@ -2808,6 +2808,12 @@ impl RunRecorder<'_> {
                 ));
             }
             let attended = state.attended_for_management(&run);
+            // A private Chat is where a person watches the Run. A Group is
+            // not: another member may read or steer what the Bot is about to
+            // change, so its routine organization asks even when the owner is
+            // the acting User.
+            let private_chat =
+                state.chats.contains_key(&run.chat) && !state.groups.contains_key(&run.chat);
             // Minimal prompts skips routine organization only where a person
             // is watching: an attended private Chat. A Group Run keeps its
             // SpaceManagement cards, so a Group Bot cannot quietly create or
@@ -2850,7 +2856,12 @@ impl RunRecorder<'_> {
             };
             let decision = decisive_rule(&matching);
             let decided_allow = decision == Some(Decision::Allow);
+            // A routine write runs by itself only in the private Chat where a
+            // person chose it. In a Group or on the Board every management
+            // write raises its card; a lasting Allow rule the User wrote still
+            // answers later cards.
             let runs = matches!(risk, neha_loop::tools::SpaceManagementRisk::Allow)
+                && private_chat
                 && decision != Some(Decision::Wait);
             // Minimal prompts skips routine organization, never a boundary
             // action (delete, instructions, grants, adding people) or an Ask

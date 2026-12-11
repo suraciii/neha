@@ -403,6 +403,11 @@ pub(in crate::local) fn reconcile_read_grants(bot: &Path, current: &[String]) {
             .iter()
             .filter_map(|name| windows_fs::open_write_root(name).ok().map(|(path, _)| path))
             .collect::<Vec<_>>();
+        // Builds before the per-grant SID wrote a read ACE under the
+        // Workspace's capability SID, which every token still carries for the
+        // Bot folder. Revoking such a grant must remove that legacy ACE too,
+        // or an upgraded install would keep reading the folder forever.
+        let legacy = parse_sid(&super::workspace_write_sid(bot)).ok();
         for revoked in old
             .iter()
             .filter(|old| !current.iter().any(|new| new.eq_ignore_ascii_case(old)))
@@ -433,20 +438,36 @@ pub(in crate::local) fn reconcile_read_grants(bot: &Path, current: &[String]) {
                     continue;
                 }
             };
-            let removed =
-                remove_read_capability(&current_security, &sid, SUB_CONTAINERS_AND_OBJECTS_INHERIT)
-                    .and_then(|removed| {
-                        if removed {
-                            write_security(&current_security, None)?;
-                        }
-                        Ok(())
-                    });
+            let removed = (|| -> Result<bool, Win32Error> {
+                let mut removed = remove_read_capability(
+                    &current_security,
+                    &sid,
+                    SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+                )?;
+                if let Some(legacy) = &legacy {
+                    removed |= remove_read_capability(
+                        &current_security,
+                        legacy,
+                        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+                    )?;
+                }
+                Ok(removed)
+            })()
+            .and_then(|removed| {
+                if removed {
+                    write_security(&current_security, None)?;
+                }
+                Ok(())
+            });
             if let Err(error) = removed {
                 tracing::warn!(target: "neha::computer", event = "computer.fence.revoke_read", %error);
             }
             // The grant fenced the entries that already existed, so revoking
             // it must take the same ACEs away from them.
             remove_read_tree(&opened, &sid);
+            if let Some(legacy) = &legacy {
+                remove_read_tree(&opened, legacy);
+            }
         }
     }
     if current.is_empty() {

@@ -350,6 +350,10 @@ The access commands below change file access for a Bot on a Local Computer. Only
 
 `neha bot grant <bot> <path>` adds write access to one folder, and `neha bot revoke <bot> <path>` takes that access away. The folder MUST exist on the Local Computer, which resolves the absolute path when it opens the write root; the client that grants it does not need to hold that folder.
 
+`--read-only` names the read-only level instead: `neha bot grant <bot> <path> --read-only` records a read-only grant, and `neha bot revoke <bot> <path> --read-only` removes it without touching a write grant for the same folder.
+
+`neha bot access <bot>` prints the write grants and the read-only grants separately.
+
 A revoke matches the path `neha bot access` shows, so it also removes a grant whose folder is gone.
 
 A revoke compares the path exactly as the owner spelled it first: a name that ends in a space takes the grant for that name.

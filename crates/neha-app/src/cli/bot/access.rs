@@ -227,6 +227,27 @@ mod tests {
             }
             _ => panic!("bot grant --read-only did not parse"),
         }
+        match parse(&[
+            "bot",
+            "revoke",
+            bot_text.as_str(),
+            "/data/read",
+            "--read-only",
+        ]) {
+            Top::Bot {
+                command:
+                    BotCommand::Revoke {
+                        bot: shown,
+                        path,
+                        read_only,
+                    },
+            } => {
+                assert_eq!(shown, bot);
+                assert_eq!(path, std::path::Path::new("/data/read"));
+                assert!(read_only);
+            }
+            _ => panic!("bot revoke --read-only did not parse"),
+        }
         match parse(&["bot", "full-access", bot_text.as_str(), "off"]) {
             Top::Bot {
                 command:
