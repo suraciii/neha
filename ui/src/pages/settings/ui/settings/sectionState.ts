@@ -7,11 +7,6 @@ export { createAccountSectionState } from "@/shared/account";
 // Section drafts and confirmations live for the whole dialog, not for one
 // mount of its pane. A phone's Back removes the pane from the DOM; reopening a
 // section must restore the state the User already entered.
-export interface VaultEditor {
-  entry: string;
-  form: "edit" | "replace";
-}
-
 export function createModelSectionState() {
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
   return { armedRemove, setArmedRemove };
@@ -118,12 +113,6 @@ export function createNotificationsSectionState() {
   return { busy, setBusy, error, setError };
 }
 
-export function createVaultSectionState() {
-  const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
-  const [editor, setEditor] = createSignal<VaultEditor | null>(null);
-  return { armedRemove, setArmedRemove, editor, setEditor };
-}
-
 export function createSettingsSectionState() {
   return {
     account: createAccountSectionState(),
@@ -133,7 +122,6 @@ export function createSettingsSectionState() {
     invitations: createInvitationsSectionState(),
     members: createMembersSectionState(),
     notifications: createNotificationsSectionState(),
-    vault: createVaultSectionState(),
   };
 }
 
@@ -153,5 +141,4 @@ export function disarmSettingsConfirmations(state: ReturnType<typeof createSetti
   state.members.setRemoveImpact(null);
   state.members.setArmedLeave(false);
   state.members.setLeaveImpact(null);
-  state.vault.setArmedRemove(null);
 }

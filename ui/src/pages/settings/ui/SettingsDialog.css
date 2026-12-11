@@ -1491,4 +1491,13 @@
     margin: 0;
     font-size: var(--text-sm);
   }
+  /* The Vault summary's needs-attention count carries the one mark that says
+     it needs the User's eye; the entry count stays plain. */
+  .settings-vault__warning {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--attention);
+    font-weight: 500;
+  }
 }

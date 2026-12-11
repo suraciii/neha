@@ -206,7 +206,14 @@ function isLibraryEvent(kind: string): boolean {
 }
 
 // The shell views the chat's route callbacks name.
-export type ChatView = "chats" | "bots" | "plugins" | "boards" | "all-tasks" | "automations";
+export type ChatView =
+  | "chats"
+  | "bots"
+  | "plugins"
+  | "boards"
+  | "all-tasks"
+  | "automations"
+  | "vault";
 
 // A route step the chat asks the shell to record. The chat only opens a Chat or
 // a Bot page, so it names those fields and no others.
@@ -469,6 +476,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // newer roster read answered while its own read failed.
   const [botsGeneration, setBotsGeneration] = createSignal(0);
   const [pageEvents, setPageEvents] = createSignal(0);
+  // A Vault write or grant: the Credential Cards and the Vault workspace read
+  // the entries again, wherever they are open.
+  const [vaultEvents, setVaultEvents] = createSignal(0);
   // How many Files the record reported. A Bot's Library re-reads when this
   // moves, so a File the Bot delivers while the Library is open appears
   // without polling; the open Chat keeps refreshing as it always did.
@@ -2421,6 +2431,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setPageEvents((count) => count + 1);
       return;
     }
+    if (event.kind.startsWith("neha.vault.")) setVaultEvents((count) => count + 1);
     // A File arrived. The event still refreshes the open Chat below; the count
     // is what tells a Bot's Library that its Files changed.
     if (event.kind === "neha.file.added") setFileEvents((count) => count + 1);
@@ -5476,6 +5487,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     openBotPanel,
     pageBotId,
     pageEvents,
+    vaultEvents,
     fileEvents,
     panes: paneHandoff.panes,
     botsGeneration,

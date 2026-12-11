@@ -1,0 +1,459 @@
+// The Vault workspace: the roster's entry to it, the list and its narrowing,
+// creating a credential from a template or a custom schema, editing metadata
+// and readable fields, replacing a secret, removing an entry, and the
+// read-only MCP credentials. Every write goes through the fake Space's command
+// boundary, so a test reads what the client actually sent.
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+import type { VaultEntry } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { space } from "@/test/fakeSpace";
+import { VAULT_LOGIN_SCHEMA, VAULT_SSH_SCHEMA } from "@/test/fakeSpace/vault";
+import {
+  button,
+  element,
+  mobile,
+  record,
+  renderApp,
+  rosterRow,
+  useView,
+  type View,
+} from "@/test/view";
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  Commands: (await import("@/test/fakeSpace")).FakeCommands,
+}));
+
+useView();
+
+const sshEntry: VaultEntry = {
+  entry: "e1",
+  kind: "secret",
+  name: "prod-bastion",
+  label: "Prod bastion",
+  hint: "Reach the production bastion.",
+  bots: "all",
+  template: "ssh",
+  schema: VAULT_SSH_SCHEMA,
+  values: { host: "10.0.1.5", port: 22, username: "ubuntu" },
+  variables: [
+    { field: "private_key", variable: "PROD_BASTION_PRIVATE_KEY_FILE", file: true },
+    { field: "passphrase", variable: "PROD_BASTION_PASSPHRASE", file: false },
+  ],
+  readable: true,
+  last_used: null,
+  owner: "u1",
+};
+
+const loginEntry: VaultEntry = {
+  entry: "e2",
+  kind: "secret",
+  name: "site-login",
+  label: "Site login",
+  hint: "Sign in to the site.",
+  bots: "all",
+  template: "login",
+  schema: VAULT_LOGIN_SCHEMA,
+  values: { url: "https://example.com", username: "ada" },
+  variables: [{ field: "password", variable: "SITE_LOGIN_PASSWORD", file: false }],
+  readable: true,
+  last_used: null,
+  owner: "u1",
+};
+
+// The roster's Vault entry, found by its own marker so a language switch does
+// not change what the test presses.
+function vaultButton(view: View): HTMLButtonElement {
+  return element<HTMLButtonElement>(view, "[data-roster-vault]");
+}
+
+async function openVault(): Promise<View> {
+  const view = renderApp();
+  await waitFor(() => expect(vaultButton(view)).toBeTruthy());
+  flush(() => fireEvent.click(vaultButton(view)));
+  await waitFor(() => expect(element(view, ".vault__head h1").textContent).toBe("Vault"));
+  return view;
+}
+
+function rows(view: View): HTMLElement[] {
+  return Array.from(view.container.querySelectorAll<HTMLElement>("[data-vault-entry]"));
+}
+
+function row(view: View, label: string): HTMLElement {
+  const found = rows(view).find(
+    (known) => known.querySelector(".vault-row__label")?.textContent === label,
+  );
+  if (!found) throw new Error(`no ${label} row in the Vault`);
+  return found;
+}
+
+function listedLabels(view: View): (string | null | undefined)[] {
+  return rows(view).map((known) => known.querySelector(".vault-row__label")?.textContent);
+}
+
+function field(container: HTMLElement, name: string): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>(`[name="${name}"]`);
+  if (!input) throw new Error(`no field ${name}`);
+  return input;
+}
+
+function typed(container: HTMLElement, name: string, value: string) {
+  fireEvent.input(field(container, name), { target: { value } });
+  flush();
+}
+
+function buttonIn(container: HTMLElement, label: string): HTMLButtonElement {
+  const control = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    (candidate) => candidate.textContent?.trim() === label,
+  );
+  if (!control) throw new Error(`no ${label} button in the surface`);
+  return control;
+}
+
+// A drawer renders through the dialog portal, outside the App container.
+function dialog(): HTMLElement {
+  const found = document.querySelector<HTMLElement>(".dialog");
+  if (!found) throw new Error("no Vault dialog on screen");
+  return found;
+}
+
+function dialogButton(label: string): HTMLButtonElement {
+  const control = Array.from(dialog().querySelectorAll<HTMLButtonElement>("button")).find(
+    (candidate) => candidate.textContent?.trim() === label,
+  );
+  if (!control) throw new Error(`no ${label} button in the dialog`);
+  return control;
+}
+
+// Every Bot the fake Space lists: Scout, Quill, and Sage.
+function threeBots() {
+  space.chats = [space.chat, space.otherChat, space.thirdChat];
+}
+
+describe("App Vault workspace", () => {
+  it("lists the caller's entries with their template, Bots, values, and variables", async () => {
+    space.vaultEntries = [
+      { ...sshEntry, last_used: { at: "2026-11-01T09:33:00.000Z", bot: "b1", bot_name: "Scout" } },
+      loginEntry,
+      { ...loginEntry, entry: "e3", name: "old-key", label: "Old key", readable: false },
+    ];
+    const view = await openVault();
+
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+    const ssh = row(view, "Prod bastion");
+    expect(ssh.textContent).toContain("SSH key");
+    expect(ssh.textContent).toContain("prod-bastion");
+    expect(ssh.textContent).toContain("Reach the production bastion.");
+    expect(ssh.textContent).toContain("All Bots");
+    expect(ssh.textContent).toContain("10.0.1.5");
+    expect(ssh.textContent).toContain("PROD_BASTION_PRIVATE_KEY_FILE");
+    expect(ssh.textContent).toContain("by Scout");
+    expect(row(view, "Old key").textContent).toContain("Needs attention");
+    expect(row(view, "Site login").textContent).not.toContain("Needs attention");
+    expect(view.container.querySelector(".vault-count")?.textContent).toBe("Showing 3 of 3");
+
+    // The reader's language reaches the page and the roster entry.
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() => expect(element(view, ".vault__head h1").textContent).toBe("凭证库"));
+    expect(view.container.querySelector(".vault__title")?.textContent).toBe("凭证库");
+    expect(row(view, "Prod bastion").textContent).toContain("SSH 密钥");
+    expect(vaultButton(view).textContent).toBe("凭证库");
+  });
+
+  it("creates a built-in credential from the SSH template", async () => {
+    space.vaultEntries = [];
+    const view = await openVault();
+    await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
+
+    flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    flush(() => fireEvent.click(dialogButton("SSH key")));
+
+    typed(dialog(), "vault_create_label", "Prod bastion");
+    expect(field(dialog(), "vault_create_name").value).toBe("prod-bastion");
+    typed(dialog(), "vault_create_hint", "Reach the production bastion.");
+    typed(dialog(), "vault-create-field-host", "10.0.1.5");
+    typed(dialog(), "vault-create-field-username", "ubuntu");
+    typed(dialog(), "vault-create-field-private_key", "-----BEGIN KEY-----");
+
+    flush(() => fireEvent.click(dialogButton("Add credential")));
+    await waitFor(() => expect(space.vaultSets).toHaveLength(1));
+    const sent = space.vaultSets[0]!;
+    // A built-in names its template and lets the Space resolve the schema; the
+    // write-only field travels apart from the readable ones.
+    expect(sent.template).toBe("ssh");
+    expect(sent.schema).toBeNull();
+    expect(sent.secrets).toEqual({ private_key: "-----BEGIN KEY-----" });
+    expect(sent.values).toMatchObject({ host: "10.0.1.5", username: "ubuntu", port: 22 });
+    expect(sent.bots).toBe("all");
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    await waitFor(() => expect(row(view, "Prod bastion")).toBeTruthy());
+    expect(row(view, "Prod bastion").textContent).toContain("SSH key");
+  });
+
+  it("creates a custom credential with two fields, one secret", async () => {
+    space.vaultEntries = [];
+    const view = await openVault();
+    await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
+    flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    flush(() => fireEvent.click(dialogButton("Custom")));
+
+    typed(dialog(), "vault_create_label", "Deploy hook");
+    typed(dialog(), "vault_create_hint", "Call the deploy hook.");
+    typed(dialog(), "vault_custom_key_1", "token");
+    typed(dialog(), "vault_custom_title_1", "Token");
+    flush(() => fireEvent.click(field(dialog(), "vault_custom_secret_1")));
+    flush(() => fireEvent.click(field(dialog(), "vault_custom_required_1")));
+    flush(() => fireEvent.click(dialogButton("Add field")));
+    typed(dialog(), "vault_custom_key_2", "endpoint");
+    typed(dialog(), "vault_custom_title_2", "Endpoint");
+    typed(dialog(), "vault-create-field-token", "s3cret-token");
+    typed(dialog(), "vault-create-field-endpoint", "https://deploy.example.com");
+
+    flush(() => fireEvent.click(dialogButton("Add credential")));
+    await waitFor(() => expect(space.vaultSets).toHaveLength(1));
+    const sent = space.vaultSets[0]!;
+    expect(sent.template).toBe("custom");
+    expect(sent.schema?.fields).toEqual([
+      { key: "token", title: "Token", type: "string", "x-secret": true },
+      { key: "endpoint", title: "Endpoint", type: "string" },
+    ]);
+    expect(sent.schema?.required).toEqual(["token"]);
+    expect(sent.secrets).toEqual({ token: "s3cret-token" });
+    expect(sent.values).toEqual({ endpoint: "https://deploy.example.com" });
+    await waitFor(() => expect(row(view, "Deploy hook")).toBeTruthy());
+  });
+
+  it("refuses a custom schema that breaks the field rules", async () => {
+    space.vaultEntries = [];
+    const view = await openVault();
+    await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
+    flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    flush(() => fireEvent.click(dialogButton("Custom")));
+
+    typed(dialog(), "vault_create_label", "Broken credential");
+    typed(dialog(), "vault_create_hint", "Exercise the builder's checks.");
+    typed(dialog(), "vault_custom_key_1", "Bad-Key");
+    typed(dialog(), "vault_custom_title_1", "Bad key");
+    flush(() => fireEvent.click(dialogButton("Add field")));
+    typed(dialog(), "vault_custom_key_2", "endpoint");
+    typed(dialog(), "vault_custom_title_2", "Endpoint");
+
+    flush(() => fireEvent.click(dialogButton("Add credential")));
+    await waitFor(() =>
+      expect(dialog().textContent).toContain(
+        "A key starts with a letter and holds lower-case letters, digits, or underscores.",
+      ),
+    );
+    expect(space.vaultSets).toEqual([]);
+
+    typed(dialog(), "vault_custom_key_1", "bad_key");
+    flush(() => fireEvent.click(dialogButton("Add credential")));
+    await waitFor(() =>
+      expect(dialog().textContent).toContain("Declare at least one secret field."),
+    );
+    expect(space.vaultSets).toEqual([]);
+    // The dialog stays open with the rows to fix; it does not write a broken
+    // schema and it does not drop the User's work.
+    expect(dialog().querySelector('[name="vault_custom_key_2"]')).toBeTruthy();
+  });
+
+  it("searches label, name, hint, and readable values", async () => {
+    space.vaultEntries = [sshEntry, loginEntry];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(2));
+
+    typed(view.container, "vault_search", "10.0.1.5");
+    await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion"]));
+    expect(view.container.querySelector(".vault-count")?.textContent).toBe("Showing 1 of 2");
+
+    typed(view.container, "vault_search", "sign in");
+    await waitFor(() => expect(listedLabels(view)).toEqual(["Site login"]));
+
+    typed(view.container, "vault_search", "nothing-matches");
+    await waitFor(() => expect(view.container.textContent).toContain("No matching credentials"));
+    flush(() => fireEvent.click(button(view, "Clear filters")));
+    await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion", "Site login"]));
+  });
+
+  it("narrows by template, Bot, and needs attention", async () => {
+    threeBots();
+    space.vaultEntries = [
+      sshEntry,
+      { ...loginEntry, bots: { chosen: ["b2"] } },
+      {
+        ...loginEntry,
+        entry: "e3",
+        name: "paused",
+        label: "Paused",
+        bots: { chosen: [] },
+        readable: false,
+      },
+    ];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(button(view, "SSH key")));
+    await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion"]));
+    flush(() => fireEvent.click(button(view, "All templates")));
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    // A Bot filter keeps every entry a Bot may use, including the shared ones.
+    const select = element<HTMLSelectElement>(view, 'select[name="vault_bot_filter"]');
+    fireEvent.change(select, { target: { value: "b2" } });
+    flush();
+    await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion", "Site login"]));
+    expect(row(view, "Site login").textContent).toContain("Bots: Quill");
+
+    fireEvent.change(select, { target: { value: "all" } });
+    flush();
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+    flush(() => fireEvent.click(button(view, "Needs attention")));
+    await waitFor(() => expect(listedLabels(view)).toEqual(["Paused"]));
+  });
+
+  it("edits metadata, Bots, and readable fields", async () => {
+    threeBots();
+    space.vaultEntries = [{ ...sshEntry }];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+
+    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Edit")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    typed(dialog(), "vault_edit_label", "Prod bastion (new)");
+    typed(dialog(), "vault_edit_hint", "Reach the new bastion.");
+    typed(dialog(), "vault-edit-field-host", "10.2.2.2");
+    // The Bots choice starts at every Bot; unchecking all narrows it.
+    flush(() => fireEvent.click(field(dialog(), "vault_edit_all_bots")));
+    await waitFor(() => expect(field(dialog(), "vault_edit_bot_b1")).toBeTruthy());
+    flush(() => fireEvent.click(field(dialog(), "vault_edit_bot_b1")));
+    flush(() => fireEvent.click(field(dialog(), "vault_edit_bot_b3")));
+
+    flush(() => fireEvent.click(dialogButton("Save changes")));
+    await waitFor(() => expect(space.vaultUpdates).toHaveLength(1));
+    expect(space.vaultUpdates[0]).toEqual({
+      entry: "e1",
+      label: "Prod bastion (new)",
+      hint: "Reach the new bastion.",
+      bots: { chosen: ["b2"] },
+      values: { host: "10.2.2.2" },
+    });
+    await waitFor(() => expect(row(view, "Prod bastion (new)")).toBeTruthy());
+    expect(row(view, "Prod bastion (new)").textContent).toContain("Bots: Quill");
+  });
+
+  it("replaces a secret with empty inputs and an explicit optional clear", async () => {
+    space.vaultEntries = [{ ...sshEntry }];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+
+    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Replace value")));
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    // Every secret input opens empty: a saved secret is never read back.
+    expect(field(dialog(), "vault-replace-field-private_key").value).toBe("");
+    typed(dialog(), "vault-replace-field-private_key", "-----BEGIN NEW KEY-----");
+    flush(() => fireEvent.click(field(dialog(), "vault_replace_clear_passphrase")));
+    flush(() => fireEvent.click(dialogButton("Replace")));
+
+    await waitFor(() => expect(space.vaultReplacements).toHaveLength(1));
+    expect(space.vaultReplacements[0]).toEqual({
+      entry: "e1",
+      secrets: { private_key: "-----BEGIN NEW KEY-----", passphrase: "" },
+    });
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+  });
+
+  it("removes an entry after a second press and says so", async () => {
+    space.vaultEntries = [{ ...sshEntry }];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+
+    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Remove")));
+    expect(space.vaultRemoves).toEqual([]);
+    await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
+    expect(view.container.textContent).toContain(
+      "This removes the entry and its saved value. Bots can no longer use it.",
+    );
+    flush(() => fireEvent.click(button(view, "Remove entry?")));
+    await waitFor(() => expect(space.vaultRemoves).toEqual(["e1"]));
+    await waitFor(() => expect(rows(view)).toHaveLength(0));
+    expect(view.container.textContent).toContain("No credentials yet");
+    expect(view.container.querySelector(".vault__note")?.textContent).toBe("Credential removed");
+  });
+
+  it("shows the MCP servers that hold a credential and nothing else", async () => {
+    const view = await openVault();
+    await waitFor(() => expect(view.container.querySelector('[data-vault-mcp="s1"]')).toBeTruthy());
+    expect(view.container.querySelector('[data-vault-mcp="s3"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-vault-mcp="s2"]')).toBeNull();
+    expect(view.container.textContent).toContain("MCP credentials");
+    expect(view.container.textContent).toContain("Space credential");
+    expect(view.container.textContent).toContain("Connected");
+
+    flush(() => fireEvent.click(button(view, "Manage in Plugins")));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+  });
+
+  it("hides the MCP section when no server holds a credential", async () => {
+    space.servers = [];
+    const view = await openVault();
+    await waitFor(() => expect(space.asked).toContain("mcp_list"));
+    expect(view.container.querySelector(".vault-mcp")).toBeNull();
+    expect(view.container.textContent).not.toContain("MCP credentials");
+  });
+
+  it("keeps a failed read distinct, retries it, and refreshes on record events", async () => {
+    space.refuse.vault_list = new ProtocolError("internal", "the Space refused the read");
+    const view = await openVault();
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("The Vault could not be read"),
+    );
+    expect(view.container.textContent).not.toContain("No credentials yet");
+
+    space.refuse.vault_list = undefined;
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
+
+    // Another client's change reaches the open workspace through the record.
+    space.vaultEntries = [{ ...sshEntry }];
+    record("neha.vault.saved", {
+      entry: "e1",
+      owner: "u1",
+      kind: "secret",
+      name: "prod-bastion",
+      label: "Prod bastion",
+      hint: "Reach the production bastion.",
+      bots: "all",
+      template: "ssh",
+      schema: null,
+      values: sshEntry.values,
+    });
+    await waitFor(() => expect(row(view, "Prod bastion")).toBeTruthy());
+  });
+
+  it("persists the open view across a reload and leaves it for a Chat", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.vaultEntries = [{ ...sshEntry }];
+    const first = await openVault();
+    await waitFor(() => expect(rows(first)).toHaveLength(1));
+    expect(history.state?.view).toBe("vault");
+
+    // A reload restores the entry the browser kept.
+    first.unmount();
+    const restored = renderApp();
+    await waitFor(() => expect(element(restored, ".vault__head h1").textContent).toBe("Vault"));
+    await waitFor(() => expect(rows(restored)).toHaveLength(1));
+
+    // Choosing a Chat leaves the Vault as any other surface hands the main
+    // area over.
+    flush(() => fireEvent.click(rosterRow(restored, "Scout")));
+    await waitFor(() => expect(restored.container.querySelector(".vault__head")).toBeNull());
+    expect(history.state?.view).toBe("chats");
+  });
+});

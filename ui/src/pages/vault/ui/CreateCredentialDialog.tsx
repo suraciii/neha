@@ -1,0 +1,670 @@
+// Adding a credential from the browser: pick a built-in template or declare a
+// custom schema, then fill the same field form a Bot's request uses. The form
+// sends write-only fields apart from the readable ones and never reads a saved
+// secret back.
+
+import { createMemo, createSignal, For, Show } from "solid-js";
+import type { Bot, VaultEntry, VaultSchema, VaultSet, VaultTemplate } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { isSecretField, vaultTemplateLabel, vaultValidationErrors } from "@/shared/lib/vault";
+import DialogShell from "@/shared/ui/DialogShell";
+import { Input, Select } from "@/shared/ui/Field";
+import FilterChip from "@/shared/ui/FilterChip";
+import Icon from "@/shared/ui/Icon";
+import VaultFieldForm from "@/shared/ui/VaultFieldForm";
+import {
+  CUSTOM_FIELD_TYPES,
+  type CustomFieldRow,
+  checkCustomFields,
+  customSchemaDraft,
+  MAX_CUSTOM_FIELDS,
+  newCustomField,
+} from "../model/custom";
+import {
+  VAULT_TEMPLATES,
+  validVaultName,
+  vaultNameFromLabel,
+  vaultTemplateSchema,
+} from "../model/templates";
+import BotAccessFields from "./BotAccessFields";
+
+// The public values a built-in template's form starts with. The Space's
+// schemas carry these defaults; the form needs them before the first write, so
+// they are named here without reading copy or a locale.
+function templateValues(template: VaultTemplate): Record<string, unknown> {
+  if (template === "ssh") return { port: 22 };
+  return {};
+}
+
+function typeLabel(type: CustomFieldRow["type"]): string {
+  switch (type) {
+    case "string":
+      return t("vault.custom.type.string");
+    case "integer":
+      return t("vault.custom.type.integer");
+    case "number":
+      return t("vault.custom.type.number");
+    case "boolean":
+      return t("vault.custom.type.boolean");
+  }
+}
+
+// The readable fields a save records, by schema key. An untouched optional
+// field is absent; a false switch and a zero stay because they are values.
+function cleanPublic(
+  schema: VaultSchema,
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const field of schema.fields) {
+    if (isSecretField(field)) continue;
+    const value = values[field.key];
+    if (value === undefined || value === null) continue;
+    if (typeof value === "string" && value === "") continue;
+    out[field.key] = value;
+  }
+  return out;
+}
+
+function cleanSecrets(
+  schema: VaultSchema,
+  secrets: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const field of schema.fields) {
+    if (!isSecretField(field)) continue;
+    const value = secrets[field.key];
+    if (typeof value === "string" && value !== "") out[field.key] = value;
+  }
+  return out;
+}
+
+export default function CreateCredentialDialog(props: {
+  bots: Bot[];
+  // The names the User already holds, so a taken name is said before a write.
+  entries: VaultEntry[];
+  busy: boolean;
+  error: string | null;
+  onClose: () => void;
+  onSubmit: (input: VaultSet) => Promise<boolean>;
+}) {
+  const [template, setTemplate] = createSignal<VaultTemplate>("secret");
+  const [label, setLabel] = createSignal("");
+  const [name, setName] = createSignal("");
+  // The name follows the label until the User types one of their own. After
+  // the save it never changes again, so the field says so.
+  const [nameEdited, setNameEdited] = createSignal(false);
+  const [hint, setHint] = createSignal("");
+  const [everyBot, setEveryBot] = createSignal(true);
+  const [chosen, setChosen] = createSignal<string[]>(() => props.bots.map((bot) => bot.id));
+  const [values, setValues] = createSignal<Record<string, unknown>>(templateValues("secret"));
+  const [secrets, setSecrets] = createSignal<Record<string, string>>({});
+  const [fieldErrors, setFieldErrors] = createSignal<Record<string, string>>({});
+  const [formErrors, setFormErrors] = createSignal<{
+    label?: string;
+    name?: string;
+    hint?: string;
+    form?: string;
+  }>({});
+  // The custom builder's rows, their per-row messages, and the drafts keyed by
+  // row id so a value survives a key rename.
+  const [rows, setRows] = createSignal<CustomFieldRow[]>([newCustomField(1)]);
+  const [rowErrors, setRowErrors] = createSignal<Record<number, string>>({});
+  const [customProblem, setCustomProblem] = createSignal<string | null>(null);
+  const [customValues, setCustomValues] = createSignal<Record<number, unknown>>({});
+  const [customSecrets, setCustomSecrets] = createSignal<Record<number, string>>({});
+  let rowSeq = 1;
+
+  const builtInSchema = createMemo(() => vaultTemplateSchema(template()));
+  const customDraft = createMemo(() => customSchemaDraft(rows()));
+  // The values form renders whatever rows already carry a usable key.
+  const formSchema = () => (template() === "custom" ? customDraft() : builtInSchema());
+
+  const customFormValues = createMemo(() => {
+    const schema = customDraft();
+    if (!schema) return {};
+    const byKey = new Map(rows().map((row) => [row.key.trim(), row.id]));
+    const out: Record<string, unknown> = {};
+    for (const field of schema.fields) {
+      const id = byKey.get(field.key);
+      if (id !== undefined) out[field.key] = customValues()[id];
+    }
+    return out;
+  });
+
+  const customFormSecrets = createMemo(() => {
+    const schema = customDraft();
+    if (!schema) return {};
+    const byKey = new Map(rows().map((row) => [row.key.trim(), row.id]));
+    const out: Record<string, string> = {};
+    for (const field of schema.fields) {
+      if (!isSecretField(field)) continue;
+      const id = byKey.get(field.key);
+      if (id !== undefined) out[field.key] = customSecrets()[id] ?? "";
+    }
+    return out;
+  });
+
+  function chooseTemplate(next: VaultTemplate) {
+    if (next === template()) return;
+    setTemplate(next);
+    setFieldErrors({});
+    setFormErrors((current) => ({ ...current, form: undefined }));
+    setCustomProblem(null);
+    setRowErrors({});
+    if (next !== "custom") {
+      setValues(templateValues(next));
+      setSecrets({});
+    }
+  }
+
+  function chooseAllBots(next: boolean) {
+    setEveryBot(next);
+    // Choosing the Bots by hand starts from every Bot, so the User unchecks
+    // the ones the entry is not for.
+    if (!next) setChosen(props.bots.map((bot) => bot.id));
+  }
+
+  function toggleChosen(id: string, next: boolean) {
+    setChosen((current) =>
+      next ? [...new Set([...current, id])] : current.filter((known) => known !== id),
+    );
+  }
+
+  function updateRow(id: number, patch: Partial<CustomFieldRow>) {
+    setRows((current) =>
+      current.map((row) => {
+        if (row.id !== id) return row;
+        const next = { ...row, ...patch };
+        // Secret and multi-line only belong to a text field; the type change
+        // clears the shape the new type cannot carry.
+        if (next.type !== "string") {
+          next.secret = false;
+          next.multiline = false;
+          next.choices = "";
+        }
+        if (!next.secret) {
+          next.multiline = false;
+          next.choices = "";
+        }
+        return next;
+      }),
+    );
+    setRowErrors((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }
+
+  function addRow() {
+    rowSeq += 1;
+    setRows((current) => [...current, newCustomField(rowSeq)]);
+  }
+
+  function removeRow(id: number) {
+    setRows((current) => current.filter((row) => row.id !== id));
+    setCustomValues((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    setCustomSecrets((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    setRowErrors((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }
+
+  function onCustomChange(
+    nextValues: Record<string, unknown>,
+    nextSecrets: Record<string, string>,
+  ) {
+    const byKey = new Map(rows().map((row) => [row.key.trim(), row.id]));
+    const storedValues: Record<number, unknown> = { ...customValues() };
+    for (const [key, value] of Object.entries(nextValues)) {
+      const id = byKey.get(key);
+      if (id !== undefined) storedValues[id] = value;
+    }
+    setCustomValues(storedValues);
+    const storedSecrets: Record<number, string> = { ...customSecrets() };
+    for (const [key, value] of Object.entries(nextSecrets)) {
+      const id = byKey.get(key);
+      if (id !== undefined) storedSecrets[id] = value;
+    }
+    setCustomSecrets(storedSecrets);
+    setFieldErrors({});
+    setFormErrors((current) => ({ ...current, form: undefined }));
+  }
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (props.busy) return;
+    const labelText = label().trim();
+    const nameText = name().trim();
+    const hintText = hint().trim();
+    const errors: {
+      label?: string;
+      name?: string;
+      hint?: string;
+      form?: string;
+    } = {};
+    if (labelText === "") errors.label = t("vault.error.label");
+    if (!validVaultName(nameText)) errors.name = t("vault.error.name");
+    else if (props.entries.some((entry) => entry.name === nameText)) {
+      errors.name = t("vault.error.nameTaken");
+    }
+    if (hintText === "") errors.hint = t("vault.error.hint");
+    if (Object.keys(errors).length > 0) {
+      setFormErrors(errors);
+      return;
+    }
+    setFormErrors({});
+    setFieldErrors({});
+
+    let schema: VaultSchema;
+    let publicValues: Record<string, unknown>;
+    let secretValues: Record<string, string>;
+    if (template() === "custom") {
+      const check = checkCustomFields(rows());
+      setRowErrors(check.errors);
+      setCustomProblem(check.problem);
+      if (check.schema === null) return;
+      schema = check.schema;
+      const byKey = new Map(rows().map((row) => [row.key.trim(), row.id]));
+      publicValues = {};
+      for (const field of schema.fields) {
+        if (isSecretField(field)) continue;
+        const id = byKey.get(field.key);
+        if (id === undefined) continue;
+        const value = customValues()[id];
+        if (value !== undefined && value !== null && value !== "") publicValues[field.key] = value;
+      }
+      secretValues = {};
+      for (const field of schema.fields) {
+        if (!isSecretField(field)) continue;
+        const id = byKey.get(field.key);
+        if (id === undefined) continue;
+        const value = customSecrets()[id] ?? "";
+        if (value !== "") secretValues[field.key] = value;
+      }
+    } else {
+      const builtIn = builtInSchema();
+      if (!builtIn) return;
+      schema = builtIn;
+      publicValues = cleanPublic(builtIn, values());
+      secretValues = cleanSecrets(builtIn, secrets());
+    }
+    const validation = vaultValidationErrors(schema, publicValues, secretValues);
+    if (Object.keys(validation).length > 0) {
+      setFieldErrors(validation);
+      return;
+    }
+    const input: VaultSet = {
+      kind: "secret",
+      name: nameText,
+      label: labelText,
+      hint: hintText,
+      // A built-in template names itself and lets the Space resolve the
+      // schema; a custom one carries the declared fields.
+      template: template() === "custom" ? "custom" : template(),
+      schema: template() === "custom" ? schema : null,
+      values: Object.keys(publicValues).length > 0 ? publicValues : null,
+      secrets: Object.keys(secretValues).length > 0 ? secretValues : null,
+      bots: everyBot() ? "all" : { chosen: [...chosen()] },
+    };
+    if (await props.onSubmit(input)) props.onClose();
+  }
+
+  const message = () => formErrors().form ?? props.error;
+
+  return (
+    <DialogShell
+      title={t("vault.create.title")}
+      closeLabel={t("common.close")}
+      busy={props.busy}
+      onClose={props.onClose}
+      onSubmit={(event) => void submit(event)}
+      footer={{
+        cancel: { label: t("common.cancel"), onClick: props.onClose, disabled: props.busy },
+        confirm: { label: t("vault.create.submit"), disabled: props.busy },
+      }}
+    >
+      <div class="vault-form" data-vault-create>
+        <div class="field">
+          <span class="field__label">{t("vault.field.template")}</span>
+          {/* biome-ignore lint/a11y/useSemanticElements: these are template chips, not a form fieldset. */}
+          <div class="vault-form__templates" role="group" aria-label={t("vault.field.template")}>
+            <For each={VAULT_TEMPLATES}>
+              {(choice) => (
+                <FilterChip
+                  active={template() === choice}
+                  disabled={props.busy}
+                  onClick={() => chooseTemplate(choice)}
+                >
+                  {vaultTemplateLabel(choice)}
+                </FilterChip>
+              )}
+            </For>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <span class="field__label">{t("vault.field.label")}</span>
+            <Input
+              name="vault_create_label"
+              ariaLabel={t("vault.field.label")}
+              value={label()}
+              maxlength={80}
+              disabled={props.busy}
+              ariaInvalid={formErrors().label !== undefined}
+              onInput={(event) => {
+                const next = event.currentTarget.value;
+                setLabel(next);
+                if (!nameEdited()) setName(vaultNameFromLabel(next));
+                setFormErrors((current) => ({ ...current, label: undefined }));
+              }}
+            />
+            <Show when={formErrors().label}>
+              {(text) => (
+                <p class="field__error" role="alert">
+                  {text()}
+                </p>
+              )}
+            </Show>
+          </div>
+          <div class="field">
+            <span class="field__label">{t("vault.field.name")}</span>
+            <Input
+              name="vault_create_name"
+              ariaLabel={t("vault.field.name")}
+              value={name()}
+              maxlength={64}
+              disabled={props.busy}
+              ariaInvalid={formErrors().name !== undefined}
+              ariaDescribedBy="vault-create-name-hint"
+              onInput={(event) => {
+                setNameEdited(true);
+                setName(event.currentTarget.value);
+                setFormErrors((current) => ({ ...current, name: undefined }));
+              }}
+            />
+            <span class="field__hint" id="vault-create-name-hint">
+              {t("vault.field.name.hint")}
+            </span>
+            <Show when={formErrors().name}>
+              {(text) => (
+                <p class="field__error" role="alert">
+                  {text()}
+                </p>
+              )}
+            </Show>
+          </div>
+        </div>
+
+        <div class="field">
+          <span class="field__label">{t("vault.field.hint")}</span>
+          <Input
+            name="vault_create_hint"
+            ariaLabel={t("vault.field.hint")}
+            value={hint()}
+            maxlength={200}
+            disabled={props.busy}
+            ariaInvalid={formErrors().hint !== undefined}
+            onInput={(event) => {
+              setHint(event.currentTarget.value);
+              setFormErrors((current) => ({ ...current, hint: undefined }));
+            }}
+          />
+          <span class="field__hint">{t("vault.field.hint.hint")}</span>
+          <Show when={formErrors().hint}>
+            {(text) => (
+              <p class="field__error" role="alert">
+                {text()}
+              </p>
+            )}
+          </Show>
+        </div>
+
+        <BotAccessFields
+          bots={props.bots}
+          allBots={everyBot()}
+          chosen={chosen()}
+          disabled={props.busy}
+          prefix="vault_create"
+          onAll={chooseAllBots}
+          onChosen={toggleChosen}
+        />
+
+        <Show when={template() === "custom"}>
+          <section class="vault-builder" aria-label={t("vault.custom.title")}>
+            <div class="vault-builder__intro">
+              <span class="field__label">{t("vault.custom.title")}</span>
+              <p class="field__hint">{t("vault.custom.hint")}</p>
+            </div>
+            <For each={rows()}>
+              {(row, index) => (
+                <fieldset class="vault-builder__row" data-vault-field={row.id}>
+                  <legend class="vault-builder__legend">
+                    {t("vault.custom.row", { number: index() + 1 })}
+                  </legend>
+                  <div class="field-row">
+                    <div class="field">
+                      <span class="field__label">{t("vault.custom.key")}</span>
+                      <Input
+                        name={`vault_custom_key_${row.id}`}
+                        ariaLabel={t("vault.custom.key")}
+                        value={row.key}
+                        maxlength={32}
+                        disabled={props.busy}
+                        ariaInvalid={rowErrors()[row.id] !== undefined}
+                        onInput={(event) => updateRow(row.id, { key: event.currentTarget.value })}
+                      />
+                    </div>
+                    <div class="field">
+                      <span class="field__label">{t("vault.custom.fieldTitle")}</span>
+                      <Input
+                        name={`vault_custom_title_${row.id}`}
+                        ariaLabel={t("vault.custom.fieldTitle")}
+                        value={row.title}
+                        maxlength={80}
+                        disabled={props.busy}
+                        onInput={(event) => updateRow(row.id, { title: event.currentTarget.value })}
+                      />
+                    </div>
+                  </div>
+                  <div class="field-row vault-builder__fields">
+                    <div class="field">
+                      <span class="field__label">{t("vault.custom.type")}</span>
+                      <Select
+                        name={`vault_custom_type_${row.id}`}
+                        ariaLabel={t("vault.custom.type")}
+                        value={row.type}
+                        disabled={props.busy}
+                        onChange={(event) =>
+                          updateRow(row.id, {
+                            type: event.currentTarget.value as CustomFieldRow["type"],
+                          })
+                        }
+                      >
+                        <For each={CUSTOM_FIELD_TYPES}>
+                          {(type) => <option value={type}>{typeLabel(type)}</option>}
+                        </For>
+                      </Select>
+                    </div>
+                    <Show when={!row.secret && row.type === "string"}>
+                      <div class="field">
+                        <span class="field__label">{t("vault.custom.choices")}</span>
+                        <Input
+                          name={`vault_custom_choices_${row.id}`}
+                          ariaLabel={t("vault.custom.choices")}
+                          value={row.choices}
+                          disabled={props.busy}
+                          onInput={(event) =>
+                            updateRow(row.id, { choices: event.currentTarget.value })
+                          }
+                        />
+                        <span class="field__hint">{t("vault.custom.choices.hint")}</span>
+                      </div>
+                    </Show>
+                    <Show when={!row.secret}>
+                      <div class="field">
+                        <span class="field__label">{t("vault.custom.default")}</span>
+                        <Show
+                          when={row.type === "boolean"}
+                          fallback={
+                            <Input
+                              name={`vault_custom_default_${row.id}`}
+                              ariaLabel={t("vault.custom.default")}
+                              value={row.defaultValue}
+                              disabled={props.busy}
+                              onInput={(event) =>
+                                updateRow(row.id, { defaultValue: event.currentTarget.value })
+                              }
+                            />
+                          }
+                        >
+                          <Select
+                            name={`vault_custom_default_${row.id}`}
+                            ariaLabel={t("vault.custom.default")}
+                            value={row.defaultValue}
+                            disabled={props.busy}
+                            onChange={(event) =>
+                              updateRow(row.id, { defaultValue: event.currentTarget.value })
+                            }
+                          >
+                            <option value="">{t("vault.custom.default.none")}</option>
+                            <option value="true">{t("vault.value.true")}</option>
+                            <option value="false">{t("vault.value.false")}</option>
+                          </Select>
+                        </Show>
+                      </div>
+                    </Show>
+                  </div>
+                  <div class="vault-builder__flags">
+                    <label class="check">
+                      <input
+                        type="checkbox"
+                        name={`vault_custom_required_${row.id}`}
+                        checked={row.required}
+                        disabled={props.busy}
+                        onChange={(event) =>
+                          updateRow(row.id, { required: event.currentTarget.checked })
+                        }
+                      />
+                      <span>{t("vault.custom.required")}</span>
+                    </label>
+                    <label class="check">
+                      <input
+                        type="checkbox"
+                        name={`vault_custom_secret_${row.id}`}
+                        checked={row.secret}
+                        disabled={props.busy}
+                        onChange={(event) =>
+                          updateRow(row.id, { secret: event.currentTarget.checked })
+                        }
+                      />
+                      <span>{t("vault.custom.secret")}</span>
+                    </label>
+                    <Show when={row.secret && row.type === "string"}>
+                      <label class="check">
+                        <input
+                          type="checkbox"
+                          name={`vault_custom_multiline_${row.id}`}
+                          checked={row.multiline}
+                          disabled={props.busy}
+                          onChange={(event) =>
+                            updateRow(row.id, { multiline: event.currentTarget.checked })
+                          }
+                        />
+                        <span>{t("vault.custom.multiline")}</span>
+                      </label>
+                    </Show>
+                    <button
+                      class="btn btn--quiet vault-builder__remove"
+                      type="button"
+                      disabled={props.busy || rows().length <= 1}
+                      onClick={() => removeRow(row.id)}
+                    >
+                      <Icon name="trash" size="sm" />
+                      {t("vault.custom.remove")}
+                    </button>
+                  </div>
+                  <Show when={rowErrors()[row.id]}>
+                    {(text) => (
+                      <p class="field__error" role="alert">
+                        {text()}
+                      </p>
+                    )}
+                  </Show>
+                </fieldset>
+              )}
+            </For>
+            <div class="vault-builder__foot">
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy || rows().length >= MAX_CUSTOM_FIELDS}
+                onClick={addRow}
+              >
+                <Icon name="plus" size="sm" />
+                {t("vault.custom.add")}
+              </button>
+              <span class="field__hint">{t("vault.custom.limit", { max: MAX_CUSTOM_FIELDS })}</span>
+            </div>
+            <Show when={customProblem()}>
+              {(text) => (
+                <p class="form__error" role="alert">
+                  {text()}
+                </p>
+              )}
+            </Show>
+          </section>
+        </Show>
+
+        <section class="vault-form__fields" aria-label={t("vault.field.values")}>
+          <span class="field__label">{t("vault.field.values")}</span>
+          <Show
+            when={formSchema()}
+            fallback={<p class="field__hint">{t("vault.custom.values.pending")}</p>}
+          >
+            {(schema) => (
+              <VaultFieldForm
+                schema={schema()}
+                values={template() === "custom" ? customFormValues() : values()}
+                secrets={template() === "custom" ? customFormSecrets() : secrets()}
+                errors={fieldErrors()}
+                disabled={props.busy}
+                idPrefix="vault-create-field"
+                onChange={(nextValues, nextSecrets) => {
+                  if (template() === "custom") {
+                    onCustomChange(nextValues, nextSecrets);
+                    return;
+                  }
+                  setValues(nextValues);
+                  setSecrets(nextSecrets);
+                  setFieldErrors({});
+                }}
+              />
+            )}
+          </Show>
+          <p class="field__hint">{t("vault.field.values.hint")}</p>
+        </section>
+
+        <Show when={message()}>
+          {(text) => (
+            <p class="form__error" role="alert">
+              {text()}
+            </p>
+          )}
+        </Show>
+      </div>
+    </DialogShell>
+  );
+}

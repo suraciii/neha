@@ -54,7 +54,6 @@ import {
 } from "@/shared/ui/ProviderConnectForm";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
-import { createVaultSection } from "./sections/vault";
 import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
@@ -302,7 +301,7 @@ export function createSettings(deps: SettingsDeps) {
     // delay their data or Retry state; managing still covers the whole opening.
     const policies = refreshSpacePolicies();
     const users = refreshUsers();
-    void vault.refreshVaultRead();
+    void refreshVault();
     // Users do not wait for General. The invitation read follows the role the
     // member list supplied.
     const invitations = Promise.all([policies, users]).then(([known]) => {
@@ -415,7 +414,6 @@ export function createSettings(deps: SettingsDeps) {
     ]);
   }
 
-  const vault = createVaultSection({ commands, patch, refreshVault });
   const preferences = createPreferencesSection({
     commands,
     patch,
@@ -1397,7 +1395,7 @@ export function createSettings(deps: SettingsDeps) {
     refreshSpacePolicies,
     refreshGeneral,
     refreshInvitations,
-    refreshVaultRead: vault.refreshVaultRead,
+    refreshVaultRead: refreshVault,
     refreshProviders,
     createComputer,
     renameComputer,
@@ -1455,9 +1453,6 @@ export function createSettings(deps: SettingsDeps) {
     leaveSpace,
     revokeSession: session.revokeSession,
     refreshSessions: session.refreshSessions,
-    removeVaultEntry: vault.removeVaultEntry,
-    updateVaultEntry: vault.updateVaultEntry,
-    replaceVaultValue: vault.replaceVaultValue,
     changePassword: session.changePassword,
   };
 }

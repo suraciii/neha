@@ -1,0 +1,583 @@
+@layer pages {
+  /* The Vault workspace: its head, toolbar, entry list, the drawer forms, and
+     the read-only MCP section. The page owns these rules; the shared
+     primitives and tokens stay in styles.css. */
+
+  .vault__head {
+    display: flex;
+    flex: none;
+    min-height: 56px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .vault__head-inner {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: min(100% - 2 * var(--gutter-page), var(--measure-wide));
+    margin: 0 auto;
+    padding: 8px 0;
+  }
+
+  .vault__title {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--text-lg);
+    line-height: 1.3;
+    font-weight: 600;
+  }
+
+  .vault__scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .vault__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+    width: min(100% - 2 * var(--gutter-page), var(--measure-wide));
+    margin: 0 auto;
+    padding: var(--sp-5) 0 var(--sp-8);
+  }
+
+  .vault__subtitle {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+
+  .vault__note {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .vault__status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 10px var(--sp-3);
+    border: 1px solid var(--danger-line);
+    border-radius: var(--r-md);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .vault__status .btn {
+    margin-inline-start: auto;
+  }
+
+  /* ------------------------------------------------------------ toolbar --- */
+
+  .vault-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .vault-toolbar__search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: 1 1 220px;
+    min-width: 0;
+    padding-inline: 10px 4px;
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink-3);
+  }
+
+  .vault-toolbar__search:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .vault-toolbar__search .input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .vault-toolbar__search .input:focus-visible {
+    outline: none;
+  }
+
+  .vault-toolbar__templates {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .vault-toolbar__bots {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .vault-toolbar__bots .field__label {
+    white-space: nowrap;
+  }
+
+  .vault-toolbar__bots .select {
+    width: auto;
+    min-width: 128px;
+  }
+
+  .vault-count {
+    margin-inline-start: auto;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  /* ----------------------------------------------------------- the list --- */
+
+  .vault-list {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--line);
+  }
+
+  .vault-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-4);
+    padding: var(--sp-4) 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .vault-row__main {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .vault-row__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .vault-row__label {
+    font-size: var(--text-md);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .vault-row__template {
+    flex: none;
+  }
+
+  .vault-row__name {
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .vault-row__hint {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .vault-row__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-3);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .vault-row__values {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-4);
+    font-size: var(--text-sm);
+  }
+
+  .vault-row__value {
+    display: inline-flex;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .vault-row__value-title {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .vault-row__value-text {
+    min-width: 0;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .vault-row__variables {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .vault-row__variable {
+    color: var(--ink-2);
+  }
+
+  .vault-row__warning {
+    width: 100%;
+  }
+
+  .vault-row__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    flex: none;
+  }
+
+  /* ------------------------------------------------------------ states --- */
+
+  .vault-state {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    padding: var(--sp-6);
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--raised);
+  }
+
+  .vault-state__title {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .vault-state__text {
+    margin: 0;
+    max-width: 54ch;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+
+  /* ------------------------------------------------------------ drawer --- */
+
+  /* On a wide viewport the form is a right-side drawer: full height, one
+     scroll inside, and the roster and list stay visible under the scrim.
+     Narrow viewports keep the standard sheet DialogShell gives them. */
+  @media (min-width: 901px) {
+    .dialog.vault-drawer {
+      position: fixed;
+      inset-block: 0;
+      inset-inline-end: 0;
+      width: min(100%, 520px);
+      height: 100%;
+      max-height: 100%;
+      border-radius: 0;
+      box-shadow: var(--dialog-shadow);
+      animation: vault-drawer-in 180ms var(--ease-soft);
+    }
+  }
+
+  @keyframes vault-drawer-in {
+    from {
+      opacity: 0;
+      transform: translateX(28px);
+    }
+
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  .vault-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+  }
+
+  .vault-form__templates {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .vault-form__identity {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .vault-form__name {
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    overflow-wrap: anywhere;
+  }
+
+  .vault-form__fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .vault-form__replace {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+  }
+
+  .vault-form__replace-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .vault-form__replace-text .field__hint {
+    margin: 0;
+  }
+
+  /* ------------------------------------------------------ the builder --- */
+
+  .vault-builder {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+
+  .vault-builder__intro {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .vault-builder__row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+  }
+
+  .vault-builder__legend {
+    padding: 0 var(--sp-1);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .vault-builder__fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .vault-builder__flags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .vault-builder__remove {
+    margin-inline-start: auto;
+  }
+
+  .vault-builder__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  /* ----------------------------------------------------------------- MCP --- */
+
+  .vault-mcp {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    margin-top: var(--sp-4);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line);
+  }
+
+  .vault-mcp__head {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .vault-mcp__title {
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+  }
+
+  .vault-mcp__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .vault-mcp__error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 10px var(--sp-3);
+    border: 1px solid var(--danger-line);
+    border-radius: var(--r-md);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: var(--text-sm);
+  }
+
+  .vault-mcp__error .btn {
+    margin-inline-start: auto;
+  }
+
+  .vault-mcp__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .vault-mcp__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3) 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .vault-mcp__main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: 1;
+    min-width: 0;
+  }
+
+  .vault-mcp__name {
+    font-size: var(--text-md);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .vault-mcp__meta {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* -------------------------------------------------------- responsive --- */
+
+  @media (max-width: 900px) {
+    .vault__head {
+      min-height: 52px;
+    }
+
+    .vault__body {
+      padding: var(--sp-4) 0 var(--sp-7);
+    }
+
+    .vault-row {
+      gap: var(--sp-3);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .vault__head-inner {
+      flex-wrap: wrap;
+    }
+
+    .vault-toolbar__search {
+      flex-basis: 100%;
+    }
+
+    .vault-count {
+      margin-inline-start: 0;
+    }
+
+    .vault-row {
+      flex-direction: column;
+    }
+
+    .vault-row__actions {
+      justify-content: flex-start;
+      width: 100%;
+    }
+
+    .vault-builder__fields {
+      grid-template-columns: 1fr;
+    }
+
+    .vault-mcp__row {
+      flex-wrap: wrap;
+      align-items: flex-start;
+    }
+
+    .vault-mcp__row .btn {
+      margin-inline-start: 0;
+    }
+
+    .vault-form__replace {
+      align-items: flex-start;
+    }
+
+    .vault-builder__remove {
+      margin-inline-start: 0;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .vault-state {
+      padding: var(--sp-4);
+    }
+
+    .vault-toolbar__bots {
+      width: 100%;
+    }
+
+    .vault-toolbar__bots .select {
+      flex: 1;
+    }
+  }
+
+  html[lang="zh-CN"] .vault__title,
+  html[lang="zh-CN"] .vault-mcp__title {
+    letter-spacing: 0;
+  }
+}

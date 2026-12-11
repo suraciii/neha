@@ -34,11 +34,11 @@ Deleting a Bot removes it from every entry that named it, and an entry left with
 
 ## Creating an entry
 
-A User MAY save an entry from the Credential request Card or from the [CLI](../cli/product.md#vault). A new entry names a template: `secret`, `ssh`, `login`, `database`, or `custom`; a custom entry declares its own fields, which [design.md](design.md#schema) bounds.
+A User MAY save an entry from the Credential request Card, in the [Vault workspace](../client/product.md#vault), or from the [CLI](../cli/product.md#vault). A new entry names a template: `secret`, `ssh`, `login`, `database`, or `custom`; a custom entry declares its own fields, which [design.md](design.md#schema) bounds.
 
 The `secret` template holds one API key or token, `ssh` holds an SSH host and one secret, `login` holds a site's account, and `database` holds a database account.
 
-A User creating an entry names the Bots that MAY use it: every Bot, one or more chosen Bots, or no Bot. [Client](../client/product.md#a-chat) states the Card's fields and save switch, and [CLI](../cli/product.md#vault) states the command's inputs.
+A User creating an entry names the Bots that MAY use it: every Bot, one or more chosen Bots, or no Bot. [Client](../client/product.md#vault) states the workspace's creation form, [the Chat's Card](../client/product.md#a-chat) states its fields and save switch, and [CLI](../cli/product.md#vault) states the command's inputs.
 
 A request MAY start the Card with the non-secret values it names, such as a host or a username.
 
