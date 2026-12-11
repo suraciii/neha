@@ -239,10 +239,13 @@ impl ProcessSessions {
                 }
             }
             if chunk.lost_bytes > 0 {
-                // The Computer dropped bytes nobody read. They cannot be
-                // scrubbed or answered, so the tail starts over after them.
+                // The Computer dropped bytes nobody read. A match could have
+                // crossed the gap, so the withheld tail can never be answered:
+                // it is dropped with the gap and both count as lost output.
+                let dropped = window.raw.len() as u64;
                 window.raw.clear();
-                window.model += chunk.lost_bytes;
+                window.model += chunk.lost_bytes + dropped;
+                chunk.lost_bytes += dropped;
             }
             window.computer = chunk.next_cursor;
             window.raw.push_str(&chunk.text);
@@ -257,10 +260,12 @@ impl ProcessSessions {
                 window.raw.drain(..cut);
                 window.model += cut as u64;
             }
-            // A running session withholds only the suffix that could still
-            // grow into a match; a short prompt is answered at once. An ended
-            // session has no more output to wait for, so it answers the rest.
-            let withheld = if reply.exited {
+            // A stream withholds only the suffix that could still grow into a
+            // match; a short prompt is answered at once. Only the Computer's
+            // end marker proves no more output can arrive: an ended process
+            // may still have pages unread, and flushing those early would let
+            // a secret escape in halves.
+            let withheld = if chunk.at_end {
                 0
             } else {
                 scrubber.partial_suffix_len(&window.raw)
