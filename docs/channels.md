@@ -69,7 +69,7 @@ A Credential request sends only a reminder to WeChat. Enter the value in a Neha 
 
 | Command | What it does |
 | --- | --- |
-| `/status` | Reports the connection and the work that waits, and gives the waiting cards fresh numbers |
+| `/status` | Reports the connection and the work that waits, and repeats the waiting cards' tags |
 | `/stop` | Stops the Run working for the Chat |
 | `/help` | Lists the commands and the reply forms |
 
@@ -82,7 +82,7 @@ The connection has two sync modes:
 | A WeChat Run completes or fails | Sent | Sent |
 | A WeChat Run waits on a card | Sent | Sent |
 | A non-WeChat Run longer than 120 seconds | Sent when no fresh desktop Active lease names the Chat and no mute covers it | Not sent |
-| A non-WeChat immediate reply | Sent only inside the 24-hour window | Not sent |
+| A non-WeChat Run shorter than 120 seconds | Not sent | Not sent |
 | Progress, a tool call, or reasoning | Never sent | Never sent |
 
 A WeChat-started result or waiting card arrives even when a lease or mute would suppress another notification. The Chat records every Message whether or not WeChat receives a notice.

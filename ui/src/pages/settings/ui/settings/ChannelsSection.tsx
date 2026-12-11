@@ -66,9 +66,21 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
   let mounted = true;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let deadline = 0;
-  let polling = false;
+  // Every scan owns one generation. A later scan (or a closed dialog) bumps it
+  // so an in-flight answer from the older poll cannot touch the new one.
+  let pollGeneration = 0;
+  // One poll per generation is in flight at a time; a slow answer makes the
+  // interval skip instead of stacking requests.
+  let pollInFlight = false;
+  // A QR-create POST and a channel write must not both win: the later action
+  // invalidates an earlier response that is still in flight.
+  let authOperation = 0;
+  // A section read must not overwrite a newer read or a write's answer.
+  let readGeneration = 0;
 
   function stopPolling() {
+    pollGeneration += 1;
+    pollInFlight = false;
     if (pollTimer !== undefined) {
       clearInterval(pollTimer);
       pollTimer = undefined;
@@ -78,6 +90,7 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
   function closeScan() {
     stopPolling();
     setScan(null);
+    setActionError(null);
   }
 
   onCleanup(() => {
@@ -86,17 +99,18 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
   });
 
   async function load() {
+    const generation = ++readGeneration;
     setRead("loading");
     setActionError(null);
     try {
       const answer = await api.channels();
-      if (!mounted) return;
+      if (!mounted || generation !== readGeneration) return;
       setEnabled(answer.enabled);
       setConnection(answer.channels.find((channel) => channel.connected) ?? null);
       setLoaded(true);
       setRead("ready");
     } catch {
-      if (!mounted) return;
+      if (!mounted || generation !== readGeneration) return;
       setRead("error");
     }
   }
@@ -109,6 +123,8 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
       if (shown) void load();
       else {
         setArmedDisconnect(false);
+        readGeneration += 1;
+        authOperation += 1;
         closeScan();
       }
     },
@@ -121,19 +137,21 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
     );
   }
 
-  async function poll(id: string) {
-    if (polling || !mounted) return;
+  async function poll(id: string, generation: number) {
+    if (!mounted || generation !== pollGeneration || scan()?.authId !== id) return;
     if (Date.now() >= deadline) {
       expireScan();
       return;
     }
-    polling = true;
+    if (pollInFlight) return;
+    pollInFlight = true;
     try {
       const answer = await api.pollChannelAuth(id);
-      if (!mounted || scan()?.authId !== id) return;
+      if (!mounted || generation !== pollGeneration || scan()?.authId !== id) return;
       if (answer.status === "confirmed") {
         stopPolling();
         setScan(null);
+        setActionError(null);
         if (answer.connection) {
           setConnection(answer.connection);
           setRead("ready");
@@ -143,30 +161,41 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
         }
         return;
       }
-      if (answer.status === "expired") {
+      // A stop already cleared this scan; do not revive it.
+      if (generation !== pollGeneration) return;
+      // The deadline may pass while the request is in flight. Only a
+      // confirmation may still close the dialog; a late `wait` or `scanned`
+      // must become expired instead of leaving a QR nobody polls.
+      if (answer.status === "expired" || Date.now() >= deadline) {
         stopPolling();
+        setScan((current) => (current ? { ...current, status: "expired" } : current));
+        return;
       }
       setScan((current) => (current ? { ...current, status: answer.status } : current));
     } catch {
-      // A refused poll is a read failure, not a lost login: keep asking until
-      // the Space answers or the five-minute window closes.
+      if (!mounted || generation !== pollGeneration) return;
+      // Keep polling through a transient read failure, but tell the User so a
+      // persistently silent poll is not mistaken for a waiting phone.
+      setActionError(t("settings.channels.error.poll"));
     } finally {
-      polling = false;
+      if (generation === pollGeneration) pollInFlight = false;
     }
   }
 
   async function beginAuth(targetBotId: string | null = null) {
-    if (connecting()) return;
+    if (connecting() || busy()) return;
     closeScan();
+    const operation = ++authOperation;
+    readGeneration += 1;
     setConnecting(true);
     setActionError(null);
     try {
       const started = await api.startChannelAuth(
         targetBotId === null ? {} : { target_bot_id: targetBotId },
       );
-      // The User may leave the section while the QR is being created; a hidden
-      // pane never starts a poll it would not show.
-      if (!mounted || !props.shown) return;
+      // A disconnect or another scan may win while the POST is in flight; a
+      // hidden pane never starts a poll it would not show.
+      if (operation !== authOperation || !mounted || !props.shown) return;
       setScan({
         authId: started.auth_id,
         content: started.qrcode_content,
@@ -174,13 +203,14 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
         targetBotId,
       });
       deadline = Date.now() + AUTH_TIMEOUT_MS;
+      const generation = pollGeneration;
+      const id = started.auth_id;
       pollTimer = setInterval(() => {
         if (Date.now() >= deadline) {
           expireScan();
           return;
         }
-        const id = scan()?.authId;
-        if (id) void poll(id);
+        void poll(id, generation);
       }, AUTH_POLL_MS);
     } catch {
       if (mounted) setActionError(t("settings.channels.error.connect"));
@@ -191,7 +221,8 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
 
   async function patchChannel(values: { target_bot_id?: string; sync_mode?: ChannelSyncMode }) {
     const current = connection();
-    if (!current || busy()) return;
+    if (!current || busy() || connecting()) return;
+    readGeneration += 1;
     setBusy(true);
     setActionError(null);
     try {
@@ -206,7 +237,10 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
 
   async function disconnect() {
     const current = connection();
-    if (!current) return;
+    if (!current || busy() || connecting()) return;
+    authOperation += 1;
+    readGeneration += 1;
+    closeScan();
     setBusy(true);
     setActionError(null);
     try {
@@ -348,7 +382,7 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
                         name="channel_target_bot"
                         aria-label={t("settings.channels.target.label")}
                         value={targetId() ?? ""}
-                        disabled={busy()}
+                        disabled={busy() || connecting()}
                         onChange={(event) => {
                           const chosen = event.currentTarget.value;
                           if (chosen !== "" && chosen !== targetId()) {
@@ -381,6 +415,7 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
                       ]}
                       value={syncModeOf(current())}
                       label={t("settings.channels.sync.label")}
+                      disabled={busy() || connecting()}
                       onChange={(value) => {
                         if (value !== syncModeOf(current())) {
                           void patchChannel({ sync_mode: value });
@@ -394,7 +429,7 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
                       <button
                         class="btn btn--quiet"
                         type="button"
-                        disabled={busy()}
+                        disabled={busy() || connecting()}
                         onClick={() => void beginAuth(current().target_bot_id ?? null)}
                       >
                         {t("settings.channels.rescan")}
@@ -404,7 +439,7 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
                         label={t("settings.channels.disconnect")}
                         confirmLabel={t("settings.channels.disconnect.confirm")}
                         hint={t("settings.channels.disconnect.hint")}
-                        disabled={busy()}
+                        disabled={busy() || connecting()}
                         working={busy()}
                         onArm={() => {
                           setActionError(null);
@@ -460,6 +495,13 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
                 <p>{t("settings.channels.scan.requirement")}</p>
                 <p>{t("settings.channels.scan.privacy")}</p>
               </div>
+              <Show when={actionError()}>
+                {(message) => (
+                  <p class="field__error" role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
               <Show
                 when={current().status !== "expired"}
                 fallback={

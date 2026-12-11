@@ -1408,6 +1408,7 @@ const app: Record<AppKey, string> = {
     "断开微信？来自微信的消息将不再送达，连接使用的令牌也会被删除。",
   "settings.channels.error.connect": "无法生成二维码，请重试。",
   "settings.channels.error.disconnect": "无法断开微信连接，请重试。",
+  "settings.channels.error.poll": "无法读取登录状态，请保持二维码打开后重试。",
   "settings.channels.error.save": "通道设置未保存，请重试。",
   "settings.channels.lastError": "上次错误：{message}",
   "settings.channels.load.error": "无法读取微信通道。",

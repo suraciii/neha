@@ -1472,6 +1472,8 @@ const app = {
     "Disconnect WeChat? Messages from WeChat stop arriving, and the connection's token is removed.",
   "settings.channels.error.connect": "The QR code could not be created. Try again.",
   "settings.channels.error.disconnect": "WeChat could not be disconnected. Try again.",
+  "settings.channels.error.poll":
+    "The login status could not be read. Keep the code open and try again.",
   "settings.channels.error.save": "The channel setting was not saved. Try again.",
   "settings.channels.lastError": "Last error: {message}",
   "settings.channels.load.error": "The WeChat channel could not be read.",

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, ChannelSummary } from "@/shared/api";
+import type { Bot, ChannelSummary, ChannelsResponse } from "@/shared/api";
 import { api } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -59,6 +59,14 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 describe("the WeChat channel section", () => {
   it("offers the connection when no WeChat account is linked", async () => {
@@ -236,6 +244,48 @@ describe("the WeChat channel section", () => {
     await waitFor(() =>
       expect(view.container.textContent).toContain("Last error: the token was rejected"),
     );
+  });
+
+  it("keeps the newest read when an earlier section read resolves late", async () => {
+    const first = deferred<ChannelsResponse>();
+    const second = deferred<ChannelsResponse>();
+    const read = vi
+      .spyOn(api, "channels")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const [shown, setShown] = createSignal(true);
+    const view = render(() => <ChannelsSection shown={shown()} bots={bots} />);
+
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    flush(() => setShown(false));
+    flush(() => setShown(true));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+
+    second.resolve({ enabled: true, channels: [connected()] });
+    await waitFor(() => expect(view.container.textContent).toContain("Connected"));
+
+    first.resolve({ enabled: true, channels: [] });
+    await new Promise((done) => setTimeout(done, 0));
+    flush();
+    expect(view.container.textContent).toContain("Connected");
+  });
+
+  it("blocks a disconnect while a new QR code is still being created", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
+    const started = deferred<{ auth_id: string; qrcode_content: string; expires_in: number }>();
+    vi.spyOn(api, "startChannelAuth").mockReturnValue(started.promise);
+    const disconnect = vi.spyOn(api, "disconnectChannel").mockResolvedValue(undefined);
+    const view = renderSection();
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Scan again" })).toBeTruthy());
+    fireEvent.click(view.getByRole("button", { name: "Scan again" }));
+    const button = view.getByRole("button", { name: "Disconnect" });
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
+    fireEvent.click(button);
+    expect(disconnect).not.toHaveBeenCalled();
+
+    started.resolve({ auth_id: "a2", qrcode_content: "weixin://qr/a2", expires_in: 300_000_000 });
+    await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
   });
 
   it("confirms before disconnecting and returns to the connect action", async () => {

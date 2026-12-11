@@ -65,10 +65,12 @@ The User MAY disconnect WeChat at any time. A disconnect removes the connection,
 | Command | What it does |
 | --- | --- |
 | `/help` | Lists the commands and the reply forms |
-| `/status` | Reports the connection and the work that waits, and rebuilds the waiting cards' numbers |
+| `/status` | Reports the connection and the work that waits, and repeats the waiting cards' tags |
 | `/stop` | Stops the Run working for the Chat |
 
-An Approval card carries a short `#A<n>` number that belongs to the Chat. A reply of `1 #A<n>`, `2 #A<n>`, or `0 #A<n>` answers that card with Allow once, Always allow, or Deny. The number is lost when the Space restarts, and `/status` gives the waiting cards fresh numbers.
+An Approval card carries a short `#A<n>` number that belongs to the Chat. A reply of `1 #A<n>`, `2 #A<n>`, or `0 #A<n>` answers that card with Allow once, Always allow, or Deny.
+
+The tag is stored with its Approval in the Space. A restart keeps the tag bound to its own request, and an unknown or expired tag is refused.
 
 A Question takes a numbered option, `/skip`, or free text. `/skip` answers `skipped` and writes no Message; free text becomes the answer Message.
 

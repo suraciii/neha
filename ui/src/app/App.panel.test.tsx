@@ -326,7 +326,7 @@ describe("the Bot details panel", () => {
 
   it("links the Bot's Info tab to Channels when it is the WeChat target", async () => {
     const view = await openChat();
-    vi.spyOn(api, "channels").mockResolvedValue({
+    const read = vi.spyOn(api, "channels").mockResolvedValue({
       enabled: true,
       channels: [
         {
@@ -348,7 +348,27 @@ describe("the Bot details panel", () => {
     await waitFor(() => expect(tabText(view, "Identity")).toContain("Connected to WeChat"));
     flush(() => fireEvent.click(button(view, "Open channel settings")));
     await waitFor(() => expect(panelText(view, "Channels")).toBeTruthy());
-    expect(settingsSection(view, "Channels", "channels").getAttribute("aria-current")).toBe("page");
+    const section = settingsSection(view, "Channels", "channels");
+    expect(section.getAttribute("aria-current")).toBe("page");
+
+    const disconnect = vi.spyOn(api, "disconnectChannel").mockResolvedValue(undefined);
+    const trigger = await waitFor(() => button(view, "Disconnect"));
+    fireEvent.click(trigger);
+    const confirm = await waitFor(() => {
+      const candidate = view.container.querySelector<HTMLButtonElement>(
+        ".inline-confirm .btn--danger",
+      );
+      if (!candidate) throw new Error("no disconnect confirmation");
+      return candidate;
+    });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(disconnect).toHaveBeenCalledWith("weixin"));
+
+    // Closing Settings re-reads the channel, so the Info row cannot keep
+    // claiming a connection the User just removed.
+    read.mockResolvedValue({ enabled: true, channels: [] });
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(tabText(view, "Identity")).not.toContain("Connected to WeChat"));
   });
 
   it("opens Added from the owner's quiet Manage plugins link", async () => {

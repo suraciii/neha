@@ -1586,6 +1586,7 @@ export default function App() {
                                   openSettings();
                                   chooseSettingsSection("channels");
                                 }}
+                                settingsOpen={settingsOpen()}
                                 onRequestDelete={() => {
                                   const bot = chatState.pageBot;
                                   if (bot) requestDelete(bot);
