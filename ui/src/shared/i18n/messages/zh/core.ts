@@ -355,6 +355,8 @@ const core: Record<CoreKey, string> = {
   "settings.account.authenticator.title": "验证器",
   "settings.account.email.action": "更换邮箱",
   "settings.account.email.authenticator": "验证器验证码",
+  "settings.account.email.authenticator_invalid": "验证器验证码不正确，请输入当前的 6 位验证码。",
+  "settings.account.email.authenticator_resend_hint": "重新发送前请输入新的验证器验证码。",
   "settings.account.email.code": "验证码",
   "settings.account.email.code_hint": "输入发送到新邮箱的 6 位验证码。",
   "settings.account.email.confirm": "确认更换",

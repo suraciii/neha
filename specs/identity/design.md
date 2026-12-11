@@ -95,7 +95,7 @@ A retried Session or password operation returns its recorded redacted answer wit
 
 `POST /api/host/email/change/confirm` accepts `{ "email", "code" }` and answers the updated Account. A commit whose Space notification is still pending answers `202 {"notification":"pending"}`.
 
-A wrong or expired code, or a missing or wrong Authenticator code, is `400 invalid_email_code`. The Account's current address is `400 email_unchanged`, a taken address is `409 email_taken`, and a missing or wrong password is `400 invalid_current_password`.
+A wrong or expired Email code is `400 invalid_email_code`, and a missing, wrong, or already-used Authenticator code is `400 invalid_authenticator_code`. The Account's current address is `400 email_unchanged`, a taken address is `409 email_taken`, and a missing or wrong password is `400 invalid_current_password`.
 
 The request proves the configured password and Authenticator before it answers whether another Account owns the address. Every request counts against an Account and source failure budget before any proof work, so wrong factors are bounded and reveal nothing about the address.
 
@@ -217,6 +217,8 @@ The request's recipient address, gateway token, and code are removed from that e
 An SMTP relay reports the same event with only its numeric reply code and one locally generated sentence. `mail relay rejected the message with SMTP <code>` or `mail relay deferred the message with SMTP <code>` names the reply, and a failure without a reply is `the mail relay could not be reached (<class>)`.
 
 The class is dns, connection, tls, timeout, or other. The relay's reply text, URL, credentials, and the recipient never appear.
+
+An SMTP transport failure or transient 4xx deferral is retried once; a permanent 5xx rejection is terminal.
 
 Only an Operator MAY prove delivery through `POST /api/host/admin/mail/test` with `{"to": "<address>"}`. The request MUST carry the Deployment Origin and a fresh Operator Session, and it shares the per-address and per-source code rate limits.
 

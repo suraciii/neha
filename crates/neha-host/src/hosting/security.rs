@@ -663,10 +663,10 @@ impl ControlPlane {
 
     /// Confirms one current RFC 6238 step for an Account change.
     ///
-    /// The refusal is the same uniform invalid-code answer an Email code uses,
-    /// so a caller cannot learn which factor failed. The step is spent under the
-    /// same monotonic rule as sign-in, so the same code never authorizes a
-    /// second change.
+    /// A missing, wrong, or already-used code answers `invalid_authenticator_code`
+    /// without touching the Account or revealing whether another Account owns the
+    /// requested address. The step is spent under the same monotonic rule as
+    /// sign-in, so the same code never authorizes a second change.
     pub(super) async fn confirm_authenticator_step(
         &self,
         account: Id,
@@ -680,18 +680,18 @@ impl ControlPlane {
             .authenticator(account)
             .await?
             .filter(|stored| stored.confirmed)
-            .ok_or_else(ControlPlane::invalid_email_code)?;
+            .ok_or(HostingError::InvalidAuthenticatorCode)?;
         let seed = self.open_authenticator(account, &stored.sealed_seed)?;
         let Some(step) = authenticator::matches(&seed, code, authenticator::unix_now()) else {
             authenticator::log_refusal("email_change", account);
-            return Err(ControlPlane::invalid_email_code());
+            return Err(HostingError::InvalidAuthenticatorCode);
         };
         if !self
             .store
             .consume_authenticator_step(account, &stored.sealed_seed, step)
             .await?
         {
-            return Err(ControlPlane::invalid_email_code());
+            return Err(HostingError::InvalidAuthenticatorCode);
         }
         self.authenticators.clear_confirmation(account).await;
         Ok(())
