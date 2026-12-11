@@ -168,7 +168,7 @@ const app: Record<AppKey, string> = {
   "bot.folders.readWrite": "读写文件夹",
   "bot.folders.remove": "移除 {path}",
   "bot.folders.removeRead": "移除对 {path} 的只读授权",
-  "bot.folders.title": "可写文件夹",
+  "bot.folders.title": "文件夹",
   "bot.fullAccess.confirm": "开启完全访问",
   "bot.fullAccess.hosted": "托管计算机只能在自己的 Workspace 中工作，完全访问不适用。",
   "bot.fullAccess.label": "允许写入任何位置",

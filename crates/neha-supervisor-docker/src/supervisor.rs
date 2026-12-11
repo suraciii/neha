@@ -461,19 +461,19 @@ impl Supervisor {
                 return container_id(running);
             }
         }
-        // In Local mode a missing Worker image is pulled by a background task.
-        // A pull of the 1.83 GB image takes far longer than the Space's HTTP
-        // timeout, so the create answers `503 image_pulling` and never creates,
-        // removes, or replaces anything while the pull runs.
-        let local_pull = self.settings.mode == RuntimeMode::Local && self.settings.pull_missing;
+        // A missing Worker image is pulled by a background task whenever
+        // `pull_missing` is enabled (Local or Standalone). A pull of the
+        // 1.83 GB image takes far longer than the Space's HTTP timeout, so the
+        // create answers `503 image_pulling` and never creates, removes, or
+        // replaces anything while the pull runs.
         // An unreadable inspect cannot prove the image is missing. A stopped
         // Worker whose drift check still matches is reused exactly as before;
         // a create that needs the image reports the failure. The plan keeps
         // the reference until the create, so the drift check compares the same
         // tag it always did and only the create names the id.
         let mut unreadable_image = None;
-        let pulled_image_id = if local_pull {
-            match self.local_image_id(&plan.config.image).await {
+        let pulled_image_id = if self.settings.pull_missing {
+            match self.resolve_image_id(&plan.config.image).await {
                 Ok(LocalImage::Present(image_id)) => Some(image_id),
                 Ok(LocalImage::Unreadable(error)) => {
                     if existing.is_none() {
@@ -515,14 +515,7 @@ impl Supervisor {
             }
             replaced = Some(id);
         }
-        // Pull missing images before creating any Workspace volume/directory or
-        // removing a stopped Worker, so a failed pull leaves nothing behind.
-        // A Local Supervisor pulled in the background above; only Standalone
-        // deployments that opted into pulling wait here.
-        if self.settings.pull_missing && !local_pull {
-            let image = self.ensure_image(&plan.config.image).await?;
-            plan.config.image = image;
-        } else if let Some(image_id) = pulled_image_id {
+        if let Some(image_id) = pulled_image_id {
             plan.config.image = image_id;
         }
         // The guard is the Worker image's entry point. Refuse an image that
@@ -1327,25 +1320,26 @@ impl Supervisor {
         }
     }
 
-    /// Reads what a Local create can do with the Worker image, starting one
-    /// background pull when the image is absent.
+    /// Resolves one Worker image id, starting one background pull when the
+    /// image is absent.
     ///
     /// The Space's Supervisor client gives up after ten seconds; a first pull
     /// of the Worker image takes minutes. A pull therefore never runs under
-    /// the per-Computer lock: the request that finds the image missing starts
-    /// one process-wide pull (shared by every Computer that needs that image)
-    /// and answers `503` with [`Error::ImagePulling`]. Later requests reuse the
-    /// pull and answer the same way until the image is present or the pull
-    /// fails. A present image's id, not the tag, is what the create names,
-    /// exactly as the synchronous path does. An inspect that fails for another
-    /// reason is neither absence nor presence, so it starts no pull.
+    /// the per-Computer lock in either Local or Standalone mode: the request
+    /// that finds the image missing starts one process-wide pull (shared by
+    /// every Computer that needs that image) and answers `503` with
+    /// [`Error::ImagePulling`]. Later requests reuse the pull and answer the
+    /// same way until the image is present or the pull fails. A present
+    /// image's id, not the tag, is what the create names. An inspect that
+    /// fails for another reason is neither absence nor presence, so it starts
+    /// no pull.
     ///
     /// The inspect and the registry transition it drives run under one
     /// per-image gate. Without that, a slow inspect could observe the image
     /// missing while the pull task published Ready, and then turn a successful
     /// pull into a reported failure; the same gate also keeps a create from
     /// removing a Pulling slot a live task still owns.
-    async fn local_image_id(&self, image: &str) -> Result<LocalImage, Error> {
+    async fn resolve_image_id(&self, image: &str) -> Result<LocalImage, Error> {
         let reference =
             ImageReference::parse(image).map_err(|error| Error::BadRequest(error.to_string()))?;
         let key = reference.inspect_name();
@@ -1510,55 +1504,6 @@ impl Supervisor {
         // keeps a restart of a failed pull from accumulating finished tasks.
         tasks.retain(|task| !task.is_finished());
         tasks.push(task);
-    }
-
-    /// Ensures one Worker image is present and returns the id the engine holds.
-    ///
-    /// This is the Standalone path: such a deployment has no Space HTTP client
-    /// waiting on the create's deadline, so the pull may run inside the
-    /// request. Docker's `POST /containers/create` refuses a missing image with
-    /// `404` and creates nothing, so the image is inspected before the
-    /// Workspace volume exists. A pull that fails therefore leaves no
-    /// container and no volume behind; the retry starts from the same state. A
-    /// completed pull stream is not proof that the engine holds the reference,
-    /// so the image is inspected again and a still-missing image is a readable
-    /// `502` before anything is created. The returned id is what the create
-    /// names, so the image that was verified is the image the container runs.
-    async fn ensure_image(&self, image: &str) -> Result<String, Error> {
-        let reference =
-            ImageReference::parse(image).map_err(|error| Error::BadRequest(error.to_string()))?;
-        let (image_id, pulled) = match inspect_image(self.docker.as_ref(), &reference).await? {
-            Some(image_id) => (image_id, false),
-            None => {
-                tracing::info!(
-                    target: "neha::supervisor",
-                    event = "supervisor.image.pull",
-                    image = %reference.inspect_name(),
-                    "the Worker image is not present; pulling it"
-                );
-                self.docker.stream(reference.pull_request()).await?;
-                // The pull reached the end of its stream, which is not a
-                // promise that the reference now resolves in this engine.
-                // Re-inspect so the create and every later drift comparison
-                // use the image the engine holds; a reference that is still
-                // absent after the pull is a readable 502 and leaves no
-                // container and no Workspace volume behind.
-                let image_id = inspect_image(self.docker.as_ref(), &reference)
-                    .await?
-                    .ok_or_else(|| Error::Docker(still_missing_image_message(&reference)))?;
-                (image_id, true)
-            }
-        };
-        if pulled {
-            tracing::info!(
-                target: "neha::supervisor",
-                event = "supervisor.image.pulled",
-                image = %reference.inspect_name(),
-                image_id,
-                "the Worker image was pulled"
-            );
-        }
-        Ok(image_id)
     }
 
     /// Lists the Workspace volumes one Space owns, by their label.
@@ -1749,10 +1694,9 @@ impl Supervisor {
                 {
                     return true;
                 }
-                // When the image is absent locally, Local mode pulls it and
-                // rebuilds; Standalone (`pull_missing = false`) keeps the
-                // existing working container rather than deleting it with no
-                // replacement.
+                // When `pull_missing` is enabled, the missing image is pulled
+                // and rebuilt; when disabled, keep the existing working
+                // container rather than deleting it with no replacement.
                 Ok(None) => return self.settings.pull_missing,
                 // Without pulling, an unreadable image inspect is not
                 // actionable drift.
@@ -4313,12 +4257,53 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn standalone_pulls_a_missing_image_synchronously() {
+        async fn standalone_pulls_a_missing_image_in_the_background_and_the_next_create_uses_it() {
             let fx = StandaloneFixture::new();
+            let gate = fx.fake.gate_pull();
             let sup = fx.pulling_supervisor();
             let ws = workspace(COMPUTER);
-            // The pull runs inside this one request: Standalone has no Space
-            // HTTP client waiting on the create's ten-second deadline.
+            // A Standalone Compose deployment also calls the Supervisor from
+            // the Space's ten-second HTTP client, so a missing Worker image
+            // pulls in the background and answers `503 image_pulling` without
+            // creating a container or Workspace directory.
+            let first = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(first, Error::ImagePulling), "{first:?}");
+            gate.reached.notified().await;
+            assert!(fx.fake.calls_matching("/containers/create").is_empty());
+            assert!(
+                !fx.workspaces.path().join(COMPUTER).exists(),
+                "a background pull creates no Workspace directory before the image exists"
+            );
+
+            // A second create while the pull runs reuses the same background
+            // pull instead of starting a second one.
+            let second = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(second, Error::ImagePulling), "{second:?}");
+            assert_eq!(fx.fake.calls_matching("/images/create").len(), 1);
+
+            gate.release.notify_one();
+            wait_for_pull(&sup, IMAGE, |state| matches!(state, ImagePull::Ready)).await;
+
             let id = sup
                 .ensure_worker(CreateWorker {
                     computer: COMPUTER,
@@ -4334,10 +4319,7 @@ mod tests {
             assert_eq!(fx.fake.calls_matching("/images/create").len(), 1);
             let create = fx.fake.calls_matching("/containers/create").pop().unwrap();
             assert_eq!(create.body.unwrap()["Image"], PULLED_IMAGE_ID);
-            assert!(
-                sup.image_pulls.lock().await.is_empty(),
-                "the synchronous path records no background pull"
-            );
+            assert!(fx.workspaces.path().join(COMPUTER).is_dir());
         }
 
         #[tokio::test]

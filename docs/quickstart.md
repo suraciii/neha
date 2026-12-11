@@ -281,7 +281,7 @@ target/debug/neha model default "$MODEL_ID"
 
 ## Invite someone else
 
-An Admin creates a Space invitation in Settings → Space → Invitations in the browser, or from the CLI. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
+An Admin creates a Space invitation in Settings → Space → Members in the browser, or from the CLI. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
 
 ```bash
 target/debug/neha invitation create

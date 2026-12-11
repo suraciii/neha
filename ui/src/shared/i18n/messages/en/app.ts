@@ -170,7 +170,7 @@ const app = {
   "bot.folders.readWrite": "Read & write folders",
   "bot.folders.remove": "Remove {path}",
   "bot.folders.removeRead": "Remove read-only access to {path}",
-  "bot.folders.title": "Write folders",
+  "bot.folders.title": "Folders",
   "bot.fullAccess.confirm": "Turn on full access",
   "bot.fullAccess.hosted":
     "A Hosted Computer works only in its Workspace, so full access does not apply.",

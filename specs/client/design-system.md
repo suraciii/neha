@@ -421,7 +421,7 @@ The reference's panel, dialog, and card values the client applies:
 | Dialog | White sheet, 14px corner, the soft shadow alone; a 56px head with a 16px semibold title and 32px Close; 440px compact, 520px medium (auto height), or 1000x720 wide (Settings only); Cancel left, primary right |
 | Page viewer dialogs | The standard dialog at medium (520px) for Share or compact (440px) for Delete, auto height; one head, a body of hairline rows, and a foot with Cancel before the action |
 | Group members sheet | One quiet Threads action above hairline member rows; a role label is the standard Badge at the 24px step |
-| Settings list | Personal groups Preferences, Notifications, Vault, Personal Computers, and Account above Space, which groups General, Models, Space Computers, Members, and Invitations. Each group is one flat list with no nested subgroup. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
+| Settings list | Personal groups Preferences, Usage, Notifications, Vault, Personal Computers, and Account above Space, which groups General, Models, Usage & Limits, Space Computers (when Hosted Computers are enabled or present), and Members (with Space invitations inside it). Each group is one flat list with no nested subgroup. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
 | Settings section title | 16px semibold |
 | Settings pane | Form content stays within the 720px reading measure; Account blocks separate with hairlines |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |

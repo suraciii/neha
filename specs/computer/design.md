@@ -295,7 +295,7 @@ A Worker start checks [Billing admission](../billing/design.md#admission) first.
 
 `ComputerView` carries an optional `awake_since` and `draining_reason`, and a client reads the awake time from the first.
 
-A Docker Supervisor in Local mode with `NEHA_WORKER_PULL_MISSING` enabled (the default; it can be disabled) MUST pull a missing Worker image in the background when a create needs it. An already-running Worker is answered without resolving the image. While the image is being pulled, `POST /v1/workers` MUST answer `503` with `Retry-After: 2` and `code: image_pulling`.
+A Docker Supervisor with `NEHA_WORKER_PULL_MISSING` enabled MUST pull a missing Worker image in the background when a create needs it. An already-running Worker is answered without resolving the image. While the image is being pulled, `POST /v1/workers` MUST answer `503` with `Retry-After: 2` and `code: image_pulling`.
 
 The Space treats `image_pulling` as a wait and shows the download as a screen phase. A pull that fails MUST answer `502` with `code: image_pull_failed` and its failure.
 

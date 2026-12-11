@@ -274,7 +274,7 @@ and `default_space_quota` (`1` by default in multi-Space mode).
 - Set startup defaults with `NEHA_REGISTRATION_MODE=open` (or `invite_only`) and
   `NEHA_DEFAULT_SPACE_QUOTA=<n>`.
 - Change the live policy without restarting from `/admin` → Invitations (or
-  Settings → Space → Invitations in a single-Space Deployment), or run
+  Settings → Space → General in a single-Space Deployment), or run
   `neha operator admission --mode open --default-space-quota 1`.
 - In `invite_only` mode, new people join through an Account invitation or a
   Space invitation; open registration returns `403 registration_closed` and
@@ -312,7 +312,7 @@ Account invitation does not make its holder an Operator.
 ## Space invitations
 
 A Space Owner or Admin may invite another Account to a Space from the Space's
-Settings → Space → Invitations, or with `neha invitation create` for the selected Space.
+Settings → Space → Members, or with `neha invitation create` for the selected Space.
 The deployment prints a one-time link at
 `/space-invite#<token>`; it lasts seven days and is shown once.
 
