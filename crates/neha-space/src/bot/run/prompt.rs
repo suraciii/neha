@@ -463,8 +463,9 @@ pub(crate) fn prompt_for_with_previews(
                     .and_then(|bot| bot.instructions.clone()),
                 run_view.and_then(|run| run.subagent),
                 run_view.is_some_and(|run| run.allow_silent)
-                    && !state.run_may_finish_silently(run)
-                    && !state.run_addressed_by_steer(run),
+                    && !state.run_handed_off_without_later_steer(run)
+                    && !state.run_addressed_by_steer(run)
+                    && !state.run_has_visible_side_effect(run),
             )
         })
         .unwrap_or((false, None, None, None, false));

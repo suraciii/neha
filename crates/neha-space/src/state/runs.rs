@@ -483,7 +483,8 @@ where
     let screenshot = data.server.is_none()
         && tools::observes_screen(&data.tool, recorded_image)
         && data.status == neha::record::ActionStatus::Succeeded;
-    if screenshot && state.handoff_run_contains(&data.run) {
+    if screenshot && tools::clears_observation(&data.tool) && state.handoff_run_contains(&data.run)
+    {
         // The observation is recorded, but the reply that asked
         // the input without it is still running: the guard clears
         // when the step completes.
@@ -661,6 +662,12 @@ where
     if message.chat != run.chat || message.author != Author::User(sender) {
         return Err("a steer's Message belongs to its Run and its User".to_owned());
     }
+    // An explicit address revokes a silent-eligible Run's permission for the
+    // rest of its life, and this entry keeps that fact after the Message
+    // leaves Hot History. A Reply is an explicit form of address, matching
+    // admission: a Run whose Message replies to anything is not unaddressed.
+    let addressed =
+        message.all_bots || message.mentions.contains(&run.bot) || message.reply_to.is_some();
     let steer_context =
         (!message.app_context.is_empty()).then(|| (message.seq, message.app_context.clone()));
     let steers = state.run_steer_entry(data.run);
@@ -668,6 +675,12 @@ where
         return Err("a Message steers a Run once".to_owned());
     }
     steers.push(data.message);
+    // A Handoff suppresses the reply only until the next User steer: a Run the
+    // User addresses again must answer, so the new steer clears the entry.
+    state.remove_handed_off_run(&data.run);
+    if addressed {
+        state.insert_addressed_by_steer_run(data.run);
+    }
     if let Some(context) = steer_context {
         state.insert_run_steer_context((data.run, data.message), context);
     }
@@ -854,77 +867,27 @@ where
 }
 
 impl State {
-    /// Returns whether a Run has handed work to another Bot and may end silently.
-    #[must_use]
-    pub fn run_may_finish_silently(&self, run: Id) -> bool {
-        self.handed_off_runs.contains(&run)
-            || self
-                .messages
-                .iter()
-                .any(|message| message.run == Some(run) && message.handoff.is_some())
-    }
-
     /// Whether a Run handed work off and read no newer User steer after it.
     ///
     /// Completion suppresses a trailing final reply only when this is true:
     /// the Handoff Message already posted the next stage, so any later text
-    /// would be a duplicate bubble. A steer that arrived after the last
-    /// Handoff reopens the reply, and a Run with no recorded Handoff never
-    /// suppresses its answer.
+    /// would be a duplicate bubble. A steer after the last Handoff clears the
+    /// entry, and a Run that never handed work off has none. The entry is Hot
+    /// State, so a cold History eviction and a restart keep the same answer.
     #[must_use]
     pub fn run_handed_off_without_later_steer(&self, run: Id) -> bool {
-        if !self.run_may_finish_silently(run) {
-            return false;
-        }
-        let Some(view) = self.runs.get(&run) else {
-            return false;
-        };
-        let last_handoff = self
-            .messages
-            .iter()
-            .filter(|message| {
-                message.chat == view.chat && message.run == Some(run) && message.handoff.is_some()
-            })
-            .map(|message| message.seq)
-            .max();
-        let Some(last_handoff) = last_handoff else {
-            // A compacted record may no longer hold the Handoff Message. A Run
-            // with no recorded steer is still treated as handed off, and one
-            // with any steer record is not: suppression must never hide the
-            // answer to a newer User Message.
-            return self.run_steers.get(&run).is_none_or(Vec::is_empty);
-        };
-        let steers = self
-            .run_steers
-            .get(&run)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        !steers.iter().any(|steer| {
-            self.message(*steer, view.chat)
-                .is_none_or(|steer| steer.seq > last_handoff)
-        })
+        self.handed_off_runs.contains(&run)
     }
 
     /// Whether a Message that steered this Run addressed its Bot explicitly.
     ///
     /// A silent-eligible Run stops being silent once a User asks it something
     /// directly, whether by `@name`, `@all`, or a Reply to one of its Messages.
+    /// The entry is Hot State, so a cold History eviction and a restart keep
+    /// the same answer.
     #[must_use]
     pub fn run_addressed_by_steer(&self, run: Id) -> bool {
-        let Some(view) = self.runs.get(&run) else {
-            return false;
-        };
-        let Some(steers) = self.run_steers.get(&run) else {
-            return false;
-        };
-        steers.iter().any(|steer| {
-            let Some(message) = self.message(*steer, view.chat) else {
-                return false;
-            };
-            // A Reply is an explicit form of address, matching admission:
-            // a Run whose Message replies to anything is not unaddressed.
-            message.all_bots || message.mentions.contains(&view.bot) || message.reply_to.is_some()
-        })
+        self.addressed_by_steer_runs.contains(&run)
     }
 
     /// Whether the Run took an Action whose effect a User can see outside the
@@ -938,6 +901,23 @@ impl State {
         self.runs.get(&run).is_some_and(|view| {
             view.actions.iter().any(|action| {
                 action.server.is_some() || !Self::action_has_no_visible_effect(&action.tool)
+            })
+        }) || self.run_deleted_credential(run)
+    }
+
+    /// Whether the Run deleted a stored credential.
+    ///
+    /// A deleted credential is visible outside the reply, but the Vault records
+    /// the removal as an answer instead of an Action, so the Action scan would
+    /// miss it.
+    fn run_deleted_credential(&self, run: Id) -> bool {
+        self.run_replies(run).iter().any(|reply| {
+            reply.calls.iter().any(|call| {
+                call.server.is_none()
+                    && call.tool == neha_loop::tools::DELETE_CREDENTIAL
+                    && self
+                        .vault_answers
+                        .contains_key(&(run, reply.step, call.call.clone()))
             })
         })
     }

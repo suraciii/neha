@@ -583,6 +583,8 @@ pub(crate) struct ActiveRunDto {
     #[serde(default)]
     pub(crate) handed_off: bool,
     #[serde(default)]
+    pub(crate) addressed_by_steer: bool,
+    #[serde(default)]
     pub(crate) usage_total: Option<Usage>,
     #[serde(default)]
     pub(crate) usage_replies: Vec<u32>,
@@ -653,6 +655,7 @@ impl From<&RunView> for ActiveRunDto {
             handoff_observed: false,
             attended: false,
             handed_off: false,
+            addressed_by_steer: false,
             usage_total: None,
             usage_replies: Vec::new(),
             usage_steps: Vec::new(),

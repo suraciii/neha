@@ -154,8 +154,11 @@ fn resolve_handoff_target(members: &[(Id, String)], source: Id, to: &str) -> Res
         };
     }
     let wanted = wanted.strip_prefix('@').unwrap_or(wanted).trim();
+    // The source Bot is never a target, so a Bot that shares its name must not
+    // read as an ambiguity, and the source never appears in the candidates.
     let matches: Vec<&(Id, String)> = members
         .iter()
+        .filter(|(id, _)| *id != source)
         .filter(|(_, name)| name.trim().to_lowercase() == wanted.to_lowercase())
         .collect();
     match matches.as_slice() {
@@ -4543,10 +4546,12 @@ mod tests {
             writer,
             "a Bot id resolves"
         );
-        assert_eq!(
-            resolve_handoff_target(&members, source, "@Scout").unwrap(),
-            source,
-            "the Handoff write, not the resolver, refuses a self target"
+        // The source Bot is never a candidate, so its own name resolves to
+        // nothing instead of offering a self target.
+        let self_named = resolve_handoff_target(&members, source, "@Scout").unwrap_err();
+        assert!(
+            !self_named.contains(&source.to_string()),
+            "the source is not offered as its own target: {self_named}"
         );
 
         let unknown = resolve_handoff_target(&members, source, "Write").unwrap_err();
@@ -4589,5 +4594,27 @@ mod tests {
         );
         assert!(refused.contains(&first.to_string()), "{refused}");
         assert!(refused.contains(&second.to_string()), "{refused}");
+    }
+
+    #[test]
+    fn a_handoff_name_shared_with_the_source_resolves_the_other_bot() {
+        use neha::id::Id;
+
+        use super::resolve_handoff_target;
+
+        let source = Id::new();
+        let peer = Id::new();
+        let members = vec![(source, "Scout".to_owned()), (peer, "Scout".to_owned())];
+
+        assert_eq!(
+            resolve_handoff_target(&members, source, "Scout").unwrap(),
+            peer,
+            "the source is never a target, so its name is not ambiguous"
+        );
+        let unknown = resolve_handoff_target(&members, source, "Writer").unwrap_err();
+        assert!(
+            !unknown.contains(&source.to_string()),
+            "the source is never offered: {unknown}"
+        );
     }
 }

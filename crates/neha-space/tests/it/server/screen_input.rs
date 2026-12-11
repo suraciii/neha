@@ -1094,6 +1094,72 @@ async fn a_first_reply_is_stale_after_a_handoff_while_it_waited() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
+// A User who takes the screen while a `screen_act` batch runs also stops the
+// batch's trailing picture. The whole call is one desktop action, so it must
+// not look at a screen that changed hands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_takeover_during_a_batch_stops_its_trailing_picture() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        tool(
+            "screen_act",
+            json!({"actions": [{"kind": "wait", "ms": 1}], "observe": true}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let run = run_of(&submit(&mut socket, chat, "wait a moment", None).await);
+    // The batch's non-input command reaches the Computer while the screen is
+    // free.
+    let (id, action) = match next_host_frame(&mut device).await {
+        HostFrame::Action { id, action, .. } => (id, action),
+        other => panic!("expected the batch's wait, got {other:?}"),
+    };
+    assert!(
+        matches!(
+            action,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Wait { .. }
+            }
+        ),
+        "{action:?}"
+    );
+
+    // The User takes the screen before the batch finishes.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+    reply_action(&mut device, id, ActionStatus::Succeeded, "waited").await;
+
+    // The trailing picture is refused: the batch fails and the Run stands
+    // aside instead of taking a look the User did not grant.
+    let waiting = wait_status(&mut socket, run, "waiting").await;
+    assert_eq!(waiting["waiting"]["reason"], "control", "{waiting}");
+    let finished = run_events(&running, run, EventKind::ActionFinished).await;
+    let batch = finished
+        .iter()
+        .find(|event| event.data["tool"] == json!("screen_act"))
+        .expect("the batch's result is recorded");
+    assert_eq!(batch.data["status"], "failed", "{batch:?}");
+    assert!(
+        batch.data["output"]
+            .as_str()
+            .is_some_and(|text| text.contains("the screen changed hands before the action ran")),
+        "the refused batch names why it did not look: {batch:?}"
+    );
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
 // A first reply with no handoff behind it acts on the screen as before: the
 // generation it names is the one the screen holds.
 #[tokio::test(flavor = "multi_thread")]

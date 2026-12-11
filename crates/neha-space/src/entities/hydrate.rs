@@ -256,6 +256,9 @@ pub(crate) fn hydrate_hot_state_checked(
                 if dto.handed_off {
                     state.handed_off_runs.insert(run_id);
                 }
+                if dto.addressed_by_steer {
+                    state.addressed_by_steer_runs.insert(run_id);
+                }
                 if dto.usage_total.is_some()
                     || !dto.usage_replies.is_empty()
                     || !dto.usage_steps.is_empty()
@@ -987,6 +990,11 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
         "handed_off_runs",
         hydrated.handed_off_runs,
         replayed.handed_off_runs
+    );
+    check_eq!(
+        "addressed_by_steer_runs",
+        hydrated.addressed_by_steer_runs,
+        replayed.addressed_by_steer_runs
     );
     check_eq!(
         "run_app_contexts",

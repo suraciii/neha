@@ -795,6 +795,369 @@ async fn a_handoff_then_a_newer_steer_posts_the_answer_again() {
     fixture.close().await;
 }
 
+/// One scripted `steer -> handoff` Run: the User steers the source Run while
+/// its first request is in flight, the Run hands work off next, and its final
+/// reply is `reply`.
+async fn steered_source_run_with_final_reply(reply: &str) -> (GroupFixture, Id, Id) {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold(String::new()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+    let mut root = group_message(fixture.group, "@Scout start");
+    root.mentions.push(scout);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    let scout_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, scout_run, "running").await;
+    group_wait_requests(&fixture, 1).await;
+
+    let mut steer = group_message(fixture.group, "@Scout check the log first");
+    steer.mentions.push(scout);
+    steer.reply_to = Some(root);
+    let steered = group_send(&mut fixture.owner, steer).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    assert_eq!(steered["run"], json!(scout_run));
+
+    // The steered Run hands work off in its next step.
+    fixture.provider.set_reply(
+        0,
+        GroupReply::Call(
+            "handoff_to_bot".to_owned(),
+            json!({"to": "Helper", "text": "please help"}),
+        ),
+    );
+    fixture.provider.release(0);
+    group_wait_requests(&fixture, 3).await;
+    let history = group_history(&mut fixture).await;
+    assert_eq!(
+        history
+            .iter()
+            .filter(|message| message["handoff"].is_object())
+            .count(),
+        1,
+        "the Handoff is recorded before the source answers again: {history:?}"
+    );
+    // The source Run's post-Handoff request and the target's request both
+    // read `reply`, so the assertion does not depend on which arrives first.
+    fixture
+        .provider
+        .set_reply(1, GroupReply::Text(reply.to_owned()));
+    fixture
+        .provider
+        .set_reply(2, GroupReply::Text(reply.to_owned()));
+    fixture.provider.release(1);
+    fixture.provider.release(2);
+    (fixture, root, scout_run)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_before_a_handoff_still_suppresses_the_trailing_text() {
+    let (mut fixture, _root, scout_run) =
+        steered_source_run_with_final_reply("All set, over to Helper").await;
+
+    let shown = group_run(&mut fixture.owner, scout_run, "succeeded").await;
+    assert!(
+        shown["reply"].is_null(),
+        "the source Run posts no trailing text: {shown}"
+    );
+    let history = group_history(&mut fixture).await;
+    assert_eq!(
+        history
+            .iter()
+            .filter(|message| message["text"] == "All set, over to Helper")
+            .count(),
+        1,
+        "only the target Bot's reply is posted: {history:?}"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_before_a_handoff_reports_no_empty_reply() {
+    let (mut fixture, _root, scout_run) = steered_source_run_with_final_reply("").await;
+
+    let shown = group_run(&mut fixture.owner, scout_run, "succeeded").await;
+    assert!(
+        shown["reply"].is_null(),
+        "the Run ends silently instead of failing on the empty reply: {shown}"
+    );
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+    let history = group_history(&mut fixture).await;
+    assert!(
+        history.iter().all(|message| {
+            message["run"] != json!(scout_run)
+                || message["text"] != "The Model returned an empty reply."
+        }),
+        "the source Run reports no empty reply: {history:?}"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_steer_revokes_a_silent_new_threads_runs_no_reply() {
+    let (mut fixture, _outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Hold(String::new())]).await;
+    let bot = fixture.bots[0];
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupBotSubscribe {
+            group: fixture.group,
+            bot,
+            subscription: neha::record::GroupBotSubscription::NewThreads,
+        },
+    )
+    .await;
+    let quiet = group_send(&mut fixture.owner, group_message(fixture.group, "quiet")).await;
+    let root: Id = serde_json::from_value(quiet["message"].clone()).unwrap();
+    let run: Id = serde_json::from_value(quiet["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "running").await;
+    group_wait_requests(&fixture, 1).await;
+
+    // A Reply that names the Bot addresses the working Run in its Thread.
+    let mut steer = group_message(fixture.group, "@Scout answer me");
+    steer.mentions.push(bot);
+    steer.reply_to = Some(root);
+    let steered = group_send(&mut fixture.owner, steer).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    assert_eq!(steered["run"], json!(run));
+
+    fixture
+        .provider
+        .set_reply(0, GroupReply::Text("NO_REPLY".to_owned()));
+    fixture.provider.release(0);
+
+    let finished = group_run(&mut fixture.owner, run, "succeeded").await;
+    assert!(
+        finished["reply"].is_string(),
+        "an addressed Run answers instead of staying silent: {finished}"
+    );
+    let history = group_history(&mut fixture).await;
+    assert!(
+        history
+            .iter()
+            .any(|message| message["run"] == json!(run) && message["text"] == "NO_REPLY"),
+        "the sentinel is published instead of swallowed: {history:?}"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steered_handoff_state_survives_a_space_restart() {
+    let (mut fixture, mut outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold(String::new()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+    let mut root = group_message(fixture.group, "@Scout start");
+    root.mentions.push(scout);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    let scout_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, scout_run, "running").await;
+    group_wait_requests(&fixture, 1).await;
+
+    // Hand work off, then address the source Run: the Handoff permission is
+    // gone and the addressed entry remains.
+    fixture.provider.set_reply(
+        0,
+        GroupReply::Call(
+            "handoff_to_bot".to_owned(),
+            json!({"to": "Helper", "text": "please help"}),
+        ),
+    );
+    fixture.provider.release(0);
+    group_wait_requests(&fixture, 3).await;
+    let mut steer = group_message(fixture.group, "@Scout do it yourself");
+    steer.mentions.push(scout);
+    steer.reply_to = Some(root);
+    let steered = group_send(&mut fixture.owner, steer).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+
+    let root_home = fixture.running.server_home();
+    outsider.close(None).await.unwrap();
+    fixture.owner.close(None).await.unwrap();
+    fixture.member.close(None).await.unwrap();
+    fixture.device.close(None).await.unwrap();
+    fixture.running.shutdown().await;
+
+    // A cold open hydrates Run Hot State from the projection, not from Hot
+    // History, and must keep the steer's revocation.
+    let restarted = crate::start(test_home(&root_home), 0).await.unwrap();
+    {
+        let state = restarted.test_fields().state.read().unwrap();
+        assert!(
+            state.messages.is_empty(),
+            "the restart hydrates cold History"
+        );
+        assert!(
+            state.run_addressed_by_steer(scout_run),
+            "the addressed steer is hydrated"
+        );
+        assert!(
+            !state.run_handed_off_without_later_steer(scout_run),
+            "the later steer cleared the Handoff permission"
+        );
+    }
+    restarted.shutdown().await;
+    fixture.provider.task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_permission_survives_a_space_restart() {
+    let (mut fixture, mut outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold(String::new()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+    let mut root = group_message(fixture.group, "@Scout start");
+    root.mentions.push(scout);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let scout_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, scout_run, "running").await;
+    group_wait_requests(&fixture, 1).await;
+
+    // Hand work off and leave the Run's next request in flight: no steer
+    // follows the Handoff.
+    fixture.provider.set_reply(
+        0,
+        GroupReply::Call(
+            "handoff_to_bot".to_owned(),
+            json!({"to": "Helper", "text": "please help"}),
+        ),
+    );
+    fixture.provider.release(0);
+    group_wait_requests(&fixture, 3).await;
+    assert_eq!(
+        group_history(&mut fixture)
+            .await
+            .iter()
+            .filter(|message| message["handoff"].is_object())
+            .count(),
+        1,
+        "the Handoff is recorded"
+    );
+
+    let root_home = fixture.running.server_home();
+    outsider.close(None).await.unwrap();
+    fixture.owner.close(None).await.unwrap();
+    fixture.member.close(None).await.unwrap();
+    fixture.device.close(None).await.unwrap();
+    fixture.running.shutdown().await;
+
+    // A cold open hydrates the Handoff permission from the projection, not
+    // from Hot History.
+    let restarted = crate::start(test_home(&root_home), 0).await.unwrap();
+    {
+        let state = restarted.test_fields().state.read().unwrap();
+        assert!(
+            state.messages.is_empty(),
+            "the restart hydrates cold History"
+        );
+        assert!(
+            state.run_handed_off_without_later_steer(scout_run),
+            "the Handoff permission is hydrated"
+        );
+        assert!(
+            !state.run_addressed_by_steer(scout_run),
+            "no steer addressed the Run"
+        );
+    }
+    restarted.shutdown().await;
+    fixture.provider.task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_before_a_handoff_survives_a_space_restart() {
+    let (mut fixture, mut outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold(String::new()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+    let mut root = group_message(fixture.group, "@Scout start");
+    root.mentions.push(scout);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    let scout_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, scout_run, "running").await;
+    group_wait_requests(&fixture, 1).await;
+
+    // The User addresses the Run while its first request is in flight, and
+    // the steered Run hands work off in its next step.
+    let mut steer = group_message(fixture.group, "@Scout check the log first");
+    steer.mentions.push(scout);
+    steer.reply_to = Some(root);
+    let steered = group_send(&mut fixture.owner, steer).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    assert_eq!(steered["run"], json!(scout_run));
+    fixture.provider.set_reply(
+        0,
+        GroupReply::Call(
+            "handoff_to_bot".to_owned(),
+            json!({"to": "Helper", "text": "please help"}),
+        ),
+    );
+    fixture.provider.release(0);
+    group_wait_requests(&fixture, 3).await;
+    assert_eq!(
+        group_history(&mut fixture)
+            .await
+            .iter()
+            .filter(|message| message["handoff"].is_object())
+            .count(),
+        1,
+        "the Handoff is recorded"
+    );
+
+    let root_home = fixture.running.server_home();
+    outsider.close(None).await.unwrap();
+    fixture.owner.close(None).await.unwrap();
+    fixture.member.close(None).await.unwrap();
+    fixture.device.close(None).await.unwrap();
+    fixture.running.shutdown().await;
+
+    // Both Hot entries survive: the steer before the Handoff did not reopen
+    // the reply, and the address still revokes a silent answer.
+    let restarted = crate::start(test_home(&root_home), 0).await.unwrap();
+    {
+        let state = restarted.test_fields().state.read().unwrap();
+        assert!(
+            state.messages.is_empty(),
+            "the restart hydrates cold History"
+        );
+        assert!(
+            state.run_handed_off_without_later_steer(scout_run),
+            "the Handoff permission is hydrated"
+        );
+        assert!(
+            state.run_addressed_by_steer(scout_run),
+            "the addressed steer is hydrated"
+        );
+    }
+    restarted.shutdown().await;
+    fixture.provider.task.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
     let (mut fixture, _outsider) = group_fixture_with_limit(

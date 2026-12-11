@@ -199,8 +199,9 @@ impl McpCatalog {
 
     /// Returns at most [`SEARCH_MAX_HITS`] tools matching every query term.
     ///
-    /// A name match ranks before a description-only match, and equal ranks
-    /// sort by catalog name, so the same query always answers the same list.
+    /// A name match ranks before a match split across names and descriptions,
+    /// which ranks before a description-only match, and equal ranks sort by
+    /// catalog name, so the same query always answers the same list.
     pub(crate) fn search(&self, query: &str) -> Vec<&ExposedMcpTool> {
         let terms: Vec<String> = query
             .split_whitespace()
@@ -213,9 +214,10 @@ impl McpCatalog {
         for tool in self.by_name.values() {
             let catalog_name = self.catalog_name(tool);
             let names = format!(
-                "{} {} {catalog_name}",
+                "{} {} {}",
                 tool.server_name.to_lowercase(),
-                tool.tool.to_lowercase()
+                tool.tool.to_lowercase(),
+                catalog_name.to_lowercase()
             );
             let description = tool.description.to_lowercase();
             // A term may match a name or a description, so `github issues`
@@ -231,9 +233,11 @@ impl McpCatalog {
             let rank = if name_hit {
                 0
             } else if description_hit {
-                1
-            } else {
                 2
+            } else {
+                // Every term matched some name or description, but not all of
+                // them a name: a joint match outranks a description-only one.
+                1
             };
             hits.push((rank, catalog_name, tool));
         }
@@ -687,6 +691,40 @@ mod tests {
             catalog.search("github").len(),
             2,
             "a single term matches both names"
+        );
+    }
+
+    #[test]
+    fn a_search_folds_the_case_of_every_name_it_matches() {
+        let server = Id::new();
+        let catalog = McpCatalog::build(vec![
+            tool(server, "linear", "listIssues", "List issues in a team."),
+            tool(server, "linear", "createIssue", "Create an issue."),
+        ]);
+        let hits = catalog.search("LINEAR/LISTISSUES");
+        assert_eq!(
+            hits.iter()
+                .map(|tool| tool.tool.as_str())
+                .collect::<Vec<_>>(),
+            vec!["listIssues"],
+            "a mixed-case catalog name matches the query folded to lowercase"
+        );
+    }
+
+    #[test]
+    fn a_joint_name_and_description_match_outranks_a_description_only_match() {
+        let server = Id::new();
+        let catalog = McpCatalog::build(vec![
+            tool(server, "github", "list", "List issues in a repository."),
+            tool(server, "docs", "guide", "GitHub issues guide."),
+        ]);
+        let hits = catalog.search("github issues");
+        assert_eq!(
+            hits.iter()
+                .map(|tool| tool.tool.as_str())
+                .collect::<Vec<_>>(),
+            vec!["list", "guide"],
+            "a name and description match ranks before a description-only match"
         );
     }
 

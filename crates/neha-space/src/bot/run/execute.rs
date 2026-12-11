@@ -1423,17 +1423,24 @@ pub(crate) fn restore_loaded_mcp_tools(
     // reproduces the order the loads appended their schemas in.
     let mut order: std::collections::HashMap<(u32, &str), (usize, usize)> =
         std::collections::HashMap::new();
+    // Only the loader's own answer rebuilds schemas: a Memory answer that
+    // happens to carry a `loaded` field was written by something else.
+    let mut loaded_calls: std::collections::HashSet<(u32, &str)> = std::collections::HashSet::new();
     for (reply_index, reply) in state.run_replies(run).iter().enumerate() {
         for (call_index, call) in reply.calls.iter().enumerate() {
             order
                 .entry((reply.step, call.call.as_str()))
                 .or_insert((reply_index, call_index));
+            if call.server.is_none() && neha_loop::tools::is_load_mcp_tools(&call.tool) {
+                loaded_calls.insert((reply.step, call.call.as_str()));
+            }
         }
     }
     let mut answers: Vec<((usize, usize), u32, &str, &str)> = state
         .memory_answers
         .iter()
         .filter(|((answer_run, _, _), _)| *answer_run == run)
+        .filter(|((_, step, call), _)| loaded_calls.contains(&(*step, call.as_str())))
         .map(|((_, step, call), answer)| {
             let position = order
                 .get(&(*step, call.as_str()))
@@ -2147,6 +2154,104 @@ mod tests {
             (String::new(), true)
         );
     }
+
+    #[test]
+    fn restored_mcp_tools_read_only_the_runs_own_load_answers() {
+        use neha::record::{RecordedCall, RunReply};
+
+        use crate::bot::run::journal::{ExposedMcpTool, McpCatalog};
+
+        let parent = Id::new();
+        let child = Id::new();
+        let server = Id::new();
+        let mut state = State::default();
+        let reply = |run: Id, step: u32, call: &str, tool: &str| RunReply {
+            run,
+            step,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: vec![RecordedCall {
+                call: call.to_owned(),
+                tool: tool.to_owned(),
+                server: None,
+                model_name: None,
+                arguments: json!({"tools": ["docs/search"]}),
+                refused: None,
+            }],
+            usage: None,
+            decision: None,
+            consumed_deliveries: Vec::new(),
+        };
+        state.replies.insert(
+            parent,
+            vec![reply(
+                parent,
+                1,
+                "load-parent",
+                neha_loop::tools::LOAD_MCP_TOOLS,
+            )],
+        );
+        state.replies.insert(
+            child,
+            vec![
+                reply(child, 1, "load-child", neha_loop::tools::LOAD_MCP_TOOLS),
+                // A Memory call answers with text of its own, not a load.
+                reply(child, 2, "remember-child", neha_loop::tools::REMEMBER),
+            ],
+        );
+        let loaded = |names: &[&str]| json!({"loaded": names}).to_string();
+        state.memory_answers.insert(
+            (parent, 1, "load-parent".to_owned()),
+            loaded(&["docs/parent"]),
+        );
+        state
+            .memory_answers
+            .insert((child, 1, "load-child".to_owned()), loaded(&["docs/child"]));
+        state.memory_answers.insert(
+            (child, 2, "remember-child".to_owned()),
+            loaded(&["docs/remembered"]),
+        );
+        let catalog = McpCatalog::build(
+            ["parent", "child", "remembered"]
+                .into_iter()
+                .map(|name| ExposedMcpTool {
+                    model_name: String::new(),
+                    server,
+                    server_name: "docs".to_owned(),
+                    tool: name.to_owned(),
+                    description: format!("The {name} tool."),
+                    input_schema: json!({"type": "object"}),
+                    ui_resource: None,
+                    read_only_hint: Some(true),
+                    destructive_hint: false,
+                })
+                .collect(),
+        );
+        let shared = SharedState::from_state(state);
+
+        let mut parent_tools = Vec::new();
+        super::restore_loaded_mcp_tools(&shared, parent, &catalog, &mut parent_tools);
+        assert_eq!(
+            parent_tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            ["mcp__docs__parent"],
+            "a parent Run rebuilds only its own loaded schemas"
+        );
+
+        let mut child_tools = Vec::new();
+        super::restore_loaded_mcp_tools(&shared, child, &catalog, &mut child_tools);
+        assert_eq!(
+            child_tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            ["mcp__docs__child"],
+            "a child Run rebuilds its loader answer and not a Memory answer"
+        );
+    }
+
     #[tokio::test]
     async fn a_draining_computer_stops_the_next_model_step_before_the_provider() {
         let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(

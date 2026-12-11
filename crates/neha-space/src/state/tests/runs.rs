@@ -1,13 +1,6 @@
 //! Run projection, handoff, wait and resume replay tests.
 
-use neha::record::Handoff;
-
 use super::*;
-use crate::state::MessageView;
-
-fn seq(value: i64) -> Seq {
-    Seq::from_i64(value).unwrap()
-}
 
 #[test]
 fn a_queued_run_waits_its_turn() {
@@ -188,7 +181,12 @@ fn a_finished_run_releases_replay_only_state_but_keeps_history() {
     apply(
         EventKind::MessageAdded,
         Author::User(owner),
-        serde_json::json!({"message": steer, "chat": chat, "text": "Use the train."}),
+        serde_json::json!({
+            "message": steer,
+            "chat": chat,
+            "text": "Use the train.",
+            "mentions": [bot],
+        }),
         6,
     );
     apply(
@@ -364,6 +362,7 @@ fn a_finished_run_releases_replay_only_state_but_keeps_history() {
 
     assert!(!state.replies.contains_key(&run));
     assert!(!state.run_steers.contains_key(&run));
+    assert!(!state.addressed_by_steer_runs.contains(&run));
     assert_eq!(state.memory_answers.len(), 1);
     assert_eq!(state.vault_answers.len(), 1);
     assert_eq!(state.memory_answer(run, 1, "memory-call"), None);
@@ -3140,19 +3139,206 @@ fn a_resumed_run_rebuilds_its_canvas_taint() {
 }
 
 #[test]
-fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
-    let bot = Id::new();
-    let owner = Id::new();
-    let chat = Id::new();
+fn an_mcp_catalog_load_does_not_taint_the_resumed_run() {
+    let (mut state, owner, bot, chat) = bot_state(1);
     let run = Id::new();
-    let run_view = || -> crate::state::RunView {
+    let data = run_data(chat, bot, run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            data,
+            5,
+        ))
+        .unwrap();
+    // The loader lists another party's tool descriptions. Their words are
+    // data the Model reads, not text this Run wrote or read from a Group.
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "load-1",
+                    "tool": neha_loop::tools::LOAD_MCP_TOOLS,
+                    "arguments": {"query": "issues"},
+                }],
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::MemoryAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "call": "load-1",
+                "answer": "the tool description says \"scope\":\"group\"",
+            }),
+            7,
+        ))
+        .unwrap();
+    assert!(
+        !crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&run).unwrap()),
+        "an MCP catalog answer taints nothing"
+    );
+
+    // The same words in a Memory answer that is not a load do taint the Run.
+    state
+        .apply(&acted_event(
+            EventKind::MemoryAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 2,
+                "call": "group-1",
+                "answer": "the search answer says \"scope\":\"group\"",
+            }),
+            8,
+        ))
+        .unwrap();
+    assert!(
+        crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&run).unwrap()),
+        "another tool's answer still taints"
+    );
+}
+
+#[test]
+fn a_deleted_credential_keeps_a_silent_run_audible() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let run = Id::new();
+    let data = serde_json::json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": Id::new(),
+        "message": Id::new(),
+    });
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            data,
+            5,
+        ))
+        .unwrap();
+    state.runs.get_mut(&run).unwrap().allow_silent = true;
+    assert!(
+        state.run_may_end_silently(run),
+        "an unaddressed silent Run starts out silent"
+    );
+
+    // The Vault records the removal as an answer, not an Action.
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "delete-1",
+                    "tool": neha_loop::tools::DELETE_CREDENTIAL,
+                    "arguments": {"name": "site-api-key"},
+                }],
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::VaultAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "call": "delete-1",
+                "answer": "Deleted site-api-key.",
+            }),
+            7,
+        ))
+        .unwrap();
+
+    assert!(
+        state.run_has_visible_side_effect(run),
+        "a deleted credential is a visible effect"
+    );
+    assert!(
+        !state.run_may_end_silently(run),
+        "a Run that deleted a credential must answer"
+    );
+}
+
+#[test]
+fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
+    let (mut state, owner, first, _chat) = bot_state(1);
+    // The Handoffs and the steers below arrive as record events: only the
+    // projection writes the Hot State a completion reads.
+    let second = a_bot(&mut state, owner, 4);
+    let third = a_bot(&mut state, owner, 6);
+    a_user(&mut state, owner, 12);
+    let group = Id::new();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Launch"}),
+            8,
+        ))
+        .unwrap();
+    for (at, bot) in [(9, first), (10, second), (11, third)] {
+        state
+            .apply(&event(
+                EventKind::GroupMemberAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "member": {"kind": "bot", "id": bot},
+                    "added_by": owner,
+                }),
+                at,
+            ))
+            .unwrap();
+    }
+    let run_view = |run: Id, bot: Id, message: Id| -> crate::state::RunView {
         serde_json::from_value(serde_json::json!({
             "id": run,
-            "chat": chat,
+            "chat": group,
             "bot": bot,
             "acting": owner,
             "command": Id::new(),
-            "message": Id::new(),
+            "message": message,
             "seq": "1",
             "status": RunStatus::Running,
             "reply": null,
@@ -3170,84 +3356,257 @@ fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
         }))
         .unwrap()
     };
-    let message = |id: Id, at: i64, handoff: bool| MessageView {
-        id,
-        chat,
-        author: Author::User(owner),
-        acting: None,
-        text: if handoff {
-            "please continue".to_owned()
-        } else {
-            "steer".to_owned()
-        },
-        file: None,
-        card: None,
-        at: Timestamp::UNIX_EPOCH,
-        seq: seq(at),
-        run: Some(run),
-        runs: Vec::new(),
-        mentions: Vec::new(),
-        all_bots: false,
-        thread_id: None,
-        reply_to: None,
-        handoff: handoff.then(|| Handoff {
-            root: Id::new(),
-            hop: 1,
-            path: vec![bot, Id::new()],
-            command: Id::new(),
-        }),
-        compacted: Some(false),
-        compacted_summary: None,
-        run_summary: None,
-        automation: None,
-        app_context: Vec::new(),
+    let user_message = |state: &mut State, message: Id, text: &str, at: i64| {
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({"message": message, "chat": group, "text": text}),
+                at,
+            ))
+            .unwrap();
     };
-    let handoff = Id::new();
-    let old_steer = Id::new();
-    let new_steer = Id::new();
-    let mut state = State::default();
-    state.runs.insert(run, run_view());
-    state.messages.push(message(handoff, 5, true));
-    state.messages.push(message(old_steer, 4, false));
-    state.messages.push(message(new_steer, 6, false));
+    // One User Message that steers the Run, and the steer binding.
+    let steer = |state: &mut State, run: Id, message: Id, mentions: Vec<Id>, at: i64| {
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": message,
+                    "chat": group,
+                    "text": "steer",
+                    "run": run,
+                    "mentions": mentions,
+                }),
+                at,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::RunSteered,
+                Author::User(owner),
+                serde_json::json!({"run": run, "message": message}),
+                at + 1,
+            ))
+            .unwrap();
+    };
+    // One Handoff Message the source Bot writes for its Run.
+    let handoff = |state: &mut State,
+                   source: Id,
+                   run: Id,
+                   root: Id,
+                   hop: u8,
+                   path: Vec<Id>,
+                   target: Id,
+                   target_run: Id,
+                   message: Id,
+                   at: i64| {
+        state
+            .apply(&acted_event(
+                EventKind::MessageAdded,
+                Author::Bot(source),
+                owner,
+                serde_json::json!({
+                    "message": message,
+                    "chat": group,
+                    "text": "please help",
+                    "run": run,
+                    "runs": [target_run],
+                    "mentions": [target],
+                    "handoff": {
+                        "root": root,
+                        "hop": hop,
+                        "path": path,
+                        "command": Id::new(),
+                    },
+                }),
+                at,
+            ))
+            .unwrap();
+    };
 
-    assert!(
-        state.run_handed_off_without_later_steer(run),
-        "no steer after the Handoff keeps the reply suppressed"
+    // handoff -> true. The projection records the Handoff, and the entry
+    // alone keeps the reply suppressed after the eviction.
+    let root1 = Id::new();
+    let run1 = Id::new();
+    state.runs.insert(run1, run_view(run1, first, root1));
+    user_message(&mut state, root1, "start", 20);
+    handoff(
+        &mut state,
+        first,
+        run1,
+        root1,
+        1,
+        vec![first, second],
+        second,
+        Id::new(),
+        Id::new(),
+        21,
     );
-    state.run_steers.insert(run, vec![old_steer]);
+    state.evict_cold_history();
     assert!(
-        state.run_handed_off_without_later_steer(run),
+        state.run_handed_off_without_later_steer(run1),
+        "a Handoff keeps the reply suppressed"
+    );
+
+    // steer -> handoff -> true. A steer before the Handoff must not reopen the
+    // reply, whatever the Run's steer history holds.
+    let root2 = Id::new();
+    let run2 = Id::new();
+    state.runs.insert(run2, run_view(run2, first, root2));
+    user_message(&mut state, root2, "start", 30);
+    steer(&mut state, run2, Id::new(), Vec::new(), 31);
+    handoff(
+        &mut state,
+        first,
+        run2,
+        root2,
+        1,
+        vec![first, second],
+        second,
+        Id::new(),
+        Id::new(),
+        33,
+    );
+    state.evict_cold_history();
+    assert!(
+        state.run_handed_off_without_later_steer(run2),
         "a steer before the Handoff keeps the reply suppressed"
     );
-    state.run_steers.insert(run, vec![old_steer, new_steer]);
     assert!(
-        !state.run_handed_off_without_later_steer(run),
+        !state.run_addressed_by_steer(run2),
+        "an unaddressed steer leaves the silence permission alone"
+    );
+
+    // handoff -> steer -> false. A newer steer reopens the reply, and an
+    // explicit address survives the eviction.
+    let root3 = Id::new();
+    let run3 = Id::new();
+    state.runs.insert(run3, run_view(run3, first, root3));
+    user_message(&mut state, root3, "start", 40);
+    handoff(
+        &mut state,
+        first,
+        run3,
+        root3,
+        1,
+        vec![first, second],
+        second,
+        Id::new(),
+        Id::new(),
+        41,
+    );
+    steer(&mut state, run3, Id::new(), vec![first], 42);
+    state.evict_cold_history();
+    assert!(
+        !state.run_handed_off_without_later_steer(run3),
         "a steer after the Handoff reopens the reply"
     );
-
-    // A compacted record keeps no Handoff Message. With no steer record the
-    // Run is still suppressed; a steer record reopens it.
-    let mut compacted = State::default();
-    compacted.runs.insert(run, run_view());
-    compacted.handed_off_runs.insert(run);
-    assert!(compacted.run_handed_off_without_later_steer(run));
-    compacted.run_steers.insert(run, vec![new_steer]);
     assert!(
-        !compacted.run_handed_off_without_later_steer(run),
-        "a recorded steer always reopens the reply"
+        state.run_addressed_by_steer(run3),
+        "the addressed steer survives the eviction"
     );
 
-    let mut never_handed_off = State::default();
-    never_handed_off.runs.insert(run, run_view());
-    assert!(!never_handed_off.run_handed_off_without_later_steer(run));
+    // handoff -> steer -> handoff -> true. The later Handoff of a Run the
+    // first Handoff queued continues its chain: the same root, the next hop,
+    // and a path that extends the initiating one. It arrives while the
+    // initiating Message is resident, as the write path preloads that row.
+    let root4 = Id::new();
+    let source_run4 = Id::new();
+    let target_run4 = Id::new();
+    let first_handoff4 = Id::new();
+    state
+        .runs
+        .insert(source_run4, run_view(source_run4, first, root4));
+    state
+        .runs
+        .insert(target_run4, run_view(target_run4, second, first_handoff4));
+    user_message(&mut state, root4, "start", 50);
+    handoff(
+        &mut state,
+        first,
+        source_run4,
+        root4,
+        1,
+        vec![first, second],
+        second,
+        target_run4,
+        first_handoff4,
+        51,
+    );
+    handoff(
+        &mut state,
+        second,
+        target_run4,
+        root4,
+        2,
+        vec![first, second, third],
+        third,
+        Id::new(),
+        Id::new(),
+        52,
+    );
+    assert!(
+        state.run_handed_off_without_later_steer(source_run4),
+        "the source Run keeps its own Handoff permission"
+    );
+    assert!(
+        state.run_handed_off_without_later_steer(target_run4),
+        "a chained Handoff suppresses its Run"
+    );
+    steer(&mut state, target_run4, Id::new(), Vec::new(), 53);
+    assert!(
+        !state.run_handed_off_without_later_steer(target_run4),
+        "the steer reopens the chained Run's reply"
+    );
+    handoff(
+        &mut state,
+        second,
+        target_run4,
+        root4,
+        2,
+        vec![first, second, third],
+        third,
+        Id::new(),
+        Id::new(),
+        55,
+    );
+    state.evict_cold_history();
+    assert!(
+        state.run_handed_off_without_later_steer(target_run4),
+        "a later Handoff restores the suppression"
+    );
+    assert!(
+        state.run_handed_off_without_later_steer(source_run4),
+        "the earlier Handoff entry survives"
+    );
+
+    // A terminal Run releases both entries with the rest of its replay state.
+    for (run, bot) in [(run3, first), (target_run4, second)] {
+        state
+            .apply(&acted_event(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "status": "succeeded"}),
+                60,
+            ))
+            .unwrap();
+    }
+    assert!(
+        !state.addressed_by_steer_runs.contains(&run3),
+        "a finished Run releases the addressed entry"
+    );
+    assert!(
+        !state.handed_off_runs.contains(&target_run4),
+        "a finished Run releases the handoff entry"
+    );
 }
 
 #[test]
 fn a_silent_run_stops_being_silent_when_a_steer_addresses_it_or_it_acts() {
-    let bot = Id::new();
-    let owner = Id::new();
-    let chat = Id::new();
+    let (mut state, owner, bot, chat) = bot_state(1);
     let run = Id::new();
     let run_view = || -> crate::state::RunView {
         let mut view: crate::state::RunView = serde_json::from_value(serde_json::json!({
@@ -3276,62 +3635,104 @@ fn a_silent_run_stops_being_silent_when_a_steer_addresses_it_or_it_acts() {
         view.allow_silent = true;
         view
     };
-    let steer = |id: Id, at: i64, mentions: Vec<Id>, all_bots: bool| MessageView {
-        id,
-        chat,
-        author: Author::User(owner),
-        acting: None,
-        text: "steer".to_owned(),
-        file: None,
-        card: None,
-        at: Timestamp::UNIX_EPOCH,
-        seq: seq(at),
-        run: Some(run),
-        runs: Vec::new(),
-        mentions,
-        all_bots,
-        thread_id: None,
-        reply_to: None,
-        handoff: None,
-        compacted: Some(false),
-        compacted_summary: None,
-        run_summary: None,
-        automation: None,
-        app_context: Vec::new(),
-    };
-    let mut state = State::default();
     state.runs.insert(run, run_view());
+    let steer = |state: &mut State, id: Id, at: i64, mentions: Vec<Id>, all_bots: bool| {
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": id,
+                    "chat": chat,
+                    "text": "steer",
+                    "run": run,
+                    "mentions": mentions,
+                    "all_bots": all_bots,
+                }),
+                at,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::RunSteered,
+                Author::User(owner),
+                serde_json::json!({"run": run, "message": id}),
+                at + 1,
+            ))
+            .unwrap();
+    };
+    state.evict_cold_history();
     assert!(
         state.run_may_end_silently(run),
         "an unaddressed silent Run may end silently"
     );
 
-    let plain = steer(Id::new(), 2, Vec::new(), false);
-    state.messages.push(plain.clone());
-    state.run_steers.insert(run, vec![plain.id]);
+    steer(&mut state, Id::new(), 2, Vec::new(), false);
+    state.evict_cold_history();
     assert!(
         state.run_may_end_silently(run),
         "an unaddressed steer keeps the permission"
     );
 
-    let addressed = steer(Id::new(), 3, vec![bot], false);
-    state.messages.push(addressed.clone());
-    state.run_steers.insert(run, vec![addressed.id]);
+    steer(&mut state, Id::new(), 4, vec![bot], false);
+    state.evict_cold_history();
     assert!(
         !state.run_may_end_silently(run),
-        "a steer that names the Bot must be answered"
+        "a steer that names the Bot must be answered, even after the eviction"
     );
 
-    let all = steer(Id::new(), 4, Vec::new(), true);
-    state.messages.push(all.clone());
-    state.run_steers.insert(run, vec![all.id]);
+    // `@all` and a Reply are explicit addresses too.
+    state.addressed_by_steer_runs.remove(&run);
+    steer(&mut state, Id::new(), 6, Vec::new(), true);
+    state.evict_cold_history();
     assert!(
         !state.run_may_end_silently(run),
         "@all addresses every Bot in the Group"
     );
+    state.addressed_by_steer_runs.remove(&run);
+    let root = Id::new();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "message": root,
+                "chat": chat,
+                "text": "root",
+            }),
+            8,
+        ))
+        .unwrap();
+    let reply = Id::new();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "message": reply,
+                "chat": chat,
+                "text": "reply to the root",
+                "reply_to": root,
+            }),
+            9,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::RunSteered,
+            Author::User(owner),
+            serde_json::json!({"run": run, "message": reply}),
+            10,
+        ))
+        .unwrap();
+    state.evict_cold_history();
+    assert!(
+        !state.run_may_end_silently(run),
+        "a Reply is an explicit address, even after the eviction"
+    );
 
     // A visible Action also removes the permission, whatever the steer says.
-    state.run_steers.insert(run, Vec::new());
+    state.addressed_by_steer_runs.remove(&run);
     let action: crate::state::ActionView = serde_json::from_value(serde_json::json!({
         "id": Id::new(),
         "step": 1,

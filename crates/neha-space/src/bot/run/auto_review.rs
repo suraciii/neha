@@ -226,11 +226,29 @@ pub(crate) fn run_tainted(state: &crate::state::State, run: &RunView) -> bool {
         || state
             .memory_answers
             .iter()
-            .any(|((answer_run, _, _), answer)| {
-                *answer_run == run.id
-                    && (answer.to_ascii_lowercase().contains("\"scope\":\"group\"")
-                        || canvas_read_answer(answer))
+            .filter(|((answer_run, step, call), _)| {
+                *answer_run == run.id && !loaded_mcp_answer(state, run.id, *step, call)
             })
+            .any(|(_, answer)| {
+                answer.to_ascii_lowercase().contains("\"scope\":\"group\"")
+                    || canvas_read_answer(answer)
+            })
+}
+
+/// Whether one Memory answer belongs to a `load_mcp_tools` call.
+///
+/// The loader's answer carries MCP tool descriptions another party wrote.
+/// Their text is data the Model reads, so a description that happens to
+/// spell a Group scope says nothing about what the Run itself read.
+fn loaded_mcp_answer(state: &crate::state::State, run: Id, step: u32, call: &str) -> bool {
+    state.run_replies(run).iter().any(|reply| {
+        reply.step == step
+            && reply.calls.iter().any(|recorded| {
+                recorded.call == call
+                    && recorded.server.is_none()
+                    && neha_loop::tools::is_load_mcp_tools(&recorded.tool)
+            })
+    })
 }
 
 /// Returns whether one recorded memory answer is a Canvas read.

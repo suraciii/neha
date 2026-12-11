@@ -2180,6 +2180,11 @@ pub struct State {
     /// scanning Hot Message history.
     #[serde(default)]
     pub(crate) handed_off_runs: HashSet<Id>,
+    /// Active Runs whose pending steer addressed the Bot explicitly, so a
+    /// silent-eligible Run stops being silent without scanning Hot Message
+    /// history.
+    #[serde(default)]
+    pub(crate) addressed_by_steer_runs: HashSet<Id>,
     /// Initiating Message `app_context` for active Runs that carry one, keyed
     /// by Run id together with the source Message sequence.
     #[serde(default)]

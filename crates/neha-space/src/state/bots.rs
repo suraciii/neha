@@ -303,6 +303,7 @@ where
             state.remove_run_usage(run);
             state.remove_attended_run(run);
             state.remove_handed_off_run(run);
+            state.remove_addressed_by_steer_run(run);
             state.remove_run_app_context(run);
         }
         if !removed_runs.is_empty() {
