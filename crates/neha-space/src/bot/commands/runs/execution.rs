@@ -221,6 +221,9 @@ pub(crate) async fn finish_quiet_run(
             RunRuntime::Managed(
                 runtime
                     .with_timeout(tool_timeout)
+                    // This Computer runs inside the Space, so its managed
+                    // sessions live in the Space's own registry.
+                    .with_process_manager(plane.process_sessions().manager(pending.computer))
                     .with_env(system_env.clone()),
             )
         }
@@ -919,6 +922,7 @@ pub(crate) async fn finish_run_with(
                 Ok(runtime) => RunRuntime::Managed(
                     runtime
                         .with_timeout(tool_timeout)
+                        .with_process_manager(plane.process_sessions().manager(pending.computer))
                         .with_env(system_env.clone()),
                 ),
                 Err(error) => {

@@ -4648,3 +4648,87 @@ async fn a_hosted_terminal_session_reads_its_input_and_opens_dev_tty() {
         .await
         .expect("the session stops");
 }
+
+/// A Computer the Space runs in its own process serves managed sessions
+/// through the manager it was given, and refuses them without one.
+#[tokio::test]
+async fn a_process_local_computer_serves_its_own_sessions() {
+    use std::sync::Arc;
+
+    use neha_computer::local::ProcessCursors;
+    use neha_computer::{ProcessCall, ProcessManager, ProcessReply};
+
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(ProcessManager::new());
+    let runtime = LocalRuntime::new(directory.path())
+        .unwrap()
+        .with_process_manager(Arc::clone(&manager));
+    let bot = neha::id::Id::new();
+    let run = neha::id::Id::new();
+    let started = runtime
+        .process(
+            bot,
+            run,
+            ProcessCall::Start {
+                command: "printf hello".to_owned(),
+                pty: false,
+                wait_ms: 1_000,
+            },
+            ProcessCursors::default(),
+        )
+        .await;
+    assert_eq!(started.status, ActionStatus::Succeeded, "{started:?}");
+    let started: ProcessReply = serde_json::from_str(&started.output.text).unwrap();
+    let mut cursors = ProcessCursors {
+        stdout: started.stdout.next_cursor,
+        stderr: started.stderr.next_cursor,
+    };
+    let mut text = started.stdout.text.clone();
+    let mut exited = started.exited;
+    for _ in 0..10 {
+        if exited {
+            break;
+        }
+        let replied = runtime
+            .process(
+                bot,
+                run,
+                ProcessCall::Read {
+                    session: started.session.clone(),
+                    stdout_cursor: cursors.stdout,
+                    stderr_cursor: cursors.stderr,
+                    wait_ms: 5_000,
+                },
+                ProcessCursors::default(),
+            )
+            .await;
+        assert_eq!(replied.status, ActionStatus::Succeeded, "{replied:?}");
+        let reply: ProcessReply = serde_json::from_str(&replied.output.text).unwrap();
+        cursors = ProcessCursors {
+            stdout: reply.stdout.next_cursor,
+            stderr: reply.stderr.next_cursor,
+        };
+        text.push_str(&reply.stdout.text);
+        exited = reply.exited;
+    }
+    assert!(exited, "the session ends");
+    assert_eq!(text, "hello");
+    assert_eq!(
+        manager
+            .list(neha_computer::local::ProcessOwner {
+                bot: &bot.to_string(),
+                run: &run.to_string(),
+            })
+            .await
+            .sessions
+            .len(),
+        1
+    );
+
+    // A runtime without a manager answers no session at all.
+    let bare = LocalRuntime::new(directory.path()).unwrap();
+    let refused = bare
+        .process(bot, run, ProcessCall::List, ProcessCursors::default())
+        .await;
+    assert_eq!(refused.status, ActionStatus::Failed);
+}
