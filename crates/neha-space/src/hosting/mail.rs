@@ -156,13 +156,22 @@ pub(crate) async fn deliver(
 }
 
 /// Records one failed delivery in the one shape every purpose shares.
-pub(crate) fn log_failure(purpose: MailPurpose, to: &str, failure: &MailFailure) {
+///
+/// `code` and `token` are the request's own secrets: a gateway that echoes the
+/// rejected request must not put them into a log line.
+pub(crate) fn log_failure(
+    purpose: MailPurpose,
+    to: &str,
+    code: Option<&str>,
+    token: Option<&str>,
+    failure: &MailFailure,
+) {
     tracing::warn!(
         target: "neha::hosting",
         event = "hosting.email.failed",
         purpose = purpose.tag(),
         status = failure.status().unwrap_or(0),
-        detail = %redact_recipient(failure.detail(), to),
+        detail = %redact_secrets(failure.detail(), to, code, token),
         recipient_domain = recipient_domain(to),
         "an Account email could not be delivered"
     );
@@ -173,13 +182,42 @@ fn recipient_domain(to: &str) -> &str {
     to.rsplit_once('@').map_or("", |(_, domain)| domain)
 }
 
-/// Removes the full recipient from a diagnostic, so an upstream body that
-/// echoes the address it refused still leaves only the domain in the log.
-fn redact_recipient(detail: &str, to: &str) -> String {
-    if to.is_empty() || !detail.contains(to) {
+/// Removes the request's secrets from a diagnostic, so an upstream body that
+/// echoes what it refused leaves only the status and a scrubbed summary.
+pub(crate) fn redact_secrets(
+    detail: &str,
+    to: &str,
+    code: Option<&str>,
+    token: Option<&str>,
+) -> String {
+    let mut detail = redact_case_insensitive(detail, to, "[recipient]");
+    if let Some(code) = code.filter(|code| code.len() >= 6) {
+        detail = detail.replace(code, "[code]");
+    }
+    if let Some(token) = token.filter(|token| !token.is_empty()) {
+        detail = detail.replace(token, "[token]");
+    }
+    detail
+}
+
+/// Replaces `secret` however it is capitalised, because a gateway may echo the
+/// address in a different case than the one the deployment sent.
+fn redact_case_insensitive(detail: &str, secret: &str, replacement: &str) -> String {
+    if secret.is_empty() {
         return detail.to_owned();
     }
-    detail.replace(to, "[recipient]")
+    let lower = detail.to_ascii_lowercase();
+    let needle = secret.to_ascii_lowercase();
+    let mut redacted = String::with_capacity(detail.len());
+    let mut cursor = 0;
+    while let Some(found) = lower[cursor..].find(&needle) {
+        let start = cursor + found;
+        redacted.push_str(&detail[cursor..start]);
+        redacted.push_str(replacement);
+        cursor = start + needle.len();
+    }
+    redacted.push_str(&detail[cursor..]);
+    redacted
 }
 
 /// Reads at most [`ERROR_BODY_BYTES`] of a failed answer, cleaned for a log.
@@ -567,18 +605,36 @@ mod tests {
     }
 
     #[test]
-    fn an_upstream_body_cannot_put_the_full_address_into_a_log() {
-        let detail = "mail gateway returned HTTP 422: \"to\": \"owner@example.com\" is not allowed";
-        let redacted = redact_recipient(detail, "owner@example.com");
-        assert!(!redacted.contains("owner@example.com"), "{redacted}");
+    fn an_echoed_request_cannot_put_its_secrets_into_a_log() {
+        let detail = "mail gateway returned HTTP 422: {\"to\":\"Owner@Example.com\",\
+                      \"text\":\"Use code 123456\",\
+                      \"authorization\":\"Bearer mail-token\"}";
+        let redacted = redact_secrets(
+            detail,
+            "owner@example.com",
+            Some("123456"),
+            Some("mail-token"),
+        );
+        assert!(
+            !redacted.to_ascii_lowercase().contains("owner@example.com"),
+            "{redacted}"
+        );
+        assert!(!redacted.contains("123456"), "{redacted}");
+        assert!(!redacted.contains("mail-token"), "{redacted}");
         assert!(redacted.contains("[recipient]"));
+        assert!(redacted.contains("[code]"));
+        assert!(redacted.contains("[token]"));
         assert!(
             redacted.contains("HTTP 422"),
             "the diagnostic keeps its status"
         );
         assert_eq!(
-            redact_recipient("no address here", "owner@example.com"),
-            "no address here"
+            redact_secrets("no secret here", "owner@example.com", None, None),
+            "no secret here"
+        );
+        assert_eq!(
+            redact_secrets("no secret here", "", Some("123456"), Some("")),
+            "no secret here"
         );
     }
 

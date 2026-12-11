@@ -12,14 +12,18 @@ export interface ResendCooldown {
   reset: () => void;
 }
 
+/** How often the window recomputes its remaining seconds. */
+export const TICK_MILLIS = 250;
+
 /**
- * Counts a resend window down one second at a time. The count is a plain
- * counter rather than a clock reading so a test can advance fake timers and
- * see the same numbers a reader sees.
+ * Counts a resend window down to one wall-clock deadline. Deriving the
+ * remaining seconds from the deadline keeps the window honest when a browser
+ * throttles timers in a background tab; the interval only wakes the UI.
  */
 export function createResendCooldown(seconds = 60): ResendCooldown {
   const [remaining, setRemaining] = createSignal(0);
   let timer: ReturnType<typeof setInterval> | undefined;
+  let deadline = 0;
 
   function stop() {
     if (timer === undefined) return;
@@ -29,21 +33,21 @@ export function createResendCooldown(seconds = 60): ResendCooldown {
 
   function reset() {
     stop();
+    deadline = 0;
     setRemaining(0);
+  }
+
+  function tick() {
+    const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    setRemaining(left);
+    if (left === 0) stop();
   }
 
   function start() {
     stop();
+    deadline = Date.now() + seconds * 1000;
     setRemaining(seconds);
-    timer = setInterval(() => {
-      setRemaining((value) => {
-        if (value <= 1) {
-          stop();
-          return 0;
-        }
-        return value - 1;
-      });
-    }, 1000);
+    timer = setInterval(tick, TICK_MILLIS);
   }
 
   onCleanup(stop);

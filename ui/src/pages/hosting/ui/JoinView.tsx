@@ -160,7 +160,11 @@ export default function JoinView(props: JoinViewProps) {
                       pattern="[0-9]{6}"
                       maxlength={6}
                       value={props.inviteCode}
-                      onInput={(event) => props.setInviteCode(event.currentTarget.value)}
+                      onInput={(event) =>
+                        props.setInviteCode(
+                          event.currentTarget.value.replace(/\D/g, "").slice(0, 6),
+                        )
+                      }
                       autocomplete="one-time-code"
                       aria-describedby="host-invite-code-hint"
                       disabled={props.busy}

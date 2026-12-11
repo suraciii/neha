@@ -1,6 +1,6 @@
 import { createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createResendCooldown, type ResendCooldown } from "./cooldown";
+import { createResendCooldown, type ResendCooldown, TICK_MILLIS } from "./cooldown";
 
 describe("resend cooldown", () => {
   let dispose: (() => void) | undefined;
@@ -71,6 +71,20 @@ describe("resend cooldown", () => {
 
     advance(30_000);
     expect(cooldown.remaining()).toBe(0);
+  });
+
+  it("measures a wall-clock window even when no tick ran in between", () => {
+    const cooldown = mount();
+    flush(() => cooldown.start());
+    expect(cooldown.remaining()).toBe(60);
+
+    // A background tab throttles timers: the clock moves but no callback runs.
+    vi.setSystemTime(Date.now() + 61_000);
+    advance(TICK_MILLIS);
+
+    expect(cooldown.remaining()).toBe(0);
+    expect(cooldown.active()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("clears its interval when its owner is disposed", () => {
