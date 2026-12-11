@@ -88,10 +88,12 @@ describe("App Run details", () => {
     expect(
       (sending?.compareDocumentPosition(group as Element) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    expect(input.getAttribute("role")).toBe("switch");
     expect(input.checked).toBe(false);
-    expect(input.closest(".check-row")?.textContent).toContain("Off");
+    expect(input.getAttribute("aria-checked")).toBe("false");
     flush(() => fireEvent.click(input));
     expect(input.checked).toBe(true);
+    expect(input.getAttribute("aria-checked")).toBe("true");
     expect(localStorage.getItem("neha.run_details")).toBe("true");
     expect(space.frames.some((frame) => frame.name === "preference_set")).toBe(false);
     flush(() => fireEvent.click(element(view, ".dialog__close")));

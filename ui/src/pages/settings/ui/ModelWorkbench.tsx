@@ -83,6 +83,7 @@ export default function ModelWorkbench(props: {
           lastProviderDefault={props.lastProviderDefault}
           failure={props.failure}
           admin={props.model.admin}
+          multiMember={props.memberCount > 1}
           busy={props.model.busy}
           onCatalog={props.model.onCatalog}
           onRefreshCatalog={props.model.onRefreshCatalog}

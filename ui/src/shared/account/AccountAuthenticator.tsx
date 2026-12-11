@@ -175,9 +175,11 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
       when={enrollment()}
       fallback={
         <div class="settings-account__block">
-          <div class="detail-row">
+          <div class="detail-row detail-row--inline">
             <div class="detail-row__head">
-              <span class="detail-row__label">{t("settings.account.authenticator.title")}</span>
+              <h3 class="detail-row__label panel__subtitle">
+                {t("settings.account.authenticator.title")}
+              </h3>
             </div>
             <div class="detail-row__value">
               <Show when={known()} fallback={<p class="rows__empty">{t("common.loading")}</p>}>

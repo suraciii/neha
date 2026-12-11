@@ -76,8 +76,9 @@ describe("notification mutes", () => {
     await openBotPanel(view);
     await openBotTab(view, "info");
     const toggle = element<HTMLInputElement>(view, '[name="bot_notifications"]');
+    expect(toggle.getAttribute("role")).toBe("switch");
     expect(toggle.checked).toBe(true);
-    expect(toggle.closest(".check")?.textContent).toContain("On");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(panelText(view, "Identity")).toContain(
       "Receive this Bot's notifications on all your devices.",
     );
@@ -90,7 +91,7 @@ describe("notification mutes", () => {
       }),
     );
     await waitFor(() => expect(toggle.checked).toBe(false));
-    expect(toggle.closest(".check")?.textContent).toContain("Muted");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
 
     record("neha.notification.muted", {
       user: "u1",

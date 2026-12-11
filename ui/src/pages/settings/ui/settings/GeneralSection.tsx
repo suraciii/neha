@@ -1,12 +1,17 @@
-import { Show } from "solid-js";
-import { t } from "@/shared/i18n";
+import { createEffect, createSignal, Show } from "solid-js";
+import { type Account, api, type DeploymentConfig, type RegistrationMode } from "@/shared/api";
+import { type MessageKey, t } from "@/shared/i18n";
 import CheckRow from "@/shared/ui/CheckRow";
+import DetailRow from "@/shared/ui/DetailRow";
 import type { SettingsReadStatus } from "../../model/store";
 import type { createMembersSectionState } from "./sectionState";
 
 export default function GeneralSection(props: {
   state: ReturnType<typeof createMembersSectionState>;
   shown: boolean;
+  account?: Account;
+  isOperator?: boolean;
+  deployment?: DeploymentConfig | null;
   welcomeBot: boolean;
   standingWorkPaused: boolean;
   allowPersonalProviders?: boolean;
@@ -18,10 +23,51 @@ export default function GeneralSection(props: {
   onWelcomeBot: (value: boolean) => Promise<boolean>;
   onStandingWorkPaused: (value: boolean) => Promise<boolean>;
   onAllowPersonalProviders?: (value: boolean) => Promise<boolean>;
+  onNote?: (note: MessageKey | null) => void;
 }) {
   const { welcomeWanted, setWelcomeWanted } = props.state;
   const welcomeOn = () => welcomeWanted() ?? props.welcomeBot;
   const personalAllowed = () => props.allowPersonalProviders ?? true;
+  const [admissionMode, setAdmissionMode] = createSignal<RegistrationMode>("invite_only");
+  const [admissionLoaded, setAdmissionLoaded] = createSignal(false);
+  const [admissionBusy, setAdmissionBusy] = createSignal(false);
+  const [admissionError, setAdmissionError] = createSignal<string | null>(null);
+  const canManageAdmission = () =>
+    props.deployment?.address_mode === "single_origin" &&
+    (props.isOperator ?? props.account?.role === "owner");
+
+  createEffect(
+    () => props.shown && canManageAdmission(),
+    (active) => {
+      if (!active) return;
+      void api
+        .adminAdmission()
+        .then((settings) => {
+          setAdmissionMode(settings.registration_mode);
+          setAdmissionLoaded(true);
+        })
+        .catch(() => {
+          setAdmissionLoaded(false);
+        });
+    },
+  );
+
+  async function saveAdmission(next: RegistrationMode) {
+    if (admissionBusy()) return;
+    setAdmissionBusy(true);
+    setAdmissionError(null);
+    props.onNote?.(null);
+    try {
+      const updated = await api.updateAdminAdmission({ registration_mode: next });
+      setAdmissionMode(updated.registration_mode);
+      props.onNote?.("host.admin.admission.saved");
+    } catch {
+      setAdmissionError(t("error.generic"));
+    } finally {
+      setAdmissionBusy(false);
+    }
+  }
+
   async function chooseWelcomeBot(value: boolean) {
     setWelcomeWanted(value);
     await props.onWelcomeBot(value);
@@ -34,7 +80,7 @@ export default function GeneralSection(props: {
         <h2 class="settings-section__title">{t("settings.section.general")}</h2>
         <p class="settings-section__meta">{t("settings.general.note")}</p>
         <Show when={props.status === "error"}>
-          <div class="panel__foot panel__foot--end">
+          <div class="settings-error-bar">
             <p class="panel__note">{t("settings.read.error")}</p>
             <button
               class="btn btn--quiet"
@@ -73,6 +119,7 @@ export default function GeneralSection(props: {
             // The record stores a pause flag, but the row reads the positive
             // choice: on means Automations run, off means an Admin paused them.
             label={t("bot.standing.title")}
+            note={t("settings.people.standingWorkPaused.hint")}
             name="automations_running"
             checked={!props.standingWorkPaused}
             status={
@@ -115,6 +162,33 @@ export default function GeneralSection(props: {
                 : undefined
             }
           />
+          <Show when={canManageAdmission() && admissionLoaded()}>
+            <DetailRow
+              label={t("host.admin.admission.title")}
+              note={t("host.admin.admission.hint")}
+              class="detail-row--inline"
+            >
+              <select
+                class="input"
+                aria-label={t("host.admin.admission.mode")}
+                value={admissionMode()}
+                disabled={admissionBusy()}
+                onChange={(event) =>
+                  void saveAdmission(event.currentTarget.value as RegistrationMode)
+                }
+              >
+                <option value="invite_only">{t("host.admin.admission.inviteOnly")}</option>
+                <option value="open">{t("host.admin.admission.open")}</option>
+              </select>
+              <Show when={admissionError()}>
+                {(message) => (
+                  <p class="form__error" role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+            </DetailRow>
+          </Show>
         </div>
       </section>
     </Show>

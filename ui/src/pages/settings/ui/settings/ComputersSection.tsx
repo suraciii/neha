@@ -459,7 +459,7 @@ export default function ComputersSection(
         <Show
           when={props.status === "idle" || props.status === "loading" || props.status === "error"}
         >
-          <div class="panel__foot panel__foot--end">
+          <div class="settings-error-bar">
             <p class="panel__note" role={props.status === "error" ? "alert" : "status"}>
               {props.status === "error" ? t("settings.read.error") : t("common.loading")}
             </p>
@@ -476,8 +476,12 @@ export default function ComputersSection(
           </div>
         </Show>
         {/* Every User has a built-in Space Computer, so the list says
-            why it is absent rather than leaving a reader to wonder. */}
-        <p class="panel__note">{t("settings.computers.space")}</p>
+            why it is absent rather than leaving a reader to wonder. When
+            Hosted Computers are off, the unavailable note below carries the
+            same explanation without repeating it twice. */}
+        <Show when={props.computersCapability.desktops}>
+          <p class="panel__note">{t("settings.computers.space")}</p>
+        </Show>
         <Show
           when={managed().length > 0}
           fallback={
@@ -972,7 +976,7 @@ export default function ComputersSection(
             command={`neha computer pair --space ${location.origin}`}
             description="settings.computers.pair.commandHint"
           />
-          <div class="field-row">
+          <div class="settings-inline-add">
             <label class="field">
               <span class="field__label">{t("settings.computers.add.code")}</span>
               <input
@@ -986,8 +990,6 @@ export default function ComputersSection(
                 onInput={(event) => setPairingCode(event.currentTarget.value)}
               />
             </label>
-          </div>
-          <div class="panel__foot panel__foot--end">
             <button
               class="btn btn--primary"
               type="submit"

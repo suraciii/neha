@@ -126,4 +126,18 @@ describe("MembersSection", () => {
 
     await waitFor(() => expect(onLeaveSpace).toHaveBeenCalledWith("cleanup_pending"));
   });
+
+  it("disarms Leave Space on Escape through InlineConfirm", async () => {
+    const onLeave = vi.fn(async () => "left" as const);
+    const view = renderSection({
+      account: { ...account, role: "member", is_admin: false },
+      canManage: false,
+      onLeave,
+    });
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Leave Space" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm leave" })).toBeTruthy());
+    fireEvent.keyDown(view.getByRole("button", { name: "Cancel" }), { key: "Escape" });
+    await waitFor(() => expect(view.queryByRole("button", { name: "Confirm leave" })).toBeNull());
+    expect(onLeave).not.toHaveBeenCalled();
+  });
 });

@@ -350,17 +350,35 @@ afterEach(() => {
 });
 
 describe("SettingsDialog section boundaries", () => {
-  it("keeps Invitations in a Hosted Space", () => {
+  it("keeps Invitations inside Members in a Hosted Space and routes legacy anchors there", () => {
     const view = renderDialog("invitations", {
       state: {
         deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
       },
     });
 
-    expect(view.container.querySelector('[data-section="invitations"]')).toBeTruthy();
-    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
-      "Invitations",
-    );
+    expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
+    expect(view.container.querySelector('[data-section="members"]')).toBeTruthy();
+    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe("Members");
+    expect(view.container.querySelector('[aria-label="Invitations"]')).toBeTruthy();
+  });
+
+  it("hides Space Computers when the Space runs no Hosted Computers", () => {
+    const view = renderDialog("preferences", {
+      state: {
+        computersCapability: {
+          desktops: false,
+          limit: 0,
+          used: 0,
+          space_limit: 0,
+          space_used: 0,
+          always_on: false,
+        },
+        adminComputers: [],
+      },
+    });
+
+    expect(view.container.querySelector('[data-section="space-computers"]')).toBeNull();
   });
 
   it("keeps management controls hidden while the deployment is unknown", () => {
@@ -372,7 +390,7 @@ describe("SettingsDialog section boundaries", () => {
     });
 
     expect(view.container.querySelector(".settings-section__title")?.textContent).toBe("Members");
-    expect(view.container.querySelector('[data-section="invitations"]')).toBeTruthy();
+    expect(view.container.querySelector('[aria-label="Invitations"]')).toBeTruthy();
     expect(view.container.textContent).toContain("Grace");
     expect(view.container.textContent).toContain("Member");
     expect(view.container.textContent).not.toContain("Authenticator on");
@@ -548,22 +566,25 @@ describe("SettingsDialog section boundaries", () => {
   });
 
   it.each(["idle", "loading"] as const)("keeps Invitations waiting in %s", (status) => {
-    const view = renderDialog("invitations", { state: { invitationsStatus: status } });
-    expect(view.container.querySelector(".rows__empty")?.textContent).toBe("Loading…");
-    expect(view.container.querySelector(".rows")).toBeNull();
-    expect(view.container.textContent).not.toContain("No pending invitations.");
+    const view = renderDialog("members", { state: { invitationsStatus: status } });
+    const block = view.container.querySelector('[aria-label="Invitations"]');
+    expect(block?.querySelector(".rows__empty")?.textContent).toBe("Loading…");
+    expect(block?.querySelector(".rows")).toBeNull();
+    expect(block?.textContent).not.toContain("No pending invitations.");
   });
 
   it("separates Invitations' failed read from its ready empty state", () => {
-    const failed = renderDialog("invitations", { state: { invitationsStatus: "error" } });
-    expect(failed.container.textContent).toContain("This could not be read.");
-    expect(failed.container.textContent).not.toContain("No pending invitations.");
-    expect(failed.container.querySelector(".rows")).toBeNull();
+    const failed = renderDialog("members", { state: { invitationsStatus: "error" } });
+    const failedBlock = failed.container.querySelector('[aria-label="Invitations"]');
+    expect(failedBlock?.textContent).toContain("This could not be read.");
+    expect(failedBlock?.textContent).not.toContain("No pending invitations.");
+    expect(failedBlock?.querySelector(".rows")).toBeNull();
     failed.unmount();
 
-    const ready = renderDialog("invitations", { state: { invitationsStatus: "ready" } });
-    expect(ready.container.textContent).toContain("No pending invitations.");
-    expect(ready.container.textContent).not.toContain("This could not be read.");
+    const ready = renderDialog("members", { state: { invitationsStatus: "ready" } });
+    const readyBlock = ready.container.querySelector('[aria-label="Invitations"]');
+    expect(readyBlock?.textContent).toContain("No pending invitations.");
+    expect(readyBlock?.textContent).not.toContain("This could not be read.");
   });
 
   it("retries only Invitations and keeps ready rows in a rows list", async () => {
@@ -578,22 +599,24 @@ describe("SettingsDialog section boundaries", () => {
       max_uses: 0,
       use_count: 0,
     };
-    const failed = renderDialog("invitations", {
+    const failed = renderDialog("members", {
       state: { invitations: [invitation], invitationsStatus: "error" },
       actions: { onRefreshInvitations, onRefreshPeople },
     });
-    expect(failed.container.querySelector(".rows .row")?.textContent).toContain("For Grace");
-    expect(failed.container.textContent).not.toContain("No pending invitations.");
-    fireEvent.click(button(failed.container, "Try again"));
+    const failedBlock = failed.container.querySelector<HTMLElement>('[aria-label="Invitations"]');
+    expect(failedBlock?.querySelector(".rows .row")?.textContent).toContain("For Grace");
+    expect(failedBlock?.textContent).not.toContain("No pending invitations.");
+    fireEvent.click(button(failedBlock as HTMLElement, "Try again"));
     expect(onRefreshInvitations).toHaveBeenCalledOnce();
     expect(onRefreshPeople).not.toHaveBeenCalled();
     failed.unmount();
 
-    const ready = renderDialog("invitations", {
+    const ready = renderDialog("members", {
       state: { invitations: [invitation], invitationsStatus: "ready" },
     });
-    expect(ready.container.querySelector(".rows .row")?.textContent).toContain("For Grace");
-    expect(ready.container.querySelectorAll(".rows .row")).toHaveLength(1);
+    const readyBlock = ready.container.querySelector('[aria-label="Invitations"]');
+    expect(readyBlock?.querySelector(".rows .row")?.textContent).toContain("For Grace");
+    expect(readyBlock?.querySelectorAll(".rows .row")).toHaveLength(1);
   });
 
   it("uses an invitation example and shows the Local Space note once", async () => {
@@ -606,7 +629,7 @@ describe("SettingsDialog section boundaries", () => {
       max_uses: 0,
       use_count: 0,
     };
-    const view = renderDialog("invitations", {
+    const view = renderDialog("members", {
       state: { invitations: [invitation] },
       actions: {
         onInvite: async () => ({
@@ -617,7 +640,7 @@ describe("SettingsDialog section boundaries", () => {
     });
 
     const input = view.container.querySelector<HTMLInputElement>(
-      '.invite + .panel__foot input, .panel__foot input[type="text"]',
+      '.settings-invite-form input[type="text"]',
     );
     expect(input?.placeholder).toBe("e.g. Grace");
     fireEvent.click(button(view.container, "Create invitation"));
@@ -901,7 +924,7 @@ describe("SettingsDialog section boundaries", () => {
       max_uses: 0,
       use_count: 0,
     };
-    const view = renderDialog("invitations", {
+    const view = renderDialog("members", {
       mobile: true,
       state: { invitations: [invitation] },
       actions: {
@@ -924,7 +947,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.querySelector(".settings__pane")).toBeNull();
     expect(view.container.querySelector(".invite")).toBeNull();
 
-    view.open("invitations");
+    view.open("members");
     expect(view.container.querySelector(".invite__link")?.textContent).toContain(
       "/space-invite#one-time-secret",
     );
@@ -1182,5 +1205,76 @@ describe("SettingsDialog section boundaries", () => {
     type(customInput, "15");
     fireEvent.click(button(memberRow, "Save"));
     await waitFor(() => expect(onSetMember).toHaveBeenCalledWith("u3", "custom", 15_000_000));
+  });
+
+  it("loads and updates SingleOrigin registration admission in General", async () => {
+    const read = vi
+      .spyOn(api, "adminAdmission")
+      .mockResolvedValue({ registration_mode: "invite_only", default_space_quota: 1 });
+    const update = vi
+      .spyOn(api, "updateAdminAdmission")
+      .mockResolvedValue({ registration_mode: "open", default_space_quota: 1 });
+
+    const view = renderDialog("general");
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    const select = await waitFor(() => {
+      const found = view.container.querySelector<HTMLSelectElement>(
+        'select[aria-label="Registration mode"]',
+      );
+      if (!found) throw new Error("missing registration select");
+      return found;
+    });
+    expect(select.value).toBe("invite_only");
+    fireEvent.change(select, { target: { value: "open" } });
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ registration_mode: "open" }));
+    await waitFor(() => expect(select.value).toBe("open"));
+  });
+
+  it("marks sibling workspace elements inert while open and restores them on unmount", async () => {
+    const sibling = document.createElement("main");
+    const host = document.createElement("div");
+    host.append(sibling);
+    document.body.append(host);
+    try {
+      const base = defaults();
+      const view = render(
+        () => (
+          <SettingsDialog
+            section="preferences"
+            mobile={false}
+            state={base.state}
+            actions={base.actions}
+            devicePush={createDevicePushSetting()}
+            onSection={() => {}}
+          />
+        ),
+        { container: host },
+      );
+      await waitFor(() => expect(sibling.inert).toBe(true));
+      view.unmount();
+      expect(sibling.inert).toBe(false);
+    } finally {
+      host.remove();
+    }
+  });
+
+  it("supports Arrow, Home, and End navigation in the section list and hides duplicate mobile heading", () => {
+    const desktopView = renderDialog("preferences");
+    const items = Array.from(
+      desktopView.container.querySelectorAll<HTMLButtonElement>(".settings__item"),
+    );
+    items[0]?.focus();
+    fireEvent.keyDown(items[0] as HTMLButtonElement, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(items[1] as HTMLButtonElement, { key: "End" });
+    expect(document.activeElement).toBe(items.at(-1));
+    fireEvent.keyDown(items.at(-1) as HTMLButtonElement, { key: "Home" });
+    expect(document.activeElement).toBe(items[0]);
+    desktopView.unmount();
+
+    const mobileView = renderDialog("members", { mobile: true });
+    expect(
+      mobileView.container.querySelector(".settings-section__title")?.getAttribute("aria-hidden"),
+    ).toBe("true");
   });
 });

@@ -1,13 +1,6 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { QrCode } from "@/shared/account";
-import {
-  type Account,
-  api,
-  type CreatedSpaceInvitation,
-  type DeploymentConfig,
-  type RegistrationMode,
-  type SpaceInvitation,
-} from "@/shared/api";
+import type { CreatedSpaceInvitation, SpaceInvitation } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
@@ -27,9 +20,7 @@ const statusKeys = {
 export default function InvitationsSection(
   props: SectionProps & {
     state: ReturnType<typeof createInvitationsSectionState>;
-    account?: Account;
-    isOperator?: boolean;
-    deployment?: DeploymentConfig | null;
+    embedded?: boolean;
     invitations: SpaceInvitation[];
     status: SettingsReadStatus;
     busy: boolean;
@@ -50,45 +41,6 @@ export default function InvitationsSection(
     armedRevoke,
     setArmedRevoke,
   } = props.state;
-  const [admissionMode, setAdmissionMode] = createSignal<RegistrationMode>("invite_only");
-  const [admissionLoaded, setAdmissionLoaded] = createSignal(false);
-  const [admissionBusy, setAdmissionBusy] = createSignal(false);
-  const [admissionError, setAdmissionError] = createSignal<string | null>(null);
-  const canManageAdmission = () =>
-    props.deployment?.address_mode === "single_origin" &&
-    (props.isOperator ?? props.account?.role === "owner");
-
-  createEffect(
-    () => props.shown && canManageAdmission(),
-    (active) => {
-      if (!active) return;
-      void api
-        .adminAdmission()
-        .then((settings) => {
-          setAdmissionMode(settings.registration_mode);
-          setAdmissionLoaded(true);
-        })
-        .catch(() => {
-          setAdmissionLoaded(false);
-        });
-    },
-  );
-
-  async function saveAdmission(next: RegistrationMode) {
-    if (admissionBusy()) return;
-    setAdmissionBusy(true);
-    setAdmissionError(null);
-    props.onNote(null);
-    try {
-      const updated = await api.updateAdminAdmission({ registration_mode: next });
-      setAdmissionMode(updated.registration_mode);
-      props.onNote("host.admin.admission.saved");
-    } catch {
-      setAdmissionError(t("error.generic"));
-    } finally {
-      setAdmissionBusy(false);
-    }
-  }
 
   const createdLink = () => {
     const answer = created();
@@ -157,40 +109,19 @@ export default function InvitationsSection(
 
   return (
     <Show when={props.shown}>
-      <section class="settings-section">
-        <h2 class="settings-section__title">{t("settings.section.invitations")}</h2>
-        <p class="panel__note">{t("settings.invitations.hint")}</p>
-        <Show when={canManageAdmission() && admissionLoaded()}>
-          <div class="panel__form">
-            <h3 class="panel__subtitle">{t("host.admin.admission.title")}</h3>
-            <p class="panel__note">{t("host.admin.admission.hint")}</p>
-            <div class="panel__foot panel__foot--end">
-              <label class="field">
-                <span class="field__label">{t("host.admin.admission.mode")}</span>
-                <select
-                  class="input"
-                  value={admissionMode()}
-                  disabled={admissionBusy()}
-                  onChange={(event) =>
-                    void saveAdmission(event.currentTarget.value as RegistrationMode)
-                  }
-                >
-                  <option value="invite_only">{t("host.admin.admission.inviteOnly")}</option>
-                  <option value="open">{t("host.admin.admission.open")}</option>
-                </select>
-              </label>
-            </div>
-            <Show when={admissionError()}>
-              {(message) => (
-                <p class="form__error" role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
-          </div>
+      <section
+        class={props.embedded ? "settings-section__block" : "settings-section"}
+        aria-label={t("settings.section.invitations")}
+      >
+        <Show
+          when={props.embedded}
+          fallback={<h2 class="settings-section__title">{t("settings.section.invitations")}</h2>}
+        >
+          <h3 class="panel__subtitle">{t("settings.section.invitations")}</h3>
         </Show>
+        <p class="panel__note">{t("settings.invitations.hint")}</p>
         <Show when={props.status === "error"}>
-          <div class="panel__foot panel__foot--end">
+          <div class="settings-error-bar">
             <p class="panel__note">{t("settings.read.error")}</p>
             <button
               class="btn btn--quiet"
@@ -275,7 +206,13 @@ export default function InvitationsSection(
           )}
         </Show>
 
-        <div class="panel__foot panel__foot--end">
+        <form
+          class="settings-invite-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void invite();
+          }}
+        >
           <label class="field">
             <span class="field__label">{t("settings.people.invite.for")}</span>
             <input
@@ -285,7 +222,6 @@ export default function InvitationsSection(
               placeholder={t("settings.people.invite.placeholder")}
               onInput={(event) => setInviteLabel(event.currentTarget.value)}
             />
-            <span class="field__hint">{t("settings.people.invite.for.hint")}</span>
           </label>
           <label class="field">
             <span class="field__label">{t("settings.people.invite.maxUses")}</span>
@@ -301,16 +237,14 @@ export default function InvitationsSection(
               <option value="0">{t("settings.people.invite.maxUses.unlimited")}</option>
             </select>
           </label>
-          <button
-            class="btn btn--primary"
-            type="button"
-            disabled={props.busy}
-            onClick={() => void invite()}
-          >
+          <button class="btn btn--primary" type="submit" disabled={props.busy}>
             <Icon name="plus" size="sm" />
             {props.busy ? t("common.working") : t("settings.people.invite")}
           </button>
-        </div>
+          <span class="field__hint settings-invite-form__hint">
+            {t("settings.people.invite.for.hint")}
+          </span>
+        </form>
         <p class="panel__note">{t("settings.people.invite.hint")}</p>
         <Show when={localReach()}>
           <p class="panel__note">{t("settings.people.invite.local")}</p>

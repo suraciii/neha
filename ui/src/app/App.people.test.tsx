@@ -36,9 +36,9 @@ function pendingInvitation(id = "inv7", label = ""): SpaceInvitation {
   };
 }
 
-// The invitation label field in the Invitations section's action row.
+// The invitation label field in the Members section's Invitations form.
 function inviteLabel(view: View): HTMLInputElement {
-  const input = view.container.querySelector<HTMLInputElement>(".panel__foot input");
+  const input = view.container.querySelector<HTMLInputElement>(".settings-invite-form input");
   if (!input) throw new Error("no invitation label field");
   return input;
 }
@@ -80,10 +80,10 @@ function rowButton(row: HTMLElement, text: string): HTMLButtonElement {
 }
 
 // Opens the Settings surface on the section the test names: Providers, Models,
-// Computers, Members, Invitations, or the catalog.
+// Computers, Members (which holds Invitations for Admins), General, or the catalog.
 async function openSettings(section = "Providers"): Promise<View> {
   const view = renderApp();
-  await openSettingsSection(view, section);
+  await openSettingsSection(view, section === "Invitations" ? "Members" : section);
   await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
   return view;
 }
@@ -178,7 +178,7 @@ describe("Settings Members and Invitations", () => {
 
     expect(userRow(view, "Alice").textContent).toMatch(/Expires .+ · 12:00/);
     expect(userRow(view, "Pending invitation").textContent).toMatch(/Expires .+ · 12:00/);
-    expect(panelText(view, "Invitations")).toContain("For (optional)");
+    expect(panelText(view, "Members")).toContain("For (optional)");
     const input = inviteLabel(view);
 
     flush(() => fireEvent.input(input, { target: { value: " Alice " } }));
@@ -189,7 +189,9 @@ describe("Settings Members and Invitations", () => {
     );
     await waitFor(() => expect(space.invitations).toHaveLength(3));
     expect(userRow(view, "Alice").textContent).toBeTruthy();
-    expect(panelText(view, "Invitations")).toContain("Each link admits one new User.");
+    expect(panelText(view, "Members")).toContain(
+      "Pending links stay active until their uses run out, they are revoked, or they expire.",
+    );
     expect(space.invitations.map((known) => known.id)).toEqual(["inv1", "inv7", "inv8"]);
     await waitFor(() => expect(input.value).toBe(""));
 
@@ -226,9 +228,9 @@ describe("Settings Members and Invitations", () => {
     expect(qr?.getAttribute("aria-label")).toBe("Invitation QR code");
     expect(qr?.querySelector("path")?.getAttribute("d")).not.toBe("");
     // The answer says the link is one-time and admits a Member.
-    const panel = panelText(view, "Invitations");
+    const panel = panelText(view, "Members");
     expect(panel).toContain("shown only once");
-    expect(panel).toContain("one new User as a Member");
+    expect(panel).toContain("admits any number of Users as Members");
     // The invitation now pending is listed with its expiry and the way back.
     expect(panel).toContain("Pending invitation");
     expect(panel).toMatch(/Expires .+ · 12:00/);
@@ -266,7 +268,7 @@ describe("Settings Members and Invitations", () => {
     // pending.
     expect(view.container.querySelectorAll(".invite")).toHaveLength(1);
     expect(view.container.querySelectorAll(".invite__qr")).toHaveLength(1);
-    expect(panelText(view, "Invitations")).not.toContain("secret1");
+    expect(panelText(view, "Members")).not.toContain("secret1");
     expect(space.invitations).toHaveLength(2);
   });
 
@@ -337,7 +339,7 @@ describe("Settings Members and Invitations", () => {
     space.invitations = [pendingInvitation("inv8")];
     record("neha.invitation.changed", {});
     await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeNull());
-    expect(panelText(view, "Invitations")).toContain("Pending invitation");
+    expect(panelText(view, "Members")).toContain("Pending invitation");
   });
 
   it("drops the one-time panel when another Admin revokes the invitation", async () => {
@@ -354,7 +356,7 @@ describe("Settings Members and Invitations", () => {
   it("warns that a Local Space's link reaches only nearby devices", async () => {
     const view = await openSettings("Invitations");
 
-    expect(panelText(view, "Invitations")).toContain(
+    expect(panelText(view, "Members")).toContain(
       "A Local Space's link works only from a device that can reach this machine.",
     );
   });
@@ -376,8 +378,8 @@ describe("Settings Members and Invitations", () => {
     space.invitations = [pendingInvitation("inv7", "Alice"), pendingInvitation("inv8")];
     const view = await openSettings("Invitations");
 
-    await waitFor(() => expect(panelText(view, "Invitations")).toContain("Pending invitation"));
-    expect(panelText(view, "Invitations")).toMatch(/Expires .+ · 12:00/);
+    await waitFor(() => expect(panelText(view, "Members")).toContain("Pending invitation"));
+    expect(panelText(view, "Members")).toMatch(/Expires .+ · 12:00/);
 
     // The first press arms the revoke; the second takes the invitation away.
     fireEvent.click(rowButton(userRow(view, "Alice"), "Revoke"));
@@ -431,11 +433,11 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Space transferred"),
     );
-    // The Admins still invite, from the Invitations section of their own; the
-    // section switch clears the previous section's note.
-    flush(() => fireEvent.click(settingsSection(view, "Invitations")));
+    // The Admins still invite right inside Members; switching sections clears
+    // the previous section's note.
     await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
-    expect(view.container.querySelector(".dialog__note")).toBeNull();
+    flush(() => fireEvent.click(settingsSection(view, "General")));
+    await waitFor(() => expect(view.container.querySelector(".dialog__note")).toBeNull());
   });
 
   it("keeps the last note while a transfer is armed and cancelled", async () => {
@@ -468,8 +470,7 @@ describe("Settings Members and Invitations", () => {
     expect(() => button(view, "Make Admin")).toThrow();
     expect(() => button(view, "Make Member")).toThrow();
     expect(() => button(view, "Transfer Space")).toThrow();
-    // The Admin may invite and revoke, from the Invitations section.
-    flush(() => fireEvent.click(settingsSection(view, "Invitations")));
+    // The Admin may invite and revoke right inside Members.
     await waitFor(() => expect(button(view, "Revoke")).toBeTruthy());
     expect(button(view, "Create invitation")).toBeTruthy();
   });
@@ -535,9 +536,7 @@ describe("Settings Members and Invitations", () => {
     );
     record("neha.user.updated", { user: "u1", role: "admin" });
 
-    // The reader may now invite, and the list says so.
-    await waitFor(() => expect(settingsSection(view, "Invitations")).toBeTruthy());
-    flush(() => fireEvent.click(settingsSection(view, "Invitations")));
+    // The reader may now invite right inside Members without switching tabs.
     await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
   });
 

@@ -79,6 +79,7 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
   if (value === "appearance" || value === "sending") return "preferences";
   if (value === "catalog") return "models";
   if (value === "personal-models") return "personal-models";
+  if (value === "invitations") return "members";
   if (value === "devices") return "account";
   return value === "preferences" ||
     value === "usage" ||
@@ -89,7 +90,6 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
     value === "general" ||
     value === "vault" ||
     value === "members" ||
-    value === "invitations" ||
     value === "notifications" ||
     value === "account"
     ? value
@@ -1288,10 +1288,13 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
-  // Invitations read when their own section opens, so another Admin's create or
-  // revoke is in the list the first time this reader opens it.
+  // Invitations live inside Members for Admins, so opening Members refreshes
+  // them alongside any legacy "invitations" route anchor.
   createEffect(
-    () => deps.open() && deps.section() === "invitations",
+    () =>
+      deps.open() &&
+      (deps.section() === "members" || deps.section() === "invitations") &&
+      account()?.is_admin === true,
     (shown) => {
       if (shown) void refreshInvitations();
     },

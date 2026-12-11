@@ -1,12 +1,19 @@
 import { createSignal, For, Show } from "solid-js";
 import { roleLabel } from "@/shared/account";
-import type { Account, DepartureImpact, SpaceMember } from "@/shared/api";
+import type {
+  Account,
+  CreatedSpaceInvitation,
+  DepartureImpact,
+  SpaceInvitation,
+  SpaceMember,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
+import InvitationsSection from "./InvitationsSection";
 import type { SectionProps } from "./SectionProps";
-import type { createMembersSectionState } from "./sectionState";
+import type { createInvitationsSectionState, createMembersSectionState } from "./sectionState";
 
 function impactSummary(impact: DepartureImpact): string {
   return t("settings.members.impact.summary", {
@@ -36,6 +43,13 @@ export default function MembersSection(
     onLeaveImpact: () => Promise<DepartureImpact | null>;
     onLeave: () => Promise<"left" | "cleanup_pending" | false>;
     onLeaveSpace: (outcome: "left" | "cleanup_pending") => void;
+    invitationsState?: ReturnType<typeof createInvitationsSectionState>;
+    canManageInvitations?: boolean;
+    invitations?: SpaceInvitation[];
+    invitationsStatus?: SettingsReadStatus;
+    onRefreshInvitations?: () => Promise<void>;
+    onInvite?: (label: string, maxUses?: number) => Promise<CreatedSpaceInvitation | null>;
+    onRevokeInvitation?: (invitation: string) => Promise<boolean>;
   },
 ) {
   const {
@@ -153,7 +167,7 @@ export default function MembersSection(
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.members")}</h2>
         <Show when={props.status === "error"}>
-          <div class="panel__foot panel__foot--end">
+          <div class="settings-error-bar">
             <p class="panel__note">{t("settings.read.error")}</p>
             <button
               class="btn btn--quiet"
@@ -305,49 +319,38 @@ export default function MembersSection(
         </Show>
         <Show when={props.account.role !== "owner"}>
           <div class="panel__foot panel__foot--end">
-            <Show
-              when={armedLeave()}
-              fallback={
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={props.busy}
-                  onClick={() => void armLeave()}
-                >
-                  {t("settings.members.leave")}
-                </button>
+            <InlineConfirm
+              armed={armedLeave()}
+              label={t("settings.members.leave")}
+              confirmLabel={t("settings.members.leave.confirm")}
+              hint={
+                leaveImpact()
+                  ? impactSummary(leaveImpact() as DepartureImpact)
+                  : t("settings.members.leave.hint")
               }
-            >
-              <fieldset class="inline-confirm">
-                <legend class="inline-confirm__hint">
-                  {leaveImpact()
-                    ? impactSummary(leaveImpact() as DepartureImpact)
-                    : t("settings.members.leave.hint")}
-                </legend>
-                <div class="inline-confirm__actions">
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    disabled={props.busy}
-                    onClick={() => {
-                      setArmedLeave(false);
-                      setLeaveImpact(null);
-                    }}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                  <button
-                    class="btn btn--danger"
-                    type="button"
-                    disabled={props.busy}
-                    onClick={() => void leave()}
-                  >
-                    {t("settings.members.leave.confirm")}
-                  </button>
-                </div>
-              </fieldset>
-            </Show>
+              disabled={props.busy}
+              onArm={() => void armLeave()}
+              onCancel={() => {
+                setArmedLeave(false);
+                setLeaveImpact(null);
+              }}
+              onConfirm={leave}
+            />
           </div>
+        </Show>
+        <Show when={props.invitationsState}>
+          <InvitationsSection
+            embedded
+            shown={props.shown && props.canManageInvitations === true}
+            state={props.invitationsState!}
+            invitations={props.invitations ?? []}
+            status={props.invitationsStatus ?? "idle"}
+            busy={props.busy}
+            onRefresh={props.onRefreshInvitations ?? (async () => {})}
+            onInvite={props.onInvite ?? (async () => null)}
+            onRevokeInvitation={props.onRevokeInvitation ?? (async () => false)}
+            onNote={props.onNote}
+          />
         </Show>
       </section>
     </Show>

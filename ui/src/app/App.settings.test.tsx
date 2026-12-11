@@ -224,6 +224,7 @@ describe("the Settings dialog", () => {
   it("opens every section it lists, with no dead panel", async () => {
     // The dialog's list is the whole navigation: each item it shows opens a
     // section with its own heading and content.
+    space.computersCapability.desktops = true;
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
@@ -239,7 +240,6 @@ describe("the Settings dialog", () => {
       ["Usage & Limits", "space-usage"],
       ["Space Computers", "space-computers"],
       ["Members", "members"],
-      ["Invitations", "invitations"],
     ];
     for (const [name, id] of names) {
       flush(() => fireEvent.click(settingsSection(view, name, id)));
@@ -251,6 +251,7 @@ describe("the Settings dialog", () => {
   });
 
   it("groups the section list by the context each section serves", async () => {
+    space.computersCapability.desktops = true;
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
@@ -276,14 +277,7 @@ describe("the Settings dialog", () => {
       },
       {
         title: "Space",
-        sections: [
-          "General",
-          "Models",
-          "Usage & Limits",
-          "Space Computers",
-          "Members",
-          "Invitations",
-        ],
+        sections: ["General", "Models", "Usage & Limits", "Space Computers", "Members"],
       },
     ]);
     // The first group is the one the wide pane opens on.
@@ -584,7 +578,7 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(12);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(11);
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
     const inventoryReads = () =>

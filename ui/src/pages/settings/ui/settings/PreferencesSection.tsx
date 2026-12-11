@@ -135,7 +135,6 @@ export default function PreferencesSection(props: {
 
         <div class="settings-preferences__group">
           <h3 class="panel__subtitle">{t("settings.preferences.language")}</h3>
-          <p class="panel__note">{t("settings.preferences.language.note")}</p>
           <div class="rows" role="radiogroup" aria-label={t("settings.preferences.language")}>
             <label class="row settings-choice">
               <span class="settings-choice__icon">
@@ -255,6 +254,7 @@ export default function PreferencesSection(props: {
         </div>
 
         <div class="settings-preferences__group">
+          <h3 class="panel__subtitle">{t("settings.runDetails.section")}</h3>
           <div class="rows">
             <CheckRow
               label={t("settings.runDetails.label")}

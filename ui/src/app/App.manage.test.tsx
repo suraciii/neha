@@ -438,7 +438,7 @@ describe("App management", () => {
   it("asks twice before it lets a Bot write everywhere", async () => {
     const view = await openBots();
     const fullAccess = field<HTMLInputElement>(view, "full_access");
-    const fullAccessStatus = () => fullAccess.closest(".check")?.textContent ?? "";
+    const fullAccessStatus = () => fullAccess.closest(".switch")?.textContent ?? "";
 
     // The switch arms the risk first; it writes nothing yet. The risk says what
     // the Bot can read before the confirm button is pressed, not after.
@@ -3156,15 +3156,15 @@ describe("App management", () => {
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
     // One Models section holds the Providers, their Models, and the catalog;
-    // Account holds terminal sign-in. Neither has a row of its own.
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(12);
+    // Account holds terminal sign-in; Members holds Invitations for Admins;
+    // Space Computers stays hidden while the Space runs no Hosted Computers.
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(element(view, ".settings__item").textContent).toBe("Preferences");
-    // Members and Invitations are two sections now, in the product's order.
     expect(settingsSection(view, "Members")).toBeTruthy();
-    expect(settingsSection(view, "Invitations")).toBeTruthy();
+    expect(() => settingsSection(view, "Invitations")).toThrow();
     expect(settingsSection(view, "Notifications")).toBeTruthy();
     expect(settingsSection(view, "Personal Computers", "computers")).toBeTruthy();
-    expect(settingsSection(view, "Space Computers", "space-computers")).toBeTruthy();
+    expect(view.container.querySelector('[data-section="space-computers"]')).toBeNull();
     // The dialog opens on Close, so the keyboard is inside it at once.
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Close Settings");
 

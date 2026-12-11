@@ -224,8 +224,14 @@ export default function AccountPasskeys(props: {
   return (
     <div class="panel__form settings-account__block">
       <h3 class="panel__subtitle">{t("settings.account.passkeys")}</h3>
-      <div class="row">
-        <label class="row__text">
+      <form
+        class="settings-inline-add"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void add();
+        }}
+      >
+        <label class="field">
           <span class="field__label">{t("settings.account.passkeys.nameLabel")}</span>
           <input
             class="input"
@@ -238,16 +244,11 @@ export default function AccountPasskeys(props: {
             onInput={(event) => setNewName(event.currentTarget.value)}
           />
         </label>
-        <button
-          class="btn btn--quiet"
-          type="button"
-          disabled={busy() || !supported()}
-          onClick={add}
-        >
+        <button class="btn btn--quiet" type="submit" disabled={busy() || !supported()}>
           <Icon name="plus" size="sm" />
           {t("settings.account.passkeys.add")}
         </button>
-      </div>
+      </form>
       <p class="panel__note">{t("settings.account.passkeys.note")}</p>
       <Show when={!supported()}>
         <p class="panel__note">{t("settings.account.passkeys.unsupported")}</p>
@@ -260,7 +261,7 @@ export default function AccountPasskeys(props: {
         )}
       </Show>
       <Show when={loadStatus() === "error"}>
-        <div class="panel__foot panel__foot--end">
+        <div class="settings-error-bar">
           <p class="panel__note">{t("settings.account.passkeys.unreadable")}</p>
           <button
             class="btn btn--quiet"

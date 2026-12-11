@@ -358,8 +358,8 @@ export default function AccountSection(props: {
             !hostIdentity()?.email_verified
           }
         >
-          <div class="panel__section">
-            <h3 class="panel__legend">{t("host.verify.title")}</h3>
+          <div class="panel__form settings-account__block">
+            <h3 class="panel__subtitle">{t("host.verify.title")}</h3>
             <p class="panel__note">{hostIdentity()?.email}</p>
             <Show
               when={verifyRequested()}
@@ -380,8 +380,8 @@ export default function AccountSection(props: {
               <p class="panel__note" role="status">
                 {t("host.verify.code_hint")}
               </p>
-              <label class="form__field">
-                <span>{t("host.verify.code")}</span>
+              <label class="field">
+                <span class="field__label">{t("host.verify.code")}</span>
                 <input
                   class="input"
                   inputmode="numeric"
@@ -440,7 +440,7 @@ export default function AccountSection(props: {
               </p>
             </Show>
             <Show when={props.sessionsStatus === "error"}>
-              <div class="panel__foot panel__foot--end">
+              <div class="settings-error-bar">
                 <p class="panel__note">{t("settings.account.sessions.error")}</p>
                 <button
                   class="btn btn--quiet"
@@ -498,6 +498,8 @@ export default function AccountSection(props: {
               </Show>
             </Show>
             <div class="panel__foot panel__foot--end">{signOutControls()}</div>
+          </div>
+          <div class="settings-account__block">
             <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
           </div>
         </Show>

@@ -213,6 +213,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                   status={
                     props.bot().full_access ? t("bot.fullAccess.on") : t("bot.fullAccess.off")
                   }
+                  showStatus
                   disabled={props.busy()}
                   onChange={(checked) => {
                     // Turning it on asks first, and only where this

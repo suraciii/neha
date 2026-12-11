@@ -96,7 +96,7 @@ export default function CatalogSection(props: {
       <Show when={open()}>
         <div id="model-catalog" aria-busy={props.status === "loading" ? "true" : "false"}>
           <Show when={props.status === "error"}>
-            <div class="panel__foot panel__foot--end">
+            <div class="settings-error-bar">
               <p class="panel__note">{t("settings.read.error")}</p>
               <button
                 class="btn btn--quiet"

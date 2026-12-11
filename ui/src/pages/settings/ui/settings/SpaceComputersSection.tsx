@@ -227,7 +227,7 @@ export default function SpaceComputersSection(props: {
       <Show
         when={props.status === "idle" || props.status === "loading" || props.status === "error"}
       >
-        <div class="panel__foot panel__foot--end">
+        <div class="settings-error-bar">
           <p class="panel__note" role={props.status === "error" ? "alert" : "status"}>
             {props.status === "error" ? t("settings.read.error") : t("common.loading")}
           </p>

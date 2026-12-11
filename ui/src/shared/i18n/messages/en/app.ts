@@ -1490,7 +1490,7 @@ const app = {
   "settings.group.space": "Space",
   "settings.invitations.empty": "No pending invitations.",
   "settings.invitations.hint":
-    "An invitation admits one new User as a Member. Only the Space Owner and Admins manage invitations.",
+    "Create invitation links to admit new Members. Only the Space Owner and Admins manage invitations.",
   "settings.invitations.status.expired": "Expired",
   "settings.invitations.status.pending": "Pending",
   "settings.invitations.status.revoked": "Revoked",
@@ -1516,7 +1516,7 @@ const app = {
     "This ends their access at once. Their personal Bots, work, credentials, and Computers are cleaned up; their Account and other Spaces are unchanged. This cannot be undone.",
   "settings.members.remove.pending": "Member removed; cleanup will finish in the background.",
   "settings.models.catalog.show": "Catalog details",
-  "settings.models.catalog.summary": "Model catalog · {state} · {count} vendors",
+  "settings.models.catalog.summary": "{state} · {count} vendors",
   "settings.models.collapse": "Collapse",
   "settings.models.config.capabilities": "Capabilities",
   "settings.models.config.customized": "Customized",
@@ -1600,6 +1600,8 @@ const app = {
   "settings.models.usage.link": "Usage, pricing, and limits",
   "settings.models.usage.note":
     "Usage and estimated costs are tracked from each Model's per-million-token pricing. Set monthly Member limits in Usage & Limits.",
+  "settings.models.usage.note.single":
+    "Usage and estimated costs are tracked from each Model's per-million-token pricing.",
   "settings.models.view": "View",
   "settings.notifications.active.text":
     "While you actively use a desktop client, Neha suppresses push notifications for the open Chat or Group.",
@@ -1624,7 +1626,7 @@ const app = {
   "settings.people.invite.for.hint":
     "A short name shown in the list, like the person you are inviting.",
   "settings.people.invite.hint":
-    "Each link admits one new User. Pending links stay until used, revoked, or expired.",
+    "Pending links stay active until their uses run out, they are revoked, or they expire.",
   "settings.people.invite.link": "Invitation link",
   "settings.people.invite.local":
     "A Local Space's link works only from a device that can reach this machine.",
@@ -1649,7 +1651,7 @@ const app = {
   "settings.people.revoke.done": "Invitation revoked",
   "settings.people.standingWorkPaused": "Pause all Automations",
   "settings.people.standingWorkPaused.hint":
-    "This pauses Automations for every User in this Space. Only the Space Owner or an Admin can change it.",
+    "Controls whether Automations run across this Space. Turning this off pauses every User's Automations until turned back on.",
   "settings.people.transfer": "Transfer Space",
   "settings.people.transfer.armed": "Transfer to {name}?",
   "settings.people.transfer.done": "Space transferred",
@@ -1666,7 +1668,7 @@ const app = {
   "settings.preferences.language.note":
     "Only affects this browser; it does not sync to your other devices.",
   "settings.preferences.note":
-    "Appearance, language, and Run details apply to this browser; Sending applies to every client.",
+    "Appearance, language, and Run details apply to this browser; Sending and Approvals apply to every client.",
   "settings.providers.add": "Add Provider",
   "settings.providers.addModel": "Add model",
   "settings.providers.addModel.done": "Models added.",
@@ -1737,6 +1739,7 @@ const app = {
   "settings.runDetails.label": "Run details",
   "settings.runDetails.note":
     "Show an entry in conversations to inspect a Bot's reasoning and tool calls.",
+  "settings.runDetails.section": "Inspection",
   "settings.section.computers": "Personal Computers",
   "settings.section.general": "General",
   "settings.section.invitations": "Invitations",

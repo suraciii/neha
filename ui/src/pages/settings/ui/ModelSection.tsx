@@ -82,6 +82,7 @@ export interface ModelSectionProps {
   // one. Null means the connect kept the existing default.
   lastProviderDefault?: string | null;
   admin: boolean;
+  multiMember?: boolean;
   busy: boolean;
   // The Space's words for a failed Provider write, shown by the add form.
   failure?: string | null;
@@ -565,7 +566,11 @@ export default function ModelSection(props: ModelSectionProps) {
       </Popover>
 
       <p class="panel__note settings-models__usage">
-        {t("settings.models.usage.note")}{" "}
+        {t(
+          props.multiMember === false
+            ? "settings.models.usage.note.single"
+            : "settings.models.usage.note",
+        )}{" "}
         <a href={USAGE_GUIDE} target="_blank" rel="noopener noreferrer">
           {t("settings.models.usage.link")}
         </a>
@@ -578,7 +583,7 @@ export default function ModelSection(props: ModelSectionProps) {
       </Show>
 
       <Show when={props.providersStatus === "error"}>
-        <div class="panel__foot panel__foot--end">
+        <div class="settings-error-bar">
           <p class="panel__note">{t("settings.read.error")}</p>
           <button
             class="btn btn--quiet"
@@ -716,23 +721,23 @@ export default function ModelSection(props: ModelSectionProps) {
             <Show when={quickQuery().trim() === ""}>
               <Show when={popular().length > 0}>
                 <p class="model-quick__label">{t("settings.models.quick.popular")}</p>
-                <div class="model-quick__grid">
-                  <For each={popular()}>
-                    {(vendor) => <VendorCard vendor={vendor} onPick={pickVendor} />}
-                  </For>
-                </div>
               </Show>
-              <button
-                class="vendor-card vendor-card--custom"
-                type="button"
-                onClick={() => setAdding("custom")}
-              >
-                <span class="vendor-card__mark" aria-hidden="true">
-                  <Icon name="plus" size="sm" />
-                </span>
-                <span class="vendor-card__name">{t("settings.models.quick.custom")}</span>
-                <span class="vendor-card__meta">{t("settings.models.quick.custom.hint")}</span>
-              </button>
+              <div class="model-quick__grid">
+                <For each={popular()}>
+                  {(vendor) => <VendorCard vendor={vendor} onPick={pickVendor} />}
+                </For>
+                <button
+                  class="vendor-card vendor-card--custom"
+                  type="button"
+                  onClick={() => setAdding("custom")}
+                >
+                  <span class="vendor-card__mark" aria-hidden="true">
+                    <Icon name="plus" size="sm" />
+                  </span>
+                  <span class="vendor-card__name">{t("settings.models.quick.custom")}</span>
+                  <span class="vendor-card__meta">{t("settings.models.quick.custom.hint")}</span>
+                </button>
+              </div>
             </Show>
             <Show when={quickQuery().trim() !== ""}>
               <Show

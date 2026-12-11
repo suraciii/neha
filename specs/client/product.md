@@ -1012,14 +1012,13 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created, and the Default Computer on a worker-backed Space | Each Computer's owner |
 | Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account view in Subdomain | The signed-in User |
-| Space | [General](#general) | First Bot, Automation pause, and Personal Providers policy | The Space Owner or an Admin |
+| Space | [General](#general) | First Bot, Automation pause, Personal Providers policy, and SingleOrigin registration mode | The Space Owner or an Admin; registration mode is Operator-only |
 | Space | [Models](#models) | Deployment hosted Models, Space Providers, the signed-in User's Personal Providers, pricing overrides, default Model, and Catalog | An Admin; a User changes their own Personal Providers |
 | Space | [Usage & Limits](#space-usage-and-limits) | Space spend split by Models and Computers, Deployment credit balance, monthly Member quotas, and Space Computers detail | Space Owner (all); Admin (Members) |
-| Space | [Space Computers](#space-computers) | Hosted Computer quotas, Space Hosted Computers, and the effective Hosted Compute rate | The Space Owner or an Admin changes the quotas; the rate is read-only |
-| Space | [Members](#members) | Users, roles, removal, and Operator Authenticator reset | The Space Owner; an Admin removes only a Member |
-| Space | [Invitations](#invitations) | Pending Space invitations in every Space | The Space Owner or an Admin |
+| Space | [Space Computers](#space-computers) | Hosted Computer quotas, Space Hosted Computers, and the effective Hosted Compute rate (shown when Hosted Computers are enabled or present) | The Space Owner or an Admin changes the quotas; the rate is read-only |
+| Space | [Members](#members) | Users, roles, removal, Operator Authenticator reset, and Space invitations (for Owner and Admins) | The Space Owner; an Admin removes only a Member and manages invitations |
 
-Every User reads Preferences, Usage, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and Invitations.
+Every User reads Preferences, Usage, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and the Invitations block inside Members. Space Computers appears in the navigation only when the Space runs managed Hosted Computers or already holds an Admin Hosted Computer.
 
 Single-Member Spaces hide multi-Member quota controls. The Models scope switch appears only when Personal Providers can exist or the Space already holds one.
 
@@ -1098,7 +1097,7 @@ The choice belongs to the User and applies to every client. An open Settings dia
 
 Run details is off by default. The choice belongs to this browser for the Space's origin, applies at once, and changes no Record.
 
-The subsection follows Sending. Its checkbox shows On or Off and explains that it adds conversation entries for inspecting a Bot's reasoning and tool calls.
+The subsection sits under Inspection after Approvals. Its switch explains that it adds conversation entries for inspecting a Bot's reasoning and tool calls.
 
 The choice does not hide the work a Run already reported. A finished Run that made at least one external call shows one folded line under its reply, such as `3 actions · Shell command ×2, report.md`, whether the choice is on or off. Choosing the line lists a bounded sample of the calls and says how many it left out.
 
@@ -1233,7 +1232,7 @@ While the combined remaining balance is low or spent, the Chat header area displ
 
 The General section holds Space-wide policies and emergency controls. Every User reads it; only the Space Owner or an Admin changes it.
 
-The Space Owner or an Admin sets First Bot, toggles Personal Providers for Members, and pauses or resumes all Automations there. [Space settings](../space/product.md#settings) covers those controls.
+The Space Owner or an Admin sets First Bot, toggles Personal Providers for Members, and pauses or resumes all Automations there. In a SingleOrigin Deployment, an Operator also sets the registration mode (`invite_only` or `open`) there. [Space settings](../space/product.md#settings) covers the Space policies.
 
 ### Space Usage and Limits
 
@@ -1363,11 +1362,11 @@ The section shows Authenticator state in every Deployment. Only an Operator sees
 
 ### Invitations
 
-The Invitations section belongs to every Space. It lists each pending Space invitation and its expiry, and the Space Owner and Admins create a Space invitation there and revoke a pending one.
+The Invitations block lives inside [Members](#members) in every Space for the Space Owner and Admins. It lists each pending Space invitation, its uses, and its expiry, and lets the Space Owner and Admins create a single-use, multi-use, or unlimited Space invitation and revoke a pending one.
 
-The Space invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as that Space invitation leaves the pending list. Another Admin's create or revoke reaches an open Invitations section as a secret-free event, so no client keeps copying a link the Space no longer offers.
+The Space invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as that Space invitation leaves the pending list. Another Admin's create or revoke reaches an open Members section as a secret-free event, so no client keeps copying a link the Space no longer offers.
 
-A User who is neither the Space Owner nor an Admin sees no Invitations section. Your Spaces holds no Space invitation controls.
+A User who is neither the Space Owner nor an Admin sees no Invitations block. Your Spaces holds no Space invitation controls. Legacy routes naming `invitations` open Members.
 
 ## Personal Computers
 
