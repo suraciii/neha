@@ -302,6 +302,8 @@ pub(super) async fn mcp_tools(
         &CommandMcp {
             blobs: context.blobs,
             security: context.config.policy.security,
+            oauth: context.oauth,
+            deployment: &context.config.mcp.oauth_clients,
         },
     )
     .await;
@@ -322,7 +324,7 @@ pub(super) async fn mcp_tools(
     };
     let mut tools = Vec::new();
     let mut truncated = false;
-    let secrets = server_secret_set(discovered.credential.as_deref(), &view);
+    let secrets = server_secret_set(&discovered.credential, &view);
     // The entry keeps every declaration the discovery found, before either
     // reader's filter: the app relay calls a tool the Model never sees.
     let declared_tools: Vec<CachedTool> = discovered
@@ -379,7 +381,7 @@ pub(super) async fn mcp_tools(
         generation,
         result.clone(),
         declared_tools,
-        discovered.credential.clone(),
+        discovered.credential.token().map(str::to_owned),
     );
 
     Ok(read_outcome(result))

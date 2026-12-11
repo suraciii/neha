@@ -6,6 +6,7 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DesktopUpdaterBridge,
+  LauncherBridge,
   RemoteAccessConfig,
   RemoteAccessView,
   SpaceEntry,
@@ -61,7 +62,11 @@ function bridges(spaces: SpaceEntry[] = [], platform = "linux") {
 }
 
 // The same trusted page with the Remote Access bridge a newer shell adds.
-function remoteBridges(view: Partial<RemoteAccessView> = {}, spaces: SpaceEntry[] = [local]) {
+function remoteBridges(
+  view: Partial<RemoteAccessView> = {},
+  spaces: SpaceEntry[] = [local],
+  options: { broadcast?: boolean } = {},
+) {
   const shell = bridges(spaces);
   const current: RemoteAccessView = {
     enabled: false,
@@ -79,7 +84,14 @@ function remoteBridges(view: Partial<RemoteAccessView> = {}, spaces: SpaceEntry[
     view: { ...current, ...config },
   }));
   const testRemoteAccess = vi.fn().mockResolvedValue({ ok: true, latencyMs: 42 });
-  (window as Window).nehaDesktop = {
+  const listeners = new Set<(next: RemoteAccessView) => void>();
+  const onRemoteAccessChanged = vi.fn((callback: (next: RemoteAccessView) => void) => {
+    listeners.add(callback);
+    return vi.fn(() => {
+      listeners.delete(callback);
+    });
+  });
+  const bridge = {
     chooseLocal: shell.chooseLocal,
     connectRemote: shell.connectRemote,
     platform: "linux",
@@ -87,7 +99,25 @@ function remoteBridges(view: Partial<RemoteAccessView> = {}, spaces: SpaceEntry[
     setRemoteAccess,
     testRemoteAccess,
   };
-  return { ...shell, remoteAccess, setRemoteAccess, testRemoteAccess, current };
+  (window as Window).nehaDesktop =
+    options.broadcast === false ? bridge : { ...bridge, onRemoteAccessChanged };
+  const push = (next: RemoteAccessView) => {
+    for (const listener of listeners) listener(next);
+  };
+  const pushWithoutPayload = () => {
+    for (const listener of listeners) (listener as (next?: RemoteAccessView) => void)();
+  };
+  return {
+    ...shell,
+    remoteAccess,
+    setRemoteAccess,
+    testRemoteAccess,
+    onRemoteAccessChanged,
+    listeners,
+    push,
+    pushWithoutPayload,
+    current,
+  };
 }
 
 function field(view: ReturnType<typeof render>): HTMLInputElement {
@@ -364,7 +394,7 @@ describe("DesktopLauncher", () => {
     );
     expect(
       (
-        view.getByRole("switch", {
+        view.getByRole("checkbox", {
           name: "Keep this computer awake while Remote Access is on",
         }) as HTMLInputElement
       ).checked,
@@ -486,7 +516,7 @@ describe("DesktopLauncher", () => {
         target: { value: "https://pc.example" },
       }),
     );
-    const preventSleep = view.getByRole("switch", {
+    const preventSleep = view.getByRole("checkbox", {
       name: "Keep this computer awake while Remote Access is on",
     }) as HTMLInputElement;
     flush(() => fireEvent.click(preventSleep));
@@ -541,7 +571,7 @@ describe("DesktopLauncher", () => {
 
     flush(() =>
       fireEvent.click(
-        reopened.getByRole("switch", {
+        reopened.getByRole("checkbox", {
           name: "Keep this computer awake while Remote Access is on",
         }),
       ),
@@ -717,5 +747,229 @@ describe("DesktopLauncher", () => {
         .querySelector(".desktop__nav-status")
         ?.classList.contains("desktop__nav-status--host"),
     ).toBe(false);
+  });
+
+  it("keeps the restart note when the save's own push arrives first", async () => {
+    const shell = remoteBridges({ running: true });
+    shell.setRemoteAccess.mockImplementation(async (config: RemoteAccessConfig) => {
+      // The shell broadcasts the saved view before its invoke answer returns.
+      shell.push({ ...shell.current, ...config, running: false, localOrigin: null });
+      return {
+        ok: true,
+        view: { ...shell.current, ...config, running: false, localOrigin: null },
+      };
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    flush(() => fireEvent.click(view.getByRole("switch", { name: "Enable Remote Access" })));
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_origin"), {
+        target: { value: "https://pc.example" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+
+    await waitFor(() =>
+      expect(view.getByText("Applied; the Local Space is restarting.")).toBeTruthy(),
+    );
+  });
+
+  it("shows the keep-window-open note only when closing the window stops the Space", async () => {
+    remoteBridges({ enabled: true, externalOrigin: "https://pc.example", quitOnClose: false });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    expect(view.queryByText(/Keep the Neha window open/)).toBeNull();
+    cleanup();
+
+    remoteBridges({ enabled: true, externalOrigin: "https://pc.example", quitOnClose: true });
+    const quitting = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(quitting);
+    await waitFor(() => expect(quitting.getByText(/Keep the Neha window open/)).toBeTruthy());
+  });
+
+  it("submits the trusted-proxy draft on Enter", async () => {
+    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    flush(() => fireEvent.click(button(view, "Advanced")));
+    const proxies = remoteField(view, "remote_access_proxies");
+    expect(proxies.form).not.toBeNull();
+    flush(() => fireEvent.input(proxies, { target: { value: "10.0.0.5" } }));
+    flush(() => fireEvent.keyDown(proxies, { key: "Enter" }));
+
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({ trustedProxies: "10.0.0.5" }),
+      ),
+    );
+  });
+
+  it("turns off when the shell pushes a changed Remote Access view", async () => {
+    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    const toggle = () =>
+      view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
+    await waitFor(() => expect(toggle().checked).toBe(true));
+
+    // The native menu's "Turn off Remote Access" broadcasts the saved view.
+    const reads = shell.remoteAccess.mock.calls.length;
+    flush(() => shell.push({ ...shell.current, enabled: false }));
+    await waitFor(() => expect(toggle().checked).toBe(false));
+    // The push is applied as it arrives; it must not trigger another read.
+    expect(shell.remoteAccess).toHaveBeenCalledTimes(reads);
+  });
+
+  it("updates the chooser's summary row when the shell pushes a change", async () => {
+    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__nav-status")?.textContent).toBe("pc.example"),
+    );
+
+    // The settings view is not mounted; the chooser's row still follows the
+    // tray or menu's broadcast.
+    flush(() => shell.push({ ...shell.current, enabled: false }));
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__nav-status")?.textContent).toBe("Off"),
+    );
+    expect(view.container.querySelector(".desktop__nav-status--on")).toBeNull();
+  });
+
+  it("updates the chooser's row after a push while the settings form is dirty", async () => {
+    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    // An unsaved edit makes the form dirty, so the push keeps the draft fields.
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_origin"), {
+        target: { value: "https://draft.example" },
+      }),
+    );
+    flush(() => shell.push({ ...shell.current, externalOrigin: "https://moved.example" }));
+
+    flush(() => fireEvent.click(button(view, "Back")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__nav-status")?.textContent).toBe(
+        "moved.example",
+      ),
+    );
+  });
+
+  it("works without the change subscription an older shell omits", async () => {
+    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" }, [local], {
+      broadcast: false,
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    const bridge = (window as Window).nehaDesktop as LauncherBridge | undefined;
+    expect(bridge?.onRemoteAccessChanged).toBeUndefined();
+
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() => expect(shell.setRemoteAccess).toHaveBeenCalledOnce());
+  });
+
+  it("unsubscribes from shell changes when the page closes", async () => {
+    const shell = remoteBridges();
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    // The launcher's summary row and the open settings view each listen, so a
+    // single page holds two subscriptions.
+    await waitFor(() => expect(shell.onRemoteAccessChanged).toHaveBeenCalledTimes(2));
+    const unsubscribes = shell.onRemoteAccessChanged.mock.results.map(
+      (result) => result.value as () => void,
+    );
+    cleanup();
+    for (const unsubscribe of unsubscribes) expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it("reads the view again when a push carries no payload", async () => {
+    const shell = remoteBridges();
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    await waitFor(() => expect(shell.remoteAccess).toHaveBeenCalled());
+    const reads = shell.remoteAccess.mock.calls.length;
+
+    flush(() => shell.pushWithoutPayload());
+    await waitFor(() => expect(shell.remoteAccess).toHaveBeenCalledTimes(reads + 1));
+  });
+
+  it("says Saved when only the sleep setting changes", async () => {
+    remoteBridges({ enabled: true, externalOrigin: "https://pc.example", running: true });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    await waitFor(() =>
+      expect(
+        (view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement).checked,
+      ).toBe(true),
+    );
+
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("checkbox", {
+          name: "Keep this computer awake while Remote Access is on",
+        }),
+      ),
+    );
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+
+    await waitFor(() => expect(view.getByText("Saved.")).toBeTruthy());
+    expect(view.queryByText("Applied; the Local Space is restarting.")).toBeNull();
+  });
+
+  it("preserves a draft Enable switch when an unrelated shell preference changes", async () => {
+    const shell = remoteBridges({ enabled: false, quitOnClose: false });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    const toggle = () =>
+      view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
+    await waitFor(() => expect(toggle().checked).toBe(false));
+
+    // User turns the switch on in draft and starts typing a URL.
+    flush(() => fireEvent.click(toggle()));
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_origin"), {
+        target: { value: "https://draft.example" },
+      }),
+    );
+    expect(toggle().checked).toBe(true);
+
+    // Toggling Quit when window closes pushes an updated view whose saved
+    // enabled state is still false; the unsaved Enable toggle must stay on.
+    flush(() => shell.push({ ...shell.current, quitOnClose: true }));
+    await waitFor(() =>
+      expect(
+        view.getByText("Keep the Neha window open while a phone uses the Space."),
+      ).toBeTruthy(),
+    );
+    expect(toggle().checked).toBe(true);
+    expect(remoteField(view, "remote_access_origin").value).toBe("https://draft.example");
+  });
+
+  it("turns off the Enable switch when the shell disables Remote Access while the form is dirty", async () => {
+    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    const toggle = () =>
+      view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
+    await waitFor(() => expect(toggle().checked).toBe(true));
+
+    // User has an unsaved edit to the external origin.
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_origin"), {
+        target: { value: "https://draft.example" },
+      }),
+    );
+
+    // Clicking "Turn off Remote Access" in the native menu changes the saved
+    // enabled state from true to false; the switch must follow while keeping
+    // the unsaved URL draft.
+    flush(() => shell.push({ ...shell.current, enabled: false }));
+    await waitFor(() => expect(toggle().checked).toBe(false));
+    flush(() => fireEvent.click(toggle()));
+    expect(remoteField(view, "remote_access_origin").value).toBe("https://draft.example");
   });
 });

@@ -79,20 +79,21 @@
     border-top: 1px solid var(--line-soft);
   }
 
-  .provider-preview__row--pick {
+  .check.provider-preview__row--pick {
+    display: grid;
+    width: 100%;
+    min-height: 0;
     grid-template-columns: 18px minmax(0, 1fr);
     align-items: start;
+    gap: 4px 10px;
     cursor: pointer;
   }
 
-  .provider-preview__row--pick > input {
-    width: 16px;
-    height: 16px;
+  .check.provider-preview__row--pick > input {
     margin-top: 2px;
-    accent-color: var(--accent);
   }
 
-  .provider-preview__row--pick > .provider-preview__meta {
+  .check.provider-preview__row--pick > .provider-preview__meta {
     grid-column: 2;
   }
 
@@ -162,7 +163,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-height: 38px;
+    min-height: var(--h-ctl-md);
     padding: 0 14px;
     border: 1px solid var(--line);
     border-radius: 999px;
@@ -175,13 +176,18 @@
     transition:
       border-color 140ms var(--ease-soft),
       background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .provider-quick__action:hover {
+  .provider-quick__action:hover:not(:disabled) {
     border-color: var(--line-strong);
-    background: var(--ink-hover-soft);
+    background: var(--sunken);
     color: var(--ink);
+  }
+
+  .provider-quick__action:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .provider-connect--step-card {
@@ -218,10 +224,19 @@
     font: inherit;
     text-align: start;
     cursor: pointer;
+    transition:
+      border-color 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .provider-catalog__card:hover {
+  .provider-catalog__card:hover:not(:disabled):not([aria-pressed="true"]) {
     border-color: var(--line-strong);
+    background: var(--sunken);
+  }
+
+  .provider-catalog__card:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .provider-catalog__card[aria-pressed="true"] {
@@ -234,7 +249,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
-    min-height: 38px;
+    min-height: var(--h-ctl-md);
     padding: 6px 14px 6px 8px;
     border-radius: 999px;
     background: var(--raised);

@@ -24,7 +24,7 @@ pub use queue::pause_work_for_test;
 pub(crate) use queue::*;
 mod recovery;
 
-pub(crate) use execute::{McpDiscoveryFailure, ScreenOffer, discover_server_tools};
+pub(crate) use execute::{McpDiscoveryFailure, ScreenOffer, UnavailableMcp, discover_server_tools};
 
 pub use execute::Finished;
 pub(crate) use execute::{

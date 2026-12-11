@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::commands::{MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL};
 use crate::commands::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 use crate::conversation::drafts::{MessageDraft, file_added};
+use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_rejection};
 use crate::vault::SecretSet;
 
 use super::redaction::scrubbed_app_card;
@@ -177,43 +178,79 @@ impl RedactingRuntime<'_> {
                 // Only a successfully read `None` means no credential: a Vault
                 // read that fails is not an absent one, so no request runs with
                 // another account's or with none claimed as absent.
-                let credential =
-                    match selected_mcp_credential(secrets, server.server, self.acting).await {
-                        Ok(credential) => credential,
-                        Err(_) => {
-                            return ActionResult::failed(
-                                "the MCP server's credential cannot be read, so nothing was sent",
-                            );
-                        }
-                    };
+                let mut credential = match self.mcp_credential(secrets, server.server).await {
+                    Ok(credential) => credential,
+                    Err(_) => {
+                        return ActionResult::failed(
+                            "the MCP server's credential cannot be read, so nothing was sent",
+                        );
+                    }
+                };
                 let Some(url) = server.url.as_deref() else {
                     return ActionResult::failed("the MCP server is not connected");
                 };
-                let Ok(client) =
-                    crate::mcp::McpClient::new(url, credential.as_deref(), self.security())
-                else {
-                    return ActionResult::failed("the MCP server's address is not usable");
-                };
-                let mut client = client.with_headers(&server.headers);
-                if let Err(error) = client.open().await {
-                    if matches!(error, crate::mcp::McpError::NotConnected { .. }) {
-                        return ActionResult::failed(format!(
-                            "the MCP server {:?} is not connected",
-                            server.name
-                        ));
+                let first = open_http_call(
+                    url,
+                    credential.token(),
+                    &server.headers,
+                    self.security(),
+                    &identity,
+                    arguments,
+                )
+                .await;
+                let (client, answer) = match first {
+                    Ok(result) => result,
+                    // A token the server refused before its recorded expiry may
+                    // be revoked: refresh once and retry the call once.
+                    Err(crate::mcp::McpError::NotConnected { status: 401 })
+                        if credential.is_oauth() =>
+                    {
+                        credential = match self
+                            .mcp_refresh_credential(server.server, &credential)
+                            .await
+                        {
+                            Ok(refreshed) => refreshed,
+                            Err(_) => {
+                                return ActionResult::failed(format!(
+                                    "the MCP server {:?} is not connected",
+                                    server.name
+                                ));
+                            }
+                        };
+                        match open_http_call(
+                            url,
+                            credential.token(),
+                            &server.headers,
+                            self.security(),
+                            &identity,
+                            arguments,
+                        )
+                        .await
+                        {
+                            Ok(result) => result,
+                            Err(crate::mcp::McpError::NotConnected { .. }) => {
+                                return ActionResult::failed(format!(
+                                    "the MCP server {:?} is not connected",
+                                    server.name
+                                ));
+                            }
+                            Err(error) => {
+                                let error_secrets = self.mcp_error_secrets(
+                                    Some(&server),
+                                    credential.token(),
+                                    credential.redactions(),
+                                    &selection.values,
+                                );
+                                return self.refused(
+                                    &error_secrets,
+                                    format!(
+                                        "the MCP server {:?} did not answer {model_name:?}: {error}",
+                                        server.name
+                                    ),
+                                );
+                            }
+                        }
                     }
-                    let error_secrets = self.mcp_error_secrets(
-                        Some(&server),
-                        credential.as_deref(),
-                        &selection.values,
-                    );
-                    return self.refused(
-                        &error_secrets,
-                        format!("the MCP server {:?} did not answer: {error}", server.name),
-                    );
-                }
-                let answer = match client.call(&identity, arguments).await {
-                    Ok(answer) => answer,
                     Err(crate::mcp::McpError::NotConnected { .. }) => {
                         return ActionResult::failed(format!(
                             "the MCP server {:?} is not connected",
@@ -223,7 +260,8 @@ impl RedactingRuntime<'_> {
                     Err(error) => {
                         let error_secrets = self.mcp_error_secrets(
                             Some(&server),
-                            credential.as_deref(),
+                            credential.token(),
+                            credential.redactions(),
                             &selection.values,
                         );
                         return self.refused(
@@ -263,7 +301,7 @@ impl RedactingRuntime<'_> {
                     Ok(Ok(spec)) => spec,
                     Ok(Err(reason)) => {
                         let error_secrets =
-                            self.mcp_error_secrets(Some(&server), None, &selection.values);
+                            self.mcp_error_secrets(Some(&server), None, &[], &selection.values);
                         return self.refused(
                             &error_secrets,
                             format!(
@@ -280,7 +318,7 @@ impl RedactingRuntime<'_> {
                         ));
                     }
                 };
-                let credential = spec.credential.clone();
+                let credential = ResolvedMcpCredential::static_token(spec.credential.clone());
                 let call = deadline
                     .run(async {
                         let mut client = crate::stdio::StdioClient::start(spec)
@@ -304,7 +342,8 @@ impl RedactingRuntime<'_> {
                     Ok(Err(error)) => {
                         let error_secrets = self.mcp_error_secrets(
                             Some(&server),
-                            credential.as_deref(),
+                            credential.token(),
+                            credential.redactions(),
                             &selection.values,
                         );
                         return self.refused(
@@ -332,9 +371,66 @@ impl RedactingRuntime<'_> {
             &answer,
             chat,
             Some(&server),
-            credential.as_deref(),
+            credential.token(),
+            credential.redactions(),
             &selection.values,
             &mut client,
+        )
+        .await
+    }
+
+    /// Resolves the credential one HTTP call by this Run carries.
+    async fn mcp_credential(
+        &self,
+        secrets: &crate::secrets::Secrets,
+        server: Id,
+    ) -> Result<ResolvedMcpCredential, McpCredentialError> {
+        if let Some(plane) = self.plane.as_ref() {
+            return selected_mcp_credential(
+                secrets,
+                &plane.oauth,
+                &plane.config.mcp.oauth_clients,
+                self.security(),
+                server,
+                self.acting,
+            )
+            .await;
+        }
+        // A test runtime holds no command plane: there is no authorization
+        // configuration to refresh an envelope with, so a stored token is used
+        // as it is. No production path reaches this fallback.
+        let stored = match secrets
+            .stored_mcp_credential(server, Some(self.acting))
+            .await
+        {
+            Ok(Some(stored)) => Some(stored),
+            Ok(None) => secrets
+                .stored_mcp_credential(server, None)
+                .await
+                .map_err(stored_credential_error)?,
+            Err(error) => return Err(stored_credential_error(error)),
+        };
+        Ok(ResolvedMcpCredential::static_token(
+            stored.map(|stored| stored.bearer().to_owned()),
+        ))
+    }
+
+    /// Renews one HTTP call's credential after the server refused it.
+    async fn mcp_refresh_credential(
+        &self,
+        server: Id,
+        stale: &ResolvedMcpCredential,
+    ) -> Result<ResolvedMcpCredential, McpCredentialError> {
+        let plane = self.plane.as_ref().ok_or(McpCredentialError::Failed)?;
+        let secrets = self.secrets.ok_or(McpCredentialError::Failed)?;
+        refresh_after_rejection(
+            secrets,
+            &plane.oauth,
+            server,
+            self.acting,
+            self.security(),
+            &plane.config.mcp.oauth_clients,
+            stale,
         )
         .await
     }
@@ -345,6 +441,7 @@ impl RedactingRuntime<'_> {
         &self,
         server: Option<&crate::state::McpServerView>,
         credential: Option<&str>,
+        redactions: &[String],
         vault_values: &[String],
     ) -> SecretSet {
         let mut builder = SecretSet::builder();
@@ -356,6 +453,7 @@ impl RedactingRuntime<'_> {
                 .into_iter()
                 .flat_map(|server| server.headers.values().map(String::as_str)),
         );
+        builder.extend_secrets(redactions);
         crate::vault::add_run(&mut builder, self.secret.as_deref(), vault_values);
         builder.build()
     }
@@ -367,6 +465,7 @@ impl RedactingRuntime<'_> {
         &self,
         server: Option<&crate::state::McpServerView>,
         credential: Option<&str>,
+        redactions: &[String],
         vault_values: &[String],
     ) -> (SecretSet, SecretSet, SecretSet) {
         let mut cred_builder = SecretSet::builder();
@@ -382,6 +481,7 @@ impl RedactingRuntime<'_> {
                     .into_iter()
                     .flat_map(|server| server.headers.values().map(String::as_str)),
             );
+            builder.extend_secrets(redactions);
         }
         for builder in [&mut vault_builder, &mut all_builder] {
             crate::vault::add_run(builder, self.secret.as_deref(), vault_values);
@@ -411,11 +511,12 @@ impl RedactingRuntime<'_> {
         chat: Id,
         server: Option<&crate::state::McpServerView>,
         credential: Option<&str>,
+        redactions: &[String],
         vault_values: &[String],
         client: &mut McpCallClient,
     ) -> ActionResult {
         let (credential_secrets, vault_secrets, all_secrets) =
-            self.mcp_answer_secrets(server, credential, vault_values);
+            self.mcp_answer_secrets(server, credential, redactions, vault_values);
         // Every check that can refuse the answer runs before anything is
         // staged: the record must never hold a Card for a result the Space
         // refused. Text enters as text, an image as a File, and an audio block
@@ -688,4 +789,31 @@ impl RedactingRuntime<'_> {
         );
         None
     }
+}
+
+/// Maps one stored-credential read failure to the fixed credential error.
+fn stored_credential_error(error: crate::secrets::SecretsError) -> McpCredentialError {
+    match error {
+        crate::secrets::SecretsError::Corrupt => McpCredentialError::Corrupt,
+        _ => McpCredentialError::Failed,
+    }
+}
+
+/// Opens one HTTP MCP client and calls one tool with a credential.
+///
+/// The helper exists for the one retry a refused credential gets: the second
+/// attempt opens a fresh client with the renewed token rather than reusing the
+/// spent one.
+async fn open_http_call(
+    url: &str,
+    credential: Option<&str>,
+    headers: &std::collections::BTreeMap<String, String>,
+    security: crate::config::SecurityPolicy,
+    identity: &str,
+    arguments: &Value,
+) -> Result<(crate::mcp::McpClient, crate::mcp::McpAnswer), crate::mcp::McpError> {
+    let mut client = crate::mcp::McpClient::new(url, credential, security)?.with_headers(headers);
+    client.open().await?;
+    let answer = client.call(identity, arguments).await?;
+    Ok((client, answer))
 }

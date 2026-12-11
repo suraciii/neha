@@ -67,6 +67,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   const [browseFilter, setBrowseFilter] = createSignal<BrowseFilter>(browseFilterStart);
   const [scope, setScope] = createSignal<"space" | "user">("user");
   const noop = async () => {};
+  const noopOAuthInfo = async () => null;
   const noopScript = async () => "";
   const noopWrite = async () => true;
   let disposed = false;
@@ -267,6 +268,9 @@ export default function LibraryPage(props: LibraryPageProps) {
         onRetry={async (server) => {
           await actions.retryServer(server);
         }}
+        onOAuthInfo={actions.serverOAuthInfo}
+        onOAuthClientSet={actions.setServerOAuthClient}
+        onOAuthClientClear={actions.clearServerOAuthClient}
         onBot={async (bot, enabled) => {
           const skills = page.skills.flatMap((skill) =>
             skill.skill === null ? [] : [skill.skill],
@@ -315,6 +319,9 @@ export default function LibraryPage(props: LibraryPageProps) {
         onConnect={noop}
         onSignIn={noop}
         onRetry={noop}
+        onOAuthInfo={noopOAuthInfo}
+        onOAuthClientSet={noopWrite}
+        onOAuthClientClear={noopWrite}
         onBot={noopWrite}
         onInstall={
           isAdmin() && library.packagesLoaded() && installed === undefined
@@ -350,6 +357,9 @@ export default function LibraryPage(props: LibraryPageProps) {
           isAdmin={isAdmin()}
           members={props.members}
           busy={flow.busy() || library.libraryBusy()}
+          onOAuthInfo={actions.serverOAuthInfo}
+          onOAuthClientSet={actions.setServerOAuthClient}
+          onOAuthClientClear={actions.clearServerOAuthClient}
           onViewDetails={viewFlowDetails}
         />
       );
@@ -430,6 +440,9 @@ export default function LibraryPage(props: LibraryPageProps) {
             await actions.retryServer(server);
           }}
           onServerRemove={actions.removeIntegration}
+          onServerOAuthInfo={actions.serverOAuthInfo}
+          onServerOAuthClientSet={actions.setServerOAuthClient}
+          onServerOAuthClientClear={actions.clearServerOAuthClient}
           onBotServer={async (bot, server, enabled) => {
             return actions.setBotIntegration(bot, server, enabled);
           }}
@@ -488,7 +501,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       <header class="library__head">
         <div class={`library__head-inner${nested() ? " library__head-inner--read" : ""}`}>
           <button
-            class="btn library__back-button"
+            class="icon-btn page__back library__back-button"
             type="button"
             title={t("common.back")}
             onClick={() => (nested() ? closeNested() : onNavigate("chats"))}

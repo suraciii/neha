@@ -37,25 +37,6 @@
     font-weight: 600;
   }
 
-  .library__back-button {
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    min-height: 32px;
-    flex: none;
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-2);
-  }
-
-  .library__back-button:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   .library__tabs {
     display: flex;
     gap: var(--sp-1);
@@ -219,6 +200,10 @@
   .plugin-row__action:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
+  }
+
+  .plugin-row__action:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .plugin-row__action--muted {
@@ -407,6 +392,61 @@
   .plugin-connections__token .field {
     flex: 1;
     min-width: 0;
+  }
+
+  /* The Admin's OAuth client sits in one quiet surface under its server. The
+   sign-in button above stays the only call to action for everyone else. */
+
+  .plugin-connections__oauth {
+    display: grid;
+    gap: var(--sp-3);
+    max-width: 560px;
+    margin: 0 0 var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+  }
+
+  .plugin-connections__oauth-form {
+    display: grid;
+    gap: var(--sp-3);
+  }
+
+  .plugin-connections__oauth-redirect {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .plugin-connections__oauth-copy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .plugin-connections__oauth-uri {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .plugin-connections__oauth-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
   }
 
   .plugin-bots {
@@ -767,13 +807,6 @@
     min-width: 0;
   }
 
-  .browse__refresh {
-    flex: none;
-    width: 40px;
-    min-height: 40px;
-    padding: 0;
-  }
-
   .browse__search .btn {
     flex: none;
   }
@@ -911,16 +944,6 @@
       gap: var(--sp-2);
       flex-wrap: wrap;
       row-gap: var(--sp-2);
-    }
-
-    .library__back-button {
-      width: 44px;
-      height: 44px;
-      min-height: 44px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
     }
 
     .library__tabs {

@@ -69,6 +69,16 @@ pub struct MailTestResponse {
     pub sent: bool,
 }
 
+/// The answer to a request to change the Account's email address.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct EmailChangeResponse {
+    /// Whether a six-digit code was sent to the new address.
+    pub sent: bool,
+    /// The updated Account when the address changed at once.
+    pub account: Option<HostAccount>,
+}
+
 /// The signed-in Account plus the security facts its account page reads.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]

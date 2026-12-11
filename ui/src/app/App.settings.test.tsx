@@ -80,7 +80,7 @@ describe("the Settings dialog", () => {
 
     // The dialog's data settles first: the section offers its one action, and
     // the trap walks the controls that can take focus now.
-    await waitFor(() => expect(element(view, 'input[name="theme"]')).toBeTruthy());
+    await waitFor(() => expect(element(view, 'fieldset[aria-label="Theme"] button')).toBeTruthy());
     const stops = () => focusables(view);
     const first = () => stops()[0];
     const last = () => stops()[stops().length - 1];

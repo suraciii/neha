@@ -5383,9 +5383,13 @@ mod tests {
             Duration::from_secs(1),
         );
         let mut client = SupervisorClient::new(&config).unwrap();
+        // The status read answers immediately; only the reset POST blocks.
+        // Keep the client timeout well above a loaded host's status read and
+        // far below the blocked POST, so the test observes the timeout it
+        // names rather than a slow first read.
         client.client = Arc::new(
             reqwest::Client::builder()
-                .timeout(Duration::from_millis(25))
+                .timeout(Duration::from_millis(250))
                 .build()
                 .unwrap(),
         );

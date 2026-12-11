@@ -88,9 +88,13 @@ An action records `neha.vault.used` for the entries it carried, and an unreadabl
 
 An MCP call stays strict: when a Vault entry it selects cannot be read, the call fails value-free before the server is called. A recovered action stays strict the same way, so its recorded result never holds an unscrubbable secret.
 
+A credential slot that does not decode is corrupt. An MCP call that selects it MUST fail before any token request, and the value MUST NOT be treated as a static token.
+
 ## Scrub
 
 The Space scrubs every recorded result, Card, `ui://` document, error, and `app_context` entry in one pass through one Vault-owned secret set. It covers each secret field's value, the Run token, MCP credentials, and Provider keys in scope. It never adds the JSON object that joins an entry's secret fields.
+
+An MCP credential covers a static token, an OAuth access token, a refresh token, and a preconfigured client secret. A static token and an OAuth envelope occupy different rows, so a reader that predates the envelope finds no credential instead of sending it.
 
 Each matched span becomes `[redacted]`: the plain value always, and encoded forms when the value is at least 6 bytes. Encoded forms cover standard and URL-safe base64 across all three byte-alignment phases, case-insensitive percent-encoding, and JSON-escaped spellings.
 

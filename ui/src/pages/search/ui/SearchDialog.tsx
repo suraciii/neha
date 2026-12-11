@@ -278,9 +278,10 @@ export default function SearchDialog(props: SearchDialogProps) {
             />
           </div>
           <button
-            class="dialog__close"
+            class="icon-btn dialog__close"
             type="button"
             aria-label={t("search.close")}
+            title={t("search.close")}
             onClick={props.onClose}
           >
             <Icon name="x" size="sm" />

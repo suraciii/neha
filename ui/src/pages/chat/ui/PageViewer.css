@@ -435,14 +435,23 @@
   }
 
   .page-card__retry {
+    display: inline-flex;
+    align-items: center;
     margin-left: var(--sp-2);
+    min-height: var(--h-ctl-sm);
+    padding: 0 var(--sp-1);
+    border-radius: var(--r-sm);
     color: var(--ink-2);
     font-size: var(--text-sm);
     text-decoration: underline;
     text-underline-offset: 2px;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
   }
 
-  .page-card__retry:hover {
+  .page-card__retry:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
@@ -516,23 +525,31 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-height: 32px;
+    min-height: var(--h-ctl-sm);
     padding: 0 8px;
     border-radius: var(--r-sm);
     color: var(--ink-3);
     font-size: var(--text-sm);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .page-viewer__action:hover {
-    background: var(--ink-hover);
+  .page-viewer__action:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
     color: var(--ink);
+  }
+
+  .page-viewer__action:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .page-viewer__action--danger {
     color: var(--danger);
   }
 
-  .page-viewer__action--danger:hover {
+  .page-viewer__action--danger:hover:not(:disabled) {
     background: var(--danger-soft);
     color: var(--danger);
   }
@@ -737,7 +754,8 @@
     /* The phone keeps the same quiet line, with a full-size tap target. */
     .app-card__auth-action,
     .app-card__expand,
-    .app-card__exit {
+    .app-card__exit,
+    .page-card__retry {
       min-height: var(--h-ctl-md);
     }
 

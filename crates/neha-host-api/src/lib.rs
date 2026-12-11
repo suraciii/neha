@@ -27,10 +27,10 @@ pub use routes::{
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
     AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
-    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe,
-    HostSpaceMemberView, HostSpaceMembersResponse, InvitationsResponse, MailTestResponse,
-    SessionView, SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse,
-    UrlResponse,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
+    EmailChangeResponse, HostMe, HostSpaceMemberView, HostSpaceMembersResponse,
+    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete,
+    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use store::{
     HostAccount, HostDeploymentConfig, HostInvitation, HostSpace, HostSpaceCreditGrant,

@@ -154,12 +154,25 @@
   }
 
   .auth__link {
-    display: inline-block;
-    margin-top: var(--sp-4);
+    display: inline-flex;
+    align-items: center;
+    margin-top: var(--sp-3);
+    min-height: var(--h-ctl-sm);
     color: var(--ink-2);
     font-size: var(--text-sm);
     text-decoration: underline;
     text-underline-offset: 3px;
+    transition: color 140ms var(--ease-soft);
+  }
+
+  .auth__link:hover {
+    color: var(--ink);
+  }
+
+  @media (max-width: 900px) {
+    .auth__link {
+      min-height: var(--h-ctl-md);
+    }
   }
 
   .auth__details {

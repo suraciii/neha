@@ -10,7 +10,10 @@ function createTray({
   status = "Offline",
   canStopComputer = false,
   spaces = [],
-  remoteAccess = { enabled: false, port: 7337 },
+  remoteAccess = /** @type {{ enabled?: boolean, port?: number, hasLocalSpace?: boolean }} */ ({
+    enabled: false,
+    port: 7337,
+  }),
   show,
   stop,
   stopAll,
@@ -76,7 +79,11 @@ function createTray({
       { label: "Remote access settings…", click: openRemoteAccessSettings },
       {
         label: "Connect phone…",
-        enabled: currentRemoteAccess?.enabled === true,
+        // Connect phone opens the Local Space, so a shell with no saved Local
+        // Space entry keeps it disabled.
+        enabled:
+          currentRemoteAccess?.enabled === true &&
+          currentRemoteAccess?.hasLocalSpace !== false,
         click: connectPhone,
       },
       {

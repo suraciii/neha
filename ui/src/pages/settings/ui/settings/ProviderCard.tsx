@@ -13,11 +13,12 @@ import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { modelEnabled, providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
 import { providerTestMessage } from "@/shared/lib/providerTest";
 import ActionMenu from "@/shared/ui/ActionMenu";
-import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import ProviderMark from "@/shared/ui/ProviderMark";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
+import VendorPicker from "@/shared/ui/VendorPicker";
 import ModelRow from "./ModelRow";
 
 // A Provider's state in the connected list: available, or paused by an Admin.
@@ -426,7 +427,6 @@ export default function ProviderCard(props: {
                 <Show when={props.admin}>
                   <ActionMenu
                     label={t("settings.models.provider.more", { name: name() })}
-                    actionClass="icon-btn"
                     items={[
                       ...(props.maintain === false
                         ? []
@@ -564,20 +564,21 @@ export default function ProviderCard(props: {
                     </select>
                   </label>
                 </div>
-                <label class="field">
+                <div class="field">
                   <span class="field__label">{t("settings.providers.metadataVendor")}</span>
-                  <select
-                    class="input"
+                  <VendorPicker
                     name="provider_metadata_vendor"
+                    ariaLabel={t("settings.providers.metadataVendor")}
+                    emptyLabel={t("settings.providers.metadataVendor.none")}
+                    searchPlaceholder={t("settings.models.quick.search")}
                     value={editMetadataVendor()}
-                    onChange={(event) => setEditMetadataVendor(event.currentTarget.value)}
-                  >
-                    <option value="">{t("settings.providers.metadataVendor.none")}</option>
-                    <For each={props.vendors}>
-                      {(vendor) => <option value={vendor.id}>{vendor.name}</option>}
-                    </For>
-                  </select>
-                </label>
+                    options={props.vendors.map((vendor) => ({
+                      value: vendor.id,
+                      label: vendor.name,
+                    }))}
+                    onChange={setEditMetadataVendor}
+                  />
+                </div>
               </Show>
               <label class="field">
                 <span class="field__label">{t("settings.providers.edit.key")}</span>
@@ -592,7 +593,7 @@ export default function ProviderCard(props: {
                     onInput={(event) => setEditKey(event.currentTarget.value)}
                   />
                   <button
-                    class="icon-btn provider-key-field__toggle"
+                    class="icon-btn icon-btn--lg icon-btn--outline provider-key-field__toggle"
                     type="button"
                     aria-label={showEditKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
                     title={showEditKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
@@ -701,22 +702,22 @@ export default function ProviderCard(props: {
             </Show>
           </div>
 
-          <fieldset
-            class="model-filter provider-card__filters"
-            aria-label={t("settings.models.filter")}
-          >
-            <FilterChip
-              active={props.onlyEnabled !== true}
-              onClick={() => props.onToggleOnlyEnabled?.(false)}
-            >
-              {t("settings.models.filter.allCount", { count: total() })}
-            </FilterChip>
-            <FilterChip
-              active={props.onlyEnabled === true}
-              onClick={() => props.onToggleOnlyEnabled?.(true)}
-            >
-              {t("settings.models.filter.enabledCount", { count: enabledCount() })}
-            </FilterChip>
+          <div class="model-filter provider-card__filters">
+            <SegmentedControl<"all" | "enabled">
+              label={t("settings.models.filter")}
+              value={props.onlyEnabled === true ? "enabled" : "all"}
+              items={[
+                {
+                  value: "all",
+                  label: t("settings.models.filter.allCount", { count: total() }),
+                },
+                {
+                  value: "enabled",
+                  label: t("settings.models.filter.enabledCount", { count: enabledCount() }),
+                },
+              ]}
+              onChange={(value) => props.onToggleOnlyEnabled?.(value === "enabled")}
+            />
             <Show when={canMaintainModels()}>
               <span class="provider-card__batch">
                 <button
@@ -737,7 +738,7 @@ export default function ProviderCard(props: {
                 </button>
               </span>
             </Show>
-          </fieldset>
+          </div>
 
           <Show when={addingModels() && canMaintainModels()}>
             <form

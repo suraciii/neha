@@ -162,12 +162,16 @@
       transform 140ms var(--ease-soft);
   }
 
-  .spacelist__action:hover {
+  .spacelist__action:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  .spacelist__action--danger:hover {
+  .spacelist__action:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .spacelist__action--danger:hover:not(:disabled) {
     background: var(--danger-soft);
     color: var(--danger);
   }
@@ -198,7 +202,19 @@
     min-height: 52px;
   }
 
+  @media (hover: none) {
+    .spacelist__actions {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
   @media (max-width: 900px) {
+    .spacelist__actions {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
     .spacelist__action {
       width: 40px;
       height: 40px;

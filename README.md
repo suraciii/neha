@@ -42,7 +42,7 @@ A Beta client never installs an update silently. It names the version and downlo
 
 Neha has no telemetry, no usage statistics, and no crash reporting. OpenTelemetry feeds a local metrics registry only, and nothing is exported; the optional `/metrics` endpoint is closed by default and serves the process that exposes it.
 
-The Space reaches the network only for features you configure: your Providers, your MCP servers, your S3-compatible store, mail through `NEHA_MAIL_URL`, the `models.dev` catalog refresh, GitHub Releases update checks, the `agent-desktop` driver download, and opt-in Web Push. A Bot's own shell commands reach whatever its Computer's network allows. [Privacy](docs/install.md#privacy) lists each connection and its off switch.
+The Space reaches the network only for features you configure: your Providers, your MCP servers, your S3-compatible store, mail through `NEHA_MAIL_URL` or `NEHA_SMTP_URL`, the `models.dev` catalog refresh, GitHub Releases update checks, the `agent-desktop` driver download, and opt-in Web Push. A Bot's own shell commands reach whatever its Computer's network allows. [Privacy](docs/install.md#privacy) lists each connection and its off switch.
 
 Security boundaries are stated, not implied. A Worker is a container, not a virtual machine. Bots on one Computer share its Workspace. The Vault keeps a secret out of a Bot's context; it does not protect the host. A Standalone master key sits beside the database. [SECURITY.md](SECURITY.md) covers these boundaries, the report process, and a checklist for a Deployment on the internet.
 

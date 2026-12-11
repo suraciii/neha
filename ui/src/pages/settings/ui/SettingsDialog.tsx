@@ -31,19 +31,18 @@ import type {
   UsageSummaryResult,
   User,
   VaultEntry,
-  VaultUpdate,
 } from "@/shared/api";
 import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import type { UsageKind } from "@/shared/lib/usage";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import type {
   CustomProviderInput,
   ProviderConnectInput,
   ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
-import type { VaultReplaceChange } from "../model/sections/vault";
 import type { SettingsSection } from "../model/settings";
 import type {
   AdminComputer,
@@ -351,12 +350,8 @@ export interface SettingsDialogActions {
   onSignOutEverywhere: () => Promise<boolean>;
   /** From createSettings().changePassword. */
   onChangePassword: (current: string, next: string) => Promise<boolean>;
-  /** From createSettings().removeVaultEntry. */
-  onVaultRemove: (entry: string) => Promise<boolean>;
-  /** From createSettings().updateVaultEntry. */
-  onVaultUpdate: (input: VaultUpdate) => Promise<boolean>;
-  /** From createSettings().replaceVaultValue. */
-  onVaultReplace: (entry: string, change: VaultReplaceChange) => Promise<boolean>;
+  /** From the shell: closes the dialog and selects the Vault workspace. */
+  onOpenVault: () => void;
 }
 
 export interface SettingsDialogProps {
@@ -597,29 +592,27 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               the pane puts the keyboard on it first, and the title names the
               section the head now carries. */}
           <Show when={props.mobile && props.section !== null}>
-            <button
-              class="settings__back"
-              type="button"
-              aria-label={t("settings.back")}
+            <IconButton
+              icon="chevron-left"
+              label={t("settings.back")}
+              class="page__back settings__back"
               onClick={backToSections}
-            >
-              <Icon name="chevron-left" size="sm" />
-            </button>
+            />
           </Show>
           <h2 class="dialog__title" id="settings-title">
             {props.mobile && props.section !== null
               ? titleOf(active() ?? shown())
               : t("settings.title")}
           </h2>
-          <button
+          <IconButton
+            ref={(element) => {
+              closeButton = element;
+            }}
+            icon="x"
+            label={t("settings.close")}
             class="dialog__close"
-            type="button"
-            aria-label={t("settings.close")}
             onClick={props.actions.onClose}
-            ref={closeButton}
-          >
-            <Icon name="x" size="sm" />
-          </button>
+          />
         </header>
 
         <Show when={props.state.error}>
@@ -867,17 +860,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 />
 
                 <VaultSection
-                  state={sections.vault}
                   shown={shown() === "vault"}
                   vault={props.state.vault}
-                  bots={props.state.bots}
                   status={props.state.vaultStatus}
                   busy={props.state.busy}
-                  error={props.state.error}
                   onRefresh={props.actions.onRefreshVault}
-                  onVaultRemove={props.actions.onVaultRemove}
-                  onVaultUpdate={props.actions.onVaultUpdate}
-                  onVaultReplace={props.actions.onVaultReplace}
+                  onOpenVault={props.actions.onOpenVault}
                   onNote={showNote}
                 />
 

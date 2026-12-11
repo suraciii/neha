@@ -16,7 +16,7 @@ pub use neha_host::hosting::{
     AdminSpaceCreditDetail, AdminSpaceView, AdminSpacesResponse, AdminUsageSummary,
     AdmissionSettings, AuthenticatorSetup, BillingConfigResponse, ConnectPairResponse,
     ConnectPairState, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
-    DeviceApprovalResponse, HostAccount, HostInvitation, HostSpace, InvitationsResponse,
+    DeviceApprovalResponse, HostAccount, HostInvitation, HostMe, HostSpace, InvitationsResponse,
     MailTestResponse, SessionView, SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use neha_space::commands::plane::DepartureImpact;
@@ -465,6 +465,17 @@ struct EmailVerification {
     verification_required: bool,
 }
 
+/// The answer to a request to change the deployment Account's email.
+#[derive(Deserialize)]
+pub struct EmailChangeAnswer {
+    /// Whether the deployment sent a six-digit code to the new address.
+    #[serde(default)]
+    pub sent: bool,
+    /// The Account, when the address changed without a code.
+    #[serde(default)]
+    pub account: Option<HostAccount>,
+}
+
 /// An error answer whose fields a caller reads.
 #[derive(Deserialize)]
 struct RefusalAnswer {
@@ -729,6 +740,24 @@ pub async fn spaces(credential: &HostCredential) -> Result<Vec<SpaceView>> {
 
 /// Returns the Account and live Operator flag for the saved Host Session.
 pub async fn me(credential: &HostCredential) -> Result<HostAccount> {
+    me_response(credential)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not return the Account")
+}
+
+/// Returns the Account and the security facts a credential change reads.
+pub async fn account_security(credential: &HostCredential) -> Result<HostMe> {
+    me_response(credential)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not return the Account")
+}
+
+/// Reads `/api/host/me` for the saved Host Session.
+async fn me_response(credential: &HostCredential) -> Result<reqwest::Response> {
     let response = client()
         .get(format!("{}/api/host/me", credential.url))
         .bearer_auth(&credential.token)
@@ -739,11 +768,7 @@ pub async fn me(credential: &HostCredential) -> Result<HostAccount> {
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         bail!(client::SESSION_ENDED);
     }
-    accepted(response)
-        .await?
-        .json()
-        .await
-        .context("the deployment did not return the Account")
+    accepted(response).await
 }
 
 /// Lists the Account's live Host Sessions.
@@ -843,6 +868,49 @@ pub async fn change_password(credential: &HostCredential, current: &str, new: &s
         .post(format!("{}/api/host/password/change", credential.url))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"current": current, "new": new}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Asks the deployment to move this Account's email to a new address.
+pub async fn request_email_change(
+    credential: &HostCredential,
+    body: &serde_json::Value,
+) -> Result<EmailChangeAnswer> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/email/change/request", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer the email change")
+}
+
+/// Confirms the new address with the six-digit code. A `202` (the address
+/// changed but ending the other Space credentials is still pending) is success.
+pub async fn confirm_email_change(
+    credential: &HostCredential,
+    email: &str,
+    code: &str,
+) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/email/change/confirm", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({"email": email, "code": code}))
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -2426,6 +2494,21 @@ pub(crate) struct HostRefusal {
 }
 
 impl HostRefusal {
+    /// One refusal for a classification test.
+    #[cfg(test)]
+    pub(crate) fn for_test(status: reqwest::StatusCode) -> Self {
+        Self {
+            status,
+            code: String::new(),
+            message: String::new(),
+        }
+    }
+
+    /// The HTTP status the deployment answered with.
+    pub(crate) fn status(&self) -> reqwest::StatusCode {
+        self.status
+    }
+
     /// Whether the deployment rejected the saved Session itself.
     pub(crate) fn is_unauthorized(&self) -> bool {
         self.status == reqwest::StatusCode::UNAUTHORIZED

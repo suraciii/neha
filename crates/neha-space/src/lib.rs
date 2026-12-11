@@ -71,7 +71,14 @@ pub mod compute_meter;
 pub(crate) mod computer;
 pub mod computer_link;
 mod conversation;
-pub use neha_mcp::mcp;
+pub mod mcp {
+    pub use neha_mcp::mcp::*;
+
+    mod refresh;
+    pub(crate) use refresh::{
+        McpCredentialError, ResolvedMcpCredential, refresh_after_rejection, resolve_mcp_bearer,
+    };
+}
 pub mod model;
 pub use model::catalog;
 #[doc(hidden)]

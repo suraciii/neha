@@ -158,6 +158,7 @@ describe("App roster", () => {
       "All Tasks",
       "Automations",
       "Plugins",
+      "Vault",
     ]);
     expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
     expect(view.container.querySelector(".roster .notify")).toBeNull();

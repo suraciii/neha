@@ -115,10 +115,14 @@ export default function DesktopLauncher() {
     const stopChanges = list?.onChanged(() => {
       void load();
     });
+    // The native menu and tray change Remote Access even while this chooser is
+    // the visible view, so its summary row follows every broadcast directly.
+    const stopRemote = launcher?.onRemoteAccessChanged?.((next) => setRemoteSummary(next));
     void load();
     return () => {
       stopTheme();
       stopChanges?.();
+      stopRemote?.();
     };
   });
 

@@ -3,7 +3,6 @@ import type { VaultFieldSpec, VaultSchema } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isMultilineField, isSecretField } from "@/shared/lib/vault";
 import Button from "@/shared/ui/Button";
-import CheckRow from "@/shared/ui/CheckRow";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import "./VaultFieldForm.css";
@@ -54,8 +53,11 @@ function VaultField(props: VaultFieldProps) {
     ].filter((id): id is string => id !== null);
     return ids.length > 0 ? ids.join(" ") : undefined;
   };
-  const description = () =>
-    props.spec.description && props.spec.type !== "boolean" ? props.spec.description : null;
+  const description = () => props.spec.description ?? null;
+  // The field title is the control's accessible name: it has no label element
+  // of its own, so a generated value input would otherwise be announced as an
+  // unnamed text box.
+  const ariaLabel = () => t("vault.field.ariaValue", { title: props.spec.title });
 
   function typedValue(): string {
     if (props.value === undefined || props.value === null) return "";
@@ -84,20 +86,22 @@ function VaultField(props: VaultFieldProps) {
 
   return (
     <div class="field vault-field">
-      <span class="field__label">
-        <span class="vault-field__title">{props.spec.title}</span>
-        <Show when={secret()}>
-          <span class="vault-field__seal" title={t("vault.field.secretTitle")}>
-            <Icon name="lock" size="sm" />
-            <span class="vault-field__sr">{t("vault.field.secretTitle")}</span>
-          </span>
-        </Show>
-        <Show when={props.required}>
-          <span class="vault-field__required" aria-hidden="true">
-            *
-          </span>
-        </Show>
-      </span>
+      <Show when={props.spec.type !== "boolean"}>
+        <span class="field__label">
+          <span class="vault-field__title">{props.spec.title}</span>
+          <Show when={secret()}>
+            <span class="vault-field__seal" title={t("vault.field.secretTitle")}>
+              <Icon name="lock" size="sm" />
+              <span class="vault-field__sr">{t("vault.field.secretTitle")}</span>
+            </span>
+          </Show>
+          <Show when={props.required}>
+            <span class="vault-field__required" aria-hidden="true">
+              *
+            </span>
+          </Show>
+        </span>
+      </Show>
       <Show
         when={props.spec.type === "boolean"}
         fallback={
@@ -113,6 +117,8 @@ function VaultField(props: VaultFieldProps) {
                     type={secret() ? (props.reveal ? "text" : "password") : inputType(props.spec)}
                     value={secret() ? props.secretValue : typedValue()}
                     disabled={props.disabled}
+                    ariaLabel={ariaLabel()}
+                    step={props.spec.type === "number" ? "any" : undefined}
                     ariaRequired={props.required}
                     autocomplete={secret() ? "off" : undefined}
                     ariaInvalid={props.error !== null}
@@ -128,6 +134,7 @@ function VaultField(props: VaultFieldProps) {
                   rows={6}
                   value={secret() ? props.secretValue : typedValue()}
                   disabled={props.disabled}
+                  ariaLabel={ariaLabel()}
                   ariaRequired={props.required}
                   ariaInvalid={props.error !== null}
                   ariaDescribedBy={describedBy()}
@@ -146,6 +153,7 @@ function VaultField(props: VaultFieldProps) {
                 name={props.id}
                 value={typedValue()}
                 disabled={props.disabled}
+                ariaLabel={ariaLabel()}
                 ariaRequired={props.required}
                 ariaInvalid={props.error !== null}
                 ariaDescribedBy={describedBy()}
@@ -160,15 +168,28 @@ function VaultField(props: VaultFieldProps) {
           </Show>
         }
       >
-        <CheckRow
-          label={props.spec.title}
-          note={props.spec.description ?? undefined}
-          name={props.id}
-          checked={props.value === true}
-          status=""
-          disabled={props.disabled}
-          onChange={(checked) => props.onChange(checked)}
-        />
+        <label class="check">
+          <input
+            id={props.id}
+            name={props.id}
+            type="checkbox"
+            checked={props.value === true}
+            disabled={props.disabled}
+            aria-label={props.spec.title}
+            aria-required={props.required ? "true" : undefined}
+            aria-invalid={props.error !== null ? "true" : undefined}
+            aria-describedby={describedBy()}
+            onChange={(event) => props.onChange(event.currentTarget.checked)}
+          />
+          <span class="vault-field__title">
+            {props.spec.title}
+            <Show when={props.required}>
+              <span class="vault-field__required" aria-hidden="true">
+                *
+              </span>
+            </Show>
+          </span>
+        </label>
       </Show>
       <Show when={description()}>
         {(hint) => (

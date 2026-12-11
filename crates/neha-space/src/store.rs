@@ -808,6 +808,13 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         name: String,
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Replaces one sealed secret only while it still holds `expected`.
+    fn replace_secret<'a>(
+        &'a self,
+        name: &'a str,
+        expected: &'a [u8],
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'a, Result<bool, StoreError>>;
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>>;
     fn secrets_for<'a>(
         &'a self,
@@ -1903,6 +1910,23 @@ impl Store {
         ciphertext: Vec<u8>,
     ) -> Result<(), StoreError> {
         self.backend.put_secret(name, ciphertext).await
+    }
+
+    /// Replaces one sealed auxiliary secret only while it still holds
+    /// `expected`.
+    ///
+    /// The compare and the write are one statement, so a caller that read the
+    /// row earlier cannot overwrite a concurrent rotation, sign-in, or delete
+    /// that landed in between.
+    pub(crate) async fn replace_secret(
+        &self,
+        name: &str,
+        expected: &[u8],
+        ciphertext: Vec<u8>,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .replace_secret(name, expected, ciphertext)
+            .await
     }
 
     /// Returns the stored ciphertext for one auxiliary secret.

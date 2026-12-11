@@ -150,6 +150,39 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     }
   }
 
+  // A pushed view is the shell's saved state. Stale save status belongs to the
+  // state it replaced, so it goes; unsaved edits stay, and the switch follows
+  // the shell only when the shell's own enabled state changed (for example a
+  // menu "Turn off"), never on an unrelated preference push.
+  function applyPushed(next: RemoteAccessView): void {
+    setSaveError(null);
+    setSaveWarning(null);
+    setSaveNote(null);
+    setPendingRetry(null);
+    setPortError(null);
+    if (dirty()) {
+      const current = view();
+      const savedEnabledChanged = current !== null && current.enabled !== next.enabled;
+      setView(next);
+      if (savedEnabledChanged) setEnabled(next.enabled);
+      // The chooser's summary is the shell's saved state, not the draft, so it
+      // must follow a push even while this form holds unsaved edits.
+      props.onStatusChange?.(next);
+      return;
+    }
+    apply(next);
+  }
+
+  // A shell that broadcasts a change without the new view leaves this page to
+  // read it through the regular bridge call.
+  function refreshFromPush(next?: RemoteAccessView): void {
+    if (next === undefined || next === null) {
+      void load();
+      return;
+    }
+    applyPushed(next);
+  }
+
   onSettled(() => {
     void load().finally(() => {
       queueMicrotask(() => {
@@ -157,6 +190,10 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
         title?.focus();
       });
     });
+    // The native menu and tray broadcast their saves, so an open page reflects
+    // a "Turn off Remote Access" without a reload. An older shell omits the
+    // subscription.
+    return props.launcher.onRemoteAccessChanged?.((next) => refreshFromPush(next));
   });
 
   function toggleEnabled(next: boolean): void {
@@ -173,9 +210,22 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     if (!savedEnabled()) setSecurityHint(true);
   }
 
+  // Enter in a text field submits the settings, the way the form's own Save
+  // control does.
+  function submitOnEnter(event: KeyboardEvent): void {
+    if (event.key !== "Enter") return;
+    const target = event.currentTarget;
+    if (!(target instanceof HTMLInputElement) || target.form === null) return;
+    event.preventDefault();
+    target.form.requestSubmit();
+  }
+
   async function submitConfig(config: RemoteAccessConfig): Promise<void> {
     const write = props.launcher.setRemoteAccess;
     if (!write || saving()) return;
+    // The shell broadcasts the saved view around this call, and the push may
+    // land before the answer does; capture the view being replaced first.
+    const previous = view();
     setSaving(true);
     setSaveError(null);
     setSaveWarning(null);
@@ -188,7 +238,6 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
         setPendingRetry(null);
         return;
       }
-      const previous = view();
       apply(result.view);
       if (typeof result.warning === "string" && result.warning !== "") {
         // The settings were saved, but the Local Space did not come back. The
@@ -200,15 +249,18 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       }
       setPendingRetry(null);
       setSecurityHint(false);
-      // The shell restarts a running Local Space when the network settings it
-      // listens on change. A view that came back stopped says the same thing.
+      // The note follows the shell's own restart rule: an on/off change, or a
+      // change to what a running, enabled Space listens on. A draft saved while
+      // Remote Access is off (or only the sleep setting changed) restarts
+      // nothing.
       const restart =
-        previous?.running === true &&
-        (result.view.running === false ||
-          previous.enabled !== result.view.enabled ||
-          previous.externalOrigin !== result.view.externalOrigin ||
-          previous.port !== result.view.port ||
-          previous.trustedProxies !== result.view.trustedProxies);
+        previous !== null &&
+        previous.running === true &&
+        (previous.enabled !== result.view.enabled ||
+          (result.view.enabled &&
+            (previous.externalOrigin !== result.view.externalOrigin ||
+              previous.port !== result.view.port ||
+              previous.trustedProxies !== result.view.trustedProxies)));
       setSaveNote(t(restart ? "desktop.remoteAccess.savedRestart" : "desktop.remoteAccess.saved"));
     } catch {
       setSaveError(t("desktop.remoteAccess.failed"));
@@ -343,6 +395,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                     setExternalOrigin(event.currentTarget.value);
                     setTestMessage(null);
                   }}
+                  onKeyDown={submitOnEnter}
                 />
                 <Show when={props.launcher.testRemoteAccess}>
                   <button
@@ -368,14 +421,20 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
               </Show>
             </div>
 
-            <CheckRow
-              label={t("desktop.remoteAccess.preventSleep")}
-              note={t("desktop.remoteAccess.quitNote")}
-              name="remote_access_prevent_sleep"
-              checked={preventSleep()}
-              status=""
-              onChange={setPreventSleep}
-            />
+            <div class="field">
+              <label class="check">
+                <input
+                  type="checkbox"
+                  name="remote_access_prevent_sleep"
+                  checked={preventSleep()}
+                  onChange={(event) => setPreventSleep(event.currentTarget.checked)}
+                />
+                <span>{t("desktop.remoteAccess.preventSleep")}</span>
+              </label>
+              <Show when={view()?.quitOnClose === true}>
+                <span class="field__hint">{t("desktop.remoteAccess.quitNote")}</span>
+              </Show>
+            </div>
           </Show>
 
           <Show when={saveError()}>
@@ -434,6 +493,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                         setPort(event.currentTarget.value);
                         setPortError(null);
                       }}
+                      onKeyDown={submitOnEnter}
                     />
                     <Show when={portError()}>
                       {(message) => (
@@ -455,6 +515,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                       spellcheck={false}
                       value={trustedProxies()}
                       onInput={(event) => setTrustedProxies(event.currentTarget.value)}
+                      onKeyDown={submitOnEnter}
                     />
                     <span class="field__hint">{t("desktop.remoteAccess.proxiesHint")}</span>
                   </label>

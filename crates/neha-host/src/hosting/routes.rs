@@ -26,7 +26,7 @@ use neha_space::identity::SessionClient;
 use super::mail::{MailLocale, MailTestError};
 use super::{
     AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminSpaceCreditDetail, ControlPlane,
-    EmailOtpOutcome, HostAccount, HostSession, HostSpace, HostingError,
+    EmailChangeOutcome, EmailOtpOutcome, HostAccount, HostSession, HostSpace, HostingError,
     SpaceInvitationRegistration,
 };
 
@@ -88,6 +88,8 @@ pub(super) fn router(hosting: Arc<ControlPlane>) -> Router {
             post(request_account_email_verification),
         )
         .route("/api/host/email/verify", post(verify_account_email))
+        .route("/api/host/email/change/request", post(request_email_change))
+        .route("/api/host/email/change/confirm", post(confirm_email_change))
         .route("/api/host/logout", post(logout))
         .route("/api/host/sessions", get(list_sessions))
         .route("/api/host/sessions/{id}", delete(revoke_session))
@@ -356,6 +358,16 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::EmailTaken) => {
                 Self::forbidden("that email is already registered")
             }
+            HostingError::EmailTaken => Self {
+                status: StatusCode::CONFLICT,
+                code: "email_taken",
+                message: "that email is already registered".to_owned(),
+            },
+            HostingError::EmailUnchanged => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "email_unchanged",
+                message: "that is already your email".to_owned(),
+            },
             HostingError::Host(super::HostError::UsernameTaken) => {
                 Self::forbidden("that username is already registered")
             }
@@ -450,6 +462,11 @@ impl From<HostingError> for HostApiError {
             }
             HostingError::PasswordTooShort => Self::password_too_short(),
             HostingError::InvalidCurrentPassword => Self::invalid_current_password(),
+            HostingError::InvalidAuthenticatorCode => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid_authenticator_code",
+                message: "the authenticator code is not correct".to_owned(),
+            },
             HostingError::Host(super::HostError::InvalidEmail) => Self::invalid_email(),
             HostingError::Host(super::HostError::InvalidUsername(message)) => {
                 Self::invalid_username(message)
@@ -770,6 +787,21 @@ struct VerifyAccountEmail {
 }
 
 #[derive(Deserialize)]
+struct RequestEmailChange {
+    email: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    totp: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConfirmEmailChange {
+    email: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
 struct CreateInvitationRequest {
     quota: u32,
 }
@@ -873,10 +905,10 @@ pub use neha_host_api::routes::{
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
     AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
-    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe,
-    HostSpaceMemberView, HostSpaceMembersResponse, InvitationsResponse, MailTestResponse,
-    SessionView, SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse,
-    UrlResponse,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
+    EmailChangeResponse, HostMe, HostSpaceMemberView, HostSpaceMembersResponse,
+    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete,
+    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 
 pub(super) fn account_json(account: &HostAccount) -> Value {
@@ -997,6 +1029,12 @@ async fn config(
         .request_origin(&headers)
         .map(|origin| origin.origin)
         .unwrap_or_else(|| hosting.public_origin());
+    // The base domain answers for the origin this request reached: an
+    // external client must not learn this machine's loopback hostname.
+    let domain = reqwest::Url::parse(&request_origin)
+        .ok()
+        .and_then(|origin| origin.host_str().map(str::to_owned))
+        .unwrap_or_else(|| hosting.domain().to_owned());
     let billing = hosting.store().deployment_config().await?;
     Ok(Json(DeploymentConfig {
         initialized,
@@ -1015,7 +1053,7 @@ async fn config(
         default_space_id,
         space_name,
         root_origin: request_origin.clone(),
-        domain: hosting.domain().to_owned(),
+        domain,
         origin: request_origin,
         external_origin: hosting.external_origin().map(str::to_owned),
         deployment_mode: Some(
@@ -1313,6 +1351,13 @@ async fn start_device_login(
     let started = hosting
         .start_device_login(source, client, &token_hash, &poll_hash)
         .await?;
+    // A remote command line must receive a link another device can open. The
+    // request's own origin names that device's route; only the fallback (a
+    // request without a Host) uses the sharing origin.
+    let verification_origin = hosting
+        .request_origin(&headers)
+        .map(|origin| origin.origin)
+        .unwrap_or_else(|| hosting.sharing_origin());
     Ok(Json(json!({
         "device": started.device,
         "code": started.code,
@@ -1320,7 +1365,7 @@ async fn start_device_login(
         "interval": neha_space::identity::PAIRING_POLL_SECS,
         "verification_url": format!(
             "{}/device?code={}",
-            hosting.public_origin(),
+            verification_origin.trim_end_matches('/'),
             neha_space::identity::display_code(&started.code)
         ),
     })))
@@ -1527,10 +1572,24 @@ async fn poll_browser_connect(
         return Err(HostApiError::not_found("no such connect request"));
     }
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
-    let mut response = match hosting
-        .poll_browser_connect(source, &device, secret)
-        .await?
-    {
+    let polled = match hosting.poll_browser_connect(source, &device, secret).await {
+        Ok(polled) => polled,
+        Err(error) => {
+            // A decided or unknown request can never poll again; drop the
+            // binding with the refusal. Transient failures keep it for a
+            // retry after the phone has its answer.
+            let terminal = matches!(
+                error,
+                HostingError::NotFound(_) | HostingError::Forbidden(_)
+            );
+            let mut response = HostApiError::from(error).into_response();
+            if terminal {
+                set_cookie(&mut response, connect_cookie_cleared(secure));
+            }
+            return Ok(response);
+        }
+    };
+    let mut response = match polled {
         super::connect::ConnectPoll::Pending => Json(BrowserConnectPolled {
             status: "pending".to_owned(),
             account: None,
@@ -1679,6 +1738,67 @@ async fn verify_account_email(
         .verify_account_email(&authed.account, &request.code)
         .await?;
     Ok(Json(account_json(&account)))
+}
+
+async fn request_email_change(
+    State(hosting): State<Arc<ControlPlane>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    authed: HostAuthed,
+    Json(request): Json<RequestEmailChange>,
+) -> Result<Json<EmailChangeResponse>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let outcome = hosting
+        .request_email_change(
+            source,
+            &authed.account,
+            authed.session.id,
+            &request.email,
+            request.password.as_deref(),
+            request.totp.as_deref(),
+            mail_locale(&headers),
+        )
+        .await?;
+    Ok(Json(match outcome {
+        EmailChangeOutcome::CodeSent => EmailChangeResponse {
+            sent: true,
+            account: None,
+        },
+        EmailChangeOutcome::Changed(account) => EmailChangeResponse {
+            sent: false,
+            account: Some(account),
+        },
+    }))
+}
+
+async fn confirm_email_change(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<ConfirmEmailChange>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    match hosting
+        .confirm_email_change(
+            &authed.account,
+            authed.session.id,
+            &request.email,
+            &request.code,
+            mail_locale(&headers),
+        )
+        .await
+    {
+        Ok(account) => Ok(Json(account_json(&account)).into_response()),
+        Err(super::HostingError::NotificationPending) => Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({"notification": "pending"})),
+        )
+            .into_response()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn logout(

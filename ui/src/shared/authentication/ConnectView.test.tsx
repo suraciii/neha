@@ -58,6 +58,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   sessionStorage.clear();
+  localStorage.removeItem("neha.deploymentMode");
 });
 
 function renderView(overrides: Partial<DeploymentConfig> = {}) {
@@ -257,6 +258,249 @@ describe("ConnectView", () => {
 
     expect(view.getByText("Too many attempts. Try again shortly.")).toBeTruthy();
     expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("shows the Local offline state when the phone cannot reach the computer", async () => {
+    vi.spyOn(api, "connectStart").mockRejectedValue(new TypeError("Failed to fetch"));
+    const view = renderView();
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" })),
+    );
+    await Promise.resolve();
+    flush();
+
+    expect(view.getByText("This computer cannot be reached.")).toBeTruthy();
+    expect(view.getByText(/may be offline or asleep/)).toBeTruthy();
+    expect(
+      view.getByRole("link", { name: "Sign in with a password instead" }).getAttribute("href"),
+    ).toBe("/login");
+    expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(view.queryByText("Could not connect")).toBeNull();
+  });
+
+  it("treats a proxy's 503 as the Local offline state", async () => {
+    vi.spyOn(api, "connectStart").mockRejectedValue(
+      new ApiError(503, "unavailable", "upstream is down"),
+    );
+    const view = renderView();
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" })),
+    );
+    await Promise.resolve();
+    flush();
+
+    expect(view.getByText("This computer cannot be reached.")).toBeTruthy();
+    expect(view.getByText(/may be offline or asleep/)).toBeTruthy();
+  });
+
+  it("keeps the generic failure when a supplied Hosted config leaves the mode out", async () => {
+    localStorage.setItem("neha.deploymentMode", "local");
+    vi.spyOn(api, "connectStart").mockRejectedValue(new TypeError("Failed to fetch"));
+    const view = renderView({ deployment_mode: undefined });
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" })),
+    );
+    await Promise.resolve();
+    flush();
+
+    // A supplied configuration is authoritative: no mode there means Hosted,
+    // even when an older visit cached "local" on this origin.
+    expect(view.getByText("Could not connect")).toBeTruthy();
+    expect(view.queryByText("This computer cannot be reached.")).toBeNull();
+  });
+
+  it("falls back to the remembered Local mode only when no config was supplied", async () => {
+    localStorage.setItem("neha.deploymentMode", "local");
+    vi.spyOn(api, "connectStart").mockRejectedValue(new TypeError("Failed to fetch"));
+    const view = render(() => <ConnectView config={null} pair="nonce-1" onAuthed={() => {}} />);
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" })),
+    );
+    await Promise.resolve();
+    flush();
+
+    expect(view.getByText("This computer cannot be reached.")).toBeTruthy();
+    expect(view.getByText(/may be offline or asleep/)).toBeTruthy();
+  });
+
+  it("turns a Local poll's 502 into the offline state", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "connectStart").mockResolvedValue({ ...started, interval: 1 });
+    vi.spyOn(api, "connectPoll").mockRejectedValue(
+      new ApiError(502, "bad_gateway", "the proxy lost the Space"),
+    );
+    const view = renderView();
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" })),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    flush();
+
+    expect(view.getByText("This computer cannot be reached.")).toBeTruthy();
+  });
+
+  it("resumes the started request after a poll network failure", async () => {
+    vi.useFakeTimers();
+    const start = vi
+      .spyOn(api, "connectStart")
+      .mockResolvedValue({ ...started, device: "device-1", interval: 1 });
+    const poll = vi
+      .spyOn(api, "connectPoll")
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue({ status: "pending" });
+    const view = renderView();
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" })),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    await vi.advanceTimersByTimeAsync(1_000);
+    flush();
+    expect(view.getByText("This computer cannot be reached.")).toBeTruthy();
+    expect(start).toHaveBeenCalledOnce();
+
+    // Retry resumes the request already on the computer's screen: the code
+    // stays, the binding is untouched, and only the poll continues.
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    expect(view.getByText("ABCD-1234")).toBeTruthy();
+    expect(start).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    flush();
+    expect(poll).toHaveBeenCalledTimes(2);
+    expect(poll).toHaveBeenLastCalledWith("device-1");
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it("resumes a started request even when the configuration could not be read", async () => {
+    vi.useFakeTimers();
+    const retryConfig = vi.fn();
+    const start = vi
+      .spyOn(api, "connectStart")
+      .mockResolvedValue({ ...started, device: "device-1", interval: 1 });
+    const poll = vi
+      .spyOn(api, "connectPoll")
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue({ status: "pending" });
+    const view = render(() => (
+      <ConnectView config={null} pair="nonce-1" onAuthed={() => {}} onRetryConfig={retryConfig} />
+    ));
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" })),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    await vi.advanceTimersByTimeAsync(1_000);
+    flush();
+    // No local mode is known, so the failure is generic, but the code on the
+    // computer is still the one this page started.
+    expect(view.getByText("Could not connect")).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    // Retry must not remount the view through a configuration read: that would
+    // discard the device the computer is still showing.
+    expect(retryConfig).not.toHaveBeenCalled();
+    expect(view.getByText("ABCD-1234")).toBeTruthy();
+    expect(start).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    flush();
+    expect(poll).toHaveBeenCalledTimes(2);
+    expect(poll).toHaveBeenLastCalledWith("device-1");
+  });
+
+  it("starts a new ceremony when no request was started", async () => {
+    vi.useFakeTimers();
+    const start = vi
+      .spyOn(api, "connectStart")
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue({ ...started, device: "device-2", interval: 60 });
+    vi.spyOn(api, "connectPoll").mockResolvedValue({ status: "pending" });
+    const view = renderView();
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" })),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(view.getByText("This computer cannot be reached.")).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(view.getByText("ABCD-1234")).toBeTruthy();
+  });
+
+  it("starts a new ceremony after the request is gone", async () => {
+    vi.useFakeTimers();
+    const start = vi
+      .spyOn(api, "connectStart")
+      .mockResolvedValueOnce({ ...started, device: "device-1", interval: 1 })
+      .mockResolvedValueOnce({ ...started, device: "device-2", interval: 1 });
+    const poll = vi
+      .spyOn(api, "connectPoll")
+      .mockRejectedValue(new ApiError(404, "not_found", "the request is gone"));
+    const view = renderView();
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" })),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    await vi.advanceTimersByTimeAsync(1_000);
+    flush();
+    expect(view.getByText("This code expired")).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Request a new code" })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(start).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    flush();
+    expect(poll).toHaveBeenLastCalledWith("device-2");
+  });
+
+  it("keeps the generic failure on a Hosted Space", async () => {
+    vi.spyOn(api, "connectStart").mockRejectedValue(new TypeError("Failed to fetch"));
+    const view = renderView({ deployment_mode: "standalone" });
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" })),
+    );
+    await Promise.resolve();
+    flush();
+
+    expect(view.getByText("Could not connect")).toBeTruthy();
+    expect(view.queryByText("This computer cannot be reached.")).toBeNull();
+  });
+
+  it("starts offline when the configuration could not be read, and retries the read", async () => {
+    const retry = vi.fn();
+    const start = vi.spyOn(api, "connectStart");
+    const view = render(() => (
+      <ConnectView
+        config={null}
+        pair="nonce-1"
+        onAuthed={() => {}}
+        initiallyOffline
+        onRetryConfig={retry}
+      />
+    ));
+
+    expect(view.getByText("This computer cannot be reached.")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+
+    expect(retry).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("stops polling when the page goes away", async () => {

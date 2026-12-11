@@ -15,6 +15,7 @@ describe("an unreachable Space", () => {
   useView();
 
   it("keeps the shell and offers a retry instead of the sign-in form", async () => {
+    localStorage.clear();
     vi.spyOn(api, "deploymentConfig").mockResolvedValue({
       initialized: true,
       ux_mode: "single",
@@ -47,7 +48,7 @@ describe("an unreachable Space", () => {
 
   it("names the computer a Local Space runs on", async () => {
     history.replaceState({}, "", "/");
-    sessionStorage.clear();
+    localStorage.clear();
     vi.spyOn(api, "deploymentConfig").mockResolvedValue({
       initialized: true,
       ux_mode: "single",
@@ -72,6 +73,24 @@ describe("an unreachable Space", () => {
     await waitFor(() => expect(view.container.querySelector(".offline")).toBeTruthy());
     expect(view.container.textContent).toContain("may be offline or asleep");
     expect(view.container.textContent).toContain("Wake it");
+    localStorage.clear();
+  });
+
+  it("remembers a Local Space across a cold start that only has localStorage", async () => {
+    // A phone's installed client starts a new tab with an empty session store;
+    // only the persistent, non-sensitive mode survives.
+    history.replaceState({}, "", "/");
+    localStorage.clear();
     sessionStorage.clear();
+    localStorage.setItem("neha.deploymentMode", "local");
+    vi.spyOn(api, "deploymentConfig").mockRejectedValue(new TypeError("Failed to fetch"));
+    vi.spyOn(api, "me").mockRejectedValue(new TypeError("Failed to fetch"));
+    const view = render(() => <App />);
+
+    await waitFor(() => expect(view.container.querySelector(".offline")).toBeTruthy());
+    expect(sessionStorage.getItem("neha.deploymentMode")).toBeNull();
+    expect(view.container.textContent).toContain("may be offline or asleep");
+    expect(view.container.textContent).toContain("Wake it");
+    localStorage.clear();
   });
 });

@@ -27,7 +27,7 @@ export interface JoinViewProps {
   setInviteCode: (value: string) => void;
   setCodeInput: (element: HTMLInputElement) => void;
   updateInviteEmail: (value: string) => void;
-  sendInviteCode: () => void;
+  sendInviteCode: () => Promise<boolean>;
   acceptInvitation: (event: SubmitEvent) => void;
   redeemInvitation: (event: SubmitEvent) => void;
   switchInviteMode: (login: boolean) => void;
@@ -41,9 +41,8 @@ export default function JoinView(props: JoinViewProps) {
     () => cooldown.reset(),
   );
 
-  function sendCode() {
-    cooldown.start();
-    props.sendInviteCode();
+  async function sendCode() {
+    if (await props.sendInviteCode()) cooldown.start();
   }
 
   // Append the wait to the button's own words so both labels keep their
@@ -138,7 +137,7 @@ export default function JoinView(props: JoinViewProps) {
                     <button
                       class="btn btn--quiet host__send-code"
                       type="button"
-                      onClick={sendCode}
+                      onClick={() => void sendCode()}
                       disabled={props.busy || cooldown.active()}
                       aria-controls={props.inviteCodeSent ? "host-invite-code" : undefined}
                     >

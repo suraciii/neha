@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import type { createInstallFlow } from "../model/installFlow";
+import type { ServerOAuthInfo } from "../model/library";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
 
@@ -11,6 +12,14 @@ export interface AddFlowViewProps {
   isAdmin: boolean;
   members: number;
   busy: boolean;
+  onOAuthInfo: (server: string, refresh?: boolean) => Promise<ServerOAuthInfo | null>;
+  onOAuthClientSet: (
+    server: string,
+    clientId: string,
+    clientSecret: string | null,
+    scopes: string | null,
+  ) => Promise<boolean>;
+  onOAuthClientClear: (server: string) => Promise<boolean>;
   onViewDetails: (plugin: string) => void;
 }
 
@@ -51,7 +60,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
         </div>
         <p class="library__description">{t("plugins.add.failedHint")}</p>
         <div class="library__actions plugin-flow__actions">
-          <button class="btn btn--quiet btn--compact" type="button" onClick={done}>
+          <button class="btn btn--quiet btn--sm" type="button" onClick={done}>
             {t("plugins.add.back")}
           </button>
         </div>
@@ -73,6 +82,9 @@ export default function AddFlowView(props: AddFlowViewProps) {
           onSignIn={async (server) => props.flow.actions.signIn(server)}
           onConnect={props.flow.actions.connect}
           onRetry={props.flow.actions.retry}
+          onOAuthInfo={props.onOAuthInfo}
+          onOAuthClientSet={props.onOAuthClientSet}
+          onOAuthClientClear={props.onOAuthClientClear}
         />
       </Show>
 
@@ -96,7 +108,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
               <Show when={props.flow.bots().length > 1}>
                 <div class="library__actions plugin-flow__actions">
                   <button
-                    class="btn btn--quiet btn--compact"
+                    class="btn btn--quiet btn--sm"
                     type="button"
                     disabled={props.busy}
                     onClick={() => void props.flow.actions.enableAll()}
@@ -116,7 +128,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
                 {t("plugins.add.enabledFor", { bot: bot() })}
               </span>
               <button
-                class="btn btn--quiet btn--compact"
+                class="btn btn--quiet btn--sm"
                 type="button"
                 disabled={props.busy}
                 onClick={() => void props.flow.actions.undoAutomatic()}
@@ -130,18 +142,13 @@ export default function AddFlowView(props: AddFlowViewProps) {
 
       <Show when={props.flow.step() === "enable" || props.flow.step() === "connect"}>
         <div class="library__actions plugin-flow__actions">
-          <button
-            class="btn btn--quiet btn--compact"
-            type="button"
-            disabled={props.busy}
-            onClick={done}
-          >
+          <button class="btn btn--quiet btn--sm" type="button" disabled={props.busy} onClick={done}>
             {t("plugins.add.done")}
           </button>
           <Show when={props.flow.packageView()?.plugin}>
             {(_plugin) => (
               <button
-                class="btn btn--quiet btn--compact"
+                class="btn btn--quiet btn--sm"
                 type="button"
                 disabled={props.busy}
                 onClick={() => viewDetails()}

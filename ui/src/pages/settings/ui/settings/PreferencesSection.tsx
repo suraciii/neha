@@ -1,10 +1,19 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ApprovalMode, InFlightMode } from "@/shared/api";
-import { locale, type MessageKey, setLocale, t } from "@/shared/i18n";
+import {
+  type Locale,
+  locale,
+  type MessageKey,
+  SUPPORTED_LOCALES,
+  setLocale,
+  t,
+} from "@/shared/i18n";
 import { runDetailsEnabled, setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
 import CheckRow from "@/shared/ui/CheckRow";
+import DetailRow from "@/shared/ui/DetailRow";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 
 const SENDING_CHOICES: {
   value: InFlightMode;
@@ -29,15 +38,9 @@ const SENDING_CHOICES: {
 const THEME_CHOICES: {
   value: ThemePreference;
   label: MessageKey;
-  hint?: MessageKey;
   icon: IconName;
 }[] = [
-  {
-    value: "system",
-    label: "settings.appearance.system",
-    hint: "settings.appearance.system.hint",
-    icon: "monitor",
-  },
+  { value: "system", label: "settings.appearance.system", icon: "monitor" },
   { value: "light", label: "settings.appearance.light", icon: "sun" },
   { value: "dark", label: "settings.appearance.dark", icon: "moon" },
 ];
@@ -102,78 +105,58 @@ export default function PreferencesSection(props: {
     <Show when={props.shown}>
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.preferences")}</h2>
-        <p class="settings-section__meta">{t("settings.preferences.note")}</p>
 
         <div class="settings-preferences__group">
-          <h3 class="panel__subtitle">{t("settings.appearance.choices")}</h3>
-          <div class="rows" role="radiogroup" aria-label={t("settings.appearance.choices")}>
-            <For each={THEME_CHOICES}>
-              {(choice) => (
-                <label class="row settings-choice">
-                  <span class="settings-choice__icon">
-                    <Icon name={choice.icon} size="sm" />
-                  </span>
-                  <span class="row__text">
-                    <span class="row__name">{t(choice.label)}</span>
-                    <Show when={choice.hint}>
-                      {(hint) => <span class="row__meta">{t(hint())}</span>}
-                    </Show>
-                  </span>
-                  <input
-                    class="settings-choice__input"
-                    type="radio"
-                    name="theme"
-                    value={choice.value}
-                    checked={themePreference() === choice.value}
-                    onChange={() => setTheme(choice.value)}
-                  />
-                </label>
-              )}
-            </For>
+          <div class="rows">
+            <DetailRow label={t("settings.appearance.choices")} class="detail-row--inline">
+              <SegmentedControl<ThemePreference>
+                label={t("settings.appearance.choices")}
+                value={themePreference()}
+                items={THEME_CHOICES.map((choice) => ({
+                  value: choice.value,
+                  label: t(choice.label),
+                  icon: choice.icon,
+                }))}
+                onChange={setTheme}
+              />
+            </DetailRow>
+            <DetailRow label={t("settings.preferences.language")} class="detail-row--inline">
+              <select
+                class="input input--sm select--inline"
+                name="language"
+                aria-label={t("settings.preferences.language")}
+                value={locale()}
+                onChange={(event) => setLocale(event.currentTarget.value as Locale)}
+              >
+                <For each={SUPPORTED_LOCALES}>
+                  {(item) => (
+                    <option value={item.value} lang={item.value}>
+                      {item.nativeLabel}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </DetailRow>
+            <CheckRow
+              label={t("settings.runDetails.label")}
+              note={t("settings.runDetails.note")}
+              name="run_details"
+              checked={runDetailsEnabled()}
+              status={
+                runDetailsEnabled()
+                  ? t("settings.general.state.on")
+                  : t("settings.general.state.off")
+              }
+              onChange={setRunDetailsEnabled}
+            />
           </div>
         </div>
 
         <div class="settings-preferences__group">
-          <h3 class="panel__subtitle">{t("settings.preferences.language")}</h3>
-          <div class="rows" role="radiogroup" aria-label={t("settings.preferences.language")}>
-            <label class="row settings-choice">
-              <span class="settings-choice__icon">
-                <Icon name="globe" size="sm" />
-              </span>
-              <span class="row__text">
-                <span class="row__name">{t("locale.name.en")}</span>
-              </span>
-              <input
-                class="settings-choice__input"
-                type="radio"
-                name="language"
-                value="en-US"
-                checked={locale() === "en-US"}
-                onChange={() => setLocale("en-US")}
-              />
-            </label>
-            <label class="row settings-choice">
-              <span class="settings-choice__icon">
-                <Icon name="globe" size="sm" />
-              </span>
-              <span class="row__text">
-                <span class="row__name">{t("locale.name.zh")}</span>
-              </span>
-              <input
-                class="settings-choice__input"
-                type="radio"
-                name="language"
-                value="zh-CN"
-                checked={locale() === "zh-CN"}
-                onChange={() => setLocale("zh-CN")}
-              />
-            </label>
+          <div class="settings-preferences__group-head">
+            <h3 class="panel__subtitle">{t("settings.sending.choices")}</h3>
+            <span class="badge badge--subtle">{t("settings.preferences.synced")}</span>
           </div>
-        </div>
-
-        <div class="settings-preferences__group">
-          <h3 class="panel__subtitle">{t("settings.sending.choices")}</h3>
-          <p class="panel__note">{t("settings.sending.stopNote")}</p>
           <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
             <For each={SENDING_CHOICES}>
               {(choice) => (
@@ -208,8 +191,10 @@ export default function PreferencesSection(props: {
         </div>
 
         <div class="settings-preferences__group">
-          <h3 class="panel__subtitle">{t("settings.approvals.choices")}</h3>
-          <p class="panel__note">{t("settings.approvals.note")}</p>
+          <div class="settings-preferences__group-head">
+            <h3 class="panel__subtitle">{t("settings.approvals.choices")}</h3>
+            <span class="badge badge--subtle">{t("settings.preferences.synced")}</span>
+          </div>
           <div class="rows" role="radiogroup" aria-label={t("settings.approvals.choices")}>
             <For each={APPROVAL_CHOICES}>
               {(choice) => (
@@ -251,24 +236,6 @@ export default function PreferencesSection(props: {
               {t("settings.approvals.unavailable")}
             </p>
           </Show>
-        </div>
-
-        <div class="settings-preferences__group">
-          <h3 class="panel__subtitle">{t("settings.runDetails.section")}</h3>
-          <div class="rows">
-            <CheckRow
-              label={t("settings.runDetails.label")}
-              note={t("settings.runDetails.note")}
-              name="run_details"
-              checked={runDetailsEnabled()}
-              status={
-                runDetailsEnabled()
-                  ? t("settings.general.state.on")
-                  : t("settings.general.state.off")
-              }
-              onChange={setRunDetailsEnabled}
-            />
-          </div>
         </div>
       </section>
     </Show>

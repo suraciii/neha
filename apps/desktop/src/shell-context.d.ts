@@ -155,6 +155,7 @@ export interface ShellContext {
   userDataDir?: () => any;
   wait?: (ms: any, signal: any) => any;
   waitForChildClose?: (child: any) => any;
+  waitForLocalSpaceTransitions?: () => Promise<any>;
   waitForLocalComputerApproval?: (session: any) => Promise<any>;
   watchForLocalLogin?: (origin: any) => any;
   watchTitle?: (entry: any) => any;
@@ -195,6 +196,8 @@ export interface ShellContext {
   localListening?: any;
   localOrigin?: any;
   localRecoveryTask?: any;
+  localSpaceNeedsStart?: any;
+  localSpaceTransitionsPending?: () => any;
   localUrl?: any;
   mainWindow?: any;
   model?: any;

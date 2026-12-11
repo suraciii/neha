@@ -33,7 +33,7 @@ import type {
   ThinkingLevel,
   User,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import { rollD20 } from "@/shared/lib/d20";
 import BotAvatar, {
   BOT_PICTURE_COLOURS,
@@ -59,16 +59,29 @@ import ComputerTab, {
 } from "./botPanel/ComputerTab";
 import Row from "./botPanel/Row";
 import RulesTab from "./botPanel/RulesTab";
+import VaultTab from "./botPanel/VaultTab";
 import PageViewer from "./PageViewer";
 import "./BotPanel.css";
 
 // The sections of the Bot's details, in the order the tabs show them.
 // Activity says what it is doing, Computer where it works and what it may do
-// there, Info who and what it is, and Rules & memory the rules and memory it
-// holds. Library is what the Bot made: its Pages and the Files it delivered.
-// Standing work is the schedules and Watchers the current protocol adds.
-const BASE_TABS = ["activity", "computer", "info", "rules", "library"] as const;
+// there, Vault the credentials it may use, Info who and what it is, and Rules &
+// memory the rules and memory it holds. Library is what the Bot made: its Pages
+// and the Files it delivered. Standing work is the schedules and Watchers the
+// current protocol adds.
+const BASE_TABS = ["activity", "computer", "vault", "info", "rules", "library"] as const;
 type Tab = (typeof BASE_TABS)[number] | "standing";
+// What each tab is called. Vault keeps the name the rest of the client uses for
+// the credentials surface; the catalog holds no Bot-tab key for it yet.
+const TAB_LABELS: Record<Tab, MessageKey> = {
+  activity: "bot.tab.activity",
+  computer: "bot.tab.computer",
+  vault: "vault.title",
+  info: "bot.tab.info",
+  rules: "bot.tab.rules",
+  library: "bot.tab.library",
+  standing: "bot.tab.standing",
+};
 
 interface BotPanelProps {
   account: Account;
@@ -76,6 +89,11 @@ interface BotPanelProps {
   commands: Commands;
   pageEvents: number;
   fileEvents: number;
+  // How many Vault changes the page has heard, when it counts them: the Vault
+  // tab re-reads its list as they arrive, so a grant made in the Vault
+  // workspace reaches this Bot's page without closing it. A page that supplies
+  // none leaves the tab to its opening read and its own writes.
+  vaultEvents?: number;
   bot: Bot | null;
   computer: Computer | null;
   // The Computers this Space knows, which is where a Bot may move.
@@ -626,10 +644,11 @@ export default function BotPanel(props: BotPanelProps) {
     >
       <header class="page__head">
         <button
-          class="page__back"
+          class="icon-btn page__back"
           type="button"
           onClick={props.onClose}
           aria-label={t("common.back")}
+          title={t("common.back")}
         >
           <Icon name="chevron-left" size="sm" />
         </button>
@@ -702,7 +721,7 @@ export default function BotPanel(props: BotPanelProps) {
                       onClick={() => setTab(name)}
                       onKeyDown={(event) => onTabKey(event, index())}
                     >
-                      {t(`bot.tab.${name}`)}
+                      {t(TAB_LABELS[name])}
                     </button>
                   )}
                 </For>
@@ -760,6 +779,25 @@ export default function BotPanel(props: BotPanelProps) {
                   onGrantRemove={props.onGrantRemove}
                   onReadGrantRemove={props.onReadGrantRemove}
                 />
+              </div>
+
+              <div
+                class="bot-tabpanel"
+                role="tabpanel"
+                id="bot-tabpanel-vault"
+                aria-labelledby="bot-tab-vault"
+                hidden={tab() !== "vault"}
+              >
+                {/* The Vault is read when the tab opens, so a panel the reader
+                    is not looking at asks the Space for nothing. It follows
+                    Vault changes while it stays open. */}
+                <Show when={tab() === "vault"}>
+                  <VaultTab
+                    commands={props.commands}
+                    bot={bot}
+                    vaultEvents={() => props.vaultEvents}
+                  />
+                </Show>
               </div>
 
               {/* Info stays inline: its identity, Model, access, and Delete

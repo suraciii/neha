@@ -6,6 +6,7 @@ import type {
   ConnectPairState,
   DepartureImpact,
   DeviceApprovalResponse,
+  EmailChangeResponse,
   HostAccount,
   HostMe,
   RegistrationMode,
@@ -375,6 +376,23 @@ export const api = {
     apiRequest<HostAccount>("/api/host/email/verify", {
       method: "POST",
       body: JSON.stringify({ code }),
+    }),
+  // Asks for the Account's email to change. A deployment with email delivery
+  // answers `{sent: true, account: null}` and a code goes to the new address; a
+  // deployment without it changes the address at once and answers the updated
+  // Account with `sent: false`.
+  requestEmailChange: (body: { email: string; password?: string; totp?: string }) =>
+    apiRequest<EmailChangeResponse>("/api/host/email/change/request", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  // Spends the code sent to the new address. The Space may answer 202 with
+  // `{notification: "pending"}` when ending the other Sessions is still in
+  // flight, so callers refresh the identity instead of reading the body.
+  confirmEmailChange: (body: { email: string; code: string }) =>
+    apiRequest<HostAccount | { notification: "pending" }>("/api/host/email/change/confirm", {
+      method: "POST",
+      body: JSON.stringify({ email: body.email, code: body.code }),
     }),
   spaceInvitationLookup: (token: string) =>
     apiRequest<SpaceInvitationLookup>("/api/host/space-invitations/lookup", {

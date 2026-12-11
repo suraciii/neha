@@ -1,10 +1,8 @@
-// The switch names the language it would switch to in the interface's own
-// words. The `lang` attribute belongs to the words actually rendered, so the
-// English word "Chinese" is English, not a Chinese fragment.
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { setLocale } from "@/shared/i18n";
+import { locale, SUPPORTED_LOCALES, setLocale } from "@/shared/i18n";
 import LocaleSwitch from "./LocaleSwitch";
 
 afterEach(() => {
@@ -13,20 +11,31 @@ afterEach(() => {
 });
 
 describe("LocaleSwitch", () => {
-  it("marks the English word that names the other language as English", () => {
+  it("lists every supported language in its native script with matching lang attributes", () => {
     const view = render(() => <LocaleSwitch />);
-    const word = view.container.querySelector(".locale-switch span");
-    if (!word) throw new Error("no locale word");
-    expect(word.textContent).toBe("Chinese");
-    expect(word.getAttribute("lang")).toBe("en-US");
+    const select = view.container.querySelector<HTMLSelectElement>("select.locale-switch__select");
+    if (!select) throw new Error("no locale select");
+    expect(select.value).toBe("en-US");
+    const options = [...select.querySelectorAll("option")];
+    expect(options.map((option) => [option.value, option.textContent, option.lang])).toEqual(
+      SUPPORTED_LOCALES.map((item) => [item.value, item.nativeLabel, item.value]),
+    );
   });
 
-  it("keeps lang in step with the visible text in the Chinese interface", () => {
+  it("reflects a Chinese locale already active before render", () => {
     setLocale("zh-CN");
     const view = render(() => <LocaleSwitch />);
-    const word = view.container.querySelector(".locale-switch span");
-    if (!word) throw new Error("no locale word");
-    expect(word.textContent).toBe("English");
-    expect(word.getAttribute("lang")).toBe("en-US");
+    const select = view.container.querySelector<HTMLSelectElement>("select.locale-switch__select");
+    if (!select) throw new Error("no locale select");
+    expect(select.value).toBe("zh-CN");
+  });
+
+  it("switches the active interface language when another option is chosen", () => {
+    const view = render(() => <LocaleSwitch />);
+    const select = view.container.querySelector<HTMLSelectElement>("select.locale-switch__select");
+    if (!select) throw new Error("no locale select");
+    flush(() => fireEvent.change(select, { target: { value: "zh-CN" } }));
+    expect(locale()).toBe("zh-CN");
+    expect(select.value).toBe("zh-CN");
   });
 });

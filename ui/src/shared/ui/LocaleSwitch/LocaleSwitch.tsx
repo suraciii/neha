@@ -1,23 +1,29 @@
-import { locale, t, toggleLocale } from "@/shared/i18n";
+import { For } from "solid-js";
+import { type Locale, locale, SUPPORTED_LOCALES, setLocale, t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 
+// A scalable language dropdown for standalone entry headers: the native select
+// fills the entire pill so clicking the globe, text, caret, or padding opens
+// the menu across desktop and mobile without relying on a 2-locale toggle.
 export default function LocaleSwitch(props: { class?: string }) {
-  const visible = () => (locale() === "en-US" ? t("locale.name.zh") : t("locale.name.en"));
-  const action = () => (locale() === "en-US" ? t("locale.switch.to.zh") : t("locale.switch.to.en"));
-  const label = () => `${visible()} — ${action()}`;
-  // The visible word names a language in its own script: the English word
-  // "Chinese" is English, so it carries `en-US`; only Hanzi carries `zh-CN`.
-  const visibleLang = () => (/[\u3400-\u9fff]/.test(visible()) ? "zh-CN" : "en-US");
   return (
-    <button
-      class={`locale-switch ${props.class ?? ""}`}
-      type="button"
-      onClick={toggleLocale}
-      aria-label={label()}
-      title={label()}
-    >
-      <Icon name="globe" size="sm" />
-      <span lang={visibleLang()}>{visible()}</span>
-    </button>
+    <span class={`locale-switch ${props.class ?? ""}`}>
+      <Icon name="globe" size="sm" class="locale-switch__globe" />
+      <select
+        class="locale-switch__select"
+        aria-label={t("locale.label")}
+        value={locale()}
+        onChange={(event) => setLocale(event.currentTarget.value as Locale)}
+      >
+        <For each={SUPPORTED_LOCALES}>
+          {(item) => (
+            <option value={item.value} lang={item.value}>
+              {item.nativeLabel}
+            </option>
+          )}
+        </For>
+      </select>
+      <Icon name="chevron-down" size="sm" class="locale-switch__caret" />
+    </span>
   );
 }

@@ -1,11 +1,12 @@
 use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotUpdate,
-    COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpAdd, McpAppCall,
-    McpAppResource, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
-    PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
-    SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
-    ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
-    VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability,
+    COMPACTION_CAPABILITY, ClientFrame, CommandCall, MCP_OAUTH_CLIENT_CAPABILITY,
+    MEMORY_CAPABILITY, McpAdd, McpAppCall, McpAppResource, McpSignInStart, MessageSend, ModelSpec,
+    PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect,
+    ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking,
+    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
+    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission,
+    VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
@@ -1196,6 +1197,57 @@ fn mcp_sign_in_commands_round_trip() {
 }
 
 #[test]
+fn mcp_oauth_client_commands_round_trip_without_printing_the_secret() {
+    let server = Id::new();
+    let sentinel = "oauth-client-secret-42";
+    let set = CommandCall::McpOAuthClientSet {
+        server,
+        client_id: "client-1".to_owned(),
+        client_secret: Some(VaultSecret::from(sentinel.to_owned())),
+        scopes: Some("mail.read mail.send".to_owned()),
+    };
+    let text = serde_json::to_string(&set).unwrap();
+    // The wire names are pinned: serde's snake_case would spell the acronym
+    // as `mcp_o_auth_client_set`.
+    assert!(text.contains("\"name\":\"mcp_oauth_client_set\""), "{text}");
+    // The secret stays a plain string on the wire, but a formatted command
+    // never prints it.
+    assert!(text.contains(sentinel), "{text}");
+    let debug = format!("{set:?}");
+    assert!(!debug.contains(sentinel), "{debug}");
+    assert!(debug.contains("VaultSecret(..)"), "{debug}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), set);
+
+    // An absent secret and scope are omitted, and a public client decodes.
+    let public: CommandCall = serde_json::from_str(&format!(
+        "{{\"name\":\"mcp_oauth_client_set\",\"args\":{{\"server\":\"{server}\",\
+         \"client_id\":\"client-2\"}}}}"
+    ))
+    .unwrap();
+    assert_eq!(
+        public,
+        CommandCall::McpOAuthClientSet {
+            server,
+            client_id: "client-2".to_owned(),
+            client_secret: None,
+            scopes: None,
+        }
+    );
+
+    for (command, name) in [
+        (
+            CommandCall::McpOAuthClientClear { server },
+            "mcp_oauth_client_clear",
+        ),
+        (CommandCall::McpOAuthInfo { server }, "mcp_oauth_info"),
+    ] {
+        let text = serde_json::to_string(&command).unwrap();
+        assert!(text.contains(&format!("\"name\":\"{name}\"")), "{text}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
+    }
+}
+
+#[test]
 fn mcp_app_commands_round_trip() {
     let message = Id::new();
     let call = CommandCall::McpAppCall(McpAppCall {
@@ -1342,12 +1394,17 @@ fn vault_commands_round_trip() {
         hint: None,
         bots: None,
         values: None,
+        expected_bots: None,
     });
     let text = serde_json::to_string(&update).unwrap();
     assert!(text.contains("\"name\":\"vault_update\""), "{text}");
     assert!(text.contains("\"label\":\"Production key\""), "{text}");
     assert!(!text.contains("\"hint\""), "an absent field is omitted");
     assert!(!text.contains("\"bots\""), "an absent field is omitted");
+    assert!(
+        !text.contains("\"expected_bots\""),
+        "an absent snapshot is omitted"
+    );
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
 
     for bots in [
@@ -1360,10 +1417,36 @@ fn vault_commands_round_trip() {
             hint: Some("Use it for deploys".to_owned()),
             bots: Some(bots),
             values: None,
+            expected_bots: None,
         });
         let text = serde_json::to_string(&update).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
     }
+    // The Bots list the caller last read travels with the edit so the Space
+    // can refuse a write based on another one.
+    for expected in [
+        crate::vault::VaultBots::All,
+        crate::vault::VaultBots::Chosen(vec![Id::new()]),
+    ] {
+        let update = CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(crate::vault::VaultBots::All),
+            values: None,
+            expected_bots: Some(expected),
+        });
+        let text = serde_json::to_string(&update).unwrap();
+        assert!(text.contains("\"expected_bots\""), "{text}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
+    }
+    // A caller written before the snapshot existed still parses: the field is
+    // optional.
+    let without = serde_json::from_str::<VaultUpdate>(&format!(
+        "{{\"entry\":\"{entry}\",\"label\":\"Key\"}}"
+    ))
+    .unwrap();
+    assert_eq!(without.expected_bots, None);
     // An update that names no field still parses; the Space refuses it
     // with an invalid-argument error instead of changing nothing silently.
     let empty: CommandCall = serde_json::from_str(&format!(
@@ -1378,6 +1461,7 @@ fn vault_commands_round_trip() {
             hint: None,
             bots: None,
             values: None,
+            expected_bots: None,
         })
     );
 
@@ -1578,4 +1662,18 @@ fn a_message_send_result_ignores_fields_a_later_release_adds() {
     .expect("a later release's MessageSendResult field is ignored");
 
     assert!(result.targets.is_empty());
+}
+
+#[test]
+fn a_preconfigured_oauth_client_event_needs_its_capability() {
+    for kind in [
+        EventKind::McpOAuthClientSet,
+        EventKind::McpOAuthClientCleared,
+    ] {
+        assert_eq!(
+            event_capability(kind),
+            Some(MCP_OAUTH_CLIENT_CAPABILITY),
+            "an older reader never receives a kind it cannot decode"
+        );
+    }
 }

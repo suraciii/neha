@@ -93,6 +93,8 @@ spec:
               value: ""
             - name: NEHA_MAIL_FROM
               value: ""
+            - name: NEHA_SMTP_URL
+              value: ""
             - name: NEHA_PUBLIC_URL
               value: https://neha.example.com
             - name: NEHA_PUBLIC_HOST

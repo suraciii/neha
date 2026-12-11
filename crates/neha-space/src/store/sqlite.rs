@@ -79,6 +79,12 @@ enum WriteRequest {
         ciphertext: Vec<u8>,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
+    ReplaceSecret {
+        name: String,
+        expected: Vec<u8>,
+        ciphertext: Vec<u8>,
+        reply: oneshot::Sender<Result<bool, StoreError>>,
+    },
     GetOrCreateSecret {
         name: String,
         ciphertext: Vec<u8>,
@@ -594,6 +600,26 @@ impl SqliteStore {
         self.writer
             .send(WriteRequest::PutSecret {
                 name,
+                ciphertext,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Replaces one sealed secret only while it still holds `expected`.
+    pub(crate) async fn replace_secret(
+        &self,
+        name: &str,
+        expected: &[u8],
+        ciphertext: Vec<u8>,
+    ) -> Result<bool, StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::ReplaceSecret {
+                name: name.to_owned(),
+                expected: expected.to_vec(),
                 ciphertext,
                 reply,
             })
@@ -1924,6 +1950,30 @@ async fn initialize_space_scope(
     Ok(scope)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+async fn write_replace_secret(
+    connection: &mut SqliteConnection,
+    name: String,
+    expected: Vec<u8>,
+    ciphertext: Vec<u8>,
+) -> Result<bool, StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    let updated = sqlx::query(
+        "UPDATE space_secrets SET ciphertext = ?, updated_at = ? \
+         WHERE name = ? AND ciphertext = ?",
+    )
+    .bind(ciphertext)
+    .bind(neha::time::Timestamp::now().as_microseconds())
+    .bind(name)
+    .bind(expected)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(updated.rows_affected() == 1)
+}
+
 async fn write_secret(
     connection: &mut SqliteConnection,
     name: String,
@@ -2666,6 +2716,16 @@ fn spawn_writer(
                     reply,
                 } => {
                     let _ = reply.send(write_secret(&mut connection, name, ciphertext).await);
+                }
+                WriteRequest::ReplaceSecret {
+                    name,
+                    expected,
+                    ciphertext,
+                    reply,
+                } => {
+                    let _ = reply.send(
+                        write_replace_secret(&mut connection, name, expected, ciphertext).await,
+                    );
                 }
                 WriteRequest::GetOrCreateSecret {
                     name,
@@ -7336,6 +7396,14 @@ impl RecordBackend for SqliteStore {
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.put_secret(name, ciphertext))
+    }
+    fn replace_secret<'a>(
+        &'a self,
+        name: &'a str,
+        expected: &'a [u8],
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(self.replace_secret(name, expected, ciphertext))
     }
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
         Box::pin(self.secret(name))

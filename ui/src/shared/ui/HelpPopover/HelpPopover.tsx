@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, createUniqueId, For } from "solid-js";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import Popover from "@/shared/ui/Popover";
 import "./HelpPopover.css";
 
@@ -47,22 +47,21 @@ export default function HelpPopover(props: HelpPopoverProps): JSX.Element {
 
   return (
     <>
-      <button
-        ref={trigger}
+      <IconButton
+        ref={(element) => {
+          trigger = element;
+        }}
+        icon="info"
+        label={props.label}
         class={`help-popover__trigger${props.class ? ` ${props.class}` : ""}`}
-        type="button"
-        aria-label={props.label}
-        title={props.label}
-        aria-haspopup="dialog"
-        aria-expanded={open() ? "true" : "false"}
-        aria-controls={open() ? id : undefined}
+        ariaHasPopup="dialog"
+        ariaExpanded={open()}
+        ariaControls={open() ? id : undefined}
         onClick={() => {
           if (open()) close(true);
           else setOpen(true);
         }}
-      >
-        <Icon name="info" />
-      </button>
+      />
       <Popover
         anchor={trigger}
         open={open()}
@@ -73,15 +72,15 @@ export default function HelpPopover(props: HelpPopoverProps): JSX.Element {
         <div id={id} role="dialog" aria-label={props.title} onKeyDown={handleOpenKeys}>
           <div class="help-popover__head">
             <h2 class="help-popover__title">{props.title}</h2>
-            <button
-              ref={closeButton}
-              class="help-popover__close"
-              type="button"
-              aria-label={props.closeLabel}
+            <IconButton
+              ref={(element) => {
+                closeButton = element;
+              }}
+              icon="x"
+              label={props.closeLabel}
+              class="dialog__close help-popover__close"
               onClick={() => close(true)}
-            >
-              <Icon name="x" size="sm" />
-            </button>
+            />
           </div>
           <dl class="help-popover__list">
             <For each={props.entries}>

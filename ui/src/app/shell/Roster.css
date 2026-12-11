@@ -316,17 +316,27 @@
     transition:
       opacity 140ms var(--ease-soft),
       background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .roster__row-more .icon {
+    width: 16px;
+    height: 16px;
   }
 
   @media (min-width: 901px) {
     .roster__row-more {
-      top: 5px;
+      top: 4px;
       right: auto;
       inset-inline-end: 6px;
-      width: 28px;
-      height: 24px;
+      width: var(--h-pill-bar);
+      height: var(--h-pill-bar);
       transform: none;
+    }
+
+    .roster__row-more:active:not(:disabled) {
+      transform: translateY(1px);
     }
 
     .roster__item:hover .roster__row-more,
@@ -353,21 +363,22 @@
     }
   }
 
-  .roster__row-more:hover {
+  .roster__row-more:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  /* A phone keeps one visible, bordered row action: the long press and the
-   * context menu are not discoverable on a touch screen, and the time stays in
-   * place rather than being covered by the button. */
+  .roster__item:has(> .roster__row.is-active) .roster__row-more:hover:not(:disabled) {
+    background: var(--ink-hover);
+  }
+
+  /* A phone keeps one visible quiet row action: the long press and the context
+   * menu are not discoverable on a touch screen, and the time stays in place
+   * rather than being covered by the button. */
 
   .roster__row-more--always {
     right: 6px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    color: var(--ink-2);
+    color: var(--ink-3);
     opacity: 1;
     pointer-events: auto;
   }
@@ -652,14 +663,22 @@
     color: var(--ink);
     font-size: var(--text-sm);
     text-align: left;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .roster__menu-item:hover {
+  .roster__menu-item:hover:not(:disabled) {
     background: var(--ink-hover-soft);
   }
 
   .roster__menu-item--danger {
     color: var(--danger);
+  }
+
+  .roster__menu-item--danger:hover:not(:disabled) {
+    background: var(--danger-soft);
   }
 
   .roster__menu-sep {

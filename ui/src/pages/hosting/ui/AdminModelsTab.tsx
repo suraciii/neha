@@ -5,6 +5,8 @@ import type { ProviderProtocol } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { formatModelRate } from "@/shared/lib/usage";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
+import VendorPicker from "@/shared/ui/VendorPicker";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import type { AdminModelView, AdminPreviewModel, AdminUpdateModelInput } from "../model/hostTypes";
 import AdminModelConfigDialog from "./AdminModelConfigDialog";
@@ -210,34 +212,20 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
 
         <div class="host__card">
           <h3>{t("host.admin.models.addProvider")}</h3>
-          <fieldset class="host__join-switch" aria-label={t("host.admin.models.addProvider")}>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              aria-pressed={providerMode() === "catalog" ? "true" : "false"}
-              onClick={() => {
-                setProviderMode("catalog");
-                setApiKey("");
-                setFormError(null);
-                resetDiscovery();
-              }}
-            >
-              {t("host.admin.models.providerMode.catalog")}
-            </button>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              aria-pressed={providerMode() === "custom" ? "true" : "false"}
-              onClick={() => {
-                setProviderMode("custom");
-                setApiKey("");
-                setFormError(null);
-                resetDiscovery();
-              }}
-            >
-              {t("host.admin.models.providerMode.custom")}
-            </button>
-          </fieldset>
+          <SegmentedControl<"catalog" | "custom">
+            label={t("host.admin.models.addProvider")}
+            value={providerMode()}
+            items={[
+              { value: "catalog", label: t("host.admin.models.providerMode.catalog") },
+              { value: "custom", label: t("host.admin.models.providerMode.custom") },
+            ]}
+            onChange={(next) => {
+              setProviderMode(next);
+              setApiKey("");
+              setFormError(null);
+              resetDiscovery();
+            }}
+          />
 
           <form class="host__billing-form" onSubmit={(event) => void submitProvider(event)}>
             <Show
@@ -268,9 +256,15 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                           resetDiscovery();
                         }}
                       >
-                        <option value="chat_completions">OpenAI Chat Completions</option>
-                        <option value="openai_responses">OpenAI Responses</option>
-                        <option value="anthropic_messages">Anthropic Messages</option>
+                        <option value="chat_completions">
+                          {t("settings.protocol.chat_completions")}
+                        </option>
+                        <option value="openai_responses">
+                          {t("settings.protocol.openai_responses")}
+                        </option>
+                        <option value="anthropic_messages">
+                          {t("settings.protocol.anthropic_messages")}
+                        </option>
                       </select>
                     </label>
                     <label class="field">
@@ -370,7 +364,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                           <For each={filteredModels()}>
                             {(model) => (
                               <li>
-                                <label class="host__billing-model-option">
+                                <label class="check host__billing-model-option">
                                   <input
                                     type="checkbox"
                                     aria-label={model.name}
@@ -418,7 +412,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
               }
             >
               <div class="host__billing-grid">
-                <label class="field">
+                <div class="field">
                   <span class="field__label">{t("host.admin.models.providerVendor")}</span>
                   <Show
                     when={props.billing.catalogVendors().length > 0}
@@ -435,23 +429,21 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                       />
                     }
                   >
-                    <select
-                      class="input"
+                    <VendorPicker
                       name="deployment_provider_vendor"
+                      ariaLabel={t("host.admin.models.providerVendor")}
+                      searchPlaceholder={t("settings.models.quick.search")}
                       value={selectedVendor()}
                       disabled={props.busy}
-                      onChange={(event) => setVendor(event.currentTarget.value)}
-                    >
-                      <For each={props.billing.catalogVendors()}>
-                        {(entry) => (
-                          <option value={entry.id}>
-                            {entry.name} ({entry.priced_model_count}/{entry.model_count})
-                          </option>
-                        )}
-                      </For>
-                    </select>
+                      options={props.billing.catalogVendors().map((entry) => ({
+                        value: entry.id,
+                        label: entry.name,
+                        meta: `${entry.priced_model_count}/${entry.model_count}`,
+                      }))}
+                      onChange={setVendor}
+                    />
                   </Show>
-                </label>
+                </div>
                 <label class="field">
                   <span class="field__label">{t("host.admin.models.providerKey")}</span>
                   <input

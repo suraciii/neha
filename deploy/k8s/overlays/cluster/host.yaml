@@ -92,8 +92,10 @@ spec:
               value: "1"
             # Email delivery for Email OTP, Account invitations, password reset,
             # and the Operator delivery test. Point NEHA_MAIL_URL at an HTTPS
-            # JSON gateway such as Resend; a production overlay should source
-            # NEHA_MAIL_TOKEN from a Secret instead of this manifest.
+            # JSON gateway such as Resend, or NEHA_SMTP_URL at an SMTP relay;
+            # setting both refuses to start. A production overlay should source
+            # NEHA_MAIL_TOKEN or the SMTP URL's credentials from a Secret
+            # instead of this manifest.
             #
             # The neha-host Pod owns registration and email delivery; a
             # per-Space Pod performs neither.
@@ -102,6 +104,8 @@ spec:
             - name: NEHA_MAIL_TOKEN
               value: ""
             - name: NEHA_MAIL_FROM
+              value: ""
+            - name: NEHA_SMTP_URL
               value: ""
             - name: NEHA_LOG
               value: info
