@@ -47,6 +47,25 @@ const MAX_UNKNOWN_KEYS: usize = 4_096;
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(5);
 const TUNNEL_BUFFER: usize = 16 * 1024;
 const SNAPSHOT_GRACE: Duration = Duration::from_secs(15);
+/// The least interval between directory reads triggered by `421` answers.
+///
+/// A Space handover makes every request to the old Pod misdirect; without a
+/// floor a `421` storm would hammer the routing database once per request.
+const MISDIRECTED_REFRESH_COOLDOWN: Duration = Duration::from_millis(250);
+/// How long shutdown waits for short in-flight HTTP before closing tunnels.
+const SHUTDOWN_HTTP_GRACE: Duration = Duration::from_secs(5);
+/// How long shutdown waits for a tunnel to reach a WebSocket frame boundary
+/// and write its close frame. A frame that cannot finish in this window ends
+/// the connection without a close frame instead of corrupting the frame.
+const TUNNEL_CLOSE_GRACE: Duration = Duration::from_secs(1);
+/// `RFC 6455` close frame: FIN plus opcode 8, a two-byte payload, and the
+/// standard `1012` (`Service Restart`) status code. It may only start a fresh
+/// frame, so [`copy_to_client`] waits for a frame boundary first.
+const WS_RESTART_CLOSE_FRAME: [u8; 4] = [0x88, 0x02, 0x03, 0xF4];
+/// First wait before a root-upstream connect retry, in milliseconds.
+const ROOT_CONNECT_RETRY_BASE_MS: u64 = 15;
+/// Jitter added to the root-upstream connect retry, in milliseconds.
+const ROOT_CONNECT_RETRY_JITTER_MS: u64 = 35;
 type BoxRead = Pin<Box<dyn AsyncRead + Send>>;
 type BoxWrite = Pin<Box<dyn AsyncWrite + Send>>;
 
@@ -74,6 +93,7 @@ pub struct RunningGateway {
     state: Arc<State>,
     server: JoinHandle<()>,
     refresh: JoinHandle<()>,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
 
 impl RunningGateway {
@@ -105,12 +125,46 @@ impl RunningGateway {
         };
     }
 
-    /// Stops the listener, membership refresh, and every upgraded tunnel.
-    pub async fn shutdown(self) {
-        self.server.abort();
+    /// Sets the minimum interval between `421`-triggered directory refreshes.
+    #[cfg(feature = "test-support")]
+    pub fn set_misdirected_refresh_cooldown_for_test(&self, cooldown: Duration) {
+        self.state
+            .misdirected_cooldown_ms
+            .store(duration_millis(cooldown), Ordering::SeqCst);
+    }
+
+    /// Sets the root-upstream connect retry delay for deterministic tests.
+    #[cfg(feature = "test-support")]
+    pub fn set_root_connect_retry_delay_for_test(&self, delay: Duration) {
+        self.state
+            .root_retry_delay_ms
+            .store(duration_millis(delay), Ordering::SeqCst);
+    }
+
+    /// Marks the Gateway as draining while the listener still answers probes.
+    #[cfg(feature = "test-support")]
+    pub fn begin_draining_for_test(&self) {
+        self.state.draining.store(true, Ordering::SeqCst);
+    }
+
+    /// Stops accepting new HTTP, lets short in-flight requests finish, then
+    /// closes every upgraded tunnel with a standard `1012` frame at a
+    /// WebSocket frame boundary before exit (bounded by the tunnel close grace).
+    pub async fn shutdown(mut self) {
+        self.state.draining.store(true, Ordering::SeqCst);
+        let _ = self.shutdown_tx.send(true);
+        if tokio::time::timeout(SHUTDOWN_HTTP_GRACE, &mut self.server)
+            .await
+            .is_err()
+        {
+            // A streamed response outlived the release window. Stop waiting for
+            // it so the release still finishes in bounded time.
+            self.server.abort();
+            let _ = self.server.await;
+        }
         self.refresh.abort();
-        let _ = self.server.await;
         let _ = self.refresh.await;
+        let _ = self.state.tunnel_shutdown.send(true);
         let mut tunnels = self
             .state
             .tunnels
@@ -118,7 +172,17 @@ impl RunningGateway {
             .expect("Gateway tunnel registry")
             .take()
             .expect("the Gateway tunnel registry exists");
-        tunnels.shutdown().await;
+        let deadline = Instant::now() + TUNNEL_CLOSE_GRACE;
+        loop {
+            match tokio::time::timeout_at(deadline, tunnels.join_next()).await {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => {
+                    tunnels.shutdown().await;
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -161,8 +225,12 @@ async fn start(
         .fallback(handle)
         .layer(Extension(state.clone()))
         .into_make_service_with_connect_info::<SocketAddr>();
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let server = tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, router).await {
+        let graceful = axum::serve(listener, router).with_graceful_shutdown(async move {
+            let _ = shutdown_rx.wait_for(|shutdown| *shutdown).await;
+        });
+        if let Err(error) = graceful.await {
             tracing::error!(
                 target: "neha::gateway",
                 event = "gateway.serve_failed",
@@ -194,6 +262,7 @@ async fn start(
         state,
         server,
         refresh,
+        shutdown_tx,
     })
 }
 
@@ -207,6 +276,17 @@ struct CachedOwner {
     expires_at: Instant,
 }
 
+/// The last `421`-triggered directory read and its shared outcome.
+///
+/// The outcome is kept, not just the time: a failed read must not make every
+/// queued `421` retry the directory immediately. Concurrent and follow-up
+/// callers inside the cooldown observe the same result.
+struct MisdirectedRefresh {
+    attempted_at: Instant,
+    /// `Ok` refreshed, or the failure message to hand to every waiter.
+    result: Result<(), String>,
+}
+
 struct State {
     config: Config,
     directory: Arc<dyn ClusterDirectory>,
@@ -214,11 +294,17 @@ struct State {
     client: Client<HttpConnector, Body>,
     snapshot: std::sync::RwLock<SnapshotCell>,
     refresh_lock: tokio::sync::Mutex<()>,
+    misdirected_refresh: tokio::sync::Mutex<Option<MisdirectedRefresh>>,
+    misdirected_cooldown_ms: AtomicU64,
     owners: Mutex<HashMap<Id, CachedOwner>>,
     root_counter: AtomicUsize,
+    root_retry_counter: AtomicU64,
+    root_retry_delay_ms: AtomicU64,
     unknown: Mutex<UnknownLimiter>,
     negative: Mutex<NegativeCache>,
     tunnels: Mutex<Option<JoinSet<()>>>,
+    tunnel_shutdown: tokio::sync::watch::Sender<bool>,
+    draining: AtomicBool,
     #[cfg(feature = "test-support")]
     refresh_paused: AtomicBool,
 }
@@ -248,11 +334,17 @@ impl State {
                 fetched_at: Instant::now(),
             }),
             refresh_lock: tokio::sync::Mutex::new(()),
+            misdirected_refresh: tokio::sync::Mutex::new(None),
+            misdirected_cooldown_ms: AtomicU64::new(duration_millis(MISDIRECTED_REFRESH_COOLDOWN)),
             owners: Mutex::new(HashMap::new()),
             root_counter: AtomicUsize::new(0),
+            root_retry_counter: AtomicU64::new(0),
+            root_retry_delay_ms: AtomicU64::new(0),
             unknown: Mutex::new(UnknownLimiter::default()),
             negative: Mutex::new(NegativeCache::default()),
             tunnels: Mutex::new(Some(JoinSet::new())),
+            tunnel_shutdown: tokio::sync::watch::channel(false).0,
+            draining: AtomicBool::new(false),
             #[cfg(feature = "test-support")]
             refresh_paused: AtomicBool::new(false),
         })
@@ -295,6 +387,49 @@ impl State {
         Ok(())
     }
 
+    /// Reads the directory at most once per cooldown after a `421`.
+    ///
+    /// The lock makes concurrent `421` answers share one read. The outcome is
+    /// cached with the attempt time, so a failed read is shared too: without
+    /// that, every waiter would immediately retry a directory that just
+    /// failed and a `421` storm would hammer it.
+    async fn refresh_after_misdirected(&self) -> Result<(), DirectoryError> {
+        let mut refresh = self.misdirected_refresh.lock().await;
+        let cooldown = Duration::from_millis(self.misdirected_cooldown_ms.load(Ordering::SeqCst));
+        if let Some(last) = refresh.as_ref()
+            && Instant::now().saturating_duration_since(last.attempted_at) < cooldown
+        {
+            return last.result.clone().map_err(DirectoryError);
+        }
+        let result = match self.refresh().await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(error.0),
+        };
+        *refresh = Some(MisdirectedRefresh {
+            attempted_at: Instant::now(),
+            result: result.clone(),
+        });
+        result.map_err(DirectoryError)
+    }
+
+    /// Drops one Space's cached owner so the next route uses the snapshot.
+    fn forget_owner(&self, space: Id) {
+        self.owners
+            .lock()
+            .expect("Gateway owner cache")
+            .remove(&space);
+    }
+
+    /// The first wait before retrying a root upstream whose connect refused.
+    fn root_connect_retry_delay(&self) -> Duration {
+        let configured = self.root_retry_delay_ms.load(Ordering::SeqCst);
+        if configured != 0 {
+            return Duration::from_millis(configured);
+        }
+        let jitter = self.root_retry_counter.fetch_add(1, Ordering::Relaxed);
+        Duration::from_millis(ROOT_CONNECT_RETRY_BASE_MS + jitter % ROOT_CONNECT_RETRY_JITTER_MS)
+    }
+
     fn owner(&self, placement: &SpacePlacement, snapshot: &ClusterSnapshot) -> Option<SocketAddr> {
         if let Some(cached) = self
             .owners
@@ -335,6 +470,9 @@ impl State {
     }
 
     fn health(&self, ready: bool) -> Response {
+        if ready && self.draining.load(Ordering::SeqCst) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         if !ready || self.snapshot().is_ok() {
             StatusCode::OK.into_response()
         } else {
@@ -366,6 +504,39 @@ impl State {
 
 fn snapshot_expired(fetched_at: Instant, now: Instant) -> bool {
     now.saturating_duration_since(fetched_at) > SNAPSHOT_GRACE
+}
+
+fn duration_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Selects the highest-scoring live Pod, excluding the Pods already tried.
+fn rendezvous_excluding(
+    space_id: &str,
+    snapshot: &ClusterSnapshot,
+    exclude: &[SocketAddr],
+) -> Option<SocketAddr> {
+    let nodes: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .filter(|node| !exclude.contains(&node.addr))
+        .cloned()
+        .collect();
+    rendezvous::select(space_id, &nodes).map(|node| node.addr)
+}
+
+/// Whether a root request can be replayed after a connector failure.
+///
+/// Only bodyless idempotent requests qualify: a request that carried a body
+/// has already started, and a non-idempotent method must never run twice.
+fn replayable_root_request(method: &Method, body: &Body) -> bool {
+    let size_hint = body.size_hint();
+    let bodyless = size_hint.lower() == 0 && size_hint.upper() == Some(0);
+    bodyless
+        && matches!(
+            *method,
+            Method::GET | Method::HEAD | Method::OPTIONS | Method::PUT | Method::DELETE
+        )
 }
 
 #[derive(Default)]
@@ -734,9 +905,9 @@ impl State {
                 Err(status) => return status.into_response(),
             };
             match self.wake(node.addr, placement.id, &host, peer).await {
-                WakeOutcome::Ready => {
+                WakeOutcome::Ready(addr) => {
                     return self
-                        .forward_space(request, peer, &placement, node.addr, route)
+                        .forward_space(request, peer, &placement, addr, route)
                         .await;
                 }
                 WakeOutcome::Owner(addr) => {
@@ -759,6 +930,58 @@ impl State {
         host: &str,
         peer: SocketAddr,
     ) -> WakeOutcome {
+        let mut tried = Vec::with_capacity(2);
+        let mut node = addr;
+        loop {
+            tried.push(node);
+            match self.wake_once(node, space_id, host, peer).await {
+                WakeAttempt::Ready => return WakeOutcome::Ready(node),
+                WakeAttempt::Owner(owner) => return WakeOutcome::Owner(owner),
+                WakeAttempt::Failed(status) => return WakeOutcome::Failed(status),
+                WakeAttempt::Misdirected => {}
+            }
+            // The Pod that answered no longer owns the Space. Refresh once
+            // (cooldown-limited and single-flight) and wake another live node
+            // instead of failing the request the client may never have sent.
+            if tried.len() >= 2 {
+                return WakeOutcome::Failed(StatusCode::BAD_GATEWAY);
+            }
+            if self.refresh_after_misdirected().await.is_err() {
+                return WakeOutcome::Failed(StatusCode::BAD_GATEWAY);
+            }
+            let Ok(snapshot) = self.snapshot() else {
+                return WakeOutcome::Failed(StatusCode::SERVICE_UNAVAILABLE);
+            };
+            let space_id_text = space_id.to_string();
+            if let Some(owner) = snapshot
+                .space_by_id(space_id)
+                .and_then(|placement| placement.owner)
+                .filter(|owner| snapshot.node(*owner).is_some() && !tried.contains(owner))
+            {
+                return WakeOutcome::Owner(owner);
+            }
+            let Some(next) = rendezvous_excluding(&space_id_text, &snapshot, &tried) else {
+                return WakeOutcome::Failed(StatusCode::SERVICE_UNAVAILABLE);
+            };
+            tracing::info!(
+                target: "neha::gateway",
+                event = "gateway.wake.misdirected_retry",
+                space = %space_id,
+                upstream = %node,
+                retry_upstream = %next,
+                "retrying a cold wake on another Pod"
+            );
+            node = next;
+        }
+    }
+
+    async fn wake_once(
+        &self,
+        addr: SocketAddr,
+        space_id: Id,
+        host: &str,
+        peer: SocketAddr,
+    ) -> WakeAttempt {
         let target = format!("/internal/spaces/{space_id}/wake");
         tracing::info!(
             target: "neha::gateway",
@@ -787,20 +1010,22 @@ impl State {
         .await;
         let response = match response {
             Ok(Ok(response)) => response,
-            _ => return WakeOutcome::Failed(StatusCode::BAD_GATEWAY),
+            _ => return WakeAttempt::Failed(StatusCode::BAD_GATEWAY),
         };
         if response.status().is_success() {
-            return WakeOutcome::Ready;
+            return WakeAttempt::Ready;
         }
-        if response.status() == StatusCode::MISDIRECTED_REQUEST
-            && let Some(addr) = self
+        if response.status() == StatusCode::MISDIRECTED_REQUEST {
+            if let Some(addr) = self
                 .snapshot()
                 .ok()
                 .and_then(|snapshot| self.valid_owner(response.headers(), &snapshot))
-        {
-            return WakeOutcome::Owner(addr);
+            {
+                return WakeAttempt::Owner(addr);
+            }
+            return WakeAttempt::Misdirected;
         }
-        WakeOutcome::Failed(StatusCode::BAD_GATEWAY)
+        WakeAttempt::Failed(StatusCode::BAD_GATEWAY)
     }
 
     async fn forward_root(
@@ -811,6 +1036,7 @@ impl State {
     ) -> Response {
         let (parts, body) = request.into_parts();
         let on_upgrade = parts.extensions.get::<HyperOnUpgrade>().cloned();
+        let replayable = replayable_root_request(&parts.method, &body);
         let head = RequestHead {
             method: parts.method,
             uri: parts.uri,
@@ -818,27 +1044,36 @@ impl State {
         };
         let response = self
             .send(
-                head,
+                head.clone(),
                 Body::from_stream(body.into_data_stream()),
                 upstream,
                 peer,
                 None,
             )
             .await;
-        match response {
+        let error = match response {
+            Ok(response) => return self.finish_response(response, on_upgrade).await,
+            Err(error) => error,
+        };
+        tracing::warn!(
+            target: "neha::gateway",
+            event = "gateway.root.forward_failed",
+            upstream = %upstream,
+            error = %error.message(),
+            connect = %error.is_connect(),
+            timeout = %error.is_timeout(),
+            "the selected root upstream could not answer the request"
+        );
+        if !replayable || !error.is_connect() {
+            return error.status().into_response();
+        }
+        // A Host Pod roll leaves its old address refusing connections until the
+        // Service endpoint catches up. Replay a safe, bodyless request once
+        // after a short jitter so the roll does not surface as a 502.
+        tokio::time::sleep(self.root_connect_retry_delay()).await;
+        match self.send(head, Body::empty(), upstream, peer, None).await {
             Ok(response) => self.finish_response(response, on_upgrade).await,
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::gateway",
-                    event = "gateway.root.forward_failed",
-                    upstream = %upstream,
-                    error = %error.message(),
-                    connect = %error.is_connect(),
-                    timeout = %error.is_timeout(),
-                    "the selected root upstream could not answer the request"
-                );
-                error.status().into_response()
-            }
+            Err(error) => error.status().into_response(),
         }
     }
 
@@ -872,6 +1107,7 @@ impl State {
             Replay::Continue(shared) => Some(Arc::clone(&shared.gate)),
             Replay::Empty | Replay::Never => None,
         };
+        let mut answered = addr;
         let first = match self
             .send(head.clone(), first_body, addr, peer, continue_gate.clone())
             .await
@@ -914,6 +1150,7 @@ impl State {
                 else {
                     return StatusCode::BAD_GATEWAY.into_response();
                 };
+                answered = target;
                 match self
                     .send(head.clone(), retry_body, target, peer, None)
                     .await
@@ -923,9 +1160,8 @@ impl State {
                 }
             }
         };
-        // A connection retry may still answer 421. Reuse the one 421 retry
-        // below with the snapshot from the connection refresh: three sends is
-        // the per-request ceiling, and the directory is never refreshed twice.
+        // A connection retry may still answer 421. One replay remains, and the
+        // 421 target comes from a validated owner or a single-flight refresh.
         if first.status() != StatusCode::MISDIRECTED_REQUEST {
             return self.finish_response(first, on_upgrade).await;
         }
@@ -933,10 +1169,6 @@ impl State {
             Ok(snapshot) => snapshot,
             Err(status) => return status.into_response(),
         };
-        let Some(owner) = self.valid_owner(first.headers(), &current) else {
-            return self.finish_response(first, on_upgrade).await;
-        };
-        self.remember_owner(placement, &current, owner);
         let retry_body = match &replay {
             Replay::Empty => Some(Body::empty()),
             Replay::Continue(shared) if shared.can_retry_after_421() => Some(Body::new(
@@ -944,8 +1176,35 @@ impl State {
             )),
             Replay::Continue(_) | Replay::Never => None,
         };
+        let target = match self.valid_owner(first.headers(), &current) {
+            // The fast path: the answer already names a live Pod, so no
+            // directory read is spent on a handover.
+            Some(owner) => {
+                self.remember_owner(placement, &current, owner);
+                Ok(owner)
+            }
+            None => {
+                // Headerless or unknown owner: this Pod was handed the Space
+                // away. Drop the cached owner and reroute from one fresh,
+                // cooldown-limited directory read. A forged address is never
+                // contacted.
+                self.forget_owner(placement.id);
+                let host = match single_host(&head.headers) {
+                    Ok(host) => host,
+                    Err(status) => return status.into_response(),
+                };
+                self.misdirected_target(placement, answered, route, &host, peer)
+                    .await
+            }
+        };
+        // A streamed body cannot be replayed. The refresh above still heals
+        // routing for the client's next attempt, so keep the standard answer.
         let Some(retry_body) = retry_body else {
             return self.finish_response(first, on_upgrade).await;
+        };
+        let target = match target {
+            Ok(target) => target,
+            Err(status) => return status.into_response(),
         };
         if let Replay::Continue(_) = &replay {
             first_abandoned.store(true, Ordering::SeqCst);
@@ -959,7 +1218,7 @@ impl State {
             shared.gate.allowed.store(true, Ordering::SeqCst);
             head.headers.remove(EXPECT);
         }
-        let second = match self.send(head, retry_body, owner, peer, None).await {
+        let second = match self.send(head, retry_body, target, peer, None).await {
             Ok(response) => response,
             Err(error) => return error.status().into_response(),
         };
@@ -994,22 +1253,91 @@ impl State {
             self.remember_owner(current_placement, &current, owner);
             return Ok(owner);
         }
+        self.fallback_target(
+            current_placement,
+            &current,
+            Some(failed_addr),
+            route,
+            host,
+            peer,
+        )
+        .await
+    }
+
+    /// Recomputes one misdirected request's destination.
+    ///
+    /// The answering Pod handed the Space to another Pod, so the directory is
+    /// read once (cooldown-limited and single-flight) before choosing the new
+    /// owner or a rendezvous-selected Pod the Gateway wakes.
+    async fn misdirected_target(
+        &self,
+        placement: &SpacePlacement,
+        answered: SocketAddr,
+        route: RouteKind,
+        host: &str,
+        peer: SocketAddr,
+    ) -> Result<SocketAddr, StatusCode> {
+        self.refresh_after_misdirected()
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let current = self.snapshot().map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let current_placement = current
+            .space_by_id(placement.id)
+            .ok_or(StatusCode::BAD_GATEWAY)?;
+        if !current_placement.active && matches!(route, RouteKind::Public | RouteKind::PublicSingle)
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if let Some(owner) = current_placement
+            .owner
+            .filter(|addr| current.node(*addr).is_some())
+            && owner != answered
+        {
+            self.remember_owner(current_placement, &current, owner);
+            return Ok(owner);
+        }
+        self.fallback_target(
+            current_placement,
+            &current,
+            Some(answered),
+            route,
+            host,
+            peer,
+        )
+        .await
+    }
+
+    /// Chooses the fallback destination when no valid owner remains.
+    ///
+    /// Internal control has nothing to forward, activation picks the
+    /// rendezvous Pod directly, and public traffic wakes it first. The Pod
+    /// that failed is always excluded.
+    async fn fallback_target(
+        &self,
+        placement: &SpacePlacement,
+        current: &ClusterSnapshot,
+        exclude: Option<SocketAddr>,
+        route: RouteKind,
+        host: &str,
+        peer: SocketAddr,
+    ) -> Result<SocketAddr, StatusCode> {
         match route {
             RouteKind::InternalControl => Err(StatusCode::NO_CONTENT),
             RouteKind::InternalActivation => {
-                rendezvous::select(&current_placement.id.to_string(), &current.nodes)
-                    .map(|node| node.addr)
+                rendezvous_excluding(&placement.id.to_string(), current, exclude.as_slice())
                     .ok_or(StatusCode::SERVICE_UNAVAILABLE)
             }
             RouteKind::Public | RouteKind::PublicSingle => {
-                let node = rendezvous::select(&current_placement.id.to_string(), &current.nodes)
-                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-                match self.wake(node.addr, current_placement.id, host, peer).await {
-                    WakeOutcome::Ready => Ok(node.addr),
-                    WakeOutcome::Owner(owner) => {
-                        self.remember_owner(current_placement, &current, owner);
+                let node =
+                    rendezvous_excluding(&placement.id.to_string(), current, exclude.as_slice())
+                        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+                match self.wake(node, placement.id, host, peer).await {
+                    WakeOutcome::Ready(addr) => Ok(addr),
+                    WakeOutcome::Owner(owner) if Some(owner) != exclude => {
+                        self.remember_owner(placement, current, owner);
                         Ok(owner)
                     }
+                    WakeOutcome::Owner(_) => Err(StatusCode::BAD_GATEWAY),
                     WakeOutcome::Failed(status) => Err(status),
                 }
             }
@@ -1126,8 +1454,9 @@ impl State {
             headers.insert(CONNECTION, HeaderValue::from_static("Upgrade"));
             headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
             let idle = self.config.websocket_idle_timeout;
+            let shutdown = self.tunnel_shutdown.subscribe();
             self.spawn_tunnel(async move {
-                if let Err(error) = tunnel(on_upgrade, backend_upgrade, idle).await {
+                if let Err(error) = tunnel(on_upgrade, backend_upgrade, idle, shutdown).await {
                     tracing::debug!(
                         target: "neha::gateway",
                         event = "gateway.tunnel_failed",
@@ -1150,8 +1479,17 @@ impl State {
 }
 
 enum WakeOutcome {
+    /// The named Pod accepted the wake and can serve the request.
+    Ready(SocketAddr),
+    Owner(SocketAddr),
+    Failed(StatusCode),
+}
+
+enum WakeAttempt {
     Ready,
     Owner(SocketAddr),
+    /// The Pod answered `421` without naming an owner the snapshot knows.
+    Misdirected,
     Failed(StatusCode),
 }
 
@@ -1542,6 +1880,7 @@ async fn tunnel(
     client: HyperOnUpgrade,
     backend: HyperOnUpgrade,
     idle_timeout: Duration,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> std::io::Result<()> {
     let (client, backend) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(client, backend)
@@ -1553,21 +1892,234 @@ async fn tunnel(
     let (mut client_read, mut client_write) = upgraded_io(client)?;
     let (mut backend_read, mut backend_write) = upgraded_io(backend)?;
     let (activity, _) = tokio::sync::watch::channel(Instant::now());
-    let to_backend = copy_direction(
-        &mut client_read,
-        &mut backend_write,
-        idle_timeout,
-        activity.clone(),
-    );
-    let to_client = copy_direction(
-        &mut backend_read,
-        &mut client_write,
-        idle_timeout,
-        activity.clone(),
-    );
-    tokio::select! {
-        result = to_backend => result,
-        result = to_client => result,
+    let mut frames = FrameProgress::default();
+    let outcome = {
+        let to_backend = copy_direction(
+            &mut client_read,
+            &mut backend_write,
+            idle_timeout,
+            activity.clone(),
+        );
+        let to_client = copy_to_client(
+            &mut backend_read,
+            &mut client_write,
+            &mut frames,
+            &mut shutdown,
+            idle_timeout,
+            activity.clone(),
+        );
+        tokio::select! {
+            result = to_backend => TunnelOutcome::Ended(result),
+            result = to_client => match result {
+                Ok(CopyOutcome::Ended) => TunnelOutcome::Ended(Ok(())),
+                Ok(CopyOutcome::Close) => TunnelOutcome::Shutdown,
+                Err(error) => TunnelOutcome::Ended(Err(error)),
+            },
+        }
+    };
+    match outcome {
+        TunnelOutcome::Ended(result) => result,
+        TunnelOutcome::Shutdown => {
+            // The listener is being replaced. A standard `1012` tells the
+            // client to reconnect to the new Pod instead of treating the drop
+            // as a failed connection.
+            client_write.write_all(&WS_RESTART_CLOSE_FRAME).await?;
+            client_write.flush().await
+        }
+    }
+}
+
+enum TunnelOutcome {
+    Ended(std::io::Result<()>),
+    Shutdown,
+}
+
+/// Where the Space→client byte stream sits relative to WebSocket frames.
+///
+/// The tunnel forwards frames as opaque bytes, but it must know where a frame
+/// ends before injecting a close frame: close bytes written inside another
+/// frame are read as message payload and corrupt the stream.
+#[derive(Default)]
+enum FrameProgress {
+    /// No frame bytes are outstanding; a close frame may start now.
+    #[default]
+    Boundary,
+    /// Collecting a frame header (up to the extended length and mask key).
+    Header {
+        bytes: Vec<u8>,
+        needed: Option<usize>,
+    },
+    /// Forwarding the rest of a frame's payload.
+    Payload { remaining: u64 },
+}
+
+impl FrameProgress {
+    fn at_boundary(&self) -> bool {
+        matches!(self, Self::Boundary)
+    }
+
+    /// Advances over one already-forwarded chunk of the Space→client stream.
+    fn advance(&mut self, mut bytes: &[u8]) {
+        loop {
+            match std::mem::take(self) {
+                Self::Boundary => {
+                    if bytes.is_empty() {
+                        return;
+                    }
+                    let first = bytes[0];
+                    bytes = &bytes[1..];
+                    *self = Self::Header {
+                        bytes: vec![first],
+                        needed: None,
+                    };
+                }
+                Self::Header {
+                    bytes: mut header,
+                    needed,
+                } => {
+                    if bytes.is_empty() {
+                        *self = Self::Header {
+                            bytes: header,
+                            needed,
+                        };
+                        return;
+                    }
+                    match needed {
+                        None => {
+                            // The second header byte carries the length form
+                            // and the mask bit.
+                            header.push(bytes[0]);
+                            bytes = &bytes[1..];
+                            let base = match header[1] & 0x7f {
+                                126 => 4,
+                                127 => 10,
+                                _ => 2,
+                            };
+                            let masked = header[1] & 0x80 != 0;
+                            *self = Self::Header {
+                                bytes: header,
+                                needed: Some(base + if masked { 4 } else { 0 }),
+                            };
+                        }
+                        Some(needed) => {
+                            let take = (needed - header.len()).min(bytes.len());
+                            header.extend_from_slice(&bytes[..take]);
+                            bytes = &bytes[take..];
+                            if header.len() < needed {
+                                *self = Self::Header {
+                                    bytes: header,
+                                    needed: Some(needed),
+                                };
+                                return;
+                            }
+                            let payload = match header[1] & 0x7f {
+                                126 => u64::from(u16::from_be_bytes([header[2], header[3]])),
+                                127 => {
+                                    let mut length = [0_u8; 8];
+                                    length.copy_from_slice(&header[2..10]);
+                                    u64::from_be_bytes(length)
+                                }
+                                single => u64::from(single),
+                            };
+                            *self = if payload == 0 {
+                                Self::Boundary
+                            } else {
+                                Self::Payload { remaining: payload }
+                            };
+                        }
+                    }
+                }
+                Self::Payload { mut remaining } => {
+                    if bytes.is_empty() {
+                        *self = Self::Payload { remaining };
+                        return;
+                    }
+                    let take = usize::try_from(remaining.min(bytes.len() as u64))
+                        .expect("a consumed payload chunk fits the buffer");
+                    remaining -= take as u64;
+                    bytes = &bytes[take..];
+                    *self = if remaining == 0 {
+                        Self::Boundary
+                    } else {
+                        Self::Payload { remaining }
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// How the Space→client copy ended.
+enum CopyOutcome {
+    /// The Space closed its side of the tunnel.
+    Ended,
+    /// Shutdown arrived with the copy on a WebSocket frame boundary.
+    Close,
+}
+
+/// Copies the Space's bytes to the client until the connection ends, the idle
+/// timeout expires, or shutdown can close the tunnel at a frame boundary.
+///
+/// A close frame may only start a fresh WebSocket frame. When a frame is in
+/// flight the copy forwards the rest of it first; the caller bounds that wait
+/// with [`TUNNEL_CLOSE_GRACE`], so a stalled or oversized frame drops the
+/// connection without a close frame rather than corrupting the frame.
+async fn copy_to_client<W>(
+    reader: &mut BoxRead,
+    writer: &mut W,
+    frames: &mut FrameProgress,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    idle_timeout: Duration,
+    activity: tokio::sync::watch::Sender<Instant>,
+) -> std::io::Result<CopyOutcome>
+where
+    W: AsyncWrite + Unpin,
+{
+    let mut buffer = [0_u8; TUNNEL_BUFFER];
+    let mut changed = activity.subscribe();
+    let mut closing = false;
+    loop {
+        if !closing && *shutdown.borrow() {
+            closing = true;
+        }
+        if closing && frames.at_boundary() {
+            return Ok(CopyOutcome::Close);
+        }
+        if closing {
+            // Finish the frame in flight; the caller's join grace bounds it.
+            let read = reader.read(&mut buffer).await?;
+            if read == 0 {
+                return Ok(CopyOutcome::Ended);
+            }
+            activity.send_replace(Instant::now());
+            writer.write_all(&buffer[..read]).await?;
+            writer.flush().await?;
+            frames.advance(&buffer[..read]);
+            continue;
+        }
+        let deadline = *changed.borrow() + idle_timeout;
+        tokio::select! {
+            result = reader.read(&mut buffer) => {
+                let read = result?;
+                if read == 0 {
+                    return Ok(CopyOutcome::Ended);
+                }
+                activity.send_replace(Instant::now());
+                writer.write_all(&buffer[..read]).await?;
+                writer.flush().await?;
+                frames.advance(&buffer[..read]);
+            }
+            // `changed` only wakes the copy; the loop head adopts the flag so
+            // no `watch::Ref` is held across an await in this `Send` future.
+            _ = shutdown.changed() => {}
+            _ = changed.changed() => {}
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "WebSocket idle timeout",
+                ));
+            }
+        }
     }
 }
 
