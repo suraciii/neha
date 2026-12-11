@@ -3810,6 +3810,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             thinking: None,
             reads_images: true,
+            context_window: 0,
             model_max_output: 100,
             budget: None,
             meter: None,
@@ -3818,6 +3819,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted: false,
+        externally_tainted: false,
         frozen_instruction: None,
         instruction_refresh: false,
     };
@@ -3861,6 +3863,120 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
     let state = space.plane.state.read().unwrap();
     let view = state.runs.get(&run).unwrap();
     assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));
+    assert!(
+        recorder.externally_tainted,
+        "a finished shell action marks the live Recorder externally tainted"
+    );
+}
+
+#[tokio::test]
+async fn an_externally_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
+    use neha_loop::Recorder as _;
+    use neha_loop::model::Message as LoopMessage;
+
+    let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let seen = std::sync::Arc::clone(&recorded);
+    let app = axum::Router::new().fallback(move |axum::Json(body): axum::Json<serde_json::Value>| {
+        let seen = std::sync::Arc::clone(&seen);
+        async move {
+            seen.lock().unwrap().push(body);
+            let sse = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({
+                    "choices": [{"delta": {"content": "Summary of earlier turns"}, "finish_reason": "stop"}],
+                })
+            );
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                sse,
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    // Append three Chat Messages before the Run so `mid_run_cut` has an
+    // eligible prefix to summarize.
+    let mut cursors = Vec::new();
+    for text in [
+        "first long message ".repeat(20),
+        "second long message ".repeat(20),
+        "third message".to_owned(),
+    ] {
+        let appended = space
+            .plane
+            .store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                format!("test:tainted-compact-{}", Id::new()),
+                vec![neha::record::EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": text}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let ev = &appended.events[0];
+        cursors.push(crate::bot::run::HistoryCursor {
+            seq: ev.seq,
+            at: ev.at,
+        });
+    }
+    // Advance the Run's started cursor past those Messages so the compaction
+    // boundary stays valid.
+    {
+        let mut state = space.plane.state.write().unwrap();
+        if let Some(view) = state.runs.get_mut(&run) {
+            let after = Seq::from_i64(cursors.last().unwrap().seq.as_i64() + 1).unwrap();
+            view.started = Some(after);
+            view.seq = after;
+        }
+    }
+    let model = super::super::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    recorder.log.history_cursors = cursors;
+    recorder.compactor.base_url = base_url;
+    recorder.compactor.protocol = neha::surface::ProviderProtocol::ChatCompletions;
+    recorder.tainted = true;
+    recorder.externally_tainted = true;
+
+    let messages = vec![
+        LoopMessage::system("system"),
+        LoopMessage::user("first long message ".repeat(20)),
+        LoopMessage::user("second long message ".repeat(20)),
+        LoopMessage::user("third message"),
+    ];
+    let compacted = recorder.compact(1, &messages, &[]).await.unwrap();
+    assert!(compacted.is_some(), "compaction itself still succeeds");
+    let bodies = recorded.lock().unwrap();
+    assert_eq!(
+        bodies.len(),
+        1,
+        "externally tainted Run must skip silent note flush and send only the summary call"
+    );
+    assert!(
+        bodies[0]["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("summarize a Bot's earlier conversation")),
+        "the single model call must be the summary call, not flush: {}",
+        bodies[0]
+    );
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .active_memories_of(bot)
+            .is_empty(),
+        "no silent flush note was written"
+    );
+    server.abort();
 }
 
 #[tokio::test]

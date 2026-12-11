@@ -216,25 +216,15 @@ pub(crate) fn action_taints(tool: &str, server: Option<Id>) -> bool {
         || neha_loop::tools::is_screen(tool)
 }
 
-/// Returns whether a recorded Action or delivery already read untrusted text.
+/// Returns whether a recorded Action or Subagent delivery already read
+/// external untrusted text outside the Conversation itself.
 ///
-/// A resumed Run rebuilds this answer from its recorded Actions and the
-/// Subagent deliveries its replies consumed, so a restart cannot launder a
-/// tainted Run.
-pub(crate) fn run_tainted(state: &crate::state::State, run: &RunView) -> bool {
+/// Silent compaction Note flush skips whenever this is true so external tool
+/// output or Subagent text cannot persist into L0 memory without review.
+pub(crate) fn run_externally_tainted(state: &crate::state::State, run: &RunView) -> bool {
     run.actions
         .iter()
         .any(|action| action.finished && action_taints(&action.tool, action.server))
-        || state
-            .memory_answers
-            .iter()
-            .filter(|((answer_run, step, call), _)| {
-                *answer_run == run.id && !loaded_mcp_answer(state, run.id, *step, call)
-            })
-            .any(|(_, answer)| {
-                answer.to_ascii_lowercase().contains("\"scope\":\"group\"")
-                    || canvas_read_answer(answer)
-            })
         // A reply that read a Subagent's answer read text this Run did not
         // write. The reply keeps the delivered child ids, so the taint
         // survives a restart after the child left Hot.
@@ -244,20 +234,64 @@ pub(crate) fn run_tainted(state: &crate::state::State, run: &RunView) -> bool {
             .any(|reply| !reply.consumed_deliveries.is_empty())
 }
 
-/// Whether one Memory answer belongs to a `load_mcp_tools` call.
+/// Returns whether a recorded Action, Group/Canvas read, or delivery already
+/// read untrusted text.
 ///
-/// The loader's answer carries MCP tool descriptions another party wrote.
-/// Their text is data the Model reads, so a description that happens to
-/// spell a Group scope says nothing about what the Run itself read.
-fn loaded_mcp_answer(state: &crate::state::State, run: Id, step: u32, call: &str) -> bool {
-    state.run_replies(run).iter().any(|reply| {
-        reply.step == step
-            && reply.calls.iter().any(|recorded| {
-                recorded.call == call
-                    && recorded.server.is_none()
-                    && neha_loop::tools::is_load_mcp_tools(&recorded.tool)
+/// A resumed Run rebuilds this answer from its recorded Actions, recorded
+/// tool calls, and Subagent deliveries, so a restart cannot launder a tainted
+/// Run and a 1:1 memory payload never causes a substring false positive.
+pub(crate) fn run_tainted(state: &crate::state::State, run: &RunView) -> bool {
+    run_externally_tainted(state, run)
+        || state
+            .memory_answers
+            .iter()
+            .filter(|((answer_run, _, _), _)| *answer_run == run.id)
+            .any(|((_, step, call), answer)| {
+                memory_call_taints(state, run, *step, call).unwrap_or_else(|| {
+                    canvas_read_answer(answer)
+                        || answer.to_ascii_lowercase().contains("\"scope\":\"group\"")
+                })
             })
-    })
+}
+
+/// Whether one recorded memory/history tool call read text another member may
+/// have written.
+///
+/// Looks up the recorded tool name in `RunReply.calls` so answer text itself
+/// is never matched by substring: `load_mcp_tools`, `remember`, `forget`, and
+/// `list_memories` never taint the Run, while Canvas reads, Group tools, and
+/// Group `search_history`/`read_history` calls do.
+fn memory_call_taints(
+    state: &crate::state::State,
+    run: &RunView,
+    step: u32,
+    call: &str,
+) -> Option<bool> {
+    let group = state.groups.contains_key(&run.chat);
+    for reply in state.run_replies(run.id) {
+        if reply.step != step {
+            continue;
+        }
+        if let Some(recorded) = reply
+            .calls
+            .iter()
+            .find(|recorded| recorded.call == call && recorded.server.is_none())
+        {
+            return Some(
+                matches!(
+                    recorded.tool.as_str(),
+                    neha_loop::tools::CANVAS_READ
+                        | neha_loop::tools::GROUP_READ
+                        | neha_loop::tools::GROUP_SEARCH
+                ) || (group
+                    && matches!(
+                        recorded.tool.as_str(),
+                        neha_loop::tools::SEARCH_HISTORY | neha_loop::tools::READ_HISTORY
+                    )),
+            );
+        }
+    }
+    None
 }
 
 /// Returns whether one recorded memory answer is a Canvas read.

@@ -843,6 +843,12 @@ pub(crate) struct RunRecorder<'a> {
     /// A resumed Run rebuilds this flag from its recorded Actions, so a
     /// restart cannot launder a tainted Run.
     pub(crate) tainted: bool,
+    /// Whether the Run read untrusted external tool output or a Subagent
+    /// delivery outside the Conversation itself.
+    ///
+    /// Silent compaction Note flush is skipped once this is true so external
+    /// tool output cannot persist into L0 memory without review.
+    pub(crate) externally_tainted: bool,
     /// The system Message this Run sends.
     ///
     /// Built once at Run start and kept byte-identical across steps; only a
@@ -1470,6 +1476,7 @@ impl Recorder for RunRecorder<'_> {
         // taint from the record.
         if !deliveries.is_empty() {
             self.tainted = true;
+            self.externally_tainted = true;
         }
         Ok(deliveries)
     }
@@ -1993,6 +2000,7 @@ impl Recorder for RunRecorder<'_> {
         // every later call that writes something durable is reviewed.
         if crate::bot::run::auto_review::action_taints(&tool, server) {
             self.tainted = true;
+            self.externally_tainted = true;
         }
         if let Some(server) = server
             && matches!(status, RecordedActionStatus::Succeeded)
@@ -2118,12 +2126,23 @@ impl Recorder for RunRecorder<'_> {
                 | MemoryCall::GroupRead(_)
                 | MemoryCall::GroupSearch(_)
         ) {
-            // A Group read may return another person's Thread or Message, so
-            // the answer is untrusted text even though it is Space-served.
+            // A Group read (including `search_history` and `read_history` in a
+            // Group) may return another person's Thread or Message, so the
+            // answer is untrusted text even though it is Space-served.
+            let is_group = self
+                .log
+                .state()
+                .read()
+                .map_or(true, |state| state.groups.contains_key(&self.log.chat));
             if matches!(
                 request,
                 MemoryCall::GroupRead(_) | MemoryCall::GroupSearch(_)
-            ) {
+            ) || (is_group
+                && matches!(
+                    request,
+                    MemoryCall::SearchHistory(_) | MemoryCall::ReadHistory(_)
+                ))
+            {
                 self.tainted = true;
             }
             return self.history(step, call, request).await;
@@ -2551,8 +2570,9 @@ impl Recorder for RunRecorder<'_> {
             return Ok(None);
         }
         // A run attempts one compaction: a start-of-run flush that failed
-        // after writing notes must not flush the same cut again.
-        if self.log.attempted.swap(true, Ordering::SeqCst) {
+        // after writing notes must not flush the same cut again. Check before
+        // taking the slot so an ineligible cut does not consume the attempt.
+        if self.log.attempted.load(Ordering::SeqCst) {
             return Ok(None);
         }
         let (chat, bot, thread, cutoff, group) = {
@@ -2617,15 +2637,31 @@ impl Recorder for RunRecorder<'_> {
         let Some((cut, summarized)) = mid_run_cut(messages, visible, first) else {
             return Ok(None);
         };
+        if self.log.attempted.swap(true, Ordering::SeqCst) {
+            return Ok(None);
+        }
         // The boundary is the summarized prompt entry's own record cursor.
         let up_to_seq = visible[summarized - 1].seq;
         let up_to_at = Some(visible[summarized - 1].at);
         // One silent turn writes what the Bot has not written down; then the
-        // summary replaces the Chat history before the cut.
-        let catalog = self.mcp.prompt_catalog();
-        self.log
-            .write_notes(&self.compactor, messages, tools, &catalog)
-            .await;
+        // summary replaces the Chat history before the cut. A Run that read
+        // untrusted external tool output or a Subagent delivery skips silent
+        // flush so untrusted text never persists into L0 memory without review.
+        if !self.externally_tainted {
+            let catalog = self.mcp.prompt_catalog();
+            // Prune oversized old tool results only when the input exceeds the
+            // Model's budget (e.g. during `context_too_large` recovery); inputs
+            // that fit stay byte-identical to preserve the warm prefix cache.
+            let flush_messages = neha_loop::prune_for_budget(
+                messages,
+                tools,
+                self.compactor.context_window,
+                self.compactor.model_max_output,
+            );
+            self.log
+                .write_notes(&self.compactor, &flush_messages, tools, &catalog)
+                .await;
+        }
         let Some(summary) = self.compactor.summarize(&messages[1..cut]).await else {
             return Ok(None);
         };

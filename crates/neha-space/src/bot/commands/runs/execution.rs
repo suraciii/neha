@@ -240,12 +240,15 @@ pub(crate) async fn finish_quiet_run(
     };
     // A quiet check reads no history: its own shell result taints it while it
     // runs, and a recorded Action rebuilds that from the record.
-    let tainted = match state.read() {
-        Ok(state) => state
-            .runs
-            .get(&pending.run)
-            .is_some_and(|run| crate::bot::run::auto_review::run_tainted(&state, run)),
-        Err(_) => true,
+    let (tainted, externally_tainted) = match state.read() {
+        Ok(state) => match state.runs.get(&pending.run) {
+            Some(run) => (
+                crate::bot::run::auto_review::run_tainted(&state, run),
+                crate::bot::run::auto_review::run_externally_tainted(&state, run),
+            ),
+            None => (false, false),
+        },
+        Err(_) => (true, true),
     };
     let mut recorder = RunRecorder {
         log: log.clone(),
@@ -262,6 +265,7 @@ pub(crate) async fn finish_quiet_run(
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted,
+        externally_tainted,
         frozen_instruction: None,
         instruction_refresh: false,
     };

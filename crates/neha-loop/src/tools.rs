@@ -2565,13 +2565,14 @@ fn screen_command(index: usize, action: ScreenActionArguments) -> Result<ScreenC
 fn remember(arguments: &str) -> Result<MemoryCall, String> {
     let arguments: RememberArguments =
         serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-    if arguments.text.trim().is_empty() {
+    let text = arguments.text.trim();
+    if text.is_empty() {
         return Err("the remember tool needs text".to_owned());
     }
     Ok(MemoryCall::Remember {
         kind: arguments.kind,
         scope: arguments.scope,
-        text: arguments.text,
+        text: text.to_owned(),
         replaces: arguments.replaces,
     })
 }
@@ -2580,7 +2581,10 @@ fn remember(arguments: &str) -> Result<MemoryCall, String> {
 fn forget(arguments: &str) -> Result<MemoryCall, String> {
     let arguments: ForgetArguments =
         serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-    let text = arguments.text.filter(|text| !text.trim().is_empty());
+    let text = arguments
+        .text
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
     if arguments.ids.is_empty() && text.is_none() {
         return Err("the forget tool needs ids or text".to_owned());
     }

@@ -5498,3 +5498,165 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
     sqlite_pool.close().await;
     pg_pool.close().await;
 }
+
+#[tokio::test]
+async fn bot_deleted_removes_group_compactions_from_proj_compactions() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(dir.path()).unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+
+    let owner = Id::new();
+    let computer_a = Id::new();
+    let computer_b = Id::new();
+    let bot_a = Id::new();
+    let chat_a = Id::new();
+    let bot_b = Id::new();
+    let chat_b = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let reply = Id::new();
+
+    let setup = projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:bot-deleted-group-compaction-setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name":"Owner","is_admin":true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer":computer_a,"owner":owner,"kind":"hosted","workspace":"/w"}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer":computer_b,"owner":owner,"kind":"hosted","workspace":"/w2"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot":bot_a,"owner":owner,"name":"Alpha","computer":computer_a,"chat":chat_a}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot":bot_b,"owner":owner,"name":"Beta","computer":computer_b,"chat":chat_b}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group":group,"owner":owner,"name":"Team"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({"group":group,"principal":{"kind":"bot","id":bot_a},"role":"post"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({"group":group,"principal":{"kind":"bot","id":bot_b},"role":"post"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":root,"chat":group,"text":"root"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":reply,"chat":group,"text":"reply","reply_to":root}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let reply_seq = setup.events.last().unwrap().seq;
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:bot-deleted-group-compaction-compact".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ChatCompacted,
+                    Author::Bot(bot_a),
+                    json!({
+                        "chat": group,
+                        "thread": root,
+                        "bot": bot_a,
+                        "up_to_seq": reply_seq,
+                        "summary": "Alpha summary",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ChatCompacted,
+                    Author::Bot(bot_b),
+                    json!({
+                        "chat": group,
+                        "thread": root,
+                        "bot": bot_b,
+                        "up_to_seq": reply_seq,
+                        "summary": "Beta summary",
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        record
+            .reader()
+            .compaction(group, Some(root), bot_a)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        record
+            .reader()
+            .compaction(group, Some(root), bot_b)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:bot-deleted-group-compaction-delete".to_owned(),
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                json!({"bot": bot_a, "deleted_by": owner, "groups": [group]}),
+            )],
+        ))
+        .await
+        .unwrap();
+
+    assert!(
+        record
+            .reader()
+            .compaction(group, Some(root), bot_a)
+            .await
+            .unwrap()
+            .is_none(),
+        "BotDeleted must delete the deleted Bot's Group compactions from proj_compactions"
+    );
+    assert_eq!(
+        record
+            .reader()
+            .compaction(group, Some(root), bot_b)
+            .await
+            .unwrap()
+            .expect("Beta's compaction must stay")
+            .summary,
+        "Beta summary"
+    );
+}

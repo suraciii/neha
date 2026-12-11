@@ -55,27 +55,71 @@ pub fn chars_of(messages: &[Message]) -> u64 {
     messages.iter().map(message_chars).sum()
 }
 
-/// The characters of the tool schemas a request carries.
-fn tool_chars(tools: &[ToolSpec]) -> u64 {
+/// Whether a Unicode scalar typically costs ~1 whole token on its own
+/// (CJK ideographs, Kana, Hangul, and fullwidth forms) rather than ~1/4 token
+/// like Latin text.
+fn is_wide_token_char(character: char) -> bool {
+    matches!(
+        character,
+        '\u{3000}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FFEF}'
+            | '\u{20000}'..='\u{2FA1F}'
+    )
+}
+
+/// Token-estimation units for one text: Latin/ASCII scalars count 1 unit
+/// (~0.25 token each), while CJK/wide scalars count 4 units (~1 token each).
+fn text_token_units(text: &str) -> u64 {
+    text.chars().fold(0u64, |acc, character| {
+        acc.saturating_add(if is_wide_token_char(character) { 4 } else { 1 })
+    })
+}
+
+/// Token-estimation units for one Message.
+fn message_token_units(message: &Message) -> u64 {
+    let mut units = message.content.as_deref().map_or(0, text_token_units);
+    units = units.saturating_add(message.tool_call_id.as_deref().map_or(0, text_token_units));
+    for call in &message.tool_calls {
+        units = units
+            .saturating_add(text_token_units(&call.id))
+            .saturating_add(text_token_units(&call.name))
+            .saturating_add(text_token_units(&call.arguments));
+    }
+
+    units
+}
+
+/// Token-estimation units for a slice of Messages.
+fn token_units_of(messages: &[Message]) -> u64 {
+    messages.iter().map(message_token_units).sum()
+}
+
+/// Token-estimation units for the tool schemas a request carries.
+fn tool_token_units(tools: &[ToolSpec]) -> u64 {
     tools
         .iter()
         .map(|tool| {
-            text_chars(&tool.name)
-                .saturating_add(text_chars(&tool.description))
-                .saturating_add(text_chars(&tool.parameters.to_string()))
+            text_token_units(&tool.name)
+                .saturating_add(text_token_units(&tool.description))
+                .saturating_add(text_token_units(&tool.parameters.to_string()))
         })
         .sum()
 }
 
-/// The tokens a count of characters costs, at four characters per token.
-fn tokens_of(chars: u64) -> u32 {
-    u32::try_from(chars / 4).unwrap_or(u32::MAX)
+/// The tokens a count of estimation units costs, at four units per token.
+fn tokens_of(units: u64) -> u32 {
+    u32::try_from(units / 4).unwrap_or(u32::MAX)
 }
 
-/// Estimates the tokens a request costs, at four characters per token.
+/// Estimates the tokens a request costs, weighting wide CJK characters at one
+/// token each and other characters at four characters per token.
 #[must_use]
 pub fn estimate_tokens(messages: &[Message], tools: &[ToolSpec]) -> u32 {
-    tokens_of(chars_of(messages).saturating_add(tool_chars(tools)))
+    tokens_of(token_units_of(messages).saturating_add(tool_token_units(tools)))
 }
 
 /// Estimates the tokens of an optional system message, a history slice, and
@@ -86,10 +130,10 @@ pub fn estimate_tokens_with_system(
     messages: &[Message],
     tools: &[ToolSpec],
 ) -> u32 {
-    let sys = system.map_or(0, message_chars);
+    let sys = system.map_or(0, message_token_units);
     tokens_of(
-        sys.saturating_add(chars_of(messages))
-            .saturating_add(tool_chars(tools)),
+        sys.saturating_add(token_units_of(messages))
+            .saturating_add(tool_token_units(tools)),
     )
 }
 
@@ -191,9 +235,9 @@ fn prefix_matches(prefix: &[Fingerprint], messages: &[Message]) -> bool {
 /// text the Provider never saw.
 fn estimate_projection(projection: &[Message], tools: &[ToolSpec], anchor: Option<&Anchor>) -> u32 {
     match anchor.filter(|anchor| prefix_matches(&anchor.prefix, projection)) {
-        Some(anchor) => anchor
-            .tokens
-            .saturating_add(tokens_of(chars_of(&projection[anchor.prefix.len()..]))),
+        Some(anchor) => anchor.tokens.saturating_add(tokens_of(token_units_of(
+            &projection[anchor.prefix.len()..],
+        ))),
         None => estimate_tokens(projection, tools),
     }
 }
@@ -286,6 +330,22 @@ pub(super) fn project(
     }
 }
 
+/// Returns a copy of `messages` with old tool results pruned to placeholders
+/// when the unanchored estimate reaches the Model's input budget.
+///
+/// Leaves `messages` untouched when the input already fits (preserving a warm
+/// prefix for private calls like compaction flush), and keeps the newest
+/// tool results raw when pruning runs.
+#[must_use]
+pub fn prune_for_budget(
+    messages: &[Message],
+    tools: &[ToolSpec],
+    context_window: u32,
+    max_output: u32,
+) -> Vec<Message> {
+    project(messages, tools, None, context_window, max_output).messages
+}
+
 /// Puts a compaction projection after the loop's system Message.
 pub(super) fn with_system(messages: &[Message], compaction: Compaction) -> Vec<Message> {
     let system = compaction.system.or_else(|| {
@@ -359,6 +419,45 @@ mod tests {
             super::estimate_tokens_with_system(None, &messages, &tools),
             estimate_tokens(&messages, &tools)
         );
+        // Wide CJK characters still count as one scalar in `message_chars`,
+        // while `estimate_tokens` weights them at ~1 token each rather than
+        // 0.25 tokens so Chinese/Japanese chats do not hit context_too_large.
+        assert_eq!(estimate_tokens(&[Message::user("你好世界")], &[]), 4);
+        assert_eq!(estimate_tokens(&[Message::user("hello世界")], &[]), 3);
+    }
+
+    #[test]
+    fn prune_for_budget_keeps_fitting_inputs_and_prunes_oversized_tool_results() {
+        let tools = probe_tools();
+        let small = vec![
+            Message::system("system"),
+            Message::user("go"),
+            Message::tool_result("call-a", "ok"),
+        ];
+        assert_eq!(
+            super::prune_for_budget(&small, &tools, 10_000, 100),
+            small,
+            "inputs under budget stay byte-identical for cache reuse"
+        );
+
+        let oversized = vec![
+            Message::system("system"),
+            Message::user("go"),
+            Message::tool_result("call-a", "A".repeat(40_000)),
+            Message::tool_result("call-b", "B".repeat(10)),
+            Message::tool_result("call-c", "C".repeat(10)),
+            Message::tool_result("call-d", "D".repeat(10)),
+        ];
+        let pruned = super::prune_for_budget(&oversized, &tools, 2_000, 100);
+        assert!(
+            pruned[2]
+                .content
+                .as_deref()
+                .is_some_and(|text| text.contains("call call-a")),
+            "oversized older tool result is pruned before flush: {:?}",
+            pruned[2].content
+        );
+        assert_eq!(pruned[5].content.as_deref(), Some("DDDDDDDDDD"));
     }
 
     /// A tool schema small enough that the counts in the anchor probe stay

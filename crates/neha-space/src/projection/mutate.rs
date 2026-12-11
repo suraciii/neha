@@ -90,6 +90,7 @@ impl ProjectionPlanner {
             });
             if let RunScope::Bot { bot, .. } = scope {
                 output.delete(ProjectionMutation::ApprovalBotDelete { bot_id: *bot });
+                output.delete(ProjectionMutation::CompactionBotDelete { bot_id: *bot });
             }
             // The same cascade removes every Message and Compaction of the
             // private Chats it covers. Naming the Chat clears those tables in
