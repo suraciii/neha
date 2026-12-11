@@ -158,10 +158,13 @@ pub struct LocalRuntime {
     /// that pass their own scan, and an inner root stays a candidate because
     /// an outer root the scan refuses must not take it down too.
     write_roots: Vec<(PathBuf, std::fs::File)>,
-    /// Canonical request roots the owner still grants, plus the run's
-    /// directory. A shell mounts only these: a one-off answer for one write
-    /// action serves that action's file tool and is never a shell mount.
+    /// Canonical request roots the owner still grants. On Windows these keep
+    /// their capability ACE after the command; a one-off answer does not.
     standing_write_roots: Vec<PathBuf>,
+    /// The roots a Unix shell mounts writable: the owner's standing grants and
+    /// the run's own directory. A one-off answer for one write action serves
+    /// that action's file tool and is never a shell mount.
+    shell_write_roots: Vec<PathBuf>,
     /// The directory a run works in. It is where relative paths resolve and
     /// where the shell starts; without full access it is also a file-tool write
     /// root.
@@ -312,6 +315,7 @@ impl LocalRuntime {
             full_access: false,
             write_roots: Vec::new(),
             standing_write_roots: Vec::new(),
+            shell_write_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -418,6 +422,7 @@ impl LocalRuntime {
             full_access: true,
             write_roots: Vec::new(),
             standing_write_roots: Vec::new(),
+            shell_write_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -458,6 +463,7 @@ impl LocalRuntime {
             full_access: true,
             write_roots: Vec::new(),
             standing_write_roots: Vec::new(),
+            shell_write_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -734,6 +740,7 @@ impl LocalRuntime {
             full_access: false,
             write_roots: Vec::new(),
             standing_write_roots: Vec::new(),
+            shell_write_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -809,6 +816,7 @@ impl LocalRuntime {
             full_access: false,
             write_roots: Vec::new(),
             standing_write_roots: Vec::new(),
+            shell_write_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -973,6 +981,7 @@ impl LocalRuntime {
             full_access: false,
             write_roots: Vec::new(),
             standing_write_roots: Vec::new(),
+            shell_write_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(env)),
             cli_dir: self.cli_dir.clone(),
@@ -1069,22 +1078,21 @@ impl LocalRuntime {
                 )));
             }
             #[cfg(windows)]
-            if standing || canonical_grants.contains(&root) {
-                self.standing_write_roots.push(root.clone());
-            }
-            #[cfg(not(windows))]
+            let standing = standing || canonical_grants.contains(&root);
             if standing {
                 self.standing_write_roots.push(root.clone());
+                self.shell_write_roots.push(root.clone());
             }
             roots.push((root, file));
         }
         if let Some((path, file)) = cwd {
             self.cwd = Some(path.clone());
             if !path_within(&path, &self.root) {
-                // The run's directory is mounted for this run's shell, so it
-                // joins the standing write roots beside the owner's grants.
+                // The run's directory is mounted for this run's shell, but
+                // its ACL edits stay command-scoped: it is not a lasting
+                // grant, and a one-off root is restored when the command ends.
                 roots.push((path.clone(), file));
-                self.standing_write_roots.push(path);
+                self.shell_write_roots.push(path);
             }
         }
         // The Bot's folder is already a write root; a root inside it adds
@@ -1092,6 +1100,8 @@ impl LocalRuntime {
         // of them it can mount after its own scan.
         roots.retain(|(root, _)| !path_within(root, &self.root));
         self.standing_write_roots
+            .retain(|standing| roots.iter().any(|(root, _)| root == standing));
+        self.shell_write_roots
             .retain(|standing| roots.iter().any(|(root, _)| root == standing));
         self.write_roots = roots;
 
@@ -1458,6 +1468,7 @@ pub mod test_support {
             full_access: false,
             write_roots: Vec::new(),
             standing_write_roots: Vec::new(),
+            shell_write_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: None,

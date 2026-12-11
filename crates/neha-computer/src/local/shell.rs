@@ -571,7 +571,7 @@ impl LocalRuntime {
                             .write_roots
                             .iter()
                             .filter(|(root, _)| {
-                                self.standing_write_roots
+                                self.shell_write_roots
                                     .iter()
                                     .any(|standing| standing == root)
                             })
