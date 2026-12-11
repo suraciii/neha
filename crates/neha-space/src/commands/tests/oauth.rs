@@ -25,6 +25,7 @@ async fn stored_oauth(
 fn sign_in_plan() -> crate::oauth::SignInPlan {
     crate::oauth::SignInPlan {
         space_client: None,
+        client_source: crate::secrets::OAuthClientSource::Dynamic,
         authorize_url: reqwest::Url::parse("https://auth.example.com/authorize").unwrap(),
         state: "state-token".to_owned(),
         code_verifier: "verifier".to_owned(),
@@ -1153,6 +1154,7 @@ fn space_client_view(
         auth_method,
         scopes: Some("mail.readonly".to_owned()),
         source: crate::state::McpOAuthClientSource::Space,
+        generation: None,
     }
 }
 
@@ -1450,6 +1452,7 @@ async fn a_client_change_refuses_a_pending_sign_in() {
         auth_method: neha::record::OAuthTokenAuthMethod::None,
         scopes: Some("mail.readonly".to_owned()),
         has_secret: false,
+        generation: None,
     });
     let pending = super::super::PendingExchange {
         sign_in: Id::new(),
@@ -1481,6 +1484,101 @@ async fn a_client_change_refuses_a_pending_sign_in() {
             .unwrap()
             .is_none(),
         "the old client's callback writes no credential"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_cleared_and_rebuilt_client_refuses_the_old_callback() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let old_generation = Id::new();
+    let new_generation = Id::new();
+    let set = |generation: Id| {
+        EventDraft::new(
+            EventKind::McpOAuthClientSet,
+            Author::User(admin.id),
+            json!({
+                "server": server,
+                "client_id": "client-a",
+                "has_secret": false,
+                "auth_method": "none",
+                "scopes": "mail.readonly",
+                "generation": generation,
+                "by": admin.id,
+                "scope": "space",
+            }),
+        )
+    };
+    space
+        .record(
+            Id::new(),
+            "client-a-old",
+            vec![set(old_generation)],
+            json!({}),
+        )
+        .await;
+    space
+        .record(
+            Id::new(),
+            "client-a-clear",
+            vec![EventDraft::new(
+                EventKind::McpOAuthClientCleared,
+                Author::User(admin.id),
+                json!({"server": server, "by": admin.id, "scope": "space"}),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .record(
+            Id::new(),
+            "client-a-new",
+            vec![set(new_generation)],
+            json!({}),
+        )
+        .await;
+
+    let mut plan = sign_in_plan();
+    plan.space_client = Some(crate::mcp::oauth::SignInSpaceClient {
+        client_id: "client-a".to_owned(),
+        auth_method: neha::record::OAuthTokenAuthMethod::None,
+        scopes: Some("mail.readonly".to_owned()),
+        has_secret: false,
+        generation: Some(old_generation),
+    });
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: Some(server),
+        name: None,
+        url,
+        scope: neha::record::McpScope::Space,
+        plan,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+    };
+    let error = super::super::complete_sign_in(writes, &pending, &token_response("old-callback"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("changed while signing in"), "{error}");
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .is_none(),
+        "the old callback writes no credential"
     );
     server_task.abort();
 }

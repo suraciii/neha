@@ -878,6 +878,7 @@ async fn clearing_an_unconfigured_client_keeps_issued_credentials() {
             &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
                 v: 1,
                 authorization: Id::new(),
+                client_source: crate::secrets::OAuthClientSource::Dynamic,
                 access_token: "dcr-token".to_owned(),
                 refresh_token: Some("dcr-refresh".to_owned()),
                 expires_at: Some(neha::time::Timestamp::now().as_microseconds() / 1_000_000 + 3600),

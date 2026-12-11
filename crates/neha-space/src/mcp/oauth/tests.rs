@@ -1627,6 +1627,7 @@ fn preconfigured(
 ) -> OAuthClientChoice {
     OAuthClientChoice {
         space_client: None,
+        client_source: crate::secrets::OAuthClientSource::Dynamic,
         client_id: Some(client_id.to_owned()),
         client_secret: client_secret.map(str::to_owned),
         auth_method,
@@ -1649,6 +1650,7 @@ fn credential(base: &str, auth_method: OAuthTokenAuthMethod) -> OAuthCredential 
     OAuthCredential {
         v: 1,
         authorization: Id::new(),
+        client_source: crate::secrets::OAuthClientSource::Dynamic,
         access_token: "access-1".to_owned(),
         refresh_token: Some("refresh-1".to_owned()),
         expires_at: Some(100),
@@ -2054,6 +2056,7 @@ async fn authorization_info_reports_the_discovered_surface() {
 fn a_plan_and_its_tokens_are_redacted_when_printed() {
     let plan = SignInPlan {
         space_client: None,
+        client_source: crate::secrets::OAuthClientSource::Dynamic,
         authorize_url: reqwest::Url::parse("https://auth.example/authorize?state=state-secret")
             .unwrap(),
         state: "state-secret".to_owned(),

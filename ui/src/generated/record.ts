@@ -1300,6 +1300,13 @@ scopes?: string | null,
  */
 by: string, 
 /**
+ * One identifier for this configuration write.
+ *
+ * A sign-in that started under a previous write refuses to commit when
+ * this value changed, even if the public fields were set back.
+ */
+generation?: string | null, 
+/**
  * Where the server's credential belongs.
  *
  * The event stream uses this to decide whether every member may see the

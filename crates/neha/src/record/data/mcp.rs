@@ -684,6 +684,12 @@ pub struct McpOAuthClientSet {
     pub scopes: Option<String>,
     /// The account that configured it.
     pub by: Id,
+    /// One identifier for this configuration write.
+    ///
+    /// A sign-in that started under a previous write refuses to commit when
+    /// this value changed, even if the public fields were set back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<Id>,
     /// Where the server's credential belongs.
     ///
     /// The event stream uses this to decide whether every member may see the

@@ -1253,6 +1253,7 @@ pub(crate) fn effective_oauth_client(
             auth_method: client.auth_method,
             scopes: client.scopes.clone(),
             source: McpOAuthClientSource::Deployment,
+            generation: None,
         })
 }
 

@@ -546,6 +546,35 @@ impl Secrets {
         Ok(self.store.replace_secret(&name, expected, sealed).await?)
     }
 
+    /// Writes one arbitrary value into a server's OAuth client slot.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn store_raw_mcp_oauth_client_secret(
+        &self,
+        server: Id,
+        value: &str,
+    ) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_oauth_client_name(server);
+        let sealed = self.seal_named(&name, value.as_bytes())?;
+        self.store.put_secret(name, sealed).await?;
+        Ok(())
+    }
+
+    /// Writes one arbitrary value into a server's OAuth token row.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn store_raw_mcp_oauth_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+        value: &str,
+    ) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_oauth_token_name(server, user);
+        let sealed = self.seal_named(&name, value.as_bytes())?;
+        self.store.put_secret(name, sealed).await?;
+        Ok(())
+    }
+
     /// Writes one decoded MCP credential into its slot.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn store_stored_mcp_credential(
@@ -987,6 +1016,22 @@ impl std::fmt::Debug for StoredMcpCredential {
     }
 }
 
+/// Where one envelope's OAuth client came from.
+///
+/// It decides which credential a later refresh may present: a Space client's
+/// Vault secret, a Deployment client's configuration secret, or no secret for
+/// a dynamically registered public client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthClientSource {
+    /// The Space's Admin configured it.
+    Space,
+    /// The Deployment Operator's configuration supplies it.
+    Deployment,
+    /// The Space registered it dynamically.
+    Dynamic,
+}
+
 /// The preconfigured OAuth client secret and the identity it belongs to.
 ///
 /// The identity travel with the secret so a refresh can prove the secret was
@@ -1061,6 +1106,9 @@ pub struct OAuthCredential {
     /// an automatic rotation from a different authorization.
     #[serde(default = "default_authorization")]
     pub authorization: Id,
+    /// Where the client this envelope was issued to came from.
+    #[serde(default = "default_client_source")]
+    pub client_source: OAuthClientSource,
     /// The bearer token a request carries.
     pub access_token: String,
     /// The refresh token, when the authorization server issued one.
@@ -1162,6 +1210,11 @@ impl std::fmt::Debug for OAuthCredential {
 /// A fresh authorization identifier for an envelope written without one.
 fn default_authorization() -> Id {
     Id::new()
+}
+
+/// An envelope written without a client source was dynamically registered.
+fn default_client_source() -> OAuthClientSource {
+    OAuthClientSource::Dynamic
 }
 
 /// The default of [`OAuthCredential::send_resource`]: the RFC 8707 parameter
@@ -1606,6 +1659,7 @@ mod tests {
         let oauth = OAuthCredential {
             v: 1,
             authorization: Id::new(),
+            client_source: super::OAuthClientSource::Dynamic,
             access_token: "access-token".to_owned(),
             refresh_token: Some("refresh-token".to_owned()),
             expires_at: Some(1_900_000_000),
@@ -1737,6 +1791,7 @@ mod tests {
         let oauth = OAuthCredential {
             v: 1,
             authorization: Id::new(),
+            client_source: super::OAuthClientSource::Dynamic,
             access_token: "access".to_owned(),
             refresh_token: Some("refresh".to_owned()),
             expires_at: None,
@@ -1792,6 +1847,7 @@ mod tests {
         let first = OAuthCredential {
             v: 1,
             authorization: Id::new(),
+            client_source: super::OAuthClientSource::Dynamic,
             access_token: "access-1".to_owned(),
             refresh_token: Some("refresh-1".to_owned()),
             expires_at: None,

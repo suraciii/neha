@@ -5393,6 +5393,9 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     let server_corrupt = space
         .connect_server(owner.id, "broken", "https://broken.example/mcp")
         .await;
+    let server_oauth_corrupt = space
+        .connect_server(owner.id, "broken-oauth", "https://broken-oauth.example/mcp")
+        .await;
     let mcp_cred = "mcp/cred+alpha-77";
     let mcp_refresh = "mcp/refresh+alpha-78";
     let vault_secret = "vault/secret+beta-88";
@@ -5409,6 +5412,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
             &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
                 v: 1,
                 authorization: Id::new(),
+                client_source: crate::secrets::OAuthClientSource::Dynamic,
                 access_token: mcp_cred.to_owned(),
                 refresh_token: Some(mcp_refresh.to_owned()),
                 expires_at: None,
@@ -5428,6 +5432,14 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
         .plane
         .secrets
         .store_mcp_credential(server_corrupt, None, "valid-before-tamper")
+        .await
+        .unwrap();
+    // A dedicated OAuth row that holds plaintext is corrupt, even though the
+    // generic decoder would read it as a static token.
+    space
+        .plane
+        .secrets
+        .store_raw_mcp_oauth_credential(server_oauth_corrupt, None, "plain-token-not-an-envelope")
         .await
         .unwrap();
     space
@@ -5502,9 +5514,11 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     let (chat, card_ok) = app_card_chat(&space, &owner, server_ok).await;
     let bot = space.plane.state.read().unwrap().chats[&chat].bot;
     let card_corrupt = Id::new();
+    let card_oauth_corrupt = Id::new();
     let card_no_server = Id::new();
     let card_clean = Id::new();
     let file_corrupt = Id::new();
+    let file_oauth_corrupt = Id::new();
     let file_no_server = Id::new();
     let file_clean = Id::new();
     let file_draft = |file: Id, target_chat: Id| {
@@ -5527,6 +5541,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
             "extra-app-cards",
             vec![
                 file_draft(file_corrupt, chat),
+                file_draft(file_oauth_corrupt, chat),
                 file_draft(file_no_server, chat),
                 file_draft(file_clean, chat),
                 EventDraft::new(
@@ -5537,6 +5552,18 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
                         "chat": chat,
                         "text": "",
                         "card": relay_app_card(server_corrupt, file_corrupt),
+                    }),
+                )
+                .acting(owner.id)
+                .at_version(2),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": card_oauth_corrupt,
+                        "chat": chat,
+                        "text": "",
+                        "card": relay_app_card(server_oauth_corrupt, file_oauth_corrupt),
                     }),
                 )
                 .acting(owner.id)
@@ -5635,6 +5662,10 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
                 AppContextEntry {
                     message: card_corrupt,
                     text: "should be dropped due to unreadable credential".to_owned(),
+                },
+                AppContextEntry {
+                    message: card_oauth_corrupt,
+                    text: "should be dropped due to a plaintext OAuth row".to_owned(),
                 },
                 AppContextEntry {
                     message: card_clean,
@@ -6009,6 +6040,7 @@ async fn an_app_retry_scrubs_the_refreshed_access_token() {
             &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
                 v: 1,
                 authorization: Id::new(),
+                client_source: crate::secrets::OAuthClientSource::Dynamic,
                 access_token: "access-1".to_owned(),
                 refresh_token: Some("refresh-1".to_owned()),
                 expires_at: Some(neha::time::Timestamp::now().as_microseconds() / 1_000_000 + 3600),

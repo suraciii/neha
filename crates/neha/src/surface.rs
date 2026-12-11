@@ -1332,6 +1332,13 @@ pub struct McpOAuthClientView {
     pub scopes: Option<String>,
     /// Where the configuration came from.
     pub source: McpOAuthClientSource,
+    /// One identifier for the configuration write that set it.
+    ///
+    /// A browser sign-in that started under an earlier write compares this
+    /// value before it commits a credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generation: Option<Id>,
 }
 
 /// The parameters of `mcp_app_call`.

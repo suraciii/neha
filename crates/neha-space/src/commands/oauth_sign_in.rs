@@ -377,7 +377,8 @@ pub(crate) async fn complete_sign_in(
             };
             if let Some(snapshot) = &pending.plan.space_client {
                 let unchanged = found.oauth_client.as_ref().is_some_and(|view| {
-                    view.client_id == snapshot.client_id
+                    view.generation == snapshot.generation
+                        && view.client_id == snapshot.client_id
                         && view.auth_method == snapshot.auth_method
                         && view.scopes == snapshot.scopes
                         && view.has_secret == snapshot.has_secret
@@ -462,6 +463,7 @@ pub(crate) async fn complete_sign_in(
     let credential = StoredMcpCredential::OAuth(OAuthCredential {
         v: 1,
         authorization: Id::new(),
+        client_source: crate::secrets::OAuthClientSource::Dynamic,
         access_token: response.access_token.clone(),
         refresh_token: response.refresh_token.clone(),
         expires_at,
@@ -976,11 +978,13 @@ pub(super) async fn sign_in_client(
             // A Space-configured client follows the MCP standard, which binds
             // the token to the resource.
             send_resource: true,
+            client_source: crate::secrets::OAuthClientSource::Space,
             space_client: Some(crate::mcp::oauth::SignInSpaceClient {
                 client_id: space.client_id.clone(),
                 auth_method: space.auth_method,
                 scopes: space.scopes.clone(),
                 has_secret: space.has_secret,
+                generation: space.generation,
             }),
         });
     }
@@ -998,6 +1002,7 @@ pub(super) async fn sign_in_client(
             scopes: client.scopes.clone(),
             send_resource: client.send_resource,
             space_client: None,
+            client_source: crate::secrets::OAuthClientSource::Deployment,
         });
     }
 

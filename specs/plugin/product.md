@@ -78,6 +78,8 @@ The Plugins view shows the exact Redirect URI to register at the provider. A sto
 
 Changing or clearing a configured client asks everyone who signed in through it to sign in again.
 
+Setting a Space client for the first time keeps sessions that signed in through a Deployment client or dynamic registration: they keep refreshing with their own client.
+
 ## Installing and previewing
 
 An Admin installs a Plugin from the built-in Plugin index, a configured Plugin index, an allowed repository, or an allowed Linux directory.

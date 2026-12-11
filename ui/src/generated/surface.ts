@@ -1356,7 +1356,14 @@ scopes?: string,
 /**
  * Where the configuration came from.
  */
-source: McpOAuthClientSource, };
+source: McpOAuthClientSource, 
+/**
+ * One identifier for the configuration write that set it.
+ *
+ * A browser sign-in that started under an earlier write compares this
+ * value before it commits a credential.
+ */
+generation?: string, };
 
 /**
  * The parameters of `mcp_sign_in_start`.

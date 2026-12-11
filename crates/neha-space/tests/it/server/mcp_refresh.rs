@@ -242,6 +242,7 @@ async fn store_expired_credential(
     let credential = OAuthCredential {
         v: 1,
         authorization: Id::new(),
+        client_source: neha_space::secrets::OAuthClientSource::Dynamic,
         access_token: "access-1".to_owned(),
         refresh_token: Some("refresh-1".to_owned()),
         expires_at: Some(now - 60),

@@ -216,6 +216,8 @@ A dynamic registration MUST name the derived scope and MUST use no client authen
 
 A preconfigured client that carries a secret is confidential. It MUST authenticate with `client_secret_basic` or `client_secret_post`, and the secret MUST stay in the `mcp:{server}:oauth-client` Vault slot together with the client identifier and auth method it belongs to. A refresh MUST use that secret only when both match the envelope; otherwise it fails without sending it.
 
+An envelope MUST record where its client came from: the Space, the Deployment, or dynamic registration. A refresh MUST use the credential of that source. Setting a Space client after a dynamic or Deployment sign-in MUST NOT replace the client those existing sessions refresh with.
+
 Replacing or removing a configured Space client MUST delete every stored envelope for that server. Clearing a server that never had a Space client MUST be idempotent and MUST leave dynamic-registration and Deployment-issued credentials alone.
 
 The Space resolves a client in this order: the Space's client, the Deployment's client for the same URL, dynamic registration. A server with no usable client MUST fail with a fixed reason that tells an Admin to configure one.
@@ -228,6 +230,8 @@ A refresh MUST be single-flight per server and credential scope. A rotated refre
 
 An envelope MUST record the sign-in it descends from; a rotation keeps that value and a new sign-in mints one. A retry after 401 MAY reuse a rotation of the same sign-in and MUST NOT run the refused call under a different sign-in, a static replacement, or a removed slot.
 
+A pending browser sign-in MUST be bound to the OAuth client configuration write it started under. Clearing or replacing that client MUST make its callback refuse to write a credential, even when a later write restores the same public fields.
+
 `invalid_grant` and `unauthorized_client` MUST mark the credential failed. Later calls MUST report `auth_required` without another token request until a sign-in replaces the credential.
 
 A call that the server refuses with 401 SHOULD refresh once and retry once when a refresh token exists. A 403 MUST NOT retry. A temporary token endpoint failure MAY use an access token that has not expired.
@@ -239,7 +243,7 @@ An installed Plugin holds no Record. Its calls enter the Record as Actions, and 
 | Kind | What it records |
 | --- | --- |
 | `neha.mcp.server.added`, `neha.mcp.server.updated`, `neha.mcp.server.removed` | An MCP server, its scope, and the Account that connected it |
-| `neha.mcp.oauth_client.set`, `neha.mcp.oauth_client.cleared` | The Space's OAuth client for an MCP server, with its public metadata and never its secret |
+| `neha.mcp.oauth_client.set`, `neha.mcp.oauth_client.cleared` | The Space's OAuth client for an MCP server, its public metadata, and one generation for the write; never its secret |
 
 | `neha.plugin.installed`, `neha.plugin.updated`, `neha.plugin.removed` | A Plugin, its version, digest, commit, and components |
 | `neha.plugin.reported` | The parts one install skipped, one line each |

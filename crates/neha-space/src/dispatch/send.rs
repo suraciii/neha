@@ -588,22 +588,26 @@ async fn scrub_app_context(
     let mut unreadable_servers = HashSet::new();
     for server in &mcp_servers {
         for slot in [Some(account), None] {
-            for key in [
-                crate::secrets::mcp_name(*server, slot),
-                crate::secrets::mcp_oauth_token_name(*server, slot),
+            for (key, oauth_row) in [
+                (crate::secrets::mcp_name(*server, slot), false),
+                (crate::secrets::mcp_oauth_token_name(*server, slot), true),
             ] {
                 match opened_secrets.get(&key) {
                     // A slot holds one static token or one OAuth envelope. The
                     // envelope's own JSON is not a secret the matcher can use:
                     // add its access and refresh tokens separately, or drop
-                    // the entry when the envelope does not decode.
+                    // the entry when the envelope does not decode. The OAuth
+                    // row takes only an envelope; plaintext there is corrupt.
                     Some(Ok(value)) => match crate::secrets::StoredMcpCredential::decode(value) {
-                        Ok(credential) => {
+                        Ok(crate::secrets::StoredMcpCredential::OAuth(credential)) => {
                             for secret in credential.secret_values() {
                                 builder.add_secret(&secret);
                             }
                         }
-                        Err(_) => {
+                        Ok(crate::secrets::StoredMcpCredential::Static(token)) if !oauth_row => {
+                            builder.add_secret(&token);
+                        }
+                        Ok(_) | Err(_) => {
                             unreadable_servers.insert(*server);
                         }
                     },

@@ -827,6 +827,7 @@ mod tests {
             },
             scopes: scopes.map(str::to_owned),
             source,
+            generation: None,
         }
     }
 

@@ -163,6 +163,7 @@ pub(super) fn apply_oauth_client_set<S: StateAccess>(
         auth_method: data.auth_method,
         scopes: data.scopes,
         source: McpOAuthClientSource::Space,
+        generation: data.generation,
     });
     Ok(())
 }

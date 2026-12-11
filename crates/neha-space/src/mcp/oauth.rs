@@ -134,6 +134,8 @@ pub struct SignInPlan {
     /// The Space client this flow used, when it used one. The callback checks
     /// it is still the Space's client before writing the credential.
     pub space_client: Option<SignInSpaceClient>,
+    /// Where the client came from, stored on the envelope.
+    pub client_source: crate::secrets::OAuthClientSource,
     /// The validated issuer identifier: the authorization server the metadata
     /// named, byte for byte. A callback's `iss` parameter must equal it.
     pub issuer: String,
@@ -202,6 +204,9 @@ pub struct OAuthClientChoice {
     /// A sign-in that finishes after that client is changed or cleared must
     /// not write a credential for the old identity.
     pub space_client: Option<SignInSpaceClient>,
+    /// Where the client came from, stored on the envelope so a refresh uses
+    /// the same kind of credential.
+    pub client_source: crate::secrets::OAuthClientSource,
 }
 
 /// The Space-level client one sign-in was planned with.
@@ -215,6 +220,8 @@ pub struct SignInSpaceClient {
     pub scopes: Option<String>,
     /// Whether the client has a stored secret.
     pub has_secret: bool,
+    /// The configuration write this flow saw.
+    pub generation: Option<neha::id::Id>,
 }
 
 impl OAuthClientChoice {
@@ -228,6 +235,7 @@ impl OAuthClientChoice {
             scopes: None,
             send_resource: true,
             space_client: None,
+            client_source: crate::secrets::OAuthClientSource::Dynamic,
         }
     }
 }
@@ -733,6 +741,7 @@ impl OAuthClient {
             scope,
             send_resource: choice.send_resource,
             space_client: choice.space_client.clone(),
+            client_source: choice.client_source,
             redirect_uri: discovery.redirect_uri,
             resource: target.resource.clone(),
             issuer: discovery.issuer,

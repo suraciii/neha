@@ -194,6 +194,7 @@ pub(super) async fn mcp_oauth_client_set(
             "has_secret": has_secret,
             "auth_method": auth_method,
             "scopes": scopes,
+            "generation": Id::new(),
             "by": account.id,
             // Only the broadcast audience reads this; the server keeps its
             // own scope.
