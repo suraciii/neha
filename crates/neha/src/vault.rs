@@ -611,7 +611,32 @@ impl VaultSchema {
     }
 
     /// Checks the complete set of public values one save records.
+    ///
+    /// Every named field holds its field's type, every required non-secret
+    /// field is present, and a required public string is not empty.
     pub fn check_public_save(
+        &self,
+        values: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), VaultError> {
+        self.check_public_save_legacy(values)?;
+        for (key, value) in values {
+            let field = self.field(key).ok_or_else(|| {
+                VaultError::Field(format!("the Vault schema has no field {key:?}"))
+            })?;
+            check_required_public_string(self.required.contains(key), key, field, value)?;
+        }
+
+        Ok(())
+    }
+
+    /// Checks a save the way a record written before required strings were
+    /// non-empty decodes.
+    ///
+    /// Only event validation uses this: an older version two `VaultSaved` may
+    /// hold an empty required public string, and replaying it must not fail.
+    /// Every new command write uses [`Self::check_public_save`], which refuses
+    /// that value.
+    pub(crate) fn check_public_save_legacy(
         &self,
         values: &BTreeMap<String, serde_json::Value>,
     ) -> Result<(), VaultError> {
@@ -640,9 +665,10 @@ impl VaultSchema {
 
     /// Checks one save's public and secret values against the schema.
     ///
-    /// Every required field is present, every value has its field's type, and
-    /// at least one secret field carries a value. Empty secret values are
-    /// treated as absent: an optional secret a User left blank is not stored.
+    /// Every required field is present, every value has its field's type, a
+    /// required public string is not empty, and at least one secret field
+    /// carries a value. Empty secret values are treated as absent: an optional
+    /// secret a User left blank is not stored.
     pub fn check_values(
         &self,
         public: &BTreeMap<String, serde_json::Value>,
@@ -689,6 +715,7 @@ impl VaultSchema {
                 )));
             }
             check_public_value(key, field, value)?;
+            check_required_public_string(self.required.contains(key), key, field, value)?;
         }
         for key in &self.required {
             let field = self.field(key).ok_or_else(|| {
@@ -743,6 +770,7 @@ impl VaultSchema {
                 continue;
             }
             check_public_value(key, field, value)?;
+            check_required_public_string(self.required.contains(key), key, field, value)?;
         }
 
         Ok(())
@@ -813,6 +841,16 @@ pub enum VaultError {
     /// The name derives a variable the environment reserves.
     #[error("a Vault entry name may not derive the reserved variable {0}")]
     Variable(String),
+    /// Two secret fields deliver under one variable.
+    #[error("the Vault fields {field:?} and {other:?} deliver under the same variable {variable}")]
+    VariableCollision {
+        /// The field whose variable the schema derived first.
+        field: String,
+        /// The field that derived the same variable.
+        other: String,
+        /// The variable both fields would deliver under.
+        variable: String,
+    },
     /// The kind has no exit in this build.
     #[error("a Vault entry of kind {0} is not available in this build")]
     Unavailable(VaultKind),
@@ -946,7 +984,10 @@ pub struct VaultVariable {
 /// schemas existed holds, and its name derives the variable. With a schema, a
 /// field's variable is the name and the field key joined by an underscore; a
 /// `multiline` field's variable ends in `_FILE`. Every derived name is checked
-/// against the reserved list.
+/// against the reserved list. Two fields may not derive one variable: a
+/// `multiline` `key` delivers under `_FILE`, so a `key_file` field beside it
+/// would share that variable, and the entry is refused rather than overwriting
+/// one secret with the other.
 pub fn entry_variables(
     name: &str,
     schema: Option<&VaultSchema>,
@@ -965,7 +1006,7 @@ pub fn entry_variables(
         return single();
     }
     let prefix = name.to_ascii_uppercase().replace('-', "_");
-    let mut variables = Vec::new();
+    let mut variables: Vec<VaultVariable> = Vec::new();
     for (key, field) in schema.secret_fields() {
         let mut variable = format!("{prefix}_{}", key.to_ascii_uppercase());
         if field.is_file() {
@@ -973,6 +1014,16 @@ pub fn entry_variables(
         }
         if is_reserved_variable(&variable) {
             return Err(VaultError::Variable(variable));
+        }
+        if let Some(previous) = variables
+            .iter()
+            .find(|previous| previous.variable == variable)
+        {
+            return Err(VaultError::VariableCollision {
+                field: previous.field.clone(),
+                other: key.to_owned(),
+                variable,
+            });
         }
         variables.push(VaultVariable {
             field: key.to_owned(),
@@ -1203,6 +1254,29 @@ fn check_public_value(
     Ok(())
 }
 
+/// Checks that a required non-secret string carries text.
+///
+/// An empty string is how a save spells a cleared value, and a required field
+/// may not be cleared. An optional string keeps its empty value.
+fn check_required_public_string(
+    required: bool,
+    key: &str,
+    field: &VaultFieldSpec,
+    value: &serde_json::Value,
+) -> Result<(), VaultError> {
+    if required
+        && !field.secret
+        && field.field_type == VaultFieldType::String
+        && value.as_str().is_some_and(str::is_empty)
+    {
+        return Err(VaultError::Field(format!(
+            "the Vault field {key:?} is required, so it cannot be empty"
+        )));
+    }
+
+    Ok(())
+}
+
 /// Checks one secret value against its field's format.
 fn check_secret_value(field: &VaultFieldSpec, value: &str) -> Result<(), VaultError> {
     let valid = match field.format {
@@ -1219,7 +1293,7 @@ fn check_secret_value(field: &VaultFieldSpec, value: &str) -> Result<(), VaultEr
         Ok(())
     } else if field.format == Some(VaultFieldFormat::Multiline) {
         Err(VaultError::Field(format!(
-            "the Vault field {:?} holds 1 to {MAX_MULTILINE_VALUE_BYTES} bytes of text without \\
+            "the Vault field {:?} holds 1 to {MAX_MULTILINE_VALUE_BYTES} bytes of text without \
              control characters other than line breaks and tabs",
             field.title
         )))

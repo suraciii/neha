@@ -86,6 +86,8 @@ function VaultField(props: VaultFieldProps) {
 
   return (
     <div class="field vault-field">
+      {/* A boolean field is a switch row whose own label is the title, so the
+          outer label would name it twice. */}
       <Show when={props.spec.type !== "boolean"}>
         <span class="field__label">
           <span class="vault-field__title">{props.spec.title}</span>
@@ -133,6 +135,8 @@ function VaultField(props: VaultFieldProps) {
                   class="vault-field__mono"
                   rows={6}
                   value={secret() ? props.secretValue : typedValue()}
+                  autocomplete="off"
+                  spellcheck={false}
                   disabled={props.disabled}
                   ariaLabel={ariaLabel()}
                   ariaRequired={props.required}

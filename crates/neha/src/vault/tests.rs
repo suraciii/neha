@@ -364,9 +364,43 @@ fn a_values_save_meets_every_required_field_and_one_secret() {
     );
     assert!(schema.check_values(&public, &multiline_key).is_ok());
 
+    // A multiline refusal is one line of text, with no stray backslash or
+    // source indentation.
     let mut nul_key = secrets.clone();
     nul_key.insert("private_key".to_owned(), "line\0two".to_owned());
-    assert!(schema.check_values(&public, &nul_key).is_err());
+    assert_eq!(
+        schema
+            .check_values(&public, &nul_key)
+            .unwrap_err()
+            .to_string(),
+        format!(
+            "the Vault field \"Private key\" holds 1 to {MAX_MULTILINE_VALUE_BYTES} bytes of text \
+             without control characters other than line breaks and tabs"
+        )
+    );
+
+    // A required public string may not be saved empty; an optional one may.
+    let mut empty_host = public.clone();
+    empty_host.insert("host".to_owned(), json!(""));
+    assert!(schema.check_values(&empty_host, &secrets).is_err());
+    assert!(schema.check_public_save(&empty_host).is_err());
+    // A record written before that rule still decodes with the lenient check.
+    assert_eq!(schema.check_public_save_legacy(&empty_host), Ok(()));
+
+    let database = VaultSchema::database();
+    let optional_empty = BTreeMap::from([
+        ("host".to_owned(), json!("db.test")),
+        ("database".to_owned(), json!("")),
+        ("username".to_owned(), json!("")),
+    ]);
+    assert_eq!(database.check_public_save(&optional_empty), Ok(()));
+    assert_eq!(
+        database.check_values(
+            &optional_empty,
+            &BTreeMap::from([("password".to_owned(), "secret".to_owned())]),
+        ),
+        Ok(())
+    );
 
     let mut huge = secrets.clone();
     huge.insert(
@@ -412,6 +446,14 @@ fn a_public_patch_clears_only_optional_fields() {
     let mut clear_required = BTreeMap::new();
     clear_required.insert("host".to_owned(), serde_json::Value::Null);
     assert!(schema.check_public_patch(&clear_required).is_err());
+
+    let mut empty_required = BTreeMap::new();
+    empty_required.insert("host".to_owned(), json!(""));
+    assert!(schema.check_public_patch(&empty_required).is_err());
+
+    let mut empty_optional = BTreeMap::new();
+    empty_optional.insert("database".to_owned(), json!(""));
+    assert_eq!(schema.check_public_patch(&empty_optional), Ok(()));
 
     let mut secret = BTreeMap::new();
     secret.insert("password".to_owned(), json!("x"));
@@ -481,6 +523,27 @@ fn a_structured_entry_delivers_one_variable_per_secret_field() {
         entry_variables("ld", Some(&reserved)),
         Err(VaultError::Variable(_))
     ));
+
+    // A multiline `key` delivers under `KEY_FILE`, so a `key_file` field
+    // beside it would share that variable. The keys are each valid; the
+    // delivery names collide, so the entry is refused before any variable is
+    // handed out.
+    let collision = VaultSchema::new(
+        vec![
+            VaultFieldSpec::multiline_secret("key", "Key"),
+            VaultFieldSpec::secret_text("key_file", "Key file"),
+        ],
+        Vec::new(),
+    );
+    assert_eq!(collision.check(), Ok(()));
+    assert_eq!(
+        entry_variables("deploy-key", Some(&collision)),
+        Err(VaultError::VariableCollision {
+            field: "key".to_owned(),
+            other: "key_file".to_owned(),
+            variable: "DEPLOY_KEY_KEY_FILE".to_owned(),
+        })
+    );
 }
 
 #[test]

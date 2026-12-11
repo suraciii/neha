@@ -6,7 +6,14 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Bot, VaultEntry, VaultSchema, VaultSet, VaultTemplate } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { isSecretField, vaultTemplateLabel, vaultValidationErrors } from "@/shared/lib/vault";
+import {
+  isSecretField,
+  vaultPublicValues,
+  vaultSecretValues,
+  vaultTemplateLabel,
+  vaultTemplateSchema,
+  vaultValidationErrors,
+} from "@/shared/lib/vault";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Input, Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
@@ -20,12 +27,7 @@ import {
   MAX_CUSTOM_FIELDS,
   newCustomField,
 } from "../model/custom";
-import {
-  VAULT_TEMPLATES,
-  validVaultName,
-  vaultNameFromLabel,
-  vaultTemplateSchema,
-} from "../model/templates";
+import { VAULT_TEMPLATES, validVaultName, vaultNameFromLabel } from "../model/templates";
 import BotAccessFields from "./BotAccessFields";
 
 // The public values a built-in template's form starts with. The Space's
@@ -47,36 +49,6 @@ function typeLabel(type: CustomFieldRow["type"]): string {
     case "boolean":
       return t("vault.custom.type.boolean");
   }
-}
-
-// The readable fields a save records, by schema key. An untouched optional
-// field is absent; a false switch and a zero stay because they are values.
-function cleanPublic(
-  schema: VaultSchema,
-  values: Record<string, unknown>,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const field of schema.fields) {
-    if (isSecretField(field)) continue;
-    const value = values[field.key];
-    if (value === undefined || value === null) continue;
-    if (typeof value === "string" && value === "") continue;
-    out[field.key] = value;
-  }
-  return out;
-}
-
-function cleanSecrets(
-  schema: VaultSchema,
-  secrets: Record<string, string>,
-): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const field of schema.fields) {
-    if (!isSecretField(field)) continue;
-    const value = secrets[field.key];
-    if (typeof value === "string" && value !== "") out[field.key] = value;
-  }
-  return out;
 }
 
 export default function CreateCredentialDialog(props: {
@@ -304,8 +276,8 @@ export default function CreateCredentialDialog(props: {
       const builtIn = builtInSchema();
       if (!builtIn) return;
       schema = builtIn;
-      publicValues = cleanPublic(builtIn, values());
-      secretValues = cleanSecrets(builtIn, secrets());
+      publicValues = vaultPublicValues(builtIn, values());
+      secretValues = vaultSecretValues(builtIn, secrets());
     }
     const validation = vaultValidationErrors(schema, publicValues, secretValues);
     if (Object.keys(validation).length > 0) {

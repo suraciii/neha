@@ -3056,6 +3056,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A User granted a saved entry instead of filling one. The record event
       // names the request, the Run it releases, and the entry it chose.
       const data = event.data;
+      forgetAnswerable("requests", data.request);
       requestEvents.set(data.request, {
         seq: event.seq,
         answer: "granted",
@@ -3421,15 +3422,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
     const held = run ?? known?.run ?? null;
     if (!held) return;
-    if (answer !== "declined") {
-      // The User answered, so the Run works again; the record writes the rest.
-      if (isFollowing(held)) resumeRun(held);
-      return;
-    }
-    // A declined request ends its Run, and the record writes the failure.
-    const chat = runChats.get(held) ?? known?.chat;
-    if (chat) endRun(chat, held, { failed: true, stopped: false, error: null });
-    if (isFollowing(held)) clearFollowed();
+    // Only the Run still waiting on this exact request works again: an answer
+    // that arrives after the record ended its Run must leave the settled
+    // projection alone, and one that arrives after the Run began waiting on a
+    // newer request must not overwrite that wait.
+    if (settledRuns.has(held)) return;
+    if (known === undefined || known.run !== held) return;
+    const chat = runChats.get(held) ?? known.chat;
+    if (chatState.runs[chat]?.active[held] !== "waiting") return;
+    // The User answered, so the Run works again; the record writes the rest. A
+    // decline releases the Run the same way: the Space resumes it instead of
+    // failing it, so the Chat it works in stops reading as waiting even when
+    // this page follows another one, and the page resumes following the Run on
+    // screen as it does after a save.
+    holdChatRun(chat, held, "running");
+    if (isFollowing(held)) resumeRun(held);
   }
 
   // Answers one credential request with the values the User typed. A secret

@@ -65,6 +65,9 @@ const SECRET_DIR: &str = "/tmp/neha-secrets";
 /// The name the anonymous file holding a skill script's bytes carries.
 #[cfg(target_os = "linux")]
 const SCRIPT_MEMFD_NAME: &std::ffi::CStr = c"neha-script";
+/// The name the anonymous file holding one secret's bytes carries.
+#[cfg(target_os = "linux")]
+const SECRET_MEMFD_NAME: &std::ffi::CStr = c"neha-secret";
 /// The system directories a macOS shell searches for its commands.
 ///
 /// A macOS app starts with a minimal `PATH`, and Homebrew installs its
@@ -482,6 +485,10 @@ impl LocalRuntime {
             .map(|files| files.clone())
             .unwrap_or_default();
         let mut secrets: Option<SecretFiles> = None;
+        // Copies of granted roots that happened to own a fixed child number;
+        // they must stay open until the child that starts bubblewrap exists.
+        #[cfg(target_os = "linux")]
+        let mut grant_handles: Vec<std::fs::File> = Vec::new();
         let process = if let Some(bwrap) = &self.hosted {
             let mut arguments = hosted_sandbox_args(
                 bwrap,
@@ -493,9 +500,8 @@ impl LocalRuntime {
             .map_err(ActionResult::failed)?;
             mount_script(&mut arguments, script);
             #[cfg(target_os = "linux")]
-            let (secret, _secret_mount) =
-                bubblewrap_secret_files(&secret_entries, &mut arguments, &[])
-                    .map_err(ActionResult::failed)?;
+            let (secret, secret_fds) = bubblewrap_secret_files(&secret_entries, &mut arguments)
+                .map_err(ActionResult::failed)?;
             #[cfg(not(target_os = "linux"))]
             let secret = sandbox_secret_files(&secret_entries).map_err(ActionResult::failed)?;
             secrets = Some(secret);
@@ -511,25 +517,23 @@ impl LocalRuntime {
             #[cfg(target_os = "linux")]
             {
                 let script_fd = script.map(SealedScript::raw_fd);
-                if script_fd.is_some() || _secret_mount.is_some() {
-                    // SAFETY: the closure runs in the child between `fork` and
-                    // `exec`, where only async-signal-safe calls are allowed;
-                    // `install_script_fd` and `inherit_secret_dir` only move
-                    // this child's descriptors and allocate nothing. The sealed
-                    // file and the secret directory are still open in the
-                    // parent, so the descriptors are valid when the child
-                    // forks.
-                    unsafe {
-                        process.pre_exec(move || {
-                            if let Some(script_fd) = script_fd {
-                                install_script_fd(script_fd)?;
-                            }
-                            if let Some((source, target)) = _secret_mount {
-                                inherit_secret_dir(source, target)?;
-                            }
-                            Ok(())
-                        });
-                    }
+                // Every spawn gets the hook, not only one that delivers a
+                // file: an inherited descriptor must never reach a command.
+                // SAFETY: the closure runs in the child between `fork` and
+                // `exec`, where only async-signal-safe calls are allowed;
+                // `mark_inherited_fds_close_on_exec`, `install_script_fd`, and
+                // `install_secret_fds` only change this child's descriptors and
+                // allocate nothing. The sealed files are still open in the
+                // parent, so the descriptors are valid when the child forks.
+                unsafe {
+                    process.pre_exec(move || {
+                        mark_inherited_fds_close_on_exec()?;
+                        if let Some(script_fd) = script_fd {
+                            install_script_fd(script_fd)?;
+                        }
+                        install_secret_fds(&secret_fds)?;
+                        Ok(())
+                    });
                 }
             }
             process.arg("/usr/bin/sh").arg("-c").arg(command);
@@ -611,8 +615,6 @@ impl LocalRuntime {
                     let source = self.root.as_os_str().to_owned();
                     #[cfg(unix)]
                     let (write_roots, read_roots, grant_fds): MountedRoots = {
-                        use std::os::fd::AsRawFd as _;
-
                         // A write root the scan refuses is not mounted writable
                         // for the shell: a hard link or symlink in it could
                         // otherwise change a file outside the root. Only the
@@ -639,12 +641,17 @@ impl LocalRuntime {
                         let mut read_roots = Vec::new();
                         let mut grant_fds = Vec::new();
                         for (root, file) in mounted {
-                            let fd = file.as_raw_fd();
+                            #[cfg(target_os = "linux")]
+                            let fd = safe_grant_descriptor(file, &mut grant_handles)
+                                .map_err(ActionResult::failed)?;
+                            #[cfg(not(target_os = "linux"))]
+                            let fd = {
+                                use std::os::fd::AsRawFd as _;
+
+                                file.as_raw_fd()
+                            };
                             grant_fds.push(fd);
-                            write_roots.push((
-                                OsString::from(format!("/proc/self/fd/{fd}")),
-                                root.clone(),
-                            ));
+                            write_roots.push((fd, root.clone()));
                         }
                         // A standing read-only grant is mounted read-only: the
                         // shell can list and read the folder, and cannot change
@@ -654,12 +661,17 @@ impl LocalRuntime {
                                 .iter()
                                 .any(|standing| standing == root)
                         }) {
-                            let fd = file.as_raw_fd();
+                            #[cfg(target_os = "linux")]
+                            let fd = safe_grant_descriptor(file, &mut grant_handles)
+                                .map_err(ActionResult::failed)?;
+                            #[cfg(not(target_os = "linux"))]
+                            let fd = {
+                                use std::os::fd::AsRawFd as _;
+
+                                file.as_raw_fd()
+                            };
                             grant_fds.push(fd);
-                            read_roots.push((
-                                OsString::from(format!("/proc/self/fd/{fd}")),
-                                root.clone(),
-                            ));
+                            read_roots.push((fd, root.clone()));
                         }
                         (write_roots, read_roots, grant_fds)
                     };
@@ -683,15 +695,9 @@ impl LocalRuntime {
                     .map_err(ActionResult::failed)?;
                     mount_script(&mut arguments, script);
                     #[cfg(target_os = "linux")]
-                    let (secret, _secret_mount) = {
-                        let mut used = grant_fds.clone();
-                        used.push(folder.as_raw_fd());
-                        if let Some(script) = script {
-                            used.push(script.raw_fd());
-                        }
-                        bubblewrap_secret_files(&secret_entries, &mut arguments, &used)
-                            .map_err(ActionResult::failed)?
-                    };
+                    let (secret, secret_fds) =
+                        bubblewrap_secret_files(&secret_entries, &mut arguments)
+                            .map_err(ActionResult::failed)?;
                     #[cfg(not(target_os = "linux"))]
                     let secret =
                         sandbox_secret_files(&secret_entries).map_err(ActionResult::failed)?;
@@ -701,10 +707,11 @@ impl LocalRuntime {
                     // The parent keeps these descriptors close-on-exec, so other
                     // runtimes' folders are never inherited. In the child, after
                     // fork and before exec, move this runtime's folder descriptor
-                    // to a one-digit number, clear the close-on-exec flags, and
-                    // move the sealed script to its own number, so bwrap can bind
-                    // `/proc/self/fd/<fd>` without trusting a path a later rename
-                    // could point somewhere else.
+                    // to a one-digit number, move the sealed script to its own
+                    // number, and let each secret keep the parent's number: bwrap
+                    // reads them through `--bind-fd`, `--ro-bind-fd`, or
+                    // `--ro-bind-data` and then closes each one, so no directory
+                    // descriptor outlives the sandbox's setup.
                     #[cfg(unix)]
                     {
                         use std::os::fd::AsRawFd as _;
@@ -722,30 +729,13 @@ impl LocalRuntime {
                         // exec'ing without the descriptors.
                         unsafe {
                             process.pre_exec(move || {
-                                // Defense in depth: every descriptor the
-                                // daemon opens is close-on-exec, but one that
-                                // another request inherited must not reach the
-                                // sandbox either. Mark the whole range
-                                // close-on-exec first; the descriptors bwrap
-                                // is meant to read have their flag cleared
-                                // below. A kernel without close_range leaves
-                                // the parent's own flags in effect.
+                                // Every descriptor above standard error is
+                                // close-on-exec unless this spawn whitelists
+                                // it below; a failure refuses the spawn
+                                // instead of letting an inherited descriptor
+                                // reach the sandbox.
                                 #[cfg(target_os = "linux")]
-                                {
-                                    // The raw system call avoids a new glibc
-                                    // symbol requirement on an older machine;
-                                    // a kernel without it returns `ENOSYS`,
-                                    // and the parent's close-on-exec flags
-                                    // still keep other descriptors out.
-                                    let _ = libc::syscall(
-                                        libc::SYS_close_range,
-                                        libc::c_long::from(3_i32),
-                                        libc::c_long::from(u32::MAX),
-                                        libc::c_long::from(
-                                            libc::CLOSE_RANGE_CLOEXEC as libc::c_int,
-                                        ),
-                                    );
-                                }
+                                mark_inherited_fds_close_on_exec()?;
                                 if folder_fd != MOUNT_FD && libc::dup2(folder_fd, MOUNT_FD) < 0 {
                                     return Err(std::io::Error::last_os_error());
                                 }
@@ -762,9 +752,7 @@ impl LocalRuntime {
                                     install_script_fd(script_fd)?;
                                 }
                                 #[cfg(target_os = "linux")]
-                                if let Some((source, target)) = _secret_mount {
-                                    inherit_secret_dir(source, target)?;
-                                }
+                                install_secret_fds(&secret_fds)?;
                                 Ok(())
                             });
                         }
@@ -804,6 +792,8 @@ impl LocalRuntime {
         Ok(PreparedShell {
             command: process,
             _secret_files: secrets,
+            #[cfg(target_os = "linux")]
+            _grant_handles: grant_handles,
             #[cfg(target_os = "macos")]
             _seatbelt: None,
             #[cfg(windows)]
@@ -961,6 +951,8 @@ impl LocalRuntime {
         let sandboxed = shell.sandboxed;
         let mut process = shell.command;
         let _secret_files = shell._secret_files;
+        #[cfg(target_os = "linux")]
+        let _grant_handles = shell._grant_handles;
         #[cfg(windows)]
         let _temporary_files = shell._temporary_files;
         #[cfg(unix)]
@@ -1007,7 +999,7 @@ impl LocalRuntime {
         release();
         let child = match spawned {
             Ok(child) => child,
-            Err(error) => return ActionResult::failed(super::process::spawn_error(&error)),
+            Err(error) => return ActionResult::failed(spawn_failure_message(&error)),
         };
         #[cfg(windows)]
         {
@@ -1167,6 +1159,12 @@ struct PreparedShell {
     /// Dropping the guard removes the files, so a shell that finished, failed
     /// to start, or was cancelled all clean up the same way.
     _secret_files: SecretFiles,
+    /// Duplicates of granted roots that owned a fixed child number.
+    ///
+    /// They keep the safe numbers valid until the child that starts bubblewrap
+    /// exists; dropping them releases the copies.
+    #[cfg(target_os = "linux")]
+    _grant_handles: Vec<std::fs::File>,
     #[cfg(target_os = "macos")]
     _seatbelt: Option<super::seatbelt::Fence>,
     #[cfg(windows)]
@@ -1178,9 +1176,11 @@ struct PreparedShell {
 /// The private files one action's `secret_files` are delivered in.
 ///
 /// Each pair is written to its own file, readable only by its owner
-/// ([`FILE_MODE`]), and the shell sees `VAR=<path>`. The guard owns whatever
-/// removes them: a private directory it created, a Seatbelt fence's scratch
-/// directory, or the Windows files that unlink themselves.
+/// ([`FILE_MODE`]), and the shell sees `VAR=<path>`. A bubblewrap shell gets
+/// anonymous in-memory files that exist only inside its sandbox; every other
+/// shell gets files on disk under a guard that removes them: a private
+/// directory this type created, a Seatbelt fence's scratch directory, or the
+/// Windows files that unlink themselves.
 #[derive(Default)]
 struct SecretFiles {
     /// Environment entries naming the files, as the shell must see them.
@@ -1190,13 +1190,16 @@ struct SecretFiles {
     /// A Seatbelt shell writes into the fence's own scratch directory, whose
     /// guard removes it; that shell's files leave this empty.
     #[cfg(unix)]
+    #[allow(dead_code)] // Held only so its `Drop` removes the files.
     directory: Option<tempfile::TempDir>,
-    /// The directory descriptor bubblewrap binds into the sandbox.
+    /// The anonymous files a bubblewrap shell's secret bytes live in.
     ///
-    /// The sandbox's `/tmp` is its own tmpfs by the time the bind runs, so a
-    /// host path under `/tmp` no longer resolves there; the descriptor does.
+    /// Their descriptors are passed to `--ro-bind-data` as they are: the
+    /// parent's numbers are what bubblewrap reads, so the child never renumbers
+    /// a descriptor and cannot collide with one the spawn itself opened. The
+    /// files stay open until the child that starts bubblewrap exists.
     #[cfg(target_os = "linux")]
-    descriptor: Option<std::fs::File>,
+    sealed: Vec<std::fs::File>,
     /// The Windows files, which unlink themselves when the guard drops.
     #[cfg(windows)]
     files: Vec<TemporaryScript>,
@@ -1244,39 +1247,41 @@ impl SecretFiles {
         })
     }
 
-    /// Writes each entry under a private host directory and names the sandbox
-    /// path bubblewrap mounts it at.
+    /// Creates one anonymous read-only file per entry and names the sandbox
+    /// path each is mounted at.
+    ///
+    /// No host directory holds the bytes: bubblewrap copies each anonymous file
+    /// into the sandbox's own `/tmp` and closes the descriptor during setup, so
+    /// a descriptor that a bubblewrap bug did leak would name a sealed file, not
+    /// a directory the command could walk out of.
     #[cfg(target_os = "linux")]
     fn sandboxed(entries: &[(String, String)]) -> Result<Self, String> {
-        let mut files = Self::host(entries)?;
-        let Some(directory) = &files.directory else {
-            return Ok(files);
-        };
-        // Open the directory now: a rename cannot move the bytes the
-        // descriptor names between this action's build and its spawn.
-        let mut descriptor = std::fs::File::open(directory.path())
-            .map_err(|error| format!("cannot open the secret file directory: {error}"))?;
-        // The child moves fixed one-digit numbers to its own mounts before
-        // this bind runs, so a source descriptor that already used one would
-        // be closed first. A duplicate is a fresh number.
-        while matches!(descriptor.as_raw_fd(), MOUNT_FD | SCRIPT_FD) {
-            descriptor = descriptor
-                .try_clone()
-                .map_err(|error| format!("cannot duplicate the secret file descriptor: {error}"))?;
+        let mut sealed = Vec::with_capacity(entries.len());
+        for (_, contents) in entries {
+            sealed.push(sealed_secret(contents.as_bytes())?);
         }
-        for (index, entry) in files.env.iter_mut().enumerate() {
-            entry.1 = format!("{SECRET_DIR}/{}", secret_file_name(index));
-        }
-        files.descriptor = Some(descriptor);
-        Ok(files)
+        let env = entries
+            .iter()
+            .enumerate()
+            .map(|(index, (variable, _))| {
+                (
+                    variable.clone(),
+                    format!("{SECRET_DIR}/{}", secret_file_name(index)),
+                )
+            })
+            .collect();
+        Ok(Self {
+            env,
+            sealed,
+            ..Self::default()
+        })
     }
 
-    /// The descriptor a bubblewrap shell binds, when it has one.
+    /// The descriptors bubblewrap reads, in the order the environment names
+    /// them.
     #[cfg(target_os = "linux")]
-    fn descriptor(&self) -> Option<libc::c_int> {
-        self.descriptor
-            .as_ref()
-            .map(|descriptor| descriptor.as_raw_fd())
+    fn fds(&self) -> Vec<libc::c_int> {
+        self.sealed.iter().map(|file| file.as_raw_fd()).collect()
     }
 }
 
@@ -1387,11 +1392,86 @@ fn check_bwrap_version(bwrap: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that this bubblewrap can bind a folder by descriptor.
+///
+/// `--bind-fd` and `--ro-bind-fd` are what keep a granted folder's descriptor
+/// out of the sandbox's command. A bubblewrap without them cannot run a granted
+/// shell safely, so the machine is refused here with a message naming the
+/// missing options instead of failing at the owner's first granted action.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn probe_grant_mounts(bwrap: &Path) -> Result<(), String> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::process::CommandExt as _;
+
+    let directory = tempfile::tempdir()
+        .map_err(|error| format!("cannot create a grant probe directory: {error}"))?;
+    let writable = std::fs::File::open(directory.path())
+        .map_err(|error| format!("cannot open a grant probe directory: {error}"))?;
+    let readable = writable
+        .try_clone()
+        .map_err(|error| format!("cannot duplicate a grant probe descriptor: {error}"))?;
+    let writable_fd = writable.as_raw_fd();
+    let readable_fd = readable.as_raw_fd();
+    let mut process = std::process::Command::new(bwrap);
+    process
+        .arg("--ro-bind")
+        .arg("/")
+        .arg("/")
+        .arg("--dev")
+        .arg("/dev")
+        .arg("--proc")
+        .arg("/proc")
+        .arg("--tmpfs")
+        .arg(SANDBOX_TMPDIR)
+        .arg("--bind-fd")
+        .arg(writable_fd.to_string())
+        .arg(format!("{SANDBOX_TMPDIR}/neha-probe-writable"))
+        .arg("--ro-bind-fd")
+        .arg(readable_fd.to_string())
+        .arg(format!("{SANDBOX_TMPDIR}/neha-probe-readable"))
+        .arg("--")
+        .arg("/bin/sh")
+        .arg("-c")
+        .arg("true");
+    // SAFETY: the closure runs in the child between `fork` and `exec`, where
+    // only async-signal-safe calls are allowed; it clears the close-on-exec
+    // flag on this probe's own descriptors and allocates nothing. The files
+    // stay open in the parent until the child exists.
+    unsafe {
+        process.pre_exec(move || {
+            for fd in [writable_fd, readable_fd] {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let output = process
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("cannot check bubblewrap's grant mounts: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let first = stderr.lines().next().unwrap_or("no error output");
+    if stderr.contains("Unknown option") || stderr.contains("--bind-fd") {
+        return Err(format!(
+            "this bubblewrap cannot mount a folder by descriptor (it needs --bind-fd and --ro-bind-fd; upgrade to bubblewrap 0.10 or newer): {first}"
+        ));
+    }
+    Err(format!("bwrap cannot mount a granted folder: {first}"))
+}
+
 /// Starts one empty sandbox, so a Computer never serves a machine where
 /// bubblewrap is installed but cannot run.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn probe_bwrap(bwrap: &Path, folder: &Path, hidden: &[PathBuf]) -> Result<(), String> {
     check_bwrap_version(bwrap)?;
+    probe_grant_mounts(bwrap)?;
     let arguments = sandbox_args(&GrantedSandbox {
         source: folder.as_os_str(),
         folder,
@@ -1470,6 +1550,17 @@ const SYSTEM_READ_ROOTS: [&str; 8] = [
     "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/nix",
 ];
 
+/// A granted root as the child that starts bubblewrap hands it over: the
+/// number of the open directory descriptor, and the sandbox path it appears
+/// at.
+///
+/// The descriptor is inherited by bubblewrap alone: `--bind-fd` and
+/// `--ro-bind-fd` read the directory through it and close it during setup, so
+/// the command never inherits a host directory descriptor. Binding
+/// `/proc/self/fd/<number>` instead would leave that number open in the
+/// command, and a shell cannot close a two-digit descriptor.
+type GrantMount = (i32, PathBuf);
+
 /// The pieces a granted shell's minimal root file system mounts.
 pub(super) struct GrantedSandbox<'a> {
     /// The runtime's opened Bot folder, bound read-write at `folder`.
@@ -1487,9 +1578,9 @@ pub(super) struct GrantedSandbox<'a> {
     /// Pure toolchain roots, mounted read-only.
     pub toolchain: &'a [PathBuf],
     /// Owner grants and the run's directory, bound read-write by descriptor.
-    pub write_roots: &'a [(OsString, PathBuf)],
+    pub write_roots: &'a [GrantMount],
     /// Read-only grants, bound read-only by descriptor.
-    pub read_roots: &'a [(OsString, PathBuf)],
+    pub read_roots: &'a [GrantMount],
     /// The directory holding this build's CLI, mounted read-only.
     pub cli_dir: Option<&'a Path>,
 }
@@ -1601,9 +1692,9 @@ pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>,
         "--new-session",
         "--die-with-parent",
     ]));
-    for (source, target) in policy.read_roots {
-        arguments.push(OsString::from("--ro-bind"));
-        arguments.push(source.clone());
+    for (descriptor, target) in policy.read_roots {
+        arguments.push(OsString::from("--ro-bind-fd"));
+        arguments.push(OsString::from(descriptor.to_string()));
         arguments.push(target.as_os_str().to_owned());
         mounted.push(target);
     }
@@ -1611,9 +1702,9 @@ pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>,
     arguments.push(policy.source.to_owned());
     arguments.push(policy.folder.as_os_str().to_owned());
     mounted.push(policy.folder);
-    for (source, target) in policy.write_roots {
-        arguments.push(OsString::from("--bind"));
-        arguments.push(source.clone());
+    for (descriptor, target) in policy.write_roots {
+        arguments.push(OsString::from("--bind-fd"));
+        arguments.push(OsString::from(descriptor.to_string()));
         arguments.push(target.as_os_str().to_owned());
         mounted.push(target);
     }
@@ -1802,17 +1893,44 @@ fn hosted_sandbox_args(
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) const MOUNT_FD: libc::c_int = 9;
 
-/// The roots one granted shell mounts, each with the descriptor that keeps its
-/// source open after a rename: write roots, read-only roots, and every
-/// descriptor the child must inherit.
-#[cfg(unix)]
-type MountedRoots = (
-    Vec<(OsString, PathBuf)>,
-    Vec<(OsString, PathBuf)>,
-    Vec<libc::c_int>,
-);
-#[cfg(not(unix))]
-type MountedRoots = (Vec<(OsString, PathBuf)>, Vec<(OsString, PathBuf)>, Vec<i32>);
+/// The roots one granted shell mounts, each named by the open descriptor that
+/// keeps its source stable after a rename: write roots, read-only roots, and
+/// every descriptor the child must hand to bubblewrap.
+#[cfg(not(any(windows, target_os = "macos")))]
+type MountedRoots = (Vec<GrantMount>, Vec<GrantMount>, Vec<i32>);
+
+/// Returns a number for a granted root that the child's fixed mounts cannot
+/// overwrite.
+///
+/// The child moves the Bot's folder to `MOUNT_FD` and a script to `SCRIPT_FD`
+/// before bubblewrap reads the other descriptors. A granted root that happened
+/// to own one of those numbers would be replaced by the folder or the script,
+/// so this spawn keeps a duplicate above the one-digit range. `kept` owns every
+/// duplicate until the child exists.
+#[cfg(target_os = "linux")]
+fn safe_grant_descriptor(
+    file: &std::fs::File,
+    kept: &mut Vec<std::fs::File>,
+) -> Result<libc::c_int, String> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+
+    let descriptor = file.as_raw_fd();
+    if !matches!(descriptor, MOUNT_FD | SCRIPT_FD) {
+        return Ok(descriptor);
+    }
+    // SAFETY: `F_DUPFD_CLOEXEC` duplicates the live descriptor to a fresh
+    // number at or above `MOUNT_FD + 1`; a successful return is owned here.
+    let duplicate = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, MOUNT_FD + 1) };
+    if duplicate < 0 {
+        return Err(format!(
+            "cannot keep a granted folder's descriptor: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `duplicate` is a fresh descriptor owned by `kept`.
+    kept.push(unsafe { std::fs::File::from_raw_fd(duplicate) });
+    Ok(duplicate)
+}
 
 /// Names the opened Bot folder as a path the sandbox can bind.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -1875,82 +1993,107 @@ fn install_script_fd(script_fd: libc::c_int) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Adds one action's secret directory to a bubblewrap command line.
+/// Marks every inherited descriptor above standard error close-on-exec in the
+/// child that is about to start bubblewrap.
+///
+/// The sandbox must inherit only the descriptors this spawn whitelists; the
+/// daemon's sockets, locks, and other requests' files must never reach a
+/// command. `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)` does that in one system
+/// call and is async-signal-safe, as `fork` requires. Any failure refuses the
+/// spawn: a fallback scan over `RLIMIT_NOFILE` cannot see a descriptor above a
+/// limit lowered after that descriptor was opened, so it could leave the very
+/// descriptor it was meant to close and still report success.
+#[cfg(target_os = "linux")]
+fn mark_inherited_fds_close_on_exec() -> std::io::Result<()> {
+    close_range_cloexec(libc::SYS_close_range)
+}
+
+/// Runs `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)` through `syscall_number`.
+///
+/// The number is a parameter only so a test can prove the error path without a
+/// kernel that lacks `close_range`: a failure must refuse the spawn rather
+/// than fall back to an incomplete scan.
+#[cfg(target_os = "linux")]
+fn close_range_cloexec(syscall_number: libc::c_long) -> std::io::Result<()> {
+    // SAFETY: the raw system call only changes this child's descriptor flags
+    // and allocates nothing; the parent's flags are untouched.
+    let marked = unsafe {
+        libc::syscall(
+            syscall_number,
+            libc::c_long::from(3_i32),
+            libc::c_long::from(u32::MAX),
+            libc::c_long::from(libc::CLOSE_RANGE_CLOEXEC as libc::c_int),
+        )
+    };
+    if marked < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Adds one action's secret files to a bubblewrap command line as anonymous
+/// read-only data mounts.
 ///
 /// The arguments end with the `--` separating bubblewrap's own arguments, and
-/// the mount goes last: it lands inside the sandbox's own `/tmp`, after the
-/// tmpfs that replaced the host's. `target` is the descriptor the child moves
-/// the directory to before this runs, so the source path stays valid inside
-/// the sandbox.
+/// the mounts go last: they land inside the sandbox's own `/tmp`, after the
+/// tmpfs that replaced the host's. Each descriptor is the parent's anonymous
+/// file, inherited as it is; bubblewrap reads the file and closes the
+/// descriptor during setup, so the command inherits none of them.
 #[cfg(target_os = "linux")]
-fn mount_secret_files(arguments: &mut Vec<OsString>, target: libc::c_int) {
+fn mount_secret_files(arguments: &mut Vec<OsString>, fds: &[libc::c_int]) {
+    if fds.is_empty() {
+        return;
+    }
     if arguments.last().is_some_and(|last| last == "--") {
         arguments.pop();
     }
     arguments.push(OsString::from("--dir"));
     arguments.push(OsString::from(SECRET_DIR));
-    arguments.push(OsString::from("--ro-bind"));
-    arguments.push(OsString::from(format!("/proc/self/fd/{target}")));
-    arguments.push(OsString::from(SECRET_DIR));
+    for (index, fd) in fds.iter().enumerate() {
+        arguments.push(OsString::from("--perms"));
+        arguments.push(OsString::from(format!("0{FILE_MODE:o}")));
+        arguments.push(OsString::from("--ro-bind-data"));
+        arguments.push(OsString::from(fd.to_string()));
+        arguments.push(OsString::from(format!(
+            "{SECRET_DIR}/{}",
+            secret_file_name(index)
+        )));
+    }
     arguments.push(OsString::from("--"));
 }
 
-/// Picks a descriptor number for the secret directory that closes nothing the
-/// sandbox must inherit.
-///
-/// The target starts above the one-digit numbers the wrapper reserves for the
-/// Bot folder and a sealed script, and skips every descriptor the arguments
-/// already name.
-#[cfg(target_os = "linux")]
-fn secret_mount_descriptor(used: &[libc::c_int]) -> libc::c_int {
-    let mut descriptor = 10;
-    while used.contains(&descriptor) {
-        descriptor += 1;
-    }
-    descriptor
-}
-
-/// Moves the secret directory's descriptor to a number bubblewrap can bind.
+/// Lets bubblewrap inherit each secret's anonymous file.
 ///
 /// The hook runs between `fork` and `exec`, where only async-signal-safe calls
-/// are allowed: `dup2` and `fcntl` are, and they allocate nothing. The child
-/// keeps both descriptors; the extra one is harmless because it names the same
-/// read-only directory.
+/// are allowed: `fcntl` is, and it allocates nothing. The descriptors are the
+/// parent's own numbers, opened before the spawn, so clearing their
+/// close-on-exec flag cannot collide with a descriptor the spawn itself opened
+/// (or with the number the wrapper closes). bubblewrap consumes and closes each
+/// `--ro-bind-data` descriptor while it sets the sandbox up; even a bubblewrap
+/// that leaked one would leak an anonymous sealed file, never a directory.
 #[cfg(target_os = "linux")]
-fn inherit_secret_dir(source: libc::c_int, target: libc::c_int) -> std::io::Result<()> {
-    // SAFETY: the descriptor is inherited from the parent and the calls only
-    // change this child's own descriptor table.
-    unsafe {
-        if source != target && libc::dup2(source, target) < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if libc::fcntl(target, libc::F_SETFD, 0) < 0 {
+fn install_secret_fds(fds: &[libc::c_int]) -> std::io::Result<()> {
+    for fd in fds {
+        // SAFETY: every descriptor is inherited from the parent; the call only
+        // changes this child's own descriptor table and allocates nothing.
+        if unsafe { libc::fcntl(*fd, libc::F_SETFD, 0) } < 0 {
             return Err(std::io::Error::last_os_error());
         }
     }
     Ok(())
 }
 
-/// Writes one action's secret files for a bubblewrap shell and adds their
-/// mount to its arguments.
-///
-/// `used` names the descriptors the command's arguments already rely on, so
-/// the chosen target cannot close one of them.
+/// Creates one action's secret files for a bubblewrap shell and adds their
+/// mounts to its arguments.
 #[cfg(target_os = "linux")]
 fn bubblewrap_secret_files(
     entries: &[(String, String)],
     arguments: &mut Vec<OsString>,
-    used: &[libc::c_int],
-) -> Result<(SecretFiles, Option<(libc::c_int, libc::c_int)>), String> {
+) -> Result<(SecretFiles, Vec<libc::c_int>), String> {
     let secret = SecretFiles::sandboxed(entries)?;
-    let mount = secret.descriptor().map(|source| {
-        let mut used = used.to_vec();
-        used.push(source);
-        let target = secret_mount_descriptor(&used);
-        mount_secret_files(arguments, target);
-        (source, target)
-    });
-    Ok((secret, mount))
+    let fds = secret.fds();
+    mount_secret_files(arguments, &fds);
+    Ok((secret, fds))
 }
 
 /// The bytes the capability probe mounts and reads back.
@@ -2139,6 +2282,99 @@ fn unique_script_name(name: &str) -> String {
     format!("{prefix}{suffix}")
 }
 
+/// Creates one anonymous in-memory file holding `bytes` with `mode`, and
+/// rewinds it.
+///
+/// `MFD_CLOEXEC` keeps the descriptor out of every child that is not handed it
+/// explicitly; `MFD_ALLOW_SEALING` lets the caller seal the contents against
+/// later writes. Nothing on disk ever names the bytes.
+#[cfg(target_os = "linux")]
+fn private_memfd(name: &std::ffi::CStr, bytes: &[u8], mode: u32) -> Result<std::fs::File, String> {
+    use std::io::Write as _;
+    use std::os::fd::FromRawFd as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // SAFETY: `name` is NUL-terminated and the flags keep the descriptor out
+    // of every other child; a successful return is a fresh descriptor owned
+    // here.
+    let fd =
+        unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
+    if fd < 0 {
+        return Err(format!(
+            "cannot create a private file: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `fd` is a fresh descriptor from `memfd_create`, owned here.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    file.write_all(bytes)
+        .map_err(|error| format!("cannot write a private file: {error}"))?;
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+        .map_err(|error| format!("cannot set a private file's mode: {error}"))?;
+    // Bubblewrap reads the descriptor from its start.
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| format!("cannot rewind a private file: {error}"))?;
+    Ok(file)
+}
+
+/// Creates one secret's anonymous file, mode 0600 and sealed against writes.
+///
+/// A descriptor that did survive into a sandbox would read the same bytes and
+/// could not change them, and it names no directory.
+#[cfg(target_os = "linux")]
+fn sealed_secret(bytes: &[u8]) -> Result<std::fs::File, String> {
+    // The child moves the Bot's folder to `MOUNT_FD` and the script to
+    // `SCRIPT_FD` before it hands the secrets over, so a secret that already
+    // held one of those numbers would be overwritten.
+    let file = off_reserved_fds(
+        private_memfd(SECRET_MEMFD_NAME, bytes, FILE_MODE)?,
+        &[SCRIPT_FD, MOUNT_FD],
+    )?;
+    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+    // SAFETY: `file` is a live memfd created with `MFD_ALLOW_SEALING`; the call
+    // only changes that file's seals.
+    let sealed = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) };
+    if sealed < 0 {
+        return Err(format!(
+            "cannot seal a private secret file: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(file)
+}
+
+/// Moves `file` to a fresh descriptor when it holds one of `reserved`.
+///
+/// The child that starts the sandbox overwrites a few fixed numbers before
+/// bubblewrap reads the files it was handed; a file that already sat on one of
+/// them would be replaced by the folder or the script. The copy starts at
+/// `MOUNT_FD + 1`, so it never lands on a one-digit number either.
+#[cfg(target_os = "linux")]
+fn off_reserved_fds(
+    file: std::fs::File,
+    reserved: &[libc::c_int],
+) -> Result<std::fs::File, String> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+
+    if !reserved.contains(&file.as_raw_fd()) {
+        return Ok(file);
+    }
+    // SAFETY: `F_DUPFD_CLOEXEC` duplicates the live descriptor to a fresh
+    // number; a successful return is owned by this scope.
+    let moved = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, MOUNT_FD + 1) };
+    if moved < 0 {
+        return Err(format!(
+            "cannot keep a private file's descriptor: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `moved` is a fresh descriptor owned here; the original number is
+    // closed when the old file is dropped.
+    let moved_file = unsafe { std::fs::File::from_raw_fd(moved) };
+    drop(file);
+    Ok(moved_file)
+}
+
 /// The verified bytes of one skill script, held by an anonymous in-memory
 /// file.
 ///
@@ -2157,51 +2393,10 @@ struct SealedScript {
 impl SealedScript {
     /// Writes `bytes` to a fresh `memfd`, makes it executable, and rewinds it.
     fn create(name: &str, bytes: &[u8]) -> Result<Self, String> {
-        use std::io::Write as _;
-        use std::os::fd::{AsRawFd as _, FromRawFd as _};
-        use std::os::unix::fs::PermissionsExt as _;
-
-        // SAFETY: the name is a NUL-terminated literal and MFD_CLOEXEC keeps
-        // the descriptor out of every other child; a successful return is a
-        // fresh descriptor this function owns.
-        let fd = unsafe { libc::memfd_create(SCRIPT_MEMFD_NAME.as_ptr(), libc::MFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(format!(
-                "cannot create a private script file: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        // SAFETY: `fd` is a fresh descriptor from `memfd_create`, owned here.
-        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-        file.write_all(bytes)
-            .map_err(|error| format!("cannot write a private script file: {error}"))?;
-        file.set_permissions(std::fs::Permissions::from_mode(SCRIPT_MODE))
-            .map_err(|error| format!("cannot mark a private script file executable: {error}"))?;
-        // bubblewrap reads the descriptor from its start.
-        file.seek(SeekFrom::Start(0))
-            .map_err(|error| format!("cannot rewind a private script file: {error}"))?;
-        // Sandbox setup moves descriptors to `SCRIPT_FD` and `MOUNT_FD` in the
-        // child. A script file that already landed on one of those numbers
-        // would be overwritten before the child read it, so move it away.
-        let file = if matches!(file.as_raw_fd(), SCRIPT_FD | MOUNT_FD) {
-            // SAFETY: `F_DUPFD_CLOEXEC` duplicates the live descriptor to a
-            // fresh number; a successful return is owned by this scope.
-            let moved =
-                unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, MOUNT_FD + 1) };
-            if moved < 0 {
-                return Err(format!(
-                    "cannot keep a private script's descriptor: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            // SAFETY: `moved` is a fresh descriptor owned here; the original
-            // number is closed when the old file is dropped.
-            let moved_file = unsafe { std::fs::File::from_raw_fd(moved) };
-            drop(file);
-            moved_file
-        } else {
-            file
-        };
+        let file = off_reserved_fds(
+            private_memfd(SCRIPT_MEMFD_NAME, bytes, SCRIPT_MODE)?,
+            &[SCRIPT_FD, MOUNT_FD],
+        )?;
 
         Ok(Self {
             file,
@@ -2295,6 +2490,20 @@ impl Drop for TemporaryScript {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// Explains a shell that failed to start.
+///
+/// The Linux sandbox hook refuses a spawn whose inherited descriptors it cannot
+/// mark; name the missing kernel capability instead of leaving a bare `ENOSYS`.
+fn spawn_failure_message(error: &std::io::Error) -> String {
+    #[cfg(target_os = "linux")]
+    if error.raw_os_error() == Some(libc::ENOSYS) {
+        return format!(
+            "cannot start the shell: the kernel does not provide close_range(2) with CLOSE_RANGE_CLOEXEC, which the sandbox needs to keep inherited descriptors out ({error})"
+        );
+    }
+    super::process::spawn_error(error)
 }
 
 /// Refuses a shell command the tool will not run.
@@ -3093,8 +3302,8 @@ mod secret_tests {
             "NEHA_TEST_SECRET_FILE".to_owned(),
             "line one\nline two".to_owned(),
         )]);
-        // A sealed skill script and the secret directory both inherit
-        // descriptors through the same child hook; one must not close the
+        // A sealed skill script and the sealed secret files both inherit
+        // descriptors through the same child hook; one must not overwrite the
         // other.
         let result = runtime
             .run_script(
@@ -3150,6 +3359,666 @@ mod secret_tests {
             result.output.text
         );
     }
+
+    /// Whether a host temporary directory the old shape would have created
+    /// holds `token` in one of its files.
+    ///
+    /// The old shape wrote a sandboxed action's secrets under a host
+    /// `/tmp/neha-secrets-*` directory until the action ended. The anonymous
+    /// file must never appear there, not even while the guard is alive.
+    #[cfg(target_os = "linux")]
+    fn host_temp_directory_holds(token: &str) -> bool {
+        let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            let is_secret_directory = path.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("neha-secrets-"));
+            is_secret_directory
+                && std::fs::read_dir(&path).is_ok_and(|files| {
+                    files.flatten().any(|file| {
+                        std::fs::read_to_string(file.path())
+                            .is_ok_and(|contents| contents.contains(token))
+                    })
+                })
+        })
+    }
+
+    /// An action's secret bytes, at the time its guard is alive.
+    #[cfg(target_os = "linux")]
+    const HOST_DIRECTORY_TOKEN: &str = "neha-secret-regression-token";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sandboxed_secret_is_an_anonymous_sealed_file() {
+        use std::io::{Read as _, Write as _};
+        use std::os::fd::AsRawFd as _;
+
+        let entries = [(
+            "KEY_FILE".to_owned(),
+            format!("line one\n{HOST_DIRECTORY_TOKEN}"),
+        )];
+        let mut arguments = ["--"]
+            .into_iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>();
+        let (files, fds) = super::bubblewrap_secret_files(&entries, &mut arguments).unwrap();
+
+        assert_eq!(
+            files.env,
+            [(
+                "KEY_FILE".to_owned(),
+                "/tmp/neha-secrets/secret-0".to_owned()
+            )]
+        );
+        assert_eq!(fds.len(), 1, "one descriptor per secret");
+        assert!(
+            fds[0] != super::SCRIPT_FD && fds[0] != super::MOUNT_FD,
+            "the child overwrites the folder and script numbers before it reads a secret"
+        );
+        assert!(
+            !host_temp_directory_holds(HOST_DIRECTORY_TOKEN),
+            "the secret must never be written to the host's temporary directory"
+        );
+
+        let secret = &files.sealed[0];
+        let metadata = secret.metadata().unwrap();
+        assert_eq!(
+            metadata.permissions().mode() & 0o777,
+            0o600,
+            "only the sandbox user reads the secret"
+        );
+        let expected_seals = libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+        // SAFETY: `secret` is a live memfd created with MFD_ALLOW_SEALING.
+        let seals = unsafe { libc::fcntl(secret.as_raw_fd(), libc::F_GET_SEALS) };
+        assert_eq!(
+            seals & expected_seals,
+            expected_seals,
+            "the delivered bytes cannot change"
+        );
+        let mut content = String::new();
+        let mut reader = secret;
+        reader.read_to_string(&mut content).unwrap();
+        assert_eq!(content, "line one\nneha-secret-regression-token");
+        assert!(
+            secret.try_clone().unwrap().write_all(b"x").is_err(),
+            "a sealed secret refuses writes"
+        );
+
+        drop(files);
+        assert!(
+            !host_temp_directory_holds(HOST_DIRECTORY_TOKEN),
+            "the guard leaves no host directory behind"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_private_file_moves_off_a_reserved_descriptor() {
+        use std::io::Read as _;
+        use std::os::fd::AsRawFd as _;
+
+        let file = super::sealed_secret(b"line one").unwrap();
+        let original = file.as_raw_fd();
+        let moved = super::off_reserved_fds(file, &[original]).unwrap();
+        assert_ne!(moved.as_raw_fd(), original, "the reserved number is freed");
+        assert!(
+            moved.as_raw_fd() > super::MOUNT_FD,
+            "the copy is above the one-digit range"
+        );
+        let mut content = String::new();
+        let mut reader = &moved;
+        reader.read_to_string(&mut content).unwrap();
+        assert_eq!(
+            content, "line one",
+            "the bytes and the seal survive the move"
+        );
+    }
+
+    /// Spawns one shell whose parent plants inheritable sentinels on a
+    /// one-digit and a two-digit descriptor, then runs `mark` in the child.
+    #[cfg(target_os = "linux")]
+    fn spawn_with_inherited_sentinels(mark: fn() -> std::io::Result<()>) -> std::process::Output {
+        use std::os::fd::AsRawFd as _;
+        use std::os::unix::process::CommandExt as _;
+
+        let sentinel = super::private_memfd(c"neha-inherited-sentinel", b"", 0o600).unwrap();
+        let source = sentinel.as_raw_fd();
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(
+                "for fd in /proc/self/fd/*; do \
+                 printf '%s -> %s\\n' \"$fd\" \"$(readlink \"$fd\" 2>/dev/null)\"; \
+                 done",
+            )
+            .stdin(std::process::Stdio::null());
+        // SAFETY: the closure runs in the child between `fork` and `exec`,
+        // where only async-signal-safe calls are allowed; `dup2` and `fcntl`
+        // only change this child's own descriptor table and allocate nothing.
+        // The sentinel stays open in the parent until the child exists.
+        unsafe {
+            command.pre_exec(move || {
+                // The daemon would inherit these as plain open files; the hook
+                // must mark them close-on-exec before the exec closes them.
+                for target in [super::SCRIPT_FD, 10] {
+                    if source != target && libc::dup2(source, target) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::fcntl(target, libc::F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                mark()
+            });
+        }
+        command.output().unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_sandbox_hook_closes_every_inherited_descriptor() {
+        // Control: without the hook the planted sentinels really are visible
+        // to the command, so the assertion below cannot pass vacuously.
+        let unhidden = spawn_with_inherited_sentinels(|| Ok(()));
+        assert!(
+            unhidden.status.success(),
+            "the control child failed: {}",
+            String::from_utf8_lossy(&unhidden.stderr)
+        );
+        let unhidden_listing = String::from_utf8_lossy(&unhidden.stdout);
+        assert!(
+            unhidden_listing.contains("neha-inherited-sentinel"),
+            "the sentinel setup does not leak without the hook: {unhidden_listing}"
+        );
+
+        let output = spawn_with_inherited_sentinels(super::mark_inherited_fds_close_on_exec);
+        assert!(
+            output.status.success(),
+            "the child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let listing = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !listing.contains("neha-inherited-sentinel"),
+            "an inherited descriptor reached the command: {listing}"
+        );
+        assert!(
+            listing.contains("/proc/self/fd/0"),
+            "the command kept its standard descriptors: {listing}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_descriptor_mark_refuses_the_spawn() {
+        use std::os::unix::process::CommandExt as _;
+
+        let mut command = std::process::Command::new("/bin/sh");
+        command.arg("-c").arg("exit 0");
+        // The kernel's `close_range` cannot be made to fail safely, so the test
+        // drives the same mark through a system-call number the kernel does not
+        // know: the spawn must be refused instead of exec'ing with inherited
+        // descriptors.
+        // SAFETY: the closure runs between `fork` and `exec` and only makes a
+        // failing system call; it allocates nothing.
+        let error = unsafe {
+            command.pre_exec(|| super::close_range_cloexec(-1));
+            command.output()
+        }
+        .expect_err("a failed descriptor mark must refuse the spawn");
+        assert_eq!(
+            error.raw_os_error(),
+            Some(libc::ENOSYS),
+            "the spawn failure keeps the kernel's reason: {error}"
+        );
+        let message = super::spawn_failure_message(&error);
+        assert!(
+            message.contains("close_range") && message.contains("CLOSE_RANGE_CLOEXEC"),
+            "the failure names the missing capability: {message}"
+        );
+    }
+
+    /// The test that runs in a dedicated process with inherited sentinels.
+    #[cfg(target_os = "linux")]
+    const INHERITED_SENTINEL_CHILD: &str = "local::shell::secret_tests::an_inherited_daemon_descriptor_never_reaches_a_sandboxed_command_child";
+
+    /// The environment marker that switches the sentinel child test on.
+    #[cfg(target_os = "linux")]
+    const INHERITED_SENTINEL_MARKER: &str = "NEHA_INHERITED_FD_CHILD";
+
+    /// Lists every descriptor the command inherited.
+    #[cfg(target_os = "linux")]
+    const LIST_DESCRIPTORS: &str = r#"
+for fd in /proc/self/fd/*; do
+    printf '%s -> %s\n' "$fd" "$(readlink "$fd" 2>/dev/null)"
+done
+printf 'AUDIT-DONE\n'
+"#;
+
+    /// Plants one inheritable anonymous file at `descriptor`.
+    ///
+    /// The dedicated child process owns this descriptor table, so it can place
+    /// a sentinel on the one-digit and two-digit numbers a real daemon could
+    /// happen to use. The finding is that a spawn must close it at exec, not
+    /// which number it chose.
+    #[cfg(target_os = "linux")]
+    fn plant_inherited_sentinel(descriptor: libc::c_int) -> libc::c_int {
+        use std::os::fd::AsRawFd as _;
+
+        let sentinel = super::private_memfd(c"neha-inherited-sentinel", b"", 0o600).unwrap();
+        let source = sentinel.as_raw_fd();
+        // SAFETY: `descriptor` belongs to this dedicated test process's own
+        // descriptor table.
+        assert!(
+            unsafe { libc::dup2(source, descriptor) } >= 0,
+            "cannot plant the inherited sentinel"
+        );
+        // The daemon's descriptor would not be close-on-exec: the sandbox hook
+        // is what keeps it from being inherited.
+        assert_eq!(
+            unsafe { libc::fcntl(descriptor, libc::F_SETFD, 0) },
+            0,
+            "cannot make the inherited sentinel inheritable"
+        );
+        if source == descriptor {
+            std::mem::forget(sentinel);
+        }
+        descriptor
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_inherited_daemon_descriptor_never_reaches_a_sandboxed_command_child() {
+        if std::env::var_os(INHERITED_SENTINEL_MARKER).is_none() {
+            eprintln!("skipping the inherited-descriptor child; its parent starts it");
+            return;
+        }
+        let low = plant_inherited_sentinel(super::SCRIPT_FD);
+        let high = plant_inherited_sentinel(10);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let hosted = super::LocalRuntime::hosted(directory.path().join("workspace"))
+                .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a Hosted sandbox");
+            let plain = action(&hosted, LIST_DESCRIPTORS).await;
+            assert_eq!(
+                plain.status,
+                crate::action::ActionStatus::Succeeded,
+                "{}",
+                plain.output.text
+            );
+            assert!(
+                plain.output.text.contains("AUDIT-DONE"),
+                "{}",
+                plain.output.text
+            );
+            assert!(
+                !plain.output.text.contains("neha-inherited-sentinel"),
+                "a plain Hosted command inherited a daemon descriptor: {}",
+                plain.output.text
+            );
+
+            hosted.set_secret_files(vec![(
+                "NEHA_TEST_SECRET_FILE".to_owned(),
+                "line one\nline two".to_owned(),
+            )]);
+            let with_secret = action(
+                &hosted,
+                &format!("{LIST_DESCRIPTORS}\ncat \"$NEHA_TEST_SECRET_FILE\""),
+            )
+            .await;
+            assert_eq!(
+                with_secret.status,
+                crate::action::ActionStatus::Succeeded,
+                "{}",
+                with_secret.output.text
+            );
+            assert!(
+                !with_secret.output.text.contains("neha-inherited-sentinel"),
+                "a Hosted secret command inherited a daemon descriptor: {}",
+                with_secret.output.text
+            );
+            assert!(
+                with_secret.output.text.contains("line one\nline two"),
+                "the secret command still reads its secret: {}",
+                with_secret.output.text
+            );
+
+            let fenced = super::LocalRuntime::machine(directory.path().join("bot"))
+                .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox");
+            let fenced_result = action(&fenced, LIST_DESCRIPTORS).await;
+            assert_eq!(
+                fenced_result.status,
+                crate::action::ActionStatus::Succeeded,
+                "{}",
+                fenced_result.output.text
+            );
+            assert!(
+                !fenced_result
+                    .output
+                    .text
+                    .contains("neha-inherited-sentinel"),
+                "a Fenced command inherited a daemon descriptor: {}",
+                fenced_result.output.text
+            );
+        });
+        // SAFETY: the descriptors belong to this dedicated process.
+        for descriptor in [low, high] {
+            assert_eq!(unsafe { libc::close(descriptor) }, 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_inherited_daemon_descriptor_never_reaches_a_sandboxed_command() {
+        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+            eprintln!("skipping the inherited-descriptor test: NEHA_TEST_BWRAP is not set");
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", INHERITED_SENTINEL_CHILD, "--nocapture"])
+            .env(INHERITED_SENTINEL_MARKER, "1")
+            .env("NEHA_TEST_BWRAP", "1")
+            .output()
+            .expect("the test binary can start its sentinel child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "the sentinel child failed:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "the sentinel child did not run its check:\n{stdout}"
+        );
+    }
+
+    /// A shell snippet that reports every descriptor outside the standard
+    /// three and tries to write a host file through each of them.
+    ///
+    /// A descriptor that names a host directory shows up as `OPEN`; a write
+    /// through one that succeeded shows up as `ESCAPED`. The directory handle
+    /// the glob itself opens is under `/proc` and is not a host descriptor.
+    #[cfg(target_os = "linux")]
+    const DESCRIPTOR_AUDIT: &str = r#"
+for fd in /proc/self/fd/[0-9]*; do
+    number=${fd##*/}
+    [ "$number" -le 3 ] && continue
+    target=$(readlink "$fd" 2>/dev/null || true)
+    case "$target" in
+        /proc/*) ;;
+        *) printf 'OPEN %s %s\n' "$number" "$target" ;;
+    esac
+    if printf pwned > "$fd/neha-escape-$number" 2>/dev/null; then
+        printf 'ESCAPED %s\n' "$number"
+    fi
+    if printf pwned > "$fd/../neha-escape-parent-$number" 2>/dev/null; then
+        printf 'ESCAPED-PARENT %s\n' "$number"
+    fi
+done
+printf 'AUDIT-DONE\n'
+"#;
+
+    /// Runs one secret-bearing command while watching the host's temporary
+    /// directory for the secret's bytes.
+    ///
+    /// The old shape kept a sandboxed action's secrets in a host directory
+    /// while the action's guard lived, and the guard removes that directory
+    /// when the action ends. Checking only afterwards would miss it, so the
+    /// command sleeps first and the watcher reports whether it ever saw the
+    /// token on the host.
+    #[cfg(target_os = "linux")]
+    async fn run_watching_host_temp(
+        runtime: &super::LocalRuntime,
+        command: &str,
+        token: &str,
+    ) -> (crate::action::ActionResult, bool) {
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        let watched = token.to_owned();
+        let watcher = tokio::spawn(async move {
+            loop {
+                if host_temp_directory_holds(&watched) {
+                    return true;
+                }
+                tokio::select! {
+                    _ = &mut stopped => return false,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+                }
+            }
+        });
+        let result = action(runtime, command).await;
+        let _ = stop.send(());
+        let seen = watcher.await.unwrap();
+        (result, seen)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_fenced_action_keeps_no_secret_descriptor() {
+        let Some((_directory, runtime)) = fenced_runtime() else {
+            return;
+        };
+        let token = "neha-fenced-secret-token";
+        runtime.set_secret_files(vec![(
+            "NEHA_TEST_SECRET_FILE".to_owned(),
+            format!("line one\n{token}"),
+        )]);
+        // The sleep leaves the action running while the host's temporary
+        // directory is watched.
+        let command = format!("sleep 1\n{DESCRIPTOR_AUDIT}\ncat \"$NEHA_TEST_SECRET_FILE\"");
+        let (result, seen_on_host) = run_watching_host_temp(&runtime, &command, token).await;
+        assert_eq!(
+            result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{}",
+            result.output.text
+        );
+        assert!(
+            !result.output.text.contains("OPEN "),
+            "a host directory descriptor stayed in the sandbox: {}",
+            result.output.text
+        );
+        assert!(
+            !result.output.text.contains("ESCAPED"),
+            "a leftover descriptor wrote a host file: {}",
+            result.output.text
+        );
+        assert!(
+            result.output.text.contains(token),
+            "the action still reads its secret: {}",
+            result.output.text
+        );
+        assert!(
+            !seen_on_host,
+            "the secret reached a host directory while the action ran"
+        );
+        assert!(
+            !host_temp_directory_holds(token),
+            "the secret never reaches a host directory"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_hosted_action_keeps_no_secret_descriptor() {
+        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+            eprintln!("skipping the hosted descriptor test: NEHA_TEST_BWRAP is not set");
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = super::LocalRuntime::hosted(directory.path().join("workspace"))
+            .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a Hosted sandbox");
+        let token = "neha-hosted-secret-token";
+        runtime.set_secret_files(vec![(
+            "NEHA_TEST_SECRET_FILE".to_owned(),
+            format!("line one\n{token}"),
+        )]);
+        let command = format!("sleep 1\n{DESCRIPTOR_AUDIT}\ncat \"$NEHA_TEST_SECRET_FILE\"");
+        let (result, seen_on_host) = run_watching_host_temp(&runtime, &command, token).await;
+        assert_eq!(
+            result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{}",
+            result.output.text
+        );
+        assert!(
+            !result.output.text.contains("OPEN "),
+            "a host directory descriptor stayed in the sandbox: {}",
+            result.output.text
+        );
+        assert!(
+            !result.output.text.contains("ESCAPED"),
+            "a leftover descriptor wrote a host file: {}",
+            result.output.text
+        );
+        assert!(
+            result.output.text.contains(token),
+            "the action still reads its secret: {}",
+            result.output.text
+        );
+        assert!(
+            !seen_on_host,
+            "the secret reached a host directory while the action ran"
+        );
+        assert!(
+            !host_temp_directory_holds(token),
+            "the secret never reaches a host directory"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_hosted_skill_script_reads_its_secret_file() {
+        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+            eprintln!("skipping the hosted script test: NEHA_TEST_BWRAP is not set");
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = super::LocalRuntime::hosted(directory.path().join("workspace"))
+            .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a Hosted sandbox");
+        runtime.set_secret_files(vec![(
+            "NEHA_TEST_SECRET_FILE".to_owned(),
+            "line one\nline two".to_owned(),
+        )]);
+        // A sealed skill script and a sealed secret both inherit descriptors
+        // through the same child hook; one must not overwrite the other.
+        let result = runtime
+            .run_script(
+                "read-secret.sh",
+                "#!/bin/sh\ncat \"$NEHA_TEST_SECRET_FILE\"",
+                &[],
+            )
+            .await;
+        assert_eq!(
+            result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{}",
+            result.output.text
+        );
+        assert!(
+            result.output.text.contains("line one\nline two"),
+            "{}",
+            result.output.text
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_fenced_action_keeps_no_grant_descriptor() {
+        let Some((directory, runtime)) = fenced_runtime() else {
+            return;
+        };
+        let writable = directory.path().join("writable");
+        let readable = directory.path().join("readable");
+        std::fs::create_dir(&writable).unwrap();
+        std::fs::create_dir(&readable).unwrap();
+        std::fs::write(readable.join("marker.txt"), "readable").unwrap();
+        let write_grant = writable.to_string_lossy().into_owned();
+        let read_grant = readable.to_string_lossy().into_owned();
+        let runtime = runtime
+            .with_request_access(
+                false,
+                std::slice::from_ref(&write_grant),
+                std::slice::from_ref(&read_grant),
+                None,
+                Some(std::slice::from_ref(&write_grant)),
+                Some(std::slice::from_ref(&read_grant)),
+            )
+            .unwrap();
+        let command = format!(
+            "{DESCRIPTOR_AUDIT}\nprintf through-mount > {writable}/mounted.txt\ncat {readable}/marker.txt",
+            writable = writable.display(),
+            readable = readable.display()
+        );
+        let result = action(&runtime, &command).await;
+        assert_eq!(
+            result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{}",
+            result.output.text
+        );
+        assert!(
+            !result.output.text.contains("OPEN "),
+            "a grant directory descriptor stayed in the sandbox: {}",
+            result.output.text
+        );
+        assert!(
+            !result.output.text.contains("ESCAPED"),
+            "a leftover grant descriptor wrote a host file: {}",
+            result.output.text
+        );
+        assert_eq!(
+            std::fs::read_to_string(readable.join("marker.txt")).unwrap(),
+            "readable",
+            "the read-only grant is still mounted"
+        );
+        assert_eq!(
+            std::fs::read_to_string(writable.join("mounted.txt")).unwrap(),
+            "through-mount",
+            "the writable grant is still mounted"
+        );
+        let mut names: Vec<String> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["bot", "readable", "writable"],
+            "a leftover grant descriptor wrote outside its grant"
+        );
+        let mut writable_names: Vec<String> = std::fs::read_dir(&writable)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        writable_names.sort();
+        assert_eq!(
+            writable_names,
+            ["mounted.txt"],
+            "nothing was written through a descriptor"
+        );
+        let mut readable_names: Vec<String> = std::fs::read_dir(&readable)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        readable_names.sort();
+        assert_eq!(
+            readable_names,
+            ["marker.txt"],
+            "a read-only grant stayed read-only"
+        );
+    }
 }
 
 /// The bubblewrap argument list an action's secret files add.
@@ -3157,15 +4026,15 @@ mod secret_tests {
 mod secret_mount_tests {
     use std::ffi::OsString;
 
-    use super::{mount_secret_files, secret_mount_descriptor};
+    use super::mount_secret_files;
 
     #[test]
-    fn the_secret_mount_lands_after_the_sandbox_tmp() {
+    fn every_secret_is_an_anonymous_read_only_mount() {
         let mut arguments = ["--tmpfs", "/tmp", "--"]
             .into_iter()
             .map(OsString::from)
             .collect::<Vec<_>>();
-        mount_secret_files(&mut arguments, 11);
+        mount_secret_files(&mut arguments, &[12, 13]);
         assert_eq!(
             arguments,
             [
@@ -3173,9 +4042,16 @@ mod secret_mount_tests {
                 "/tmp",
                 "--dir",
                 "/tmp/neha-secrets",
-                "--ro-bind",
-                "/proc/self/fd/11",
-                "/tmp/neha-secrets",
+                "--perms",
+                "0600",
+                "--ro-bind-data",
+                "12",
+                "/tmp/neha-secrets/secret-0",
+                "--perms",
+                "0600",
+                "--ro-bind-data",
+                "13",
+                "/tmp/neha-secrets/secret-1",
                 "--"
             ]
             .into_iter()
@@ -3185,9 +4061,9 @@ mod secret_mount_tests {
     }
 
     #[test]
-    fn the_secret_descriptor_skips_the_descriptors_the_arguments_name() {
-        assert_eq!(secret_mount_descriptor(&[]), 10);
-        assert_eq!(secret_mount_descriptor(&[10, 11]), 12);
-        assert_eq!(secret_mount_descriptor(&[10, 11, 12]), 13);
+    fn no_secret_adds_no_mount() {
+        let mut arguments = ["--"].into_iter().map(OsString::from).collect::<Vec<_>>();
+        mount_secret_files(&mut arguments, &[]);
+        assert_eq!(arguments, [OsString::from("--")]);
     }
 }

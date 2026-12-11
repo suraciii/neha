@@ -4,7 +4,9 @@ import { t } from "@/shared/i18n";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import {
   vaultDefaults,
+  vaultPublicValues,
   vaultReuseCandidates,
+  vaultSecretValues,
   vaultTemplateLabel,
   vaultValidationErrors,
 } from "@/shared/lib/vault";
@@ -89,13 +91,17 @@ export default function CredentialCard(props: CredentialCardProps) {
         return;
       }
       setErrors({});
-      const submitted = { ...secrets() };
+      // A field the User emptied is absent rather than sent as an empty
+      // value: the Space refuses a public value of "" and would reject the
+      // whole answer over an optional choice the User cleared.
+      const submitted = vaultSecretValues(current, secrets());
+      const publicValues = vaultPublicValues(current, values());
       // The field clears as soon as the value leaves, so nothing on this page
       // holds it again: the Space seals the only copy it gets.
       setSecrets({});
       props.onSave(props.request, {
         secrets: submitted,
-        values: { ...values() },
+        values: publicValues,
         ephemeral: replacing() ? false : !saveToVault(),
       });
       return;

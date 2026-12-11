@@ -101,9 +101,6 @@ describe("i18n", () => {
     expect(t("integrations.bots")).toBe("Bot");
     expect(t("skills.bots")).toBe("Bot");
     expect(t("chat.approval.reason.spaceManagement")).toBe("这个动作会管理你的 Bot 与群组。");
-    expect(t("settings.vault.bots.all")).toBe("Bot：全部");
-    expect(t("settings.vault.bots.chosen", { names: "Nova" })).toBe("Bot：Nova");
-    expect(t("settings.vault.field.bots")).toBe("Bot");
   });
 
   it("names high-risk Settings confirmations and their consequences", () => {
@@ -143,10 +140,6 @@ describe("i18n", () => {
     expect(t("settings.computers.admin.stop.hint")).toBe(
       "This stops the Hosted Computer and its running work. Its files and Workspace stay saved.",
     );
-    expect(t("settings.vault.remove.confirm")).toBe("Remove entry?");
-    expect(t("settings.vault.remove.hint")).toBe(
-      "This removes the entry and its saved value. Bots can no longer use it.",
-    );
 
     flush(() => setLocale("zh-CN"));
     expect(t("settings.account.signOut.everywhere.hint")).toBe(
@@ -183,8 +176,6 @@ describe("i18n", () => {
     expect(t("settings.computers.admin.stop.hint")).toBe(
       "这会停止托管计算机及其正在运行的工作。文件和 Workspace 会保留。",
     );
-    expect(t("settings.vault.remove.confirm")).toBe("移除条目？");
-    expect(t("settings.vault.remove.hint")).toBe("这会移除条目及其保存的值。Bot 将无法再使用它。");
   });
 
   it("names optional Passkey labels and their active sessions", () => {

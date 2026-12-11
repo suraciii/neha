@@ -51,12 +51,16 @@ where
         return Err("a Vault request is recorded once".to_owned());
     }
     // The name identifies an entry to its owner: a request either adds a new
-    // name or names the entry it replaces.
-    match state.vault_entry_named(data.acting, &data.name) {
-        Some(existing) if data.replace != Some(existing.entry) => {
+    // name, names the entry it replaces, or asks for an entry the owner already
+    // holds (to reuse it or to save a one-off entry beside it).
+    match (
+        state.vault_entry_named(data.acting, &data.name),
+        data.replace,
+    ) {
+        (Some(existing), Some(replaced)) if existing.entry != replaced => {
             return Err("a Vault request may replace only the entry it names".to_owned());
         }
-        None if data.replace.is_some() => {
+        (None, Some(_)) => {
             return Err("a Vault request replaces an entry its owner holds".to_owned());
         }
         _ => {}
@@ -160,7 +164,12 @@ where
             }
         }
         None => {
-            if state.vault_entry_named(data.owner, &data.name).is_some() {
+            // A one-off entry is limited to its Run, so it may repeat the name
+            // of an entry the owner already holds without shadowing it; a
+            // persistent entry may not.
+            if data.ephemeral_run.is_none()
+                && state.vault_entry_named(data.owner, &data.name).is_some()
+            {
                 return Err("one User records one Vault entry under each name".to_owned());
             }
         }

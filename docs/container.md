@@ -227,7 +227,7 @@ The worker's shell starts in the Bot's own directory under `/workspace`, and the
 
 Resetting a Hosted Computer clears every entry in its Workspace and keeps the root. Stop a running Worker before you reset it; the Supervisor rejects a reset while that container is running. The Supervisor accepts the reset with `202` and returns its generation. The Space waits until that generation reports complete. Deleting a Hosted Computer asks the Supervisor to remove both its worker and its Workspace.
 
-A worker-backed Hosted Computer has a Screen and a browser of its own; [Screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A Worker has no Vault credential yet.
+A worker-backed Hosted Computer has a Screen and a browser of its own; [Screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A Vault entry reaches a Bot's shell and skill scripts on a worker-backed Hosted Computer, and the file tools receive no Vault value.
 
 On this deployment every Hosted Computer is a worker-backed Hosted Computer. The browser client's Settings → Personal → Personal Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
 
@@ -674,6 +674,6 @@ The lifecycle manager can then create a fresh worker for each recorded Computer.
 ## What this deployment does not do
 
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root while another Bot uses them; deleting the Computer asks the Supervisor to remove both after its Bots move off.
-- A worker has no Vault credential yet; its User can watch and take control of its screen ([screen](screen.md)).
+- A Vault entry reaches a Bot's shell and skill scripts on a worker-backed Hosted Computer; the file tools receive no Vault value. The Computer's User can watch and take control of its screen ([screen](screen.md)).
 - Worker egress in `auto` mode is a fixed allow/drop set, not a configurable per-destination policy; `open` does no filtering. Neither replaces a VM or gVisor boundary between mutually hostile users.
 - Kubernetes and multi-host scheduling are out of scope. Pairing a Local Computer on another machine uses the CLI flow in [Computer](computer.md); this guide covers the same-machine case.

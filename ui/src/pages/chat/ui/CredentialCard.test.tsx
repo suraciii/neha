@@ -3,7 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VaultEntry, VaultRequest } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { structuredRequest, VAULT_SSH_SCHEMA } from "@/test/fakeSpace/vault";
+import { structuredRequest, VAULT_DATABASE_SCHEMA, VAULT_SSH_SCHEMA } from "@/test/fakeSpace/vault";
 import CredentialCard from "./CredentialCard";
 
 afterEach(() => {
@@ -165,6 +165,53 @@ describe("CredentialCard", () => {
     expect(screen.onSave).toHaveBeenCalledWith(request, {
       secrets: { private_key: "-----BEGIN KEY-----" },
       values: { host: "10.0.1.5", port: 22, username: "ubuntu" },
+      ephemeral: false,
+    });
+  });
+
+  it("prefills a field's own schema default when the request names none", () => {
+    // A request may name no defaults at all while its schema still declares
+    // one, as SSH's port does.
+    const request = structuredRequest({ defaults: {} });
+    const screen = card(request);
+
+    expect(control<HTMLInputElement>(screen.container, '[name="credential-v1-port"]').value).toBe(
+      "22",
+    );
+    expect(control<HTMLInputElement>(screen.container, '[name="credential-v1-host"]').value).toBe(
+      "",
+    );
+  });
+
+  it("omits an optional enum the User cleared instead of sending an empty value", () => {
+    const request = structuredRequest({
+      template: "database",
+      schema: VAULT_DATABASE_SCHEMA,
+      defaults: {},
+    });
+    const screen = card(request);
+    const engine = control<HTMLSelectElement>(screen.container, '[name="credential-v1-engine"]');
+
+    // The User picks a choice and then clears it again, which leaves the
+    // select's placeholder value behind.
+    flush(() => fireEvent.change(engine, { target: { value: "postgres" } }));
+    flush(() => fireEvent.change(engine, { target: { value: "" } }));
+    flush(() =>
+      fireEvent.input(control(screen.container, '[name="credential-v1-host"]'), {
+        target: { value: "db.example" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(control(screen.container, '[name="credential-v1-password"]'), {
+        target: { value: "s3cret" },
+      }),
+    );
+    flush(() => fireEvent.click(button(screen.container, "Save and continue")));
+
+    // The cleared field is absent, so the Space never sees a value of "".
+    expect(screen.onSave).toHaveBeenCalledWith(request, {
+      secrets: { password: "s3cret" },
+      values: { host: "db.example" },
       ephemeral: false,
     });
   });

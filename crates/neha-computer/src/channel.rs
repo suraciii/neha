@@ -34,9 +34,17 @@ use neha::folder::PathStyle;
 /// so a multi-line credential travels to the action's sandbox as a private
 /// file: the Computer writes each pair to a `0600` file and sets its variable
 /// to that path. A Space accepts version 13 and version 12 during a rolling
-/// upgrade, sends no `Cancel` frame to a version 12 Computer, and sends no
+/// upgrade, sends no `Cancel` frame to a version 11 Computer, and sends no
 /// secret file to one either.
 pub const CHANNEL_VERSION: u32 = 13;
+
+/// The channel version that first carries [`HostFrame::Cancel`].
+///
+/// Cancel was introduced in channel version 12, so a version 12 Computer must
+/// still receive it: a Space's frame gate uses this number, not
+/// [`CHANNEL_VERSION`], so the next bump does not start dropping a
+/// cancellation the peer already understands.
+pub const CANCEL_VERSION: u32 = 12;
 
 /// The channel version that first carries [`HostFrame::Action::secret_files`].
 ///
@@ -624,8 +632,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, WireAction,
-        WirePicture,
+        CANCEL_VERSION, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
+        MAX_CHANNEL_FRAME_BYTES, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
 
@@ -636,6 +644,8 @@ mod tests {
     #[test]
     fn the_channel_is_pinned_to_version_thirteen_and_a_64_mib_frame() {
         assert_eq!(CHANNEL_VERSION, 13);
+        assert_eq!(CANCEL_VERSION, 12);
+        const { assert!(CANCEL_VERSION < CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 

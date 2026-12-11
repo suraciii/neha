@@ -48,6 +48,20 @@ pub(crate) struct TestSpace {
 
 impl TestSpace {
     pub(crate) async fn open() -> Self {
+        Self::open_with(None).await
+    }
+
+    /// Opens a Space whose command plane runs worker-backed Hosted Computers.
+    ///
+    /// A test that wakes a Hosted Computer supplies the Worker runtime, so the
+    /// plane takes the worker-backed branch and its links serve Hosted
+    /// Computer channels.
+    pub(crate) async fn open_with_worker(worker: Arc<crate::workers::WorkerRuntime>) -> Self {
+        Self::open_with(Some(worker)).await
+    }
+
+    async fn open_with(worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>) -> Self {
+        let hosted_workers = worker_runtime.is_some();
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
         let home_lock = Arc::new(HomeLock::acquire(&home).unwrap());
@@ -86,12 +100,16 @@ impl TestSpace {
             blobs: Arc::new(blobs),
             secrets: Arc::new(secrets),
             identity,
-            links: Arc::new(ComputerLinks::new()),
+            links: Arc::new(if hosted_workers {
+                ComputerLinks::with_hosted_workers()
+            } else {
+                ComputerLinks::new()
+            }),
             screens: Arc::new(crate::screens::Screens::default()),
             presence: crate::presence::Presence::default(),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
             locks: Arc::new(Locks::default()),
-            worker_runtime: None,
+            worker_runtime,
             compute_meter: None,
             mcp_tools: McpToolsCache::default(),
             runs: Arc::new(RunQueue::new()),

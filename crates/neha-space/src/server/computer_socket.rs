@@ -1,13 +1,14 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions `N` and `N - 1`. Both versions 11
-//! and 12 declare screen capabilities and platform permissions; version 12
-//! adds `HostFrame::Cancel`, which the writer never sends to a version 11
-//! Computer. Every `ControlEvent` variant predates version 11, so control
-//! events need no version gate. Version 13 adds `HostFrame::Action`'s
-//! `secret_files`, which the writer never sends to a version 12 Computer: it
-//! strips them and logs that the action runs without them, rather than let an
-//! action quietly miss the credential its command reads.
+//! A Space accepts Worker channel versions `N` and `N - 1` (currently 13 and
+//! 12). Both accepted versions declare screen capabilities and platform
+//! permissions; version 12 adds `HostFrame::Cancel`, which the writer never
+//! sends to a version 11 Computer. Every `ControlEvent` variant predates
+//! version 11, so control events need no version gate. Version 13 adds
+//! `HostFrame::Action`'s `secret_files`, which the writer never sends to a
+//! version 12 Computer: the run refuses such an action before it records the
+//! Vault use, and the writer still strips the field as a last guard instead of
+//! letting an action quietly miss the credential its command reads.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
@@ -26,8 +27,8 @@ use neha::id::Id;
 
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use neha_computer::channel::{
-    CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
-    SECRET_FILES_VERSION,
+    CANCEL_VERSION, CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES,
+    MAX_SCREEN_FRAME_BYTES, SECRET_FILES_VERSION,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -253,6 +254,15 @@ fn unauthorized_computer() -> ApiError {
 
 fn supported_channel_version(version: u32) -> bool {
     (CHANNEL_VERSION - 1..=CHANNEL_VERSION).contains(&version)
+}
+
+/// Whether a Computer speaking `version` understands [`HostFrame::Cancel`].
+///
+/// Cancel arrived in channel version 12, so the writer gates on that number
+/// rather than on [`CHANNEL_VERSION`]: the next protocol bump must not start
+/// dropping a cancellation an accepted peer already understands.
+fn cancel_reaches(version: u32) -> bool {
+    version >= CANCEL_VERSION
 }
 
 /// Removes file credentials an adjacent-version Computer cannot receive.
@@ -536,13 +546,14 @@ async fn handle_computer_socket(
         .await
         .expect("the fresh channel queue accepts its first frame");
     let refresh_permissions = !screen.permissions.is_empty();
-    let link = server.links.connect_with_origin(
+    let link = server.links.connect_with_version(
         computer,
         frames.clone(),
         access,
         origin,
         read_isolation.map(|report| *report),
         screen,
+        version,
     );
     drop(revoking);
     // When a Computer reconnects, it replaces its old link and this handler
@@ -702,7 +713,7 @@ async fn handle_computer_socket(
                     _ = closing.changed() => break,
                     frame = outgoing.recv() => {
                         let Some(mut frame) = frame else { break; };
-                        if version < CHANNEL_VERSION && matches!(frame, HostFrame::Cancel { .. }) {
+                        if matches!(frame, HostFrame::Cancel { .. }) && !cancel_reaches(version) {
                             // A version N - 1 Computer closes the channel on
                             // unknown frames; drop Cancel rather than breaking
                             // an adjacent-version rolling upgrade.
@@ -1299,8 +1310,8 @@ mod tests {
 
 #[cfg(test)]
 mod version_tests {
-    use super::{SECRET_FILES_VERSION, strip_unsupported_secret_files};
-    use neha_computer::channel::{HostFrame, WireAction};
+    use super::{SECRET_FILES_VERSION, cancel_reaches, strip_unsupported_secret_files};
+    use neha_computer::channel::{CANCEL_VERSION, HostFrame, WireAction};
 
     fn action(secret_files: Vec<(String, String)>) -> HostFrame {
         HostFrame::Action {
@@ -1316,6 +1327,22 @@ mod version_tests {
             traceparent: None,
             screen_generation: None,
         }
+    }
+
+    #[test]
+    fn a_version_twelve_computer_gets_cancel() {
+        assert!(
+            cancel_reaches(CANCEL_VERSION),
+            "version 12 introduced Cancel, so a version 12 Computer must receive it"
+        );
+        assert!(
+            cancel_reaches(CANCEL_VERSION + 1),
+            "a newer accepted version still receives Cancel"
+        );
+        assert!(
+            !cancel_reaches(CANCEL_VERSION - 1),
+            "a Computer older than the version that introduced Cancel never gets it"
+        );
     }
 
     #[test]

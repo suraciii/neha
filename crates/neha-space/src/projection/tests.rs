@@ -2728,6 +2728,76 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
     pool.close().await;
 }
 
+/// The manifest the previous build wrote is not this build's manifest: a
+/// database signed with it must rebuild instead of trusting rows it cannot
+/// certify.
+#[tokio::test]
+async fn sqlite_a_manifest_fifteen_database_rebuilds_and_signs_the_current_manifest() {
+    let (directory, record, projected) = sqlite_store().await;
+    let (drafts, _) = private_corpus();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:manifest-fifteen".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let expected: Vec<(String, String, i64)> = {
+        let pool = pool(&directory).await;
+        let rows =
+            sqlx::query_as("SELECT message_id, text, seq FROM proj_message_cursors ORDER BY seq")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        pool.close().await;
+        rows
+    };
+    assert_eq!(expected.len(), 2);
+    drop(projected);
+    drop(record);
+    {
+        let pool = pool(&directory).await;
+        // The previous build signed manifest 15. Corrupt the cursor rows so
+        // only a real seq0 replay can restore them.
+        sqlx::query("UPDATE meta SET value = '15' WHERE key = 'hot_state_manifest_version'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE proj_message_cursors SET text = 'corrupt'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    let home = Home::open(directory.path()).unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record).await.unwrap();
+    let pool = pool(&directory).await;
+    let manifest: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'hot_state_manifest_version'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        manifest.as_deref(),
+        Some(HOT_STATE_MANIFEST_VERSION),
+        "a previous manifest cannot certify the projection this build writes"
+    );
+    let rebuilt: Vec<(String, String, i64)> =
+        sqlx::query_as("SELECT message_id, text, seq FROM proj_message_cursors ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rebuilt, expected,
+        "opening a manifest 15 database replays from seq0"
+    );
+    drop(projected);
+    pool.close().await;
+}
+
 struct CountingBase<'a> {
     state: &'a State,
     reads: Cell<usize>,
