@@ -19,9 +19,10 @@ pub fn build_http_client() -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(EgressResolver {
-            allow_loopback: cfg!(any(test, feature = "test-support")),
-        }));
+        .dns_resolver(Arc::new(EgressResolver::with_allowlist(
+            cfg!(any(test, feature = "test-support")),
+            Arc::<[crate::net::OutboundAllowEntry]>::from([]),
+        )));
     if let Ok(proxy) = std::env::var("NEHA_CHANNEL_WEIXIN_PROXY") {
         let proxy = proxy.trim();
         if !proxy.is_empty() {

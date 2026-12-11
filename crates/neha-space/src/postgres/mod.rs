@@ -36,9 +36,7 @@ pub use query::{
 #[doc(hidden)]
 pub use schema::initialize;
 pub(crate) use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
-pub(crate) use schema::{
-    v37_tables_present, v38_tables_present, v40_tables_present,
-};
+pub(crate) use schema::{v37_tables_present, v38_tables_present, v40_tables_present};
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
