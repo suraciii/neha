@@ -284,7 +284,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                   }
                 >
                   <button
-                    class="btn btn--quiet btn--compact"
+                    class="btn btn--quiet btn--sm"
                     type="button"
                     disabled={props.busy}
                     onClick={() =>
@@ -306,7 +306,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                   }
                 >
                   <button
-                    class="btn btn--quiet btn--compact"
+                    class="btn btn--quiet btn--sm"
                     type="button"
                     disabled={props.busy}
                     onClick={() => run(() => props.onRetry(server.server))}
@@ -316,7 +316,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 </Show>
                 <Show when={connectable(server)}>
                   <button
-                    class="btn btn--quiet btn--compact"
+                    class="btn btn--quiet btn--sm"
                     type="button"
                     aria-expanded={connecting() === server.server ? "true" : "false"}
                     disabled={props.busy}
@@ -329,7 +329,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 </Show>
                 <Show when={oauthSettings(server)}>
                   <button
-                    class="btn btn--quiet btn--compact"
+                    class="btn btn--quiet btn--sm"
                     type="button"
                     aria-expanded={oauthOpen() === server.server ? "true" : "false"}
                     aria-controls={`oauth-client-settings-${server.server}`}
@@ -431,7 +431,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                               {info().redirect_uri}
                             </code>
                             <button
-                              class="btn btn--quiet btn--compact"
+                              class="btn btn--quiet btn--sm"
                               type="button"
                               disabled={copyState() === "working"}
                               onClick={() => void copyRedirect(info().redirect_uri)}
@@ -518,7 +518,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                         confirmLabel={t("plugins.connection.oauth.clear")}
                         hint={t("plugins.connection.oauth.clearHint")}
                         disabled={props.busy}
-                        actionClass="btn btn--quiet btn--compact"
+                        actionClass="btn btn--quiet btn--sm"
                         onArm={() => setClearArmed(true)}
                         onCancel={() => setClearArmed(false)}
                         onConfirm={async () => {

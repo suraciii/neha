@@ -55,17 +55,28 @@
   }
 
   .model-config__preset {
-    min-height: 32px;
-    padding: 0 8px;
+    min-height: var(--h-ctl-sm);
+    padding: 0 10px;
     border: 1px solid var(--line);
     border-radius: var(--r-pill);
+    background: var(--raised);
     color: var(--ink-3);
     font-size: var(--text-sm);
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
   .model-config__preset:hover:not(:disabled) {
     border-color: var(--line-strong);
+    background: var(--sunken);
     color: var(--ink);
+  }
+
+  .model-config__preset:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .model-config__stated {
@@ -157,17 +168,23 @@
     border-top: 1px solid var(--line);
   }
 
+  @media (max-width: 900px) {
+    .model-config__preset,
+    .model-config__reset,
+    .model-config__disclosure {
+      min-height: var(--h-ctl-md);
+    }
+    .model-config__level .input {
+      height: var(--h-ctl-md);
+    }
+  }
+
   @media (max-width: 560px) {
     .model-config__grid {
       grid-template-columns: minmax(0, 1fr);
     }
     .model-config__level {
       grid-template-columns: 96px minmax(0, 1fr);
-    }
-    .model-config__preset,
-    .model-config__reset,
-    .model-config__disclosure {
-      min-height: 40px;
     }
   }
 }

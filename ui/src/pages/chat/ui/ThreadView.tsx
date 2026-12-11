@@ -397,9 +397,10 @@ export default function ThreadView(props: ThreadViewProps) {
     <section class="thread-view" aria-label={title()}>
       <header class="thread-view__head">
         <button
-          class="thread-view__back"
+          class="icon-btn page__back thread-view__back"
           type="button"
           aria-label={props.mobile ? t("chat.back") : t("group.thread.close")}
+          title={props.mobile ? t("chat.back") : t("group.thread.close")}
           onClick={props.onClose}
         >
           <Icon name={props.mobile ? "chevron-left" : "x"} size="sm" />

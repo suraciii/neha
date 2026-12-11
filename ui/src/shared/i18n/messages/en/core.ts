@@ -429,7 +429,8 @@ const core = {
   "settings.account.password.title": "Change password",
   "settings.account.phone.approve": "Approve",
   "settings.account.phone.approved": "Phone connected",
-  "settings.account.phone.approved.hint": "The phone is signed in. You can close this window.",
+  "settings.account.phone.approved.hint":
+    "The phone is signed in. It is listed in the Sessions list below.",
   "settings.account.phone.close": "Close",
   "settings.account.phone.deny": "Deny",
   "settings.account.phone.denied": "Request declined",

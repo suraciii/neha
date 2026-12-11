@@ -7,7 +7,7 @@ import type { Bot, Commands, StandingWorkView } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import BotAvatar from "@/shared/ui/BotAvatar";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import { compareSeq } from "../model/seq";
 import { standingNext, standingWhen } from "../model/standing";
 import "./AutomationsPage.css";
@@ -118,14 +118,12 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     <Show when={props.open}>
       <section class="automations-page" aria-label={t("automations.title")}>
         <header class="automations-page__head">
-          <button
-            class="btn automations-page__back"
-            type="button"
-            aria-label={t("chat.back")}
+          <IconButton
+            icon="chevron-left"
+            label={t("chat.back")}
+            class="page__back automations-page__back"
             onClick={props.onBack}
-          >
-            <Icon name="chevron-left" size="sm" />
-          </button>
+          />
           <h1>{t("automations.title")}</h1>
         </header>
         <div class="automations-page__body">

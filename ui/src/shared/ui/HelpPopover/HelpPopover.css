@@ -1,25 +1,4 @@
 @layer primitives {
-  /* A quiet trigger for a short reference beside the control it explains. */
-
-  .help-popover__trigger {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-3);
-    cursor: pointer;
-  }
-
-  .help-popover__trigger:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   /* The soft shadow alone raises the note; a border would double the edge. */
 
   .help-popover {
@@ -42,25 +21,6 @@
     font-size: var(--text-sm);
     font-weight: 600;
     line-height: 1.4;
-  }
-
-  .help-popover__close {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-3);
-    cursor: pointer;
-  }
-
-  .help-popover__close:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
   }
 
   .help-popover__list {
@@ -94,15 +54,6 @@
     .help-popover__trigger {
       width: 40px;
       height: 40px;
-    }
-    /* The note's Close is the same floating circle the dialogs draw. */
-    .help-popover__close {
-      width: 44px;
-      height: 44px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
     }
   }
 }

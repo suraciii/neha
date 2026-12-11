@@ -501,7 +501,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       <header class="library__head">
         <div class={`library__head-inner${nested() ? " library__head-inner--read" : ""}`}>
           <button
-            class="btn library__back-button"
+            class="icon-btn page__back library__back-button"
             type="button"
             title={t("common.back")}
             onClick={() => (nested() ? closeNested() : onNavigate("chats"))}

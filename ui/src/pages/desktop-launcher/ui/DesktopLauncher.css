@@ -294,12 +294,17 @@
     font-weight: 500;
     transition:
       background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .desktop__back:hover {
+  .desktop__back:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
+  }
+
+  .desktop__back:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .desktop__remote-title-row {
@@ -405,18 +410,29 @@
     justify-self: start;
     gap: var(--sp-2);
     min-height: var(--h-ctl-sm);
-    padding: 0;
+    padding: 0 6px;
+    margin-left: -6px;
     border: 0;
+    border-radius: var(--r-sm);
     background: none;
     color: var(--ink-2);
     font: inherit;
     font-size: var(--text-sm);
     font-weight: 500;
     cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .desktop__tunnel-toggle:hover {
+  .desktop__tunnel-toggle:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
     color: var(--ink);
+  }
+
+  .desktop__tunnel-toggle:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .desktop__tunnel {
@@ -426,6 +442,13 @@
 
   .desktop__remote-docs {
     color: var(--ink-4);
+  }
+
+  @media (max-width: 900px) {
+    .desktop__back,
+    .desktop__tunnel-toggle {
+      min-height: var(--h-ctl-md);
+    }
   }
 
   @media (max-width: 560px) {

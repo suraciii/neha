@@ -66,7 +66,8 @@
   }
 
   .composer__attach:not(:disabled):active,
-  .attachment__remove:active {
+  .composer__mention:not(:disabled):active,
+  .attachment__remove:not(:disabled):active {
     transform: translateY(1px);
   }
 
@@ -388,21 +389,6 @@
     white-space: nowrap;
   }
 
-  .thread-view__back {
-    display: grid;
-    flex: none;
-    width: 32px;
-    height: 32px;
-    place-items: center;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-  }
-
-  .thread-view__back:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   .thread-view__status {
     flex: none;
     color: var(--ink-4);
@@ -681,15 +667,25 @@
 
   .chat__back {
     display: none;
-    width: 32px;
-    height: 32px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     place-items: center;
-    border-radius: 8px;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
     color: var(--ink-3);
-    transition: transform 140ms var(--ease-soft);
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .chat__back:active {
+  .chat__back:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__back:active:not(:disabled) {
     transform: translateY(1px);
   }
 
@@ -820,6 +816,17 @@
     font-size: var(--text-sm);
     font-weight: 500;
     white-space: nowrap;
+    transition:
+      background-color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  button.chat__attention:hover:not(:disabled) {
+    background: var(--ink-2);
+  }
+
+  button.chat__attention:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .chat__attention .icon {
@@ -880,8 +887,10 @@
     font-weight: 500;
     white-space: nowrap;
     transition:
-      background 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft);
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
   .chat__stop:hover:not(:disabled) {
@@ -890,8 +899,8 @@
     color: var(--ink);
   }
 
-  .chat__stop:disabled {
-    opacity: 0.6;
+  .chat__stop:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .chat__stop .icon {
@@ -915,19 +924,33 @@
   .chat__group-more {
     display: grid;
     place-items: center;
-    width: 32px;
-    height: 32px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     padding: 0;
-    border: 0;
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
     background: transparent;
     color: var(--ink-3);
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .chat__group-more:hover,
+  .chat__group-more .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .chat__group-more:hover:not(:disabled),
   .chat__group-more[aria-expanded="true"] {
     background: var(--ink-hover-soft);
     color: var(--ink);
+  }
+
+  .chat__group-more:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .chat__group-menu {
@@ -953,15 +976,21 @@
     font: inherit;
     cursor: pointer;
     transition:
-      background 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .chat__screen:hover,
+  .chat__screen:hover:not(:disabled),
   .chat__screen--open,
-  .chat__panel-toggle:hover {
+  .chat__panel-toggle:hover:not(:disabled) {
     color: var(--ink);
     background: var(--ink-hover-soft);
+  }
+
+  .chat__screen:active:not(:disabled),
+  .chat__panel-toggle:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .chat__panel-toggle {
@@ -977,8 +1006,9 @@
     color: var(--ink-3);
     cursor: pointer;
     transition:
-      background 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
   .chat__screen-long {
@@ -1318,27 +1348,34 @@
   .chat__copy {
     display: grid;
     place-items: center;
-    width: 28px;
-    height: 28px;
+    width: var(--h-pill-bar);
+    height: var(--h-pill-bar);
     padding: 0;
     border-radius: var(--r-sm);
     background: transparent;
-    color: var(--ink-4);
+    color: var(--ink-3);
     transition:
       background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .chat__copy:hover {
+  .chat__copy:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  .chat__copy[data-state="copied"] {
+  .chat__copy:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .chat__copy[data-state="copied"],
+  .chat__copy[data-state="copied"]:hover:not(:disabled) {
     color: var(--success);
   }
 
-  .chat__copy[data-state="failed"] {
+  .chat__copy[data-state="failed"],
+  .chat__copy[data-state="failed"]:hover:not(:disabled) {
     color: var(--danger);
   }
 
@@ -2097,15 +2134,6 @@
       padding: 8px var(--chat-gutter) 6px;
     }
 
-    .thread-view__back {
-      width: 44px;
-      height: 44px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
-    }
-
     /* No bar: the controls themselves are the floating white surfaces. */
     .chat__head {
       gap: 8px;
@@ -2141,6 +2169,17 @@
       border: 1px solid var(--line);
       border-radius: 50%;
       background: var(--raised);
+      color: var(--ink);
+    }
+
+    .chat__back .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .chat__back:hover:not(:disabled) {
+      border-color: var(--line-strong);
+      background: var(--sunken);
       color: var(--ink);
     }
 
@@ -2298,7 +2337,7 @@
       color: var(--ink-2);
     }
 
-    .chat__group-more:hover,
+    .chat__group-more:hover:not(:disabled),
     .chat__group-more[aria-expanded="true"] {
       border-color: var(--line-strong);
       background: var(--sunken);

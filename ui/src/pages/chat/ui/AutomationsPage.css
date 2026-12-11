@@ -18,26 +18,6 @@
     border-bottom: 1px solid var(--line);
   }
 
-  /* The head's Back is the client's standard management Back at rest: a quiet
-   32px square with no frame. The phone turns it into a floating 44px circle. */
-
-  .automations-page__back {
-    flex: none;
-    width: 32px;
-    height: 32px;
-    min-height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-2);
-  }
-
-  .automations-page__back:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   .automations-page__head h1 {
     flex: 1;
     min-width: 0;
@@ -169,18 +149,6 @@
       padding: 8px var(--sp-4) 6px;
       border-bottom: 0;
       background: transparent;
-    }
-
-    .automations-page__back {
-      width: 44px;
-      min-width: 44px;
-      height: 44px;
-      min-height: 44px;
-      padding: 0;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
     }
 
     .automations-page__row {

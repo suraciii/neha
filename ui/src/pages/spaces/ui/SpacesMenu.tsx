@@ -354,7 +354,7 @@ export default function SpacesMenu() {
               {syncing() ? t("common.loading") : t("spaces.sync.action")}
             </button>
             <button
-              class="spaces__close"
+              class="icon-btn dialog__close spaces__close"
               type="button"
               ref={closeButton}
               aria-label={t("spaces.close")}

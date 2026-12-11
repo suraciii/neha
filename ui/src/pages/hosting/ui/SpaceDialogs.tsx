@@ -184,9 +184,10 @@ export function SpaceDeleteDialog(props: SpaceDeleteDialogProps) {
             {t("host.space_delete.title", { name: props.space.name })}
           </h2>
           <button
-            class="dialog__close"
+            class="icon-btn dialog__close"
             type="button"
             aria-label={t("host.space_delete.close")}
+            title={t("host.space_delete.close")}
             disabled={busy()}
             onClick={close}
           >
@@ -377,9 +378,10 @@ export function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
             {t("host.space_leave.title", { name: props.space.name })}
           </h2>
           <button
-            class="dialog__close"
+            class="icon-btn dialog__close"
             type="button"
             aria-label={t("host.space_leave.close")}
+            title={t("host.space_leave.close")}
             disabled={busy()}
             onClick={close}
           >

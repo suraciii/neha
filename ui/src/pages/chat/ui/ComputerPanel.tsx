@@ -420,7 +420,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         <Show when={props.onClose}>
           {(close) => (
             <button
-              class="computer__close"
+              class="icon-btn computer__close"
               type="button"
               aria-label={t("computer.panel.close")}
               title={t("computer.panel.close")}

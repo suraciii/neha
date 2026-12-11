@@ -120,10 +120,21 @@ test("the trusted bridges map each method to its own channel", async () => {
   page.exposed.nehaSpaces.onChanged(() => {});
   page.exposed.nehaSpaces.onLayout(() => {});
   page.exposed.nehaUpdater.onChanged(() => {});
+  let changedView = null;
+  page.exposed.nehaDesktop.onRemoteAccessChanged((view) => {
+    changedView = view;
+  });
   assert.deepEqual(
     [...page.listeners.keys()],
-    [CHANNELS.spacesChanged, CHANNELS.spacesLayout, CHANNELS.updaterChanged],
+    [
+      CHANNELS.spacesChanged,
+      CHANNELS.spacesLayout,
+      CHANNELS.updaterChanged,
+      CHANNELS.remoteAccessChanged,
+    ],
   );
+  page.listeners.get(CHANNELS.remoteAccessChanged)({}, { enabled: false });
+  assert.deepEqual(changedView, { enabled: false });
 });
 
 test("the Space bridge maps each method to its own channel", async () => {
@@ -158,4 +169,26 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.spaceAttention,
     ],
   );
+});
+
+test("the trusted setRemoteAccess preload does not force an undefined proxy list to empty", async () => {
+  const page = load("trusted", "neha:");
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7337,
+    preventSleep: true,
+  });
+  const implicit = page.calls.at(-1)[1];
+  assert.equal(Object.hasOwn(implicit, "trustedProxies"), true);
+  assert.equal(implicit.trustedProxies, undefined, "the saved list stays in place");
+
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "",
+  });
+  assert.equal(page.calls.at(-1)[1].trustedProxies, "", "an empty list is a real choice");
 });

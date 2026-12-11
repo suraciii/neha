@@ -1227,7 +1227,12 @@ impl ControlPlane {
     #[must_use]
     pub fn session_cookie(&self, headers: &axum::http::HeaderMap, token: &str) -> String {
         let origin = self.request_origin(headers);
-        let secure = origin.as_ref().is_some_and(|origin| origin.secure);
+        // Without a Host there is no resolved origin; the cookie name still
+        // follows the deployment origin, so its `Secure` attribute must too.
+        let secure = origin.as_ref().map_or_else(
+            || self.public_origin().starts_with("https://"),
+            |origin| origin.secure,
+        );
         let name = origin
             .map(|origin| origin.cookie_name)
             .unwrap_or_else(|| self.session_cookie_name());
@@ -1243,7 +1248,10 @@ impl ControlPlane {
     #[must_use]
     pub fn clear_session_cookie(&self, headers: &axum::http::HeaderMap) -> String {
         let origin = self.request_origin(headers);
-        let secure = origin.as_ref().is_some_and(|origin| origin.secure);
+        let secure = origin.as_ref().map_or_else(
+            || self.public_origin().starts_with("https://"),
+            |origin| origin.secure,
+        );
         let name = origin
             .map(|origin| origin.cookie_name)
             .unwrap_or_else(|| self.session_cookie_name());

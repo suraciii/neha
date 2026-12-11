@@ -76,9 +76,10 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
         <header class="dialog__head">
           <h2 class="dialog__title">{t("bot.delete.title", { name: props.bot.name })}</h2>
           <button
-            class="dialog__close"
+            class="icon-btn dialog__close"
             type="button"
             aria-label={t("common.cancel")}
+            title={t("common.cancel")}
             disabled={busy()}
             onClick={close}
           >
