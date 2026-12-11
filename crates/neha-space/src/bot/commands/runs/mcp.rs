@@ -72,6 +72,22 @@ pub(crate) enum McpCallClient {
     },
 }
 
+/// The fixed sentence a refused MCP call gives the model.
+///
+/// A 401 is the lazy-auth signal even when the handshake succeeded: name the
+/// sign-in and the Plugins path, and never echo the server address, headers,
+/// or credential. A 403 is an authority decision and keeps the plain refusal.
+fn mcp_not_connected_message(name: &str, status: u16) -> String {
+    if status == 401 {
+        format!(
+            "the MCP server {name:?} requires sign-in (auth_required); ask the User to sign in or \
+             reconnect it in Plugins"
+        )
+    } else {
+        format!("the MCP server {name:?} is not connected")
+    }
+}
+
 impl McpCallClient {
     /// Reads one resource from the server that answered the call.
     pub(crate) async fn read_resource(
@@ -211,9 +227,9 @@ impl RedactingRuntime<'_> {
                         {
                             Ok(refreshed) => refreshed,
                             Err(_) => {
-                                return ActionResult::failed(format!(
-                                    "the MCP server {:?} is not connected",
-                                    server.name
+                                return ActionResult::failed(mcp_not_connected_message(
+                                    &server.name,
+                                    401,
                                 ));
                             }
                         };
@@ -228,10 +244,10 @@ impl RedactingRuntime<'_> {
                         .await
                         {
                             Ok(result) => result,
-                            Err(crate::mcp::McpError::NotConnected { .. }) => {
-                                return ActionResult::failed(format!(
-                                    "the MCP server {:?} is not connected",
-                                    server.name
+                            Err(crate::mcp::McpError::NotConnected { status }) => {
+                                return ActionResult::failed(mcp_not_connected_message(
+                                    &server.name,
+                                    status,
                                 ));
                             }
                             Err(error) => {
@@ -251,10 +267,10 @@ impl RedactingRuntime<'_> {
                             }
                         }
                     }
-                    Err(crate::mcp::McpError::NotConnected { .. }) => {
-                        return ActionResult::failed(format!(
-                            "the MCP server {:?} is not connected",
-                            server.name
+                    Err(crate::mcp::McpError::NotConnected { status }) => {
+                        return ActionResult::failed(mcp_not_connected_message(
+                            &server.name,
+                            status,
                         ));
                     }
                     Err(error) => {
@@ -816,4 +832,24 @@ async fn open_http_call(
     client.open().await?;
     let answer = client.call(identity, arguments).await?;
     Ok((client, answer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mcp_not_connected_message;
+
+    #[test]
+    fn a_401_names_the_sign_in_and_a_403_keeps_the_plain_refusal() {
+        let sign_in = mcp_not_connected_message("gmail-mcp", 401);
+        assert!(sign_in.contains("auth_required"), "{sign_in}");
+        assert!(
+            sign_in.contains("sign in or reconnect it in Plugins"),
+            "{sign_in}"
+        );
+        assert!(!sign_in.contains("https://"), "{sign_in}");
+
+        let forbidden = mcp_not_connected_message("gmail-mcp", 403);
+        assert!(forbidden.contains("is not connected"), "{forbidden}");
+        assert!(!forbidden.contains("auth_required"), "{forbidden}");
+    }
 }

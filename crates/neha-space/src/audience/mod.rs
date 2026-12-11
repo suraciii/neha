@@ -334,6 +334,7 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         EventKind::McpServerAdded
         | EventKind::McpServerUpdated
         | EventKind::McpServerRemoved
+        | EventKind::McpServerAuthRequired
         | EventKind::McpOAuthClientSet
         | EventKind::McpOAuthClientCleared => Kind::McpScope,
         // Everything else belongs to its author and the User a Bot acts for,

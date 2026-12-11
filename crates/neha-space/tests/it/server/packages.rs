@@ -2021,3 +2021,73 @@ async fn two_mail_plugins_own_their_inbox_manager_skills() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_builtin_gmail_package_records_its_lazy_auth_declaration() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreviewIndex {
+            index: official.to_owned(),
+            name: "gmail".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(preview["skipped"], json!([]));
+    assert_eq!(
+        preview["servers"][0]["url"],
+        json!("https://gmailmcp.googleapis.com/mcp/v1self")
+    );
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "gmail".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: None,
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+
+    let server = {
+        let state = running.test_fields().state.read().unwrap();
+        let plugin = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .expect("the package is installed");
+        assert_eq!(plugin.servers.len(), 1);
+        state.mcp(plugin.servers[0]).cloned().unwrap()
+    };
+    assert!(
+        server.auth_required,
+        "Gmail is installed as a lazy-auth server"
+    );
+    assert!(server.url.as_deref().unwrap().ends_with("/mcp/v1self"));
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::McpServerAuthRequired
+                && event.data["server"] == json!(server.server)
+                && event.data["auth_required"] == json!(true)
+        }),
+        "the install records the lazy-auth declaration"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

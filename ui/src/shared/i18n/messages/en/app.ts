@@ -1180,7 +1180,7 @@ const app = {
   "plugins.connection.oauth.scopes": "Scopes",
   "plugins.connection.oauth.scopesDiscovery": "From discovery",
   "plugins.connection.oauth.scopesHint":
-    "Optional. Empty asks for what the server's discovery names.",
+    "Optional. Empty asks for every scope the server publishes; for Gmail that includes full-mailbox access, so enter the scopes you configured in Google Console.",
   "plugins.connection.oauth.secretNone": "Not set",
   "plugins.connection.oauth.secretSet": "Saved",
   "plugins.connection.oauth.source": "Configured by",

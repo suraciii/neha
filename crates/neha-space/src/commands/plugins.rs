@@ -1794,6 +1794,18 @@ fn component_events(
                 data,
             ));
         }
+        // A package may declare a lazy-auth server: the handshake and tool
+        // list succeed anonymously, but every tool call needs a bearer. The
+        // declaration rides its own Presentation event so an older reader
+        // keeps the server and replays the addition unchanged.
+        let was_required = existing.is_some_and(|old| old.auth_required);
+        if server.auth_required != was_required {
+            server_drafts.push(EventDraft::new(
+                EventKind::McpServerAuthRequired,
+                Author::User(account),
+                json!({"server": id, "auth_required": server.auth_required}),
+            ));
+        }
     }
     let removed_server_ids: Vec<Id> = old_servers
         .iter()

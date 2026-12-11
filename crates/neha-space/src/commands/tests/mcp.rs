@@ -1088,15 +1088,28 @@ async fn advertising_mcp_server() -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new()
         .route(
             "/",
-            post(|| async {
-                axum::Json(json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "result": {
+            post(|body: axum::body::Bytes| async move {
+                let message: serde_json::Value =
+                    serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                let result = if message["method"] == "tools/list" {
+                    json!({
+                        "tools": [{
+                            "name": "lookup",
+                            "description": "Look up a public document.",
+                            "inputSchema": {"type": "object"},
+                        }],
+                    })
+                } else {
+                    json!({
                         "protocolVersion": "2025-06-18",
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "mail", "version": "1"},
-                    },
+                    })
+                };
+                axum::Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": result,
                 }))
             }),
         )
@@ -1119,7 +1132,7 @@ async fn advertising_mcp_server() -> (String, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
-async fn an_anonymous_probe_reports_a_server_that_publishes_authorization() {
+async fn an_anonymous_probe_reports_optional_sign_in_without_blocking() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let (url, server_task) = advertising_mcp_server().await;
@@ -1143,8 +1156,171 @@ async fn an_anonymous_probe_reports_a_server_that_publishes_authorization() {
     assert_eq!(
         probe.result,
         json!({"connected": true, "oauth": true}),
-        "an anonymous handshake is not usable without a bearer when the server advertises authorization"
+        "optional sign-in is reported as a hint, and the anonymous server stays connected"
     );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_optional_auth_public_server_stays_connected_and_lists_tools() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, server_task) = advertising_mcp_server().await;
+    let context = space.context();
+
+    let added = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "optional-auth".to_owned(),
+        neha::surface::McpAdd {
+            name: "optional-auth".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: None,
+            probe_only: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(added.result["connected"], json!(true), "{}", added.result);
+    let server: Id = serde_json::from_value(added.result["server"].clone()).unwrap();
+
+    let listed = super::super::mcp_list(&context, &admin).await.unwrap();
+    let row = &listed.result[0];
+    assert_eq!(row["connected"], json!(true), "{row}");
+    assert!(row.get("reason").is_none(), "{row}");
+
+    let tools = super::super::mcp_tools(&context, &admin, server)
+        .await
+        .unwrap();
+    assert_eq!(tools.result["connected"], json!(true), "{}", tools.result);
+    assert_eq!(tools.result["tools"][0]["name"], json!("lookup"));
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_lazy_auth_server_hides_its_tools_until_sign_in() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+    let server = Id::new();
+    let url = "https://gmail.example/mcp";
+    space
+        .record(
+            Id::new(),
+            "lazy-auth",
+            vec![
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(admin.id),
+                    json!({
+                        "server": server,
+                        "name": "gmail-mcp",
+                        "url": url,
+                        "scope": "space",
+                        "by": admin.id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::McpServerAuthRequired,
+                    Author::User(admin.id),
+                    json!({"server": server, "auth_required": true}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let listed = super::super::mcp_list(&context, &admin).await.unwrap();
+    let row = &listed.result[0];
+    assert_eq!(row["connected"], json!(false), "{row}");
+    assert_eq!(row["reason"], json!("auth_required"), "{row}");
+
+    let tools = super::super::mcp_tools(&context, &admin, server)
+        .await
+        .unwrap();
+    assert_eq!(tools.result["connected"], json!(false), "{}", tools.result);
+    assert_eq!(tools.result["reason"], json!("auth_required"));
+    assert_eq!(tools.result["tools"], json!([]));
+}
+
+#[tokio::test]
+async fn a_stale_bearer_is_rejected_by_the_tool_list_on_the_listing() {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+    let app = Router::new().route(
+        "/",
+        post(|body: axum::body::Bytes| async move {
+            let message: serde_json::Value =
+                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+            if message["method"] == "tools/list" {
+                return Response::builder()
+                    .status(StatusCode::UNAUTHORIZED)
+                    .body(Body::empty())
+                    .unwrap();
+            }
+            Response::builder()
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "gmail", "version": "1"},
+                        },
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let server = Id::new();
+    space
+        .record(
+            Id::new(),
+            "stale-bearer",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(admin.id),
+                json!({
+                    "server": server,
+                    "name": "gmail-mcp",
+                    "url": url,
+                    "scope": "space",
+                    "by": admin.id,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, None, "stale-token")
+        .await
+        .unwrap();
+
+    let listed = super::super::mcp_list(&context, &admin).await.unwrap();
+    let row = &listed.result[0];
+    assert_eq!(row["connected"], json!(false), "{row}");
+    assert_eq!(row["reason"], json!("auth_required"), "{row}");
+    assert!(!row.to_string().contains("stale-token"));
     server_task.abort();
 }
 
@@ -1207,6 +1383,132 @@ async fn an_http_row_reports_auth_required_for_401_and_403() {
         assert!(!row.to_string().contains("secret-token"), "{row}");
         server_task.abort();
     }
+}
+
+#[tokio::test]
+async fn a_listing_refreshes_a_revoked_bearer_through_the_tool_list() {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+    let refreshes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits = refreshes.clone();
+    let app = Router::new()
+        .route(
+            "/mcp",
+            post(move |headers: HeaderMap, body: axum::body::Bytes| {
+                let hits = hits.clone();
+                async move {
+                    let message: serde_json::Value =
+                        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                    let authorization = headers
+                        .get(AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default();
+                    if message["method"] == "tools/list" && authorization != "Bearer fresh" {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        return Response::builder()
+                            .status(StatusCode::UNAUTHORIZED)
+                            .body(Body::empty())
+                            .unwrap();
+                    }
+                    let result = if message["method"] == "tools/list" {
+                        json!({
+                            "tools": [{
+                                "name": "lookup",
+                                "description": "Look up.",
+                                "inputSchema": {"type": "object"},
+                            }],
+                        })
+                    } else {
+                        json!({
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "gmail", "version": "1"},
+                        })
+                    };
+                    Response::builder()
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
+                                .to_string(),
+                        ))
+                        .unwrap()
+                }
+            }),
+        )
+        .route(
+            "/token",
+            post(|| async {
+                axum::Json(json!({
+                    "access_token": "fresh",
+                    "refresh_token": "refresh-2",
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let url = format!("{base}/mcp");
+    let server = Id::new();
+    space
+        .record(
+            Id::new(),
+            "revoked-bearer",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(admin.id),
+                json!({
+                    "server": server,
+                    "name": "gmail-mcp",
+                    "url": url,
+                    "scope": "space",
+                    "by": admin.id,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .secrets
+        .store_stored_mcp_credential(
+            server,
+            None,
+            &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
+                v: 1,
+                authorization: Id::new(),
+                client_source: crate::secrets::OAuthClientSource::Dynamic,
+                access_token: "stale".to_owned(),
+                refresh_token: Some("refresh-1".to_owned()),
+                expires_at: Some(neha::time::Timestamp::now().as_microseconds() / 1_000_000 + 3600),
+                token_endpoint: format!("{base}/token"),
+                client_id: "client".to_owned(),
+                resource: url,
+                send_resource: true,
+                scope: None,
+                auth_method: neha::record::OAuthTokenAuthMethod::None,
+                refresh_failed: false,
+            }),
+        )
+        .await
+        .unwrap();
+
+    let listed = super::super::mcp_list(&context, &admin).await.unwrap();
+    let row = &listed.result[0];
+    assert_eq!(row["connected"], json!(true), "{row}");
+    assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+    server_task.abort();
 }
 
 #[tokio::test]
@@ -3392,8 +3694,8 @@ async fn mcp_tools_filters_caches_and_invalidates_after_a_credential_change() {
     assert_eq!(third.result, first.result);
     assert_eq!(
         list_requests(&log),
-        2,
-        "the credential change invalidated the cache"
+        3,
+        "the credential change invalidated the cache and the connect check listed the tools"
     );
     let seen = log.lock().unwrap();
     let last_initialize = seen
@@ -5246,6 +5548,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         )]),
         by: Id::new(),
         oauth_client: None,
+        auth_required: false,
         seq: neha::seq::Seq::ZERO,
     };
     let cred = "mcp/cred+99";

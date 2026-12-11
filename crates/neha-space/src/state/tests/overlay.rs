@@ -2074,11 +2074,18 @@ fn an_oauth_client_change_replays_identically_through_the_overlay() {
             serde_json::json!({"server": server, "by": owner, "scope": "space"}),
             3,
         ),
+        event(
+            EventKind::McpServerAuthRequired,
+            Author::User(owner),
+            serde_json::json!({"server": server, "auth_required": true}),
+            4,
+        ),
     ] {
         apply_both_ok(&mut direct, &mut overlay, &change);
     }
     assert_eq!(overlay.materialize(), direct);
     assert_eq!(direct.mcp(server).unwrap().oauth_client, None);
+    assert!(direct.mcp(server).unwrap().auth_required);
 }
 
 #[test]

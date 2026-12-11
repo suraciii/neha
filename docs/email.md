@@ -80,8 +80,17 @@ project. It does not accept a static bearer token.
 
    ```bash
    NEHA_MCP_OAUTH_SECRET=… target/debug/neha mcp oauth set gmail-mcp \
-     --client-id '<client-id>.apps.googleusercontent.com'
+     --client-id '<client-id>.apps.googleusercontent.com' \
+     --scopes 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose'
    ```
+
+   Always pass the same minimal scopes you configured in Google Console. The
+   example above reads mail and creates drafts. Use
+   `https://www.googleapis.com/auth/gmail.modify` instead when the Bot must
+   also label, archive, or trash mail. Leaving `--scopes` out asks for every
+   scope the server's discovery publishes; for Gmail that includes
+   `https://mail.google.com/` and the send/delete/settings scopes, which
+   triggers a broad-permission warning or a Workspace policy refusal.
 
 The client secret comes from `NEHA_MCP_OAUTH_SECRET` or a hidden prompt. It
 never appears on the command line. The Plugins view offers the same fields for

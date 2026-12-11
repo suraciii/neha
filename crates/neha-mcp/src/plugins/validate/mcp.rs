@@ -21,6 +21,9 @@ pub struct PackageServer {
     pub name: String,
     /// How the server is reached.
     pub transport: PackageTransport,
+    /// Whether this package declares that the server's tools need a sign-in
+    /// before they are usable.
+    pub auth_required: bool,
 }
 
 /// How a package's MCP server is reached: §7.2.1.
@@ -157,6 +160,7 @@ fn parse_servers(
                 key: key.clone(),
                 name,
                 transport: server,
+                auth_required: false,
             });
         }
     }

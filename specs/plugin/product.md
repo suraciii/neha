@@ -74,6 +74,8 @@ An Admin MAY configure the Space's OAuth client for a server. A Deployment Opera
 
 Neha uses the Space's client first, the Operator's client second, and dynamic client registration last. A server that offers none of them shows that an Admin MUST configure a client.
 
+A package MAY declare that one of its servers needs a sign-in before its tools are usable even when the anonymous handshake succeeds. Gmail's personal endpoint is such a server: Plugins shows Sign-in required until the User connects it. A public server that publishes OAuth metadata only for optional sign-in, such as Context7, stays Connected without one.
+
 The Plugins view shows the exact Redirect URI to register at the provider. A stored client secret is never shown again.
 
 Changing or clearing a configured client asks everyone who signed in through it to sign in again.

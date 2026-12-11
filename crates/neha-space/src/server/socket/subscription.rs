@@ -997,6 +997,7 @@ mod tests {
             EventKind::McpServerAdded,
             EventKind::McpServerUpdated,
             EventKind::McpServerRemoved,
+            EventKind::McpServerAuthRequired,
             EventKind::McpOAuthClientSet,
             EventKind::McpOAuthClientCleared,
             EventKind::BotMcpEnabled,

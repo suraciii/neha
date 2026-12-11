@@ -231,7 +231,10 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
     }
     let client = read_client_extension(files, &mut skipped);
     let skills = read_skills(files, &mut skipped);
-    let servers = mcp::read_servers(files, &manifest.name, &mut skipped);
+    let mut servers = mcp::read_servers(files, &manifest.name, &mut skipped);
+    for server in &mut servers {
+        server.auth_required = client.auth_required_servers.contains(&server.key);
+    }
 
     Ok(Package {
         manifest,
@@ -252,6 +255,8 @@ struct ClientExtension {
     preview: Option<PackageAsset>,
     /// The Neha versions the package supports, when it declares them.
     engines: Option<VersionReq>,
+    /// The `mcp.json` server keys whose tools need a sign-in.
+    auth_required_servers: std::collections::BTreeSet<String>,
 }
 
 /// Reads `extensions["ai.neha"]`.
@@ -269,6 +274,7 @@ fn read_client_extension(
         icon: None,
         preview: None,
         engines: None,
+        auth_required_servers: std::collections::BTreeSet::new(),
     };
     let Some(manifest) = files.get("plugin.json") else {
         return none;
@@ -296,7 +302,48 @@ fn read_client_extension(
         icon: read_asset(extension.get("icon"), files, "icon", skipped),
         preview: read_asset(extension.get("preview"), files, "preview", skipped),
         engines: read_engines(extension.get("engines"), skipped),
+        auth_required_servers: read_auth_required_servers(extension, skipped),
     }
+}
+
+/// Reads the `authRequiredServers` names from the client extension.
+///
+/// A malformed entry is reported and ignored, like every other optional part
+/// of a package. The names are `mcp.json` keys; a name the package does not
+/// define has no effect.
+fn read_auth_required_servers(
+    extension: &serde_json::Map<String, serde_json::Value>,
+    skipped: &mut Vec<String>,
+) -> std::collections::BTreeSet<String> {
+    let Some(value) = extension.get("authRequiredServers") else {
+        return std::collections::BTreeSet::new();
+    };
+    let Some(items) = value.as_array() else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].authRequiredServers` is not an \
+             array, so it is ignored"
+        ));
+        return std::collections::BTreeSet::new();
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for item in items {
+        let Some(name) = item.as_str() else {
+            skipped.push(format!(
+                "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].authRequiredServers` has a \
+                 name that is not text, so it is ignored"
+            ));
+            continue;
+        };
+        if name.is_empty() || name.chars().any(char::is_control) {
+            skipped.push(format!(
+                "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].authRequiredServers` has an \
+                 invalid server name, so it is ignored"
+            ));
+            continue;
+        }
+        names.insert(name.to_owned());
+    }
+    names
 }
 
 /// Reads one image the client extension names.

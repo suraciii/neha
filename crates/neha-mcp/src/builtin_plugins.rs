@@ -260,6 +260,7 @@ mod tests {
     fn every_official_package_is_valid_embeddable_package_data() {
         let mut names = BTreeSet::new();
         let mut skill_bodies = BTreeSet::new();
+        let mut skill_names = BTreeSet::new();
         assert_eq!(find("no-such-package"), None);
         for package in entries() {
             assert!(names.insert(package.name), "duplicate {}", package.name);
@@ -345,6 +346,12 @@ mod tests {
             assert!(address.has_host());
             assert!(address.query().is_none());
             assert!(address.fragment().is_none());
+            assert_eq!(
+                server.auth_required,
+                package.name == "gmail",
+                "{} declares lazy auth exactly when its endpoint needs it",
+                package.name
+            );
 
             let manifest: Value = serde_json::from_slice(&package_files["plugin.json"]).unwrap();
             assert_eq!(manifest["keywords"], json!(package.keywords));
@@ -367,6 +374,7 @@ mod tests {
                 assert!(skill.body.contains("Daily briefing Schedule"));
                 assert!(skill.scripts.is_empty());
                 skill_bodies.insert(skill.body.clone());
+                skill_names.insert(skill.name.clone());
             } else {
                 assert!(loaded.skills.is_empty(), "{} brings no Skill", package.name);
             }
@@ -385,8 +393,15 @@ mod tests {
         );
         assert_eq!(
             skill_bodies.len(),
-            1,
-            "both mail packages carry the same provider-neutral Inbox Manager Skill"
+            2,
+            "each mail package carries its own provider-specific Inbox Manager Skill"
+        );
+        assert_eq!(
+            skill_names,
+            BTreeSet::from([
+                "fastmail-inbox-manager".to_owned(),
+                "gmail-inbox-manager".to_owned(),
+            ])
         );
         assert_eq!(find("github"), None);
         assert_eq!(find("figma"), None);

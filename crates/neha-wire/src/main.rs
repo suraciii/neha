@@ -89,6 +89,7 @@ fn main() {
         neha::record::NotificationMuted,
         neha::record::NotificationScope,
         neha::record::McpScope,
+        neha::record::McpServerAuthRequired,
         neha::record::ModelData,
         neha::record::PageAccess,
         neha::record::PageAccessChanged,

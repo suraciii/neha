@@ -1127,7 +1127,8 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.save": "保存客户端",
   "plugins.connection.oauth.scopes": "授权范围",
   "plugins.connection.oauth.scopesDiscovery": "由服务器声明",
-  "plugins.connection.oauth.scopesHint": "可选。留空时使用服务器声明的范围。",
+  "plugins.connection.oauth.scopesHint":
+    "可选。留空会请求服务器声明的全部范围；Gmail 会请求完整邮箱权限，请填入你配置的范围。",
   "plugins.connection.oauth.secretNone": "未设置",
   "plugins.connection.oauth.secretSet": "已保存",
   "plugins.connection.oauth.source": "配置来源",

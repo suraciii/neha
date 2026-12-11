@@ -189,6 +189,10 @@ pub struct McpServerView {
     /// command merges it for display. Neither ever carries the secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_client: Option<McpOAuthClientView>,
+    /// Whether this server's package declared that its tools need a sign-in
+    /// before they are usable, even when the anonymous handshake succeeds.
+    #[serde(default)]
+    pub auth_required: bool,
     /// The cursor of `mcp.server.added`.
     pub seq: Seq,
 }
@@ -1659,6 +1663,7 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::McpServerAdded(data) => mcp::apply_added(state, event, data)?,
             EventData::McpServerUpdated(data) => mcp::apply_updated(state, event, data)?,
             EventData::McpServerRemoved(data) => mcp::apply_removed(state, data)?,
+            EventData::McpServerAuthRequired(data) => mcp::apply_auth_required(state, data)?,
             EventData::McpOAuthClientSet(data) => mcp::apply_oauth_client_set(state, event, data)?,
             EventData::McpOAuthClientCleared(data) => mcp::apply_oauth_client_cleared(state, data)?,
             EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(state, data)?,

@@ -68,6 +68,8 @@ mod conversation;
 pub mod mcp {
     pub use neha_mcp::mcp::*;
 
+    mod auth;
+    pub(crate) use auth::anonymous_requires_sign_in;
     mod refresh;
     pub(crate) use refresh::{
         McpCredentialError, ResolvedMcpCredential, refresh_after_rejection, resolve_mcp_bearer,

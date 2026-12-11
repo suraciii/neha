@@ -45,10 +45,16 @@ sign-in replaces the credential.
 A User-scope server is offered to a Bot only while the Bot acts for that User.
 `neha mcp list` prints each server, its scope, who connected it, how the Space
 reaches it, and whether it can: an HTTP server's address, or a stdio server's
-`stdio` and command line. An HTTP server is connected after a successful
-handshake, with or without a credential. Otherwise the list shows it as not
-connected. A stdio server is connected when the Space could launch it, whether
-or not its process is running.
+`stdio` and command line.
+
+An HTTP server without a credential is connected after a successful handshake,
+unless its package declared that the server needs a sign-in or the Space or
+Deployment configured an OAuth client for it. Publishing protected-resource
+metadata alone does not block an anonymous public server such as Context7. An
+HTTP server with a credential is connected only when its tool list also
+accepts that credential; a token revoked before its recorded expiry therefore
+shows as sign-in required, not connected. A stdio server is connected when the
+Space could launch it, whether or not its process is running.
 `neha mcp remove <server>` disconnects one.
 
 ## OAuth clients

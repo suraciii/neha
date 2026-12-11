@@ -639,6 +639,7 @@ fn reference_rule(kind: EventKind) -> Kind {
         EventKind::McpServerAdded
         | EventKind::McpServerUpdated
         | EventKind::McpServerRemoved
+        | EventKind::McpServerAuthRequired
         | EventKind::McpOAuthClientSet
         | EventKind::McpOAuthClientCleared => Kind::McpScope,
         EventKind::BotCreated
@@ -682,7 +683,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 115);
+    assert_eq!(EventKind::ALL.len(), 116);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }

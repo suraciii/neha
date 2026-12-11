@@ -390,6 +390,7 @@ copy_dto!(McpServerDto, McpServerView {
     plugin: Option<Id> = "Default::default",
     headers: BTreeMap<String, String> = "Default::default",
     oauth_client: Option<crate::state::McpOAuthClientView> = "Default::default",
+    auth_required: bool = "Default::default",
     seq: Seq = "seq_zero",
 } + ordinal: u32);
 
