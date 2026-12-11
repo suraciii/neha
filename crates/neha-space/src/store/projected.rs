@@ -1597,28 +1597,36 @@ mod tests {
             vec![user]
         );
         assert_eq!(events.recv().await.unwrap().seq, appended.events[0].seq);
-        let marker: Option<String> = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
+        let marker: Option<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap()
+        };
         assert_eq!(
             marker.as_deref(),
             Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
         );
         let repeated = projected.append(request).await.unwrap();
         assert!(repeated.existing);
-        let marker_after_retry: Option<String> = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
+        let marker_after_retry: Option<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap()
+        };
         assert_eq!(
             marker_after_retry.as_deref(),
             Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
@@ -1655,14 +1663,18 @@ mod tests {
                 .is_err()
         );
         assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
-        let marker_after_rollback: Option<String> = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
+        let marker_after_rollback: Option<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap()
+        };
         assert_eq!(
             marker_after_rollback.as_deref(),
             Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
@@ -1739,30 +1751,36 @@ mod tests {
                 })
             }
         }
-        let row = crate::postgres::space_raw_query_as::<CountRow>(
-            space,
-            "SELECT COUNT(*) AS count FROM space_entities",
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
+        let row: CountRow = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_as("SELECT COUNT(*) AS count FROM space_entities")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+        };
         assert_eq!(row.count, 2);
-        let wrong_space: i64 = crate::postgres::space_raw_query_scalar(
-            Id::new(),
-            "SELECT COUNT(*) FROM space_entities",
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
+        let wrong_space: i64 = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, Id::new())
+                .await
+                .unwrap();
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+        };
         assert_eq!(wrong_space, 0, "RLS must hide another Space's entities");
         assert!(projected.append(request).await.unwrap().existing);
-        let row = crate::postgres::space_raw_query_as::<CountRow>(
-            space,
-            "SELECT COUNT(*) AS count FROM space_entities",
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
+        let row: CountRow = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_as("SELECT COUNT(*) AS count FROM space_entities")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+        };
         assert_eq!(row.count, 2);
 
         let before_state =
@@ -1795,13 +1813,15 @@ mod tests {
             before_state
         );
         for table in ["events", "commands", "space_entities"] {
-            let count: i64 = crate::postgres::space_raw_query_scalar(
-                space,
-                &format!("SELECT COUNT(*) FROM {table}"),
-            )
-            .fetch_one(&*pool)
-            .await
-            .unwrap();
+            let count: i64 = {
+                let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                    .await
+                    .unwrap();
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap()
+            };
             let expected = match table {
                 "events" | "commands" => 1,
                 _ => 2,
@@ -1824,8 +1844,6 @@ mod tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_run_finished_deletes_children_under_non_c_collation() {
-        use sqlx::Acquire as _;
-
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
@@ -1947,26 +1965,29 @@ mod tests {
         ];
         let prefix = format!("[\"{run}\",");
         let pattern = format!("{prefix}%");
-        for kind in tuple_kinds {
-            let count: i64 = crate::postgres::space_raw_query_scalar(
-                space,
-                "SELECT COUNT(*) FROM space_entities WHERE kind = $1 AND entity_id LIKE $2",
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            for kind in tuple_kinds {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM space_entities WHERE kind = $1 AND entity_id LIKE $2",
+                )
+                .bind(kind)
+                .bind(&pattern)
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+                assert_eq!(count, 1, "{kind} child was not materialized");
+            }
+            let retired_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM space_entities WHERE kind IN ('run_step', 'run_action')",
             )
-            .bind(kind)
-            .bind(&pattern)
-            .fetch_one(&*pool)
+            .fetch_one(tx.conn_mut())
             .await
             .unwrap();
-            assert_eq!(count, 1, "{kind} child was not materialized");
+            assert_eq!(retired_count, 0);
         }
-        let retired_count: i64 = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT COUNT(*) FROM space_entities WHERE kind IN ('run_step', 'run_action')",
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
-        assert_eq!(retired_count, 0);
 
         sqlx::query(sqlx::AssertSqlSafe(
             "CREATE COLLATION neha_test_en_us (provider = icu, locale = 'en-US')",
@@ -2001,90 +2022,98 @@ mod tests {
             "{index_definition}"
         );
 
-        crate::postgres::space_raw_query(
-            space,
-            "INSERT INTO space_entities \
-             (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-             SELECT $1, 'run_reply', '[\"decoy-' || g || '\",1]', 1, '{}', 1 \
-             FROM generate_series(1, 1200) AS g",
-        )
-        .bind(*space.as_uuid())
-        .execute(&*pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO space_entities \
+                 (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+                 SELECT $1, 'run_reply', '[\"decoy-' || g || '\",1]', 1, '{}', 1 \
+                 FROM generate_series(1, 1200) AS g",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         sqlx::query("ANALYZE space_entities")
             .execute(&admin)
             .await
             .unwrap();
 
-        let mut connection = pool.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
-        crate::postgres::space_raw_query(space, "SET LOCAL enable_seqscan = off")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        // Match the writer's transaction-local custom planning. Generic plans
-        // have chosen a kind-wide Filter on supported PostgreSQL versions.
-        crate::postgres::space_raw_query(space, "SET LOCAL plan_cache_mode = force_custom_plan")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        let upper = format!("[\"{run}\"-");
-        let prepare_sql = format!(
-            "PREPARE entity_child_delete_test(uuid, text, text, text) AS {}",
-            crate::entities::RUN_CHILDREN_DELETE_SQL
-        );
-        crate::postgres::space_raw_query(space, &prepare_sql)
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        let literal = |text: &str| format!("E'{}'", text.replace('\\', "\\\\").replace('\'', "''"));
-        let execute_sql = format!(
-            "EXECUTE entity_child_delete_test({}, {}, {}, {})",
-            literal(space.as_uuid().to_string().as_str()),
-            literal("run_reply"),
-            literal(&prefix),
-            literal(&upper)
-        );
-        crate::postgres::space_raw_query(space, "SAVEPOINT entity_plan_probe")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        for _ in 0..5 {
-            crate::postgres::space_raw_query(space, &execute_sql)
-                .execute(&mut *transaction)
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
                 .await
                 .unwrap();
-        }
-        crate::postgres::space_raw_query(space, "ROLLBACK TO SAVEPOINT entity_plan_probe")
-            .execute(&mut *transaction)
+            sqlx::query("SET LOCAL enable_seqscan = off")
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            // Match the writer's transaction-local custom planning. Generic plans
+            // have chosen a kind-wide Filter on supported PostgreSQL versions.
+            sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            let upper = format!("[\"{run}\"-");
+            let prepare_sql = format!(
+                "PREPARE entity_child_delete_test(uuid, text, text, text) AS {}",
+                crate::entities::RUN_CHILDREN_DELETE_SQL
+            );
+            sqlx::query(sqlx::AssertSqlSafe(prepare_sql.as_str()))
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            let literal =
+                |text: &str| format!("E'{}'", text.replace('\\', "\\\\").replace('\'', "''"));
+            let execute_sql = format!(
+                "EXECUTE entity_child_delete_test({}, {}, {}, {})",
+                literal(space.as_uuid().to_string().as_str()),
+                literal("run_reply"),
+                literal(&prefix),
+                literal(&upper)
+            );
+            sqlx::query("SAVEPOINT entity_plan_probe")
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            for _ in 0..5 {
+                sqlx::query(sqlx::AssertSqlSafe(execute_sql.as_str()))
+                    .execute(tx.conn_mut())
+                    .await
+                    .unwrap();
+            }
+            sqlx::query("ROLLBACK TO SAVEPOINT entity_plan_probe")
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            let plan_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (FORMAT TEXT) {execute_sql}"
+            )))
+            .fetch_all(tx.conn_mut())
             .await
             .unwrap();
-        let plan_rows = crate::postgres::space_raw_query(
-            space,
-            &format!("EXPLAIN (FORMAT TEXT) {execute_sql}"),
-        )
-        .fetch_all(&mut *transaction)
-        .await
-        .unwrap();
-        let plan = plan_rows
-            .iter()
-            .map(|row| row.get::<String, _>("QUERY PLAN"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(plan.contains("space_entities_entity_c"), "{plan}");
-        let index_cond = plan
-            .lines()
-            .find(|line| line.contains("Index Cond"))
-            .unwrap_or_else(|| panic!("missing Index Cond:\n{plan}"));
-        assert!(index_cond.contains("entity_id"), "{plan}");
-        assert!(
-            !plan
+            let plan = plan_rows
+                .iter()
+                .map(|row| row.get::<String, _>("QUERY PLAN"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(plan.contains("space_entities_entity_c"), "{plan}");
+            let index_cond = plan
                 .lines()
-                .any(|line| line.contains("Filter:") && line.contains("entity_id")),
-            "{plan}"
-        );
-        transaction.commit().await.unwrap();
+                .find(|line| line.contains("Index Cond"))
+                .unwrap_or_else(|| panic!("missing Index Cond:\n{plan}"));
+            assert!(index_cond.contains("entity_id"), "{plan}");
+            assert!(
+                !plan
+                    .lines()
+                    .any(|line| line.contains("Filter:") && line.contains("entity_id")),
+                "{plan}"
+            );
+            tx.commit().await.unwrap();
+        }
 
         projected
             .append(AppendRequest::new(
@@ -2101,36 +2130,38 @@ mod tests {
             ))
             .await
             .unwrap();
-        for kind in tuple_kinds {
-            let count: i64 = crate::postgres::space_raw_query_scalar(
-                space,
-                "SELECT COUNT(*) FROM space_entities WHERE kind = $1 AND entity_id LIKE $2",
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            for kind in tuple_kinds {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM space_entities WHERE kind = $1 AND entity_id LIKE $2",
+                )
+                .bind(kind)
+                .bind(&pattern)
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+                assert_eq!(count, 0, "{kind} child survived RunFinished");
+            }
+            let active_run_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM space_entities WHERE kind = 'active_run' AND entity_id = $1",
             )
-            .bind(kind)
-            .bind(&pattern)
-            .fetch_one(&*pool)
+            .bind(run.to_string())
+            .fetch_one(tx.conn_mut())
             .await
             .unwrap();
-            assert_eq!(count, 0, "{kind} child survived RunFinished");
+            assert_eq!(active_run_count, 0, "active_run survived RunFinished");
+            let decoys: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM space_entities WHERE kind = 'run_reply' \
+                 AND entity_id LIKE '[\"decoy-%'",
+            )
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(decoys, 1200, "prefix delete must keep unrelated rows");
         }
-        let active_run_count: i64 = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT COUNT(*) FROM space_entities WHERE kind = 'active_run' AND entity_id = $1",
-        )
-        .bind(run.to_string())
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
-        assert_eq!(active_run_count, 0, "active_run survived RunFinished");
-        let decoys: i64 = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT COUNT(*) FROM space_entities WHERE kind = 'run_reply' \
-             AND entity_id LIKE '[\"decoy-%'",
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
-        assert_eq!(decoys, 1200, "prefix delete must keep unrelated rows");
         admin.close().await;
     }
 
@@ -2273,13 +2304,16 @@ mod tests {
         drop(projected);
         drop(record);
 
-        let next_due: i64 = crate::postgres::space_query_scalar(
-            space,
-            "SELECT next_due_at FROM space_next_wakeups",
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
+        let next_due: i64 = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+        };
         assert_eq!(next_due, due.as_microseconds());
         let reopened = ProjectedStore::open(Arc::new(
             Store::open_postgres((*pool).clone(), space).await.unwrap(),
@@ -2460,10 +2494,14 @@ mod tests {
         );
         assert!(!checkpoint.contains("State::clone"), "{checkpoint}");
 
+        let shared_append = include_str!("append.rs");
+        assert!(!shared_append.contains("state.clone()"), "{shared_append}");
+        assert!(!shared_append.contains("State::clone"), "{shared_append}");
+
         let postgres = include_str!("postgres.rs");
         let start = postgres.find("async fn append_inner(").expect("PG append");
         let end = postgres[start..]
-            .find("/// Reads up to `limit` events")
+            .find("async fn rebuild_projections_inner(")
             .map(|offset| start + offset)
             .expect("end of PG append");
         let append = &postgres[start..end];
@@ -2471,9 +2509,11 @@ mod tests {
         assert!(!append.contains("State::clone"), "{append}");
 
         let sqlite = include_str!("sqlite.rs");
-        let start = sqlite.find("async fn append(").expect("SQLite append");
+        let start = sqlite
+            .find("async fn append_inner(")
+            .expect("SQLite append");
         let end = sqlite[start..]
-            .find("async fn insert_event(")
+            .find("impl RecordBackend for SqliteStore")
             .map(|offset| start + offset)
             .expect("end of SQLite append");
         let append = &sqlite[start..end];

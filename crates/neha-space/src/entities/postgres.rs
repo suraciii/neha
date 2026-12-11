@@ -6,7 +6,6 @@ use sqlx::Row;
 use sqlx::postgres::PgConnection;
 
 use super::{EntityChange, EntityMutation, RUN_TUPLE_KINDS};
-use crate::postgres::space_raw_query;
 use crate::projection::RunScope;
 use crate::store_error::StoreError;
 
@@ -54,7 +53,10 @@ pub(crate) async fn write_entities(
             sql.push_str(&format!("(${placeholder},${})", placeholder + 1));
         }
         sql.push(')');
-        let mut query = space_raw_query(space_id, &sql).bind(*space_id.as_uuid());
+        // Only the placeholder count is dynamic; every business value is bound.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .persistent(false)
+            .bind(*space_id.as_uuid());
         for (mutation, _) in chunk {
             query = query
                 .bind(mutation.kind.as_str())
@@ -95,7 +97,10 @@ pub(crate) async fn write_entities(
              dto_version = excluded.dto_version, data_json = excluded.data_json, \
              updated_seq = excluded.updated_seq",
         );
-        let mut query = space_raw_query(space_id, &sql).bind(*space_id.as_uuid());
+        // Only the placeholder count is dynamic; every business value is bound.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .persistent(false)
+            .bind(*space_id.as_uuid());
         for (mutation, data_json, updated_seq) in chunk {
             query = query
                 .bind(mutation.kind.as_str())
@@ -118,13 +123,13 @@ async fn delete_run_children(
     // Bound prefix ranges need custom planning to keep the C-collation
     // expression index in the plan on every supported PostgreSQL version.
     // This is transaction-local and costs five small plans per RunFinished.
-    space_raw_query(space_id, "SET LOCAL plan_cache_mode = force_custom_plan")
+    sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
         .execute(&mut *transaction)
         .await?;
     let prefix = format!("[\"{run}\",");
     let upper = format!("[\"{run}\"-");
     for kind in RUN_TUPLE_KINDS {
-        space_raw_query(space_id, RUN_CHILDREN_DELETE_SQL)
+        sqlx::query(RUN_CHILDREN_DELETE_SQL)
             .bind(*space_id.as_uuid())
             .bind(kind.as_str())
             .bind(&prefix)
@@ -141,8 +146,7 @@ async fn delete_run_scope(
     scope: &RunScope,
 ) -> Result<(), StoreError> {
     let runs: Vec<String> = match scope {
-        RunScope::Bot { bot, chats } => space_raw_query(
-            space_id,
+        RunScope::Bot { bot, chats } => sqlx::query(
             "SELECT run_id FROM proj_runs \
              WHERE space_id = $1 AND (bot_id = $2 OR chat_id = ANY($3))",
         )
@@ -154,24 +158,22 @@ async fn delete_run_scope(
         .iter()
         .map(|row| row.get::<String, _>("run_id"))
         .collect(),
-        RunScope::Chats(chats) => space_raw_query(
-            space_id,
-            "SELECT run_id FROM proj_runs WHERE space_id = $1 AND chat_id = ANY($2)",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chats.iter().map(Id::to_string).collect::<Vec<_>>())
-        .fetch_all(&mut *transaction)
-        .await?
-        .iter()
-        .map(|row| row.get::<String, _>("run_id"))
-        .collect(),
+        RunScope::Chats(chats) => {
+            sqlx::query("SELECT run_id FROM proj_runs WHERE space_id = $1 AND chat_id = ANY($2)")
+                .bind(*space_id.as_uuid())
+                .bind(chats.iter().map(Id::to_string).collect::<Vec<_>>())
+                .fetch_all(&mut *transaction)
+                .await?
+                .iter()
+                .map(|row| row.get::<String, _>("run_id"))
+                .collect()
+        }
     };
     if runs.is_empty() {
         return Ok(());
     }
     for chunk in runs.chunks(MAX_BATCH_ROWS) {
-        space_raw_query(
-            space_id,
+        sqlx::query(
             "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'active_run' \
              AND entity_id = ANY($2)",
         )
@@ -190,7 +192,7 @@ async fn delete_run_scope(
                 .iter()
                 .map(|run| format!("[\"{run}\"-"))
                 .collect::<Vec<_>>();
-            space_raw_query(space_id, RUN_SCOPE_PREFIX_DELETE_SQL)
+            sqlx::query(RUN_SCOPE_PREFIX_DELETE_SQL)
                 .bind(*space_id.as_uuid())
                 .bind(kind.as_str())
                 .bind(prefixes)

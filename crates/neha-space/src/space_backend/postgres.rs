@@ -17,10 +17,10 @@ use sqlx::postgres::{PgConnection, PgRow};
 use super::{
     DepartureBotRow, DepartureGroupRow, DepartureImpact, DeparturePageRow, DepartureStandingWorkRow,
 };
+use crate::db::{ScopedPgTx, set_space_config};
 use crate::entities::{EntityKindName, EntityPayload};
 use crate::identity::Identity;
 use crate::postgres::cluster::ClusterNode;
-use crate::postgres::{space_query, space_query_scalar, space_raw_query, space_semaphore};
 use crate::projection::{ProjectionMetadata, StoredEntityRow};
 use crate::store::postgres::{purge, read_projection, read_raw_events_from};
 use crate::store::{ProjectedStore, Store};
@@ -87,8 +87,7 @@ async fn read_marker(
     space_id: Id,
     additive_cached: &AtomicBool,
 ) -> Result<Option<ProjectionMetadata>, sqlx::Error> {
-    let row = space_raw_query(
-        space_id,
+    let row = sqlx::query(
         "WITH marker AS ( \
            SELECT c.last_seq, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
@@ -186,10 +185,12 @@ impl PgSpaceBackend {
         if !self.ensure_additive_projections_present().await? {
             return Ok(None);
         }
-        let row = space_raw_query(space_id, ROSTER_WATERMARK_SQL)
+        let mut tx = ScopedPgTx::begin_read(&self.pool, space_id).await?;
+        let row = sqlx::query(ROSTER_WATERMARK_SQL)
             .bind(*space_id.as_uuid())
-            .fetch_optional(&self.pool)
+            .fetch_optional(tx.conn_mut())
             .await?;
+        tx.commit().await?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -218,8 +219,10 @@ impl PgSpaceBackend {
             .await?;
         let mut watermarks = HashMap::with_capacity(unique.len());
         for space_id in unique {
-            let row = space_raw_query(space_id, ROSTER_WATERMARK_SQL)
-                .bind(*space_id.as_uuid())
+            let space_uuid = *space_id.as_uuid();
+            set_space_config(&mut transaction, space_uuid).await?;
+            let row = sqlx::query(ROSTER_WATERMARK_SQL)
+                .bind(space_uuid)
                 .fetch_optional(&mut *transaction)
                 .await?;
             if let Some(row) = row
@@ -236,36 +239,23 @@ impl PgSpaceBackend {
         &self,
         space_id: Id,
     ) -> Result<Option<DirectDirectory>, SpaceBackendError> {
-        let _permit = space_semaphore(space_id)
-            .clone()
-            .acquire_owned()
-            .await
-            .unwrap();
-        let mut transaction = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *transaction)
-            .await?;
+        let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, space_id).await?;
         let result: Result<Option<DirectDirectory>, SpaceBackendError> = async {
-            let Some(metadata) = read_marker(
-                &mut transaction,
-                space_id,
-                &self.additive_projections_present,
-            )
-            .await?
+            let Some(metadata) =
+                read_marker(tx.conn_mut(), space_id, &self.additive_projections_present).await?
             else {
                 return Ok(None);
             };
             let Some(projection_seq) = offline_marker_seq(&metadata) else {
                 return Ok(None);
             };
-            let rows = space_raw_query(
-                space_id,
+            let rows = sqlx::query(
                 "SELECT kind, entity_id, dto_version, data_json, updated_seq \
                  FROM space_entities WHERE space_id = $1 AND kind = ANY($2) ORDER BY kind, entity_id",
             )
             .bind(*space_id.as_uuid())
             .bind(["user", "space_settings"])
-            .fetch_all(&mut *transaction)
+            .fetch_all(tx.conn_mut())
             .await?;
             let Some(entity_rows) = rows
                 .iter()
@@ -281,8 +271,7 @@ impl PgSpaceBackend {
             };
             let mut cursor = projection_seq;
             while cursor < metadata.last_seq {
-                let page = match read_raw_events_from(&mut transaction, space_id, cursor, 256).await
-                {
+                let page = match read_raw_events_from(tx.conn_mut(), space_id, cursor, 256).await {
                     Ok(page) => page,
                     Err(_) => return Ok(None),
                 };
@@ -309,7 +298,7 @@ impl PgSpaceBackend {
             }))
         }
         .await;
-        transaction.commit().await?;
+        tx.commit().await?;
         result
     }
 
@@ -318,22 +307,10 @@ impl PgSpaceBackend {
         space_id: Id,
         account: Id,
     ) -> Result<Option<DepartureImpact>, SpaceBackendError> {
-        let _permit = space_semaphore(space_id)
-            .clone()
-            .acquire_owned()
-            .await
-            .unwrap();
-        let mut transaction = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *transaction)
-            .await?;
+        let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, space_id).await?;
         let result: Result<Option<DepartureImpact>, SpaceBackendError> = async {
-            let Some(metadata) = read_marker(
-                &mut transaction,
-                space_id,
-                &self.additive_projections_present,
-            )
-            .await?
+            let Some(metadata) =
+                read_marker(tx.conn_mut(), space_id, &self.additive_projections_present).await?
             else {
                 return Ok(None);
             };
@@ -343,14 +320,13 @@ impl PgSpaceBackend {
             if projection_seq != metadata.last_seq {
                 return Ok(None);
             }
-            let rows = space_raw_query(
-                space_id,
+            let rows = sqlx::query(
                 "SELECT kind, entity_id, dto_version, data_json, updated_seq \
                  FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
             )
             .bind(*space_id.as_uuid())
             .bind(["bot", "standing_work", "group"])
-            .fetch_all(&mut *transaction)
+            .fetch_all(tx.conn_mut())
             .await?;
             let mut entities = Vec::new();
             for row in &rows {
@@ -367,14 +343,13 @@ impl PgSpaceBackend {
                 }
                 entities.push(payload);
             }
-            let pages = space_raw_query(
-                space_id,
+            let pages = sqlx::query(
                 "SELECT owner_id, access, read_only FROM proj_pages \
                  WHERE space_id = $1 AND owner_id = $2",
             )
             .bind(*space_id.as_uuid())
             .bind(account.to_string())
-            .fetch_all(&mut *transaction)
+            .fetch_all(tx.conn_mut())
             .await?;
             let mut page_rows = Vec::with_capacity(pages.len());
             for page in pages {
@@ -430,7 +405,7 @@ impl PgSpaceBackend {
             )))
         }
         .await;
-        transaction.commit().await?;
+        tx.commit().await?;
         result
     }
 }
@@ -533,11 +508,19 @@ impl SpaceBackend for PgSpaceBackend {
     ) -> BoxFuture<'static, Result<bool, SpaceBackendError>> {
         let pool = self.pool.clone();
         Box::pin(async move {
-            let exists: bool =
-                space_query_scalar(space_id, "SELECT EXISTS(SELECT 1 FROM space_cursors)")
-                    .fetch_one(&pool)
-                    .await
-                    .map_err(crate::store::StoreError::Database)?;
+            let mut tx = ScopedPgTx::begin_read(&pool, space_id)
+                .await
+                .map_err(crate::store::StoreError::Database)?;
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM space_cursors WHERE space_id = $1)",
+            )
+            .bind(*space_id.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .map_err(crate::store::StoreError::Database)?;
+            tx.commit()
+                .await
+                .map_err(crate::store::StoreError::Database)?;
             Ok(exists)
         })
     }
@@ -617,60 +600,52 @@ impl SpaceBackend for PgSpaceBackend {
     fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>> {
         let pool = self.pool.clone();
         Box::pin(async move {
-            let _permit = space_semaphore(space_id)
-                .clone()
-                .acquire_owned()
-                .await
-                .unwrap();
-            let mut transaction = pool.begin().await?;
-            let lease = space_query(
-                space_id,
-                &format!(
-                    "SELECT fencing_token, owner_pod_id, \
-                     EXISTS(SELECT 1 FROM cluster_nodes owner \
-                           WHERE owner.pod_id = space_leases.owner_pod_id \
-                             AND owner.last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds') AS live \
-                     FROM space_leases FOR UPDATE OF space_leases",
-                ),
-            )
-            .fetch_optional(&mut *transaction)
-            .await?;
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await?;
+            let space_uuid = *space_id.as_uuid();
+            let lease_sql = format!(
+                "SELECT fencing_token, owner_pod_id, \
+                 EXISTS(SELECT 1 FROM cluster_nodes owner \
+                       WHERE owner.pod_id = space_leases.owner_pod_id \
+                         AND owner.last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds') AS live \
+                 FROM space_leases WHERE space_id = $1 FOR UPDATE OF space_leases",
+            );
+            let lease = sqlx::query(sqlx::AssertSqlSafe(lease_sql.as_str()))
+                .bind(space_uuid)
+                .fetch_optional(tx.conn_mut())
+                .await?;
             let epoch: i64 = if let Some(lease) = lease {
                 let live: bool = lease.try_get("live")?;
                 if live {
                     return Err(crate::store::StoreError::AlreadyOwned.into());
                 }
-                space_query_scalar(
-                    space_id,
+                sqlx::query_scalar(
                     "UPDATE space_leases SET owner_id = NULL, owner_pod_id = NULL, \
                      heartbeat_at = NULL, draining = true, \
                      fencing_token = fencing_token + 1 \
+                     WHERE space_id = $1 \
                      RETURNING fencing_token",
                 )
-                .fetch_one(&mut *transaction)
+                .bind(space_uuid)
+                .fetch_one(tx.conn_mut())
                 .await?
             } else {
-                space_query_scalar(
-                    space_id,
-                    "INSERT INTO space_leases (fencing_token, draining) \
-                     VALUES (1, true) RETURNING fencing_token",
+                sqlx::query_scalar(
+                    "INSERT INTO space_leases (space_id, fencing_token, draining) \
+                     VALUES ($1, 1, true) RETURNING fencing_token",
                 )
-                .fetch_one(&mut *transaction)
+                .bind(space_uuid)
+                .fetch_one(tx.conn_mut())
                 .await?
             };
             crate::postgres::cluster::record_worker_cleanup_in(
-                &mut transaction,
+                tx.conn_mut(),
                 space_id,
                 u64::try_from(epoch).unwrap_or(0),
                 true,
             )
             .await?;
-            crate::store::postgres::PostgresStore::invalidate_restored_credentials_in(
-                &mut transaction,
-                space_id,
-            )
-            .await?;
-            transaction.commit().await?;
+            crate::store::aux::invalidate_restored_credentials_in(&mut tx.exec()).await?;
+            tx.commit().await?;
             Ok(u64::try_from(epoch).unwrap_or(0))
         })
     }
@@ -702,12 +677,78 @@ impl SpaceBackend for PgSpaceBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::postgres::space_raw_query_scalar;
     use crate::projection::{
         HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION, StoredEntityRow,
     };
     use crate::store::{AppendRequest, StoreError};
     use serde_json::json;
+
+    struct ScopedTestQuery {
+        space: Id,
+        sql: &'static str,
+        args: sqlx::postgres::PgArguments,
+    }
+
+    fn scoped_query(space: Id, sql: &'static str) -> ScopedTestQuery {
+        ScopedTestQuery {
+            space,
+            sql,
+            args: sqlx::postgres::PgArguments::default(),
+        }
+    }
+
+    impl ScopedTestQuery {
+        fn bind<'q, T>(mut self, value: T) -> Self
+        where
+            T: sqlx::Encode<'q, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+        {
+            use sqlx::Arguments as _;
+            self.args.add(value).expect("PostgreSQL argument encoding");
+            self
+        }
+
+        async fn execute(
+            self,
+            pool: &PgPool,
+        ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+            let mut tx = ScopedPgTx::begin_space_tx(pool, self.space).await?;
+            let result = sqlx::query_with(self.sql, self.args)
+                .execute(tx.conn_mut())
+                .await?;
+            tx.commit().await?;
+            Ok(result)
+        }
+
+        async fn fetch_one(self, pool: &PgPool) -> Result<PgRow, sqlx::Error> {
+            let mut tx = ScopedPgTx::begin_space_tx(pool, self.space).await?;
+            let row = sqlx::query_with(self.sql, self.args)
+                .fetch_one(tx.conn_mut())
+                .await?;
+            tx.commit().await?;
+            Ok(row)
+        }
+
+        async fn fetch_all(self, pool: &PgPool) -> Result<Vec<PgRow>, sqlx::Error> {
+            let mut tx = ScopedPgTx::begin_space_tx(pool, self.space).await?;
+            let rows = sqlx::query_with(self.sql, self.args)
+                .fetch_all(tx.conn_mut())
+                .await?;
+            tx.commit().await?;
+            Ok(rows)
+        }
+
+        async fn fetch_scalar_one<O>(self, pool: &PgPool) -> Result<O, sqlx::Error>
+        where
+            O: Send + Unpin + for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+        {
+            let mut tx = ScopedPgTx::begin_space_tx(pool, self.space).await?;
+            let value = sqlx::query_scalar_with::<_, O, _>(self.sql, self.args)
+                .fetch_one(tx.conn_mut())
+                .await?;
+            tx.commit().await?;
+            Ok(value)
+        }
+    }
 
     struct Fixture {
         pool: Arc<PgPool>,
@@ -1015,7 +1056,7 @@ mod tests {
     }
 
     async fn database_snapshot(pool: &PgPool, space: Id) -> String {
-        space_raw_query_scalar::<String>(
+        scoped_query(
             space,
             "SELECT jsonb_build_object( \
                'cursor', (SELECT to_jsonb(c) FROM space_cursors c WHERE c.space_id = $1), \
@@ -1027,21 +1068,21 @@ mod tests {
              )::text",
         )
         .bind(*space.as_uuid())
-        .fetch_one(pool)
+        .fetch_scalar_one::<String>(pool)
         .await
-            .unwrap()
+        .unwrap()
     }
 
     async fn break_history_before_marker(pool: &PgPool, space: Id) -> String {
-        let original: String = space_raw_query_scalar(
+        let original: String = scoped_query(
             space,
             "SELECT data FROM events WHERE space_id = $1 AND seq = 1",
         )
         .bind(*space.as_uuid())
-        .fetch_one(pool)
+        .fetch_scalar_one(pool)
         .await
         .unwrap();
-        space_raw_query(
+        scoped_query(
             space,
             "UPDATE events SET data = '{' WHERE space_id = $1 AND seq = 1",
         )
@@ -1053,7 +1094,7 @@ mod tests {
     }
 
     async fn restore_history_event(pool: &PgPool, space: Id, data: String) {
-        space_raw_query(
+        scoped_query(
             space,
             "UPDATE events SET data = $2 WHERE space_id = $1 AND seq = 1",
         )
@@ -1065,7 +1106,7 @@ mod tests {
     }
 
     async fn roster_rows(pool: &PgPool, space: Id) -> Vec<StoredEntityRow> {
-        space_raw_query(
+        scoped_query(
             space,
             "SELECT kind, entity_id, dto_version, data_json, updated_seq \
              FROM space_entities WHERE space_id = $1 AND kind = ANY($2) ORDER BY kind, entity_id",
@@ -1087,7 +1128,7 @@ mod tests {
     }
 
     async fn restore_roster_rows(pool: &PgPool, space: Id, rows: &[StoredEntityRow]) {
-        space_raw_query(
+        scoped_query(
             space,
             "DELETE FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
         )
@@ -1097,7 +1138,7 @@ mod tests {
         .await
         .unwrap();
         for row in rows {
-            space_raw_query(
+            scoped_query(
                 space,
                 "INSERT INTO space_entities \
                  (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
@@ -1117,7 +1158,7 @@ mod tests {
 
     async fn set_marker(pool: &PgPool, space: Id, key: &str, value: Option<&str>) {
         let _ = match value {
-            Some(value) => space_raw_query(
+            Some(value) => scoped_query(
                 space,
                 "INSERT INTO meta (space_id, key, value) VALUES ($1, $2, $3) \
                  ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
@@ -1128,7 +1169,7 @@ mod tests {
             .execute(pool)
             .await
             .unwrap(),
-            None => space_raw_query(space, "DELETE FROM meta WHERE space_id = $1 AND key = $2")
+            None => scoped_query(space, "DELETE FROM meta WHERE space_id = $1 AND key = $2")
                 .bind(*space.as_uuid())
                 .bind(key)
                 .execute(pool)
@@ -1138,7 +1179,7 @@ mod tests {
     }
 
     async fn restore_markers(pool: &PgPool, space: Id, last_seq: i64) {
-        space_raw_query(
+        scoped_query(
             space,
             "INSERT INTO meta (space_id, key, value) VALUES \
                ($1, 'projection_seq', $2), \
@@ -1244,7 +1285,7 @@ mod tests {
             wrong_account.is_none(),
             "a real Subject in another Space must not leak through Identity RLS"
         );
-        let leaked_accounts: i64 = space_raw_query_scalar(
+        let leaked_accounts: i64 = scoped_query(
             wrong_space,
             "SELECT count(*) FROM account_identities i \
              JOIN accounts a ON a.space_id = i.space_id AND a.id = i.account_id \
@@ -1253,25 +1294,25 @@ mod tests {
         .bind(*fixture.space.as_uuid())
         .bind(crate::seam::DELEGATED_ISSUER)
         .bind("member-subject")
-        .fetch_one(&*fixture.pool)
+        .fetch_scalar_one(&fixture.pool)
         .await
         .unwrap();
         assert_eq!(leaked_accounts, 0, "RLS must hide another Space's Subject");
-        let leaked: i64 = space_raw_query_scalar(
+        let leaked: i64 = scoped_query(
             wrong_space,
             "SELECT count(*) FROM space_entities WHERE space_id = $1 AND kind = 'user'",
         )
         .bind(*fixture.space.as_uuid())
-        .fetch_one(&*fixture.pool)
+        .fetch_scalar_one(&fixture.pool)
         .await
         .unwrap();
         assert_eq!(leaked, 0, "RLS must hide another Space's entity rows");
-        let leaked_pages: i64 = space_raw_query_scalar(
+        let leaked_pages: i64 = scoped_query(
             wrong_space,
             "SELECT count(*) FROM proj_pages WHERE space_id = $1",
         )
         .bind(*fixture.space.as_uuid())
-        .fetch_one(&*fixture.pool)
+        .fetch_scalar_one(&fixture.pool)
         .await
         .unwrap();
         assert_eq!(leaked_pages, 0, "RLS must hide another Space's Pages");
@@ -1382,18 +1423,18 @@ mod tests {
                     .await;
                 }
                 "bad_dto" => {
-                    space_raw_query(
+                    scoped_query(
                         fixture.space,
                         "UPDATE space_entities SET data_json = '{' \
                          WHERE space_id = $1 AND kind = 'user'",
                     )
                     .bind(*fixture.space.as_uuid())
-                    .execute(&*fixture.pool)
+                    .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
                 "bad_identity" => {
-                    space_raw_query(
+                    scoped_query(
                         fixture.space,
                         "UPDATE space_entities SET data_json = $2 \
                          WHERE space_id = $1 AND kind = 'user' AND entity_id = $3",
@@ -1401,23 +1442,23 @@ mod tests {
                     .bind(*fixture.space.as_uuid())
                     .bind(json!({"entity":"user","id":Id::new()}).to_string())
                     .bind(fixture.member.to_string())
-                    .execute(&*fixture.pool)
+                    .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
                 "unknown_version" => {
-                    space_raw_query(
+                    scoped_query(
                         fixture.space,
                         "UPDATE space_entities SET dto_version = 999 \
                          WHERE space_id = $1 AND kind = 'user'",
                     )
                     .bind(*fixture.space.as_uuid())
-                    .execute(&*fixture.pool)
+                    .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
                 "updated_seq_ahead" => {
-                    space_raw_query(
+                    scoped_query(
                         fixture.space,
                         "UPDATE space_entities SET updated_seq = $2 \
                          WHERE space_id = $1 AND kind = 'user' AND entity_id = $3",
@@ -1425,47 +1466,47 @@ mod tests {
                     .bind(*fixture.space.as_uuid())
                     .bind(last_seq + 1)
                     .bind(fixture.member.to_string())
-                    .execute(&*fixture.pool)
+                    .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
                 "missing_user" => {
-                    space_raw_query(
+                    scoped_query(
                         fixture.space,
                         "DELETE FROM space_entities \
                          WHERE space_id = $1 AND kind = 'user' AND entity_id = $2",
                     )
                     .bind(*fixture.space.as_uuid())
                     .bind(fixture.member.to_string())
-                    .execute(&*fixture.pool)
+                    .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
                 "missing_settings" => {
-                    space_raw_query(
+                    scoped_query(
                         fixture.space,
                         "DELETE FROM space_entities \
                          WHERE space_id = $1 AND kind = 'space_settings'",
                     )
                     .bind(*fixture.space.as_uuid())
-                    .execute(&*fixture.pool)
+                    .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
                 "missing_user_order" => {
-                    space_raw_query(
+                    scoped_query(
                         fixture.space,
                         "UPDATE space_entities \
                          SET data_json = (data_json::jsonb - 'user_order')::text \
                          WHERE space_id = $1 AND kind = 'space_settings'",
                     )
                     .bind(*fixture.space.as_uuid())
-                    .execute(&*fixture.pool)
+                    .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
                 "extra_user_order" => {
-                    space_raw_query(
+                    scoped_query(
                         fixture.space,
                         "UPDATE space_entities \
                          SET data_json = jsonb_set( \
@@ -1476,12 +1517,12 @@ mod tests {
                     )
                     .bind(*fixture.space.as_uuid())
                     .bind(Id::new().to_string())
-                    .execute(&*fixture.pool)
+                    .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
                 "duplicate_user_order" => {
-                    space_raw_query(
+                    scoped_query(
                         fixture.space,
                         "UPDATE space_entities \
                          SET data_json = jsonb_set( \
@@ -1492,7 +1533,7 @@ mod tests {
                          WHERE space_id = $1 AND kind = 'space_settings'",
                     )
                     .bind(*fixture.space.as_uuid())
-                    .execute(&*fixture.pool)
+                    .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
@@ -1585,7 +1626,7 @@ mod tests {
         restore_history_event(&fixture.admin, fixture.space, original_history).await;
 
         let unknown_seq = fixture.projected.seq().as_i64() + 1;
-        space_raw_query(
+        scoped_query(
             fixture.space,
             "INSERT INTO events \
              (space_id, seq, kind, class, version, at, author, acting, command, data) \
@@ -1593,16 +1634,16 @@ mod tests {
         )
         .bind(*fixture.space.as_uuid())
         .bind(unknown_seq)
-        .execute(&*fixture.pool)
+        .execute(&fixture.pool)
         .await
         .unwrap();
-        space_raw_query(
+        scoped_query(
             fixture.space,
             "UPDATE space_cursors SET last_seq = $2 WHERE space_id = $1",
         )
         .bind(*fixture.space.as_uuid())
         .bind(unknown_seq)
-        .execute(&*fixture.pool)
+        .execute(&fixture.pool)
         .await
         .unwrap();
         let before = database_snapshot(&fixture.pool, fixture.space).await;
@@ -1653,25 +1694,25 @@ mod tests {
         );
         restore_markers(&fixture.pool, fixture.space, last_seq).await;
 
-        let bot = space_raw_query(
+        let bot = scoped_query(
             fixture.space,
             "SELECT entity_id, data_json FROM space_entities \
              WHERE space_id = $1 AND kind = 'bot' ORDER BY entity_id LIMIT 1",
         )
         .bind(*fixture.space.as_uuid())
-        .fetch_one(&*fixture.pool)
+        .fetch_one(&fixture.pool)
         .await
         .unwrap();
         let bot_id: String = bot.try_get("entity_id").unwrap();
         let bot_json: String = bot.try_get("data_json").unwrap();
-        space_raw_query(
+        scoped_query(
             fixture.space,
             "UPDATE space_entities SET data_json = '{' \
              WHERE space_id = $1 AND kind = 'bot' AND entity_id = $2",
         )
         .bind(*fixture.space.as_uuid())
         .bind(&bot_id)
-        .execute(&*fixture.pool)
+        .execute(&fixture.pool)
         .await
         .unwrap();
         let before = database_snapshot(&fixture.pool, fixture.space).await;
@@ -1687,7 +1728,7 @@ mod tests {
             database_snapshot(&fixture.pool, fixture.space).await,
             before
         );
-        space_raw_query(
+        scoped_query(
             fixture.space,
             "UPDATE space_entities SET data_json = $2 \
              WHERE space_id = $1 AND kind = 'bot' AND entity_id = $3",
@@ -1695,38 +1736,38 @@ mod tests {
         .bind(*fixture.space.as_uuid())
         .bind(bot_json)
         .bind(bot_id)
-        .execute(&*fixture.pool)
+        .execute(&fixture.pool)
         .await
         .unwrap();
 
         set_marker(&fixture.pool, fixture.space, "projection_seq", Some("0")).await;
-        space_raw_query(
+        scoped_query(
             fixture.space,
             "UPDATE space_entities \
              SET data_json = jsonb_set(data_json::jsonb, '{access}', '{\"kind\":\"owner_only\"}'::jsonb)::text \
              WHERE space_id = $1 AND kind = 'bot'",
         )
         .bind(*fixture.space.as_uuid())
-        .execute(&*fixture.pool)
+        .execute(&fixture.pool)
         .await
         .unwrap();
-        space_raw_query(
+        scoped_query(
             fixture.space,
             "DELETE FROM space_entities \
              WHERE space_id = $1 AND kind IN ('standing_work', 'group')",
         )
         .bind(*fixture.space.as_uuid())
-        .execute(&*fixture.pool)
+        .execute(&fixture.pool)
         .await
         .unwrap();
-        space_raw_query(
+        scoped_query(
             fixture.space,
             "UPDATE proj_pages SET access = '{\"kind\":\"owner_only\"}', read_only = 0 \
              WHERE space_id = $1 AND owner_id = $2",
         )
         .bind(*fixture.space.as_uuid())
         .bind(fixture.member.to_string())
-        .execute(&*fixture.pool)
+        .execute(&fixture.pool)
         .await
         .unwrap();
         let before = database_snapshot(&fixture.pool, fixture.space).await;

@@ -53,13 +53,6 @@ pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "17";
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
 
-#[cfg(feature = "postgres")]
-pub(crate) const MARKER_KEYS: [&str; 3] = [
-    "projection_seq",
-    "hot_state_manifest_version",
-    "max_authority_kind_version",
-];
-
 /// One stored entity row as read from either backend.
 #[derive(Clone, Debug)]
 pub(crate) struct StoredEntityRow {

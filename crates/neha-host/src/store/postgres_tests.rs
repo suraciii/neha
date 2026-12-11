@@ -9,7 +9,8 @@ use crate::postgres::{
 };
 use neha::id::Id;
 use neha::time::Timestamp;
-use neha_space::postgres::{build_pool, space_query_scalar};
+use neha_space::db::ScopedPgTx;
+use neha_space::postgres::build_pool;
 use neha_space::test_support::postgres::{
     purge_space_for_test, purge_tables_for_test, seed_space_secret_for_test,
 };
@@ -163,13 +164,18 @@ async fn a_closed_space_can_be_purged_with_its_host_row() {
     purge_space_for_test(&pool, space).await.unwrap();
     host.delete_space_row(space).await.unwrap();
     assert!(host.space(space).await.unwrap().is_none());
+    let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
     for table in purge_tables_for_test() {
-        let count: i64 = space_query_scalar(space, &format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(&*pool)
-            .await
-            .unwrap();
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
+        )))
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
         assert_eq!(count, 0, "{table} still has rows for the purged Space");
     }
+    tx.commit().await.unwrap();
     let tombstone = neha_space::postgres::cluster::lease_for_test(&pool, space)
         .await
         .unwrap()

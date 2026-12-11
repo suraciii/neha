@@ -67,7 +67,7 @@ impl ContractFixture for PostgresFixture {
             let _open_lock = PG_CONTRACT_LOCK.lock().await;
             let (pool, _schema) = crate::postgres::test_pool_shared(&url).await.unwrap();
             for table in crate::store::schema::HOST_SHARED_TABLES {
-                neha_space::postgres::pg_query(&format!("DELETE FROM {table}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
                     .execute(&*pool)
                     .await
                     .unwrap();

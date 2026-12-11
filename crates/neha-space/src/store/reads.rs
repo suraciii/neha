@@ -1,0 +1,3207 @@
+//! Unified SQLite + PostgreSQL Space Store read implementations.
+//!
+//! Every projection snapshot read, routing lookup, Standing Work prompt lookup,
+//! raw/decoded event page scan, and commit-batch preload runs through [`DbExec`]
+//! and [`Sql`], keeping dialect differences isolated to the few SQL constructs
+//! that genuinely diverge between SQLite and PostgreSQL.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use futures_util::future::BoxFuture;
+use neha::id::Id;
+use neha::record::{Author, EventKind, PageAccess, RunStatus};
+use neha::seq::Seq;
+use neha::time::Timestamp;
+
+use crate::db::{DbExec, Dialect, Sql, batch_chunks};
+use crate::entities::ApprovalCardDto;
+use crate::projection::{
+    ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, RunScope, TaskRow, ThreadRow,
+};
+use crate::state::{
+    ApprovalView, CompactionView, FileView, HistoryCollection, MessageView, PageRecord,
+    QuestionView, RunView, StandingWorkFireView, ThreadView,
+};
+
+use super::preload::{
+    PRELOAD_CHUNK, PRELOAD_PAIR_CHUNK, PreloadBatch, PreloadError, PreloadRequest,
+    projection_snapshot, requested_pairs,
+};
+use super::read::{
+    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, ActiveSubagentRun, BotReplyQuery,
+    CompletionTaskIds, DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch,
+    FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
+    HistoryWindowRequest, LaneRunQuery, LaneRuns, MESSAGE_COLUMNS, MESSAGE_CURSOR_COLUMNS,
+    MessageCursorReadRow, MessageSearch, PAGE_COLUMNS, PAGE_VERSION_COLUMNS, PageLibraryRows,
+    PageVersionReadRow, PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun, PushMessage,
+    PushNotificationRequest, PushNotifications, PushRun, QUESTION_COLUMNS, QuestionReadRow,
+    QueuePlaceQuery, RUN_COLUMNS, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow,
+    RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunStatusCounts,
+    RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow,
+    StandingOccurrence, SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
+    TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest, WakeupHydration,
+    WakeupHydrationRequest, WakeupQuietRun, bot_usages, optional_id, ordered_events,
+    push_bot_name_from_row, read_limit, run_status_count_from_row, search_like_pattern,
+    sorted_unique_ids, sqlite_fts_query, standing_baseline_from_rows, total,
+};
+use super::rows::event_from_row;
+use super::{
+    ApprovalRouting, EventPage, PageRouting, RawEvent, RawEventPage, Routing, RoutingIds,
+    RunRouting, StoreError, TaskRouting,
+};
+
+const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
+                      FROM events";
+
+/// File-path tools whose `arguments_json.path` is extracted for Run summaries.
+const FILE_PATH_ACTION_TOOLS: &str = "'read_file', 'write_file', 'list_files'";
+
+/// `RUN_COLUMNS` with `actions_json` stubbed out (full actions load from `proj_run_actions`).
+const RUN_DETAIL_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
+    message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, \
+    standing_interval, standing_generation, standing_manual, status, started_at, started_seq, \
+    seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, \
+    cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, \
+    usage_cache_write, usage_output, usage_reasoning, steps_json, '[]' AS actions_json, \
+    plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, \
+    tainted";
+
+/// `RUN_COLUMNS` with `steps_json`, `actions_json`, and `plan_json` stubbed out for list reads.
+const RUN_SUMMARY_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
+    message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, \
+    standing_interval, standing_generation, standing_manual, status, started_at, started_seq, \
+    seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, \
+    cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, \
+    usage_cache_write, usage_output, usage_reasoning, '[]' AS steps_json, '[]' AS actions_json, \
+    '[]' AS plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, \
+    delivered, tainted";
+
+fn corrupt(reason: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(reason.into())
+}
+
+fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
+    text.map(|text| text.parse().map_err(|_| corrupt("id is not a UUID")))
+        .transpose()
+}
+
+fn required_id(text: String) -> Result<Id, StoreError> {
+    text.parse().map_err(|_| corrupt("id is not a UUID"))
+}
+
+fn id_strings(ids: &[Id]) -> Vec<String> {
+    ids.iter().map(Id::to_string).collect()
+}
+
+/// Executes one typed projection read against an active SQLite or PostgreSQL
+/// read transaction/connection.
+pub(crate) async fn read_projection_snapshot(
+    exec: &mut DbExec<'_>,
+    request: ReadRequest,
+) -> Result<ReadResponse, StoreError> {
+    match request {
+        ReadRequest::Messages {
+            chat,
+            thread,
+            after,
+            limit,
+        } => {
+            let limit = read_limit(limit)?;
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(MESSAGE_COLUMNS)
+                .push(" FROM proj_messages WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(chat);
+            if let Some(thread) = thread {
+                q.push(" AND thread_id = ").bind(thread);
+            }
+            q.push(" AND seq > ")
+                .bind(after.as_i64())
+                .push(" ORDER BY seq ASC");
+            if let Some(limit) = limit {
+                q.push(" LIMIT ").bind(limit);
+            }
+            let rows = exec.fetch_all(q).await?;
+            let messages = rows
+                .iter()
+                .map(|row| MessageRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Messages(messages))
+        }
+        ReadRequest::Threads { group } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(THREAD_COLUMNS)
+                .push(" FROM proj_threads WHERE ")
+                .where_space()
+                .push("group_id = ")
+                .bind(group)
+                .push(" ORDER BY last_activity_seq DESC, thread_id DESC");
+            let rows = exec.fetch_all(q).await?;
+            let threads = rows
+                .iter()
+                .map(|row| ThreadRow::from_db_row(row)?.into_snapshot())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Threads(threads))
+        }
+        ReadRequest::Files { chat, after } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(FILE_COLUMNS)
+                .push(" FROM proj_files WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(chat)
+                .push(" AND seq > ")
+                .bind(after.as_i64())
+                .push(" ORDER BY seq ASC");
+            let rows = exec.fetch_all(q).await?;
+            let files = rows
+                .iter()
+                .map(|row| FileRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Files(files))
+        }
+        ReadRequest::Tasks { groups, ready_only } => {
+            let groups = sorted_unique_ids(groups);
+            let mut tasks = Vec::new();
+            for chunk in batch_chunks(exec.dialect(), &groups) {
+                let group_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(TASK_COLUMNS)
+                    .push(" FROM proj_tasks WHERE ")
+                    .where_space()
+                    .push("group_id ")
+                    .in_strings(&group_ids);
+                if ready_only {
+                    q.push(" AND state = 'ready' AND active_run_id IS NULL");
+                }
+                q.push(" ORDER BY task_id ASC");
+                for row in exec.fetch_all(q).await? {
+                    tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::Task { task } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM proj_tasks WHERE ")
+                .where_space()
+                .push("task_id = ")
+                .bind(task);
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Task(Box::new(view)))
+        }
+        ReadRequest::Message { message } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(MESSAGE_COLUMNS)
+                .push(" FROM proj_messages WHERE ")
+                .where_space()
+                .push("message_id = ")
+                .bind(message);
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| MessageRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Message(Box::new(view)))
+        }
+        ReadRequest::Run { run } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(RUN_COLUMNS)
+                .push(" FROM proj_runs WHERE ")
+                .where_space()
+                .push("run_id = ")
+                .bind(run)
+                .push(" AND status IN (")
+                .push(TERMINAL_RUN_STATUSES)
+                .push(")");
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| RunRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Run(Box::new(view)))
+        }
+        ReadRequest::RunIdentity { run } => {
+            let mut q = exec.sql();
+            q.push(
+                "SELECT run_id, chat_id, thread_id, bot_id, acting_id, subagent, origin, status, \
+                 seq FROM proj_runs WHERE ",
+            )
+            .where_space()
+            .push("run_id = ")
+            .bind(run);
+            let row = exec.fetch_optional(q).await?;
+            let identity = row
+                .as_ref()
+                .map(|row| RunIdentityRow::from_db_row(row)?.into_identity())
+                .transpose()?;
+            Ok(ReadResponse::RunIdentity(Box::new(identity)))
+        }
+        ReadRequest::Runs(request) => Ok(ReadResponse::Runs(read_runs(exec, request).await?)),
+        ReadRequest::Subagents(query) => {
+            Ok(ReadResponse::Subagents(read_subagents(exec, query).await?))
+        }
+        ReadRequest::BotUsages { bot, now } => {
+            let mut q = exec.sql();
+            q.push(
+                "SELECT bot_id, started_at, usage_uncached_input AS uncached_input, \
+                 usage_cache_read AS cache_read, usage_cache_write AS cache_write, \
+                 usage_output AS output, usage_reasoning AS reasoning \
+                 FROM proj_runs WHERE ",
+            )
+            .where_space()
+            .push("started_at IS NOT NULL");
+            if let Some(bot) = bot {
+                q.push(" AND bot_id = ").bind(bot);
+            }
+            q.push(" ORDER BY bot_id, started_at");
+            let rows = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(RunUsageRow::from_db_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::BotUsages(bot_usages(rows, now)?))
+        }
+        ReadRequest::File { file } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(FILE_COLUMNS)
+                .push(" FROM proj_files WHERE ")
+                .where_space()
+                .push("file_id = ")
+                .bind(file);
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| FileRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::File(view))
+        }
+        ReadRequest::ActionImage { run, action } => {
+            let mut q = exec.sql();
+            q.push(
+                "SELECT r.run_id, r.chat_id, r.acting_id, r.status, r.seq, a.image_sha256 \
+                 FROM proj_run_actions a JOIN proj_runs r ON ",
+            )
+            .join_space("r", "a")
+            .push("r.run_id = a.run_id WHERE ")
+            .where_space_of("a")
+            .push("a.run_id = ")
+            .bind(run)
+            .push(" AND a.action_id = ")
+            .bind(action);
+            let row = exec.fetch_optional(q).await?;
+            let image = row
+                .as_ref()
+                .map(|row| ActionImageRow::from_db_row(row)?.into_snapshot())
+                .transpose()?;
+            Ok(ReadResponse::ActionImage(image))
+        }
+        ReadRequest::Page { page } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_COLUMNS)
+                .push(" FROM proj_pages WHERE ")
+                .where_space()
+                .push("page_id = ")
+                .bind(page);
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| PageRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Page(view))
+        }
+        ReadRequest::PageLibrary { bot } => {
+            let mut pages_q = exec.sql();
+            pages_q
+                .push("SELECT ")
+                .push(PAGE_COLUMNS)
+                .push(" FROM proj_pages WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(bot)
+                .push(" ORDER BY updated DESC, page_id ASC");
+            let pages = exec
+                .fetch_all(pages_q)
+                .await?
+                .iter()
+                .map(|row| PageRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let author = serde_json::to_string(&Author::Bot(bot))
+                .map_err(|_| corrupt("the Bot File author could not be encoded"))?;
+            let mut files_q = exec.sql();
+            files_q
+                .push("SELECT ")
+                .push(FILE_COLUMNS)
+                .push(" FROM proj_files WHERE ")
+                .where_space()
+                .push("author = ")
+                .bind(author)
+                .push(" ORDER BY seq ASC");
+            let files = exec
+                .fetch_all(files_q)
+                .await?
+                .iter()
+                .map(|row| FileRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::PageLibrary(PageLibraryRows {
+                bot,
+                pages,
+                files,
+            }))
+        }
+        ReadRequest::PluginEvents {
+            kinds,
+            after,
+            limit,
+        } => {
+            if kinds.is_empty() {
+                return Ok(ReadResponse::PluginEvents(Vec::new()));
+            }
+            let kind_strs: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
+            let mut q = exec.sql();
+            q.push(EVENTS)
+                .push(" WHERE ")
+                .where_space()
+                .push("kind ")
+                .in_strings(&kind_strs)
+                .push(" AND seq > ")
+                .bind(after.as_i64())
+                .push(" ORDER BY kind, seq");
+            let rows = exec.fetch_all(q).await?;
+            let mut events = Vec::with_capacity(rows.len());
+            for row in &rows {
+                if let Some(event) = event_from_row(row)? {
+                    events.push(event);
+                }
+            }
+            Ok(ReadResponse::PluginEvents(ordered_events(events, limit)))
+        }
+        ReadRequest::SearchMessages(search) => Ok(ReadResponse::SearchMessages(
+            search_messages(exec, search).await?,
+        )),
+        ReadRequest::SearchFiles(search) => {
+            Ok(ReadResponse::SearchFiles(search_files(exec, search).await?))
+        }
+        ReadRequest::SearchConversationHistory(request) => Ok(ReadResponse::Messages(
+            search_conversation_history(exec, request).await?,
+        )),
+        ReadRequest::ReadConversationWindow(request) => Ok(ReadResponse::Messages(
+            read_conversation_window(exec, request).await?,
+        )),
+        ReadRequest::GroupThreadActivity(request) => Ok(ReadResponse::ThreadActivity(
+            read_group_thread_activity(exec, request).await?,
+        )),
+        ReadRequest::HistorySnapshot(request) => Ok(ReadResponse::HistorySnapshot(
+            read_history_snapshot(exec, request, &mut || Box::pin(async {})).await?,
+        )),
+        ReadRequest::BotReplied(query) => Ok(ReadResponse::BotReplied(
+            read_bot_replied_since(exec, query).await?,
+        )),
+        ReadRequest::HandoffCount(request) => Ok(ReadResponse::HandoffCount(
+            read_handoff_count(exec, request).await?,
+        )),
+        ReadRequest::StandingHistory { work, limit } => Ok(ReadResponse::StandingHistory(
+            read_standing_history(exec, work, limit).await?,
+        )),
+        ReadRequest::StandingBaseline(request) => Ok(ReadResponse::StandingBaseline(
+            read_standing_baseline(exec, request).await?,
+        )),
+        ReadRequest::PushNotifications(request) => Ok(ReadResponse::PushNotifications(
+            read_push_notifications(exec, request).await?,
+        )),
+        ReadRequest::PendingDeliveries(deliveries) => Ok(ReadResponse::PendingDeliveries(
+            read_pending_deliveries(exec, deliveries).await?,
+        )),
+        ReadRequest::LaneRuns(query) => {
+            Ok(ReadResponse::LaneRuns(read_lane_runs(exec, query).await?))
+        }
+        ReadRequest::ActiveSubagentRuns { bot } => Ok(ReadResponse::ActiveSubagentRuns(
+            read_active_subagent_runs(exec, bot).await?,
+        )),
+        ReadRequest::DeliveryContext(query) => Ok(ReadResponse::DeliveryContext(
+            read_delivery_context(exec, query).await?,
+        )),
+        ReadRequest::QueuePlace(query) => Ok(ReadResponse::QueuePlace(
+            read_queue_place(exec, query).await?,
+        )),
+        ReadRequest::ActiveTaskForRun { run } => Ok(ReadResponse::ActiveTaskForRun(
+            read_active_task_for_run(exec, run).await?,
+        )),
+        ReadRequest::SteerMessages { chat, message_ids } => Ok(ReadResponse::SteerMessages(
+            read_steer_messages(exec, chat, message_ids).await?,
+        )),
+        ReadRequest::StandingActiveRuns { work } => Ok(ReadResponse::StandingActiveRuns(
+            read_standing_active_runs(exec, work).await?,
+        )),
+        ReadRequest::StandingOccurrence { work, scheduled_at } => {
+            Ok(ReadResponse::StandingOccurrence(Box::new(
+                read_standing_occurrence(exec, work, scheduled_at).await?,
+            )))
+        }
+        ReadRequest::StandingHandledOccurrences { work, from, until } => {
+            Ok(ReadResponse::StandingHandledOccurrences(
+                read_standing_handled_occurrences(exec, work, from, until).await?,
+            ))
+        }
+        ReadRequest::StandingUnfiredChecks => Ok(ReadResponse::StandingUnfiredChecks(
+            read_standing_unfired_checks(exec).await?,
+        )),
+        ReadRequest::WakeupHydration(request) => Ok(ReadResponse::WakeupHydration(Box::new(
+            read_wakeup_hydration(exec, request).await?,
+        ))),
+        ReadRequest::Thread { group, thread } => Ok(ReadResponse::Thread(Box::new(
+            read_thread(exec, group, thread).await?,
+        ))),
+        ReadRequest::FilesInScope { chat, file_ids } => Ok(ReadResponse::FilesInScope(
+            read_files_in_scope(exec, chat, file_ids).await?,
+        )),
+        ReadRequest::Compaction { chat, thread, bot } => Ok(ReadResponse::Compaction(Box::new(
+            read_compaction(exec, chat, thread, bot).await?,
+        ))),
+        ReadRequest::Questions { chat } => Ok(ReadResponse::Questions(
+            read_questions_in(exec, chat).await?,
+        )),
+        ReadRequest::Question { question } => Ok(ReadResponse::Question(Box::new(
+            read_question(exec, question).await?,
+        ))),
+        ReadRequest::Approval { approval } => Ok(ReadResponse::Approval(Box::new(
+            read_approval(exec, approval).await?,
+        ))),
+        ReadRequest::BotAffectedGroups { bot } => Ok(ReadResponse::BotAffectedGroups(
+            read_bot_affected_groups(exec, bot).await?,
+        )),
+        ReadRequest::CompletionTasks { run } => Ok(ReadResponse::CompletionTasks(
+            read_completion_tasks(exec, run).await?,
+        )),
+        ReadRequest::PendingQuestionIds { chat } => {
+            let mut q = exec.sql();
+            q.push("SELECT question_id FROM proj_questions")
+                .indexed_by("proj_questions_pending")
+                .push(" WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(chat)
+                .push(" AND decision_json IS NULL AND expired = 0 AND closed = 0");
+            let rows = exec.fetch_all(q).await?;
+            let ids = rows
+                .into_iter()
+                .map(|row| required_id(row.col_str(0)?))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::PendingQuestionIds(ids))
+        }
+        ReadRequest::ActiveRunCount { bot } => {
+            let mut q = exec.sql();
+            q.push("SELECT COUNT(*) FROM proj_runs")
+                .indexed_by("proj_runs_active_bot")
+                .push(" WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(bot)
+                .push(" AND subagent IS NULL AND status IN ('queued', 'running')");
+            Ok(ReadResponse::ActiveRunCount(total(
+                exec.fetch_i64(q).await?,
+            )?))
+        }
+        ReadRequest::RunStatusCounts => Ok(ReadResponse::RunStatusCounts(
+            read_run_status_counts(exec).await?,
+        )),
+        ReadRequest::Metrics => Ok(ReadResponse::Metrics(read_metrics(exec).await?)),
+    }
+}
+
+/// Reads only the projection rows needed to route one record page.
+pub(crate) async fn read_routing(
+    exec: &mut DbExec<'_>,
+    ids: &RoutingIds,
+) -> Result<Routing, StoreError> {
+    let mut routing = Routing::default();
+
+    for chunk in batch_chunks(exec.dialect(), &ids.runs) {
+        let run_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push(
+            "SELECT run_id, chat_id, acting_id, message_id, subagent_title, thread_id \
+             FROM proj_runs WHERE ",
+        )
+        .where_space()
+        .push("run_id ")
+        .in_strings(&run_ids);
+        for row in exec.fetch_all(q).await? {
+            let run = required_id(row.get_str("run_id")?)?;
+            let thread_id = row.get_opt_str("thread_id")?;
+            routing.runs.insert(
+                run,
+                RunRouting {
+                    chat: required_id(row.get_str("chat_id")?)?,
+                    acting: required_id(row.get_str("acting_id")?)?,
+                    message: required_id(row.get_str("message_id")?)?,
+                    subagent_title: row.get_opt_str("subagent_title")?,
+                    thread_id: thread_id
+                        .map(|text| text.parse().map_err(|_| corrupt("thread_id is not a UUID")))
+                        .transpose()?,
+                },
+            );
+        }
+    }
+
+    for chunk in batch_chunks(exec.dialect(), &ids.approvals) {
+        let approval_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT approval_id, chat_id, run_id FROM proj_approvals WHERE ")
+            .where_space()
+            .push("approval_id ")
+            .in_strings(&approval_ids);
+        for row in exec.fetch_all(q).await? {
+            let approval = required_id(row.get_str("approval_id")?)?;
+            routing.approvals.insert(
+                approval,
+                ApprovalRouting {
+                    chat: required_id(row.get_str("chat_id")?)?,
+                    run: required_id(row.get_str("run_id")?)?,
+                },
+            );
+        }
+    }
+
+    for chunk in batch_chunks(exec.dialect(), &ids.tasks) {
+        let task_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT task_id, group_id FROM proj_tasks WHERE ")
+            .where_space()
+            .push("task_id ")
+            .in_strings(&task_ids);
+        for row in exec.fetch_all(q).await? {
+            let task = required_id(row.get_str("task_id")?)?;
+            routing.tasks.insert(
+                task,
+                TaskRouting {
+                    group: required_id(row.get_str("group_id")?)?,
+                },
+            );
+        }
+    }
+
+    for chunk in batch_chunks(exec.dialect(), &ids.pages) {
+        let page_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT page_id, owner_id, access, chat_id, read_only FROM proj_pages WHERE ")
+            .where_space()
+            .push("page_id ")
+            .in_strings(&page_ids);
+        for row in exec.fetch_all(q).await? {
+            let page = required_id(row.get_str("page_id")?)?;
+            let access = row.get_str("access")?;
+            let access = serde_json::from_str::<PageAccess>(&access)
+                .map_err(|_| corrupt("page access is not valid JSON"))?;
+            let read_only = match row.get_int("read_only")? {
+                0 => false,
+                1 => true,
+                _ => return Err(corrupt("page read_only is not boolean")),
+            };
+            routing.pages.insert(
+                page,
+                PageRouting {
+                    owner: required_id(row.get_str("owner_id")?)?,
+                    access,
+                    chat: required_id(row.get_str("chat_id")?)?,
+                    read_only,
+                },
+            );
+        }
+    }
+
+    Ok(routing)
+}
+
+/// Returns the current prompt and its author for one Standing Work.
+pub(crate) async fn read_standing_prompt_source(
+    exec: &mut DbExec<'_>,
+    work: Id,
+) -> Result<Option<(String, Id)>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT data, acting FROM events WHERE ")
+        .where_space()
+        .push("kind IN (")
+        .bind(EventKind::StandingWorkAdded.as_str())
+        .push(", ")
+        .bind(EventKind::StandingWorkUpdated.as_str())
+        .push(") AND ")
+        .json_text_field("data", "work")
+        .push(" = ")
+        .bind(work)
+        .push(" AND ")
+        .json_text_field("data", "prompt")
+        .push(" IS NOT NULL ORDER BY seq DESC LIMIT 1");
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(None);
+    };
+    let data = row.get_str("data")?;
+    let acting = row.get_opt_str("acting")?;
+    let prompt = serde_json::from_str::<serde_json::Value>(&data)
+        .ok()
+        .and_then(|data| {
+            data.get("prompt")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| corrupt("a Standing Work event has no prompt"))?;
+    let author = acting
+        .ok_or_else(|| corrupt("a Standing Work prompt has no author"))?
+        .parse::<Id>()
+        .map_err(|_| corrupt("a Standing Work prompt author is not an id"))?;
+    Ok(Some((prompt, author)))
+}
+
+/// Reads one event page, filtering out unknown presentation-class rows.
+pub(crate) async fn read_events_from(
+    exec: &mut DbExec<'_>,
+    cursor: Seq,
+    limit: usize,
+) -> Result<EventPage, StoreError> {
+    let page = read_raw_events_from(exec, cursor, limit).await?;
+    Ok(EventPage {
+        events: page
+            .events
+            .into_iter()
+            .filter_map(|raw| raw.event)
+            .collect(),
+        next: page.next,
+    })
+}
+
+/// Reads every physical record row, retaining unknown presentation kinds as
+/// `None` so rebuild can validate sequence continuity before skipping them.
+pub(crate) async fn read_raw_events_from(
+    exec: &mut DbExec<'_>,
+    cursor: Seq,
+    limit: usize,
+) -> Result<RawEventPage, StoreError> {
+    let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
+    let mut q = exec.sql();
+    q.push(EVENTS)
+        .push(" WHERE ")
+        .where_space()
+        .push("seq > ")
+        .bind(cursor.as_i64())
+        .push(" ORDER BY seq LIMIT ")
+        .bind(limit);
+    let rows = exec.fetch_all(q).await?;
+
+    let mut events = Vec::with_capacity(rows.len());
+    let mut next = cursor;
+    for row in &rows {
+        let seq = Seq::from_i64(row.get_i64("seq")?).ok_or_else(|| corrupt("negative seq"))?;
+        let event = event_from_row(row)?;
+        events.push(RawEvent { seq, event });
+        next = seq;
+    }
+
+    Ok(RawEventPage { events, next })
+}
+
+/// Reads one commit batch's preloaded historical rows, cascade Run scopes, and
+/// watermark inside the caller's repeatable-read snapshot transaction.
+pub(crate) async fn read_preload(
+    exec: &mut DbExec<'_>,
+    mut request: PreloadRequest,
+) -> Result<PreloadBatch, PreloadError> {
+    let expected_seq = request.expected_seq;
+    let mut marker_q = exec.sql();
+    marker_q
+        .push("SELECT key, value FROM meta WHERE ")
+        .where_space()
+        .push("key IN ('projection_seq', 'hot_state_manifest_version')");
+    let mut cursor = None;
+    let mut manifest = None;
+    for row in exec.fetch_all(marker_q).await? {
+        let key = row.get_str("key")?;
+        let value = row.get_str("value")?;
+        match key.as_str() {
+            "projection_seq" => cursor = Some(value),
+            "hot_state_manifest_version" => manifest = Some(value),
+            _ => unreachable!("marker query returned an unknown key"),
+        }
+    }
+    let watermark = projection_snapshot(cursor.as_deref(), manifest.as_deref())?;
+    if watermark != expected_seq {
+        return Ok(PreloadBatch::stale(watermark, request.read_set));
+    }
+
+    let mut files: HashMap<(Id, Id), FileView> = HashMap::new();
+    let pairs = requested_pairs(&request);
+    for chunk in pairs.chunks(PRELOAD_PAIR_CHUNK) {
+        let mut q = exec.sql();
+        q.non_persistent()
+            .push("SELECT ")
+            .push(FILE_COLUMNS)
+            .push(" FROM proj_file_scopes WHERE ")
+            .where_space()
+            .push("(chat_id, file_id) IN (");
+        for (index, (file, chat)) in chunk.iter().enumerate() {
+            if index > 0 {
+                q.push(", ");
+            }
+            q.push("(").bind(*chat).push(", ").bind(*file).push(")");
+        }
+        q.push(")");
+        for row in exec.fetch_all(q).await? {
+            let file = FileRow::from_db_row(&row)?.into_view()?;
+            files.insert((file.id, file.chat), file);
+        }
+    }
+    let scopes: Vec<Id> = request.file_scopes.iter().copied().collect();
+    for chunk in scopes.chunks(PRELOAD_CHUNK) {
+        let chat_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(FILE_COLUMNS)
+            .push(" FROM proj_file_scopes WHERE ")
+            .where_space()
+            .push("chat_id ")
+            .in_strings(&chat_ids)
+            .push(" ORDER BY seq ASC, file_id ASC");
+        for row in exec.fetch_all(q).await? {
+            let file = FileRow::from_db_row(&row)?.into_view()?;
+            files.insert((file.id, file.chat), file);
+        }
+    }
+
+    // The same snapshot names the Runs each cascade scope deletes, and which
+    // of them are still active, with the predicate the projection and entity
+    // writers apply.
+    let mut run_ids: BTreeMap<RunScope, BTreeSet<Id>> = BTreeMap::new();
+    let mut active_run_ids: BTreeMap<RunScope, BTreeSet<Id>> = BTreeMap::new();
+    for scope in &request.run_scopes {
+        let mut ids = BTreeSet::new();
+        let mut active = BTreeSet::new();
+        let chats: &[Id] = match scope {
+            RunScope::Bot { bot, chats } => {
+                let mut q = exec.sql();
+                q.push("SELECT run_id, (status IN (")
+                    .push(ACTIVE_RUN_STATUSES)
+                    .push(")) AS active FROM proj_runs WHERE ")
+                    .where_space()
+                    .push("bot_id = ")
+                    .bind(*bot);
+                for row in exec.fetch_all(q).await? {
+                    let run = required_id(row.get_str("run_id")?)?;
+                    if row.get_bool("active")? {
+                        active.insert(run);
+                    }
+                    ids.insert(run);
+                }
+                chats
+            }
+            RunScope::Chats(chats) => chats,
+        };
+        for chunk in chats.chunks(PRELOAD_CHUNK) {
+            let chat_ids = id_strings(chunk);
+            let mut q = exec.sql();
+            q.push("SELECT run_id FROM proj_runs WHERE ")
+                .where_space()
+                .push("chat_id ")
+                .in_strings(&chat_ids);
+            for row in exec.fetch_all(q).await? {
+                ids.insert(required_id(row.get_str("run_id")?)?);
+            }
+        }
+        run_ids.entry(scope.clone()).or_default().extend(ids);
+        if matches!(scope, RunScope::Bot { .. }) {
+            active_run_ids
+                .entry(scope.clone())
+                .or_default()
+                .extend(active);
+        }
+    }
+
+    // Load requested terminal Runs + their Actions, then chase anchor Messages /
+    // Standing Work IDs / steer Messages in the same repeatable-read snapshot.
+    let mut all_sql_runs = request.sql_runs.clone();
+    all_sql_runs.extend(request.chase_run_messages.iter().copied());
+    all_sql_runs.extend(request.chase_run_standing.iter().copied());
+    all_sql_runs.extend(request.chase_steer_messages.iter().map(|(run, _)| *run));
+    let mut runs: HashMap<Id, RunView> = HashMap::new();
+    let run_id_list: Vec<Id> = all_sql_runs.into_iter().collect();
+    for chunk in run_id_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(RUN_COLUMNS)
+            .push(" FROM proj_runs WHERE ")
+            .where_space()
+            .push("run_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = RunRow::from_db_row(&row)?.into_view()?;
+            runs.insert(view.id, view);
+        }
+    }
+    if !runs.is_empty() {
+        let found_runs: Vec<Id> = runs.keys().copied().collect();
+        for chunk in found_runs.chunks(PRELOAD_CHUNK) {
+            let ids = id_strings(chunk);
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(ACTION_COLUMNS)
+                .push(" FROM proj_run_actions WHERE ")
+                .where_space()
+                .push("run_id ")
+                .in_strings(&ids)
+                .push(" ORDER BY seq ASC, action_id ASC");
+            for row in exec.fetch_all(q).await? {
+                let action_row = ActionRow::from_db_row(&row)?;
+                let run_id = required_id(action_row.run_id.clone())?;
+                let action = action_row.into_view()?;
+                if let Some(run) = runs.get_mut(&run_id)
+                    && !run.actions.iter().any(|existing| existing.id == action.id)
+                {
+                    run.actions.push(action);
+                }
+            }
+        }
+    }
+
+    let mut message_pairs = request.sql_messages.clone();
+    let mut standing_works = request.sql_standing_firings.clone();
+    let mut group_threads_to_load = request.sql_group_threads.clone();
+    let mut chase_group_thread_messages = request.chase_group_thread_messages.clone();
+    for run_id in &request.chase_run_messages {
+        if let Some(run) = runs.get(run_id) {
+            message_pairs.insert((run.message, run.chat));
+            request.read_set.insert_message(run.message, run.chat);
+            if let Some(thread) = run.thread_id {
+                group_threads_to_load.insert((run.chat, thread));
+                request.read_set.insert_group_thread(run.chat, thread);
+            }
+            chase_group_thread_messages.insert((run.chat, run.message));
+        }
+    }
+    for run_id in &request.chase_run_standing {
+        if let Some(run) = runs.get(run_id)
+            && let Some(work) = run.standing_work
+        {
+            standing_works.insert(work);
+            request.read_set.insert_standing_firings(work);
+        }
+    }
+    for (run_id, msg_id) in &request.chase_steer_messages {
+        if let Some(run) = runs.get(run_id) {
+            message_pairs.insert((*msg_id, run.chat));
+            request.read_set.insert_message(*msg_id, run.chat);
+        }
+    }
+
+    // Load requested Messages by (chat, message_id) and (chat, up_to_seq).
+    let mut messages_by_key: HashMap<(Id, Seq), MessageView> = HashMap::new();
+    let mut found_message_pairs: HashSet<(Id, Id)> = HashSet::new();
+    let msg_pair_list: Vec<(Id, Id)> = message_pairs.iter().copied().collect();
+    for chunk in msg_pair_list.chunks(PRELOAD_PAIR_CHUNK) {
+        let mut q = exec.sql();
+        q.non_persistent()
+            .push("SELECT ")
+            .push(MESSAGE_COLUMNS)
+            .push(" FROM proj_messages WHERE ")
+            .where_space()
+            .push("(chat_id, message_id) IN (");
+        for (index, (msg, chat)) in chunk.iter().enumerate() {
+            if index > 0 {
+                q.push(", ");
+            }
+            q.push("(").bind(*chat).push(", ").bind(*msg).push(")");
+        }
+        q.push(")");
+        for row in exec.fetch_all(q).await? {
+            let view = MessageRow::from_db_row(&row)?.into_view()?;
+            found_message_pairs.insert((view.id, view.chat));
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    for (msg, chat) in &message_pairs {
+        if found_message_pairs.contains(&(*msg, *chat)) {
+            continue;
+        }
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(MESSAGE_CURSOR_COLUMNS)
+            .push(" FROM proj_message_cursors WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(*chat)
+            .push(" AND message_id = ")
+            .bind(*msg)
+            .push(" ORDER BY seq ASC LIMIT 1");
+        if let Some(row) = exec.fetch_optional(q).await? {
+            let view = MessageCursorReadRow::from_db_row(&row)?.into_view()?;
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    let cursor_list: Vec<(Id, Seq)> = request.message_cursors.iter().copied().collect();
+    let mut found_cursors: HashSet<(Id, Seq)> = HashSet::new();
+    for chunk in cursor_list.chunks(PRELOAD_PAIR_CHUNK) {
+        let mut q = exec.sql();
+        q.non_persistent()
+            .push("SELECT ")
+            .push(MESSAGE_COLUMNS)
+            .push(" FROM proj_messages WHERE ")
+            .where_space()
+            .push("(chat_id, seq) IN (");
+        for (index, (chat, seq)) in chunk.iter().enumerate() {
+            if index > 0 {
+                q.push(", ");
+            }
+            q.push("(")
+                .bind(*chat)
+                .push(", ")
+                .bind(seq.as_i64())
+                .push(")");
+        }
+        q.push(")");
+        for row in exec.fetch_all(q).await? {
+            let view = MessageRow::from_db_row(&row)?.into_view()?;
+            found_cursors.insert((view.chat, view.seq));
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    for (chat, seq) in &cursor_list {
+        if found_cursors.contains(&(*chat, *seq)) {
+            continue;
+        }
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(MESSAGE_CURSOR_COLUMNS)
+            .push(" FROM proj_message_cursors WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(*chat)
+            .push(" AND seq = ")
+            .bind(seq.as_i64())
+            .push(" LIMIT 1");
+        if let Some(row) = exec.fetch_optional(q).await? {
+            let view = MessageCursorReadRow::from_db_row(&row)?.into_view()?;
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    for (group, msg_id) in &chase_group_thread_messages {
+        if let Some(thread_id) = messages_by_key
+            .values()
+            .filter(|message| message.id == *msg_id && message.chat == *group)
+            .min_by_key(|message| message.seq)
+            .map(|message| message.thread_id.unwrap_or(message.id))
+        {
+            group_threads_to_load.insert((*group, thread_id));
+            request.read_set.insert_group_thread(*group, thread_id);
+        }
+    }
+    let messages_collection = HistoryCollection::preloaded(
+        messages_by_key.into_values(),
+        request.message_scopes.iter().copied(),
+    )
+    .with_complete_cursors(request.message_cursors.iter().copied());
+
+    // Load requested Pages + immutable versions.
+    let mut pages: HashMap<Id, PageRecord> = HashMap::new();
+    let page_list: Vec<Id> = request.sql_pages.iter().copied().collect();
+    for chunk in page_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(PAGE_COLUMNS)
+            .push(" FROM proj_pages WHERE ")
+            .where_space()
+            .push("page_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = PageRow::from_db_row(&row)?.into_view()?;
+            pages.insert(
+                view.id,
+                PageRecord {
+                    view,
+                    versions: HashMap::new(),
+                },
+            );
+        }
+    }
+    if !pages.is_empty() {
+        let found_pages: Vec<Id> = pages.keys().copied().collect();
+        for chunk in found_pages.chunks(PRELOAD_CHUNK) {
+            let ids = id_strings(chunk);
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_VERSION_COLUMNS)
+                .push(" FROM proj_page_versions WHERE ")
+                .where_space()
+                .push("page_id ")
+                .in_strings(&ids);
+            for row in exec.fetch_all(q).await? {
+                let (page_id, version) = PageVersionReadRow::from_db_row(&row)?.into_version()?;
+                if let Some(record) = pages.get_mut(&page_id) {
+                    record.versions.insert(version.version, version);
+                }
+            }
+        }
+    }
+
+    // Load requested historical Questions.
+    let mut questions: HashMap<Id, QuestionView> = HashMap::new();
+    let question_list: Vec<Id> = request.sql_questions.iter().copied().collect();
+    for chunk in question_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(QUESTION_COLUMNS)
+            .push(" FROM proj_questions WHERE ")
+            .where_space()
+            .push("question_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = QuestionReadRow::from_db_row(&row)?.into_view()?;
+            questions.insert(view.question, view);
+        }
+    }
+
+    // Load requested Standing Work firing histories.
+    let mut standing_firings: HashMap<Id, Vec<StandingWorkFireView>> = HashMap::new();
+    for work in standing_works {
+        let mut q = exec.sql();
+        q.push(
+            "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
+             FROM proj_standing_firings WHERE ",
+        )
+        .where_space()
+        .push("work_id = ")
+        .bind(work)
+        .push(" ORDER BY COALESCE(seq, 0) ASC, fired_at ASC, scheduled_at ASC");
+        let rows = exec.fetch_all(q).await?;
+        if !rows.is_empty() {
+            let history = rows
+                .iter()
+                .map(|row| StandingHistoryRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            standing_firings.insert(work, history);
+        }
+    }
+
+    // Load requested Compactions.
+    let mut compactions: HashMap<(Id, Option<Id>, Id), CompactionView> = HashMap::new();
+    for (chat, thread, bot) in &request.sql_compactions {
+        if let Some(view) = read_compaction(exec, *chat, *thread, *bot).await? {
+            compactions.insert((view.chat, view.thread, view.bot), view);
+        }
+    }
+
+    // Load requested Group Threads.
+    let mut group_threads: HashMap<(Id, Id), ThreadView> = HashMap::new();
+    let thread_pairs: Vec<(Id, Id)> = group_threads_to_load.into_iter().collect();
+    for chunk in thread_pairs.chunks(PRELOAD_PAIR_CHUNK) {
+        let mut q = exec.sql();
+        q.non_persistent()
+            .push("SELECT ")
+            .push(THREAD_COLUMNS)
+            .push(" FROM proj_threads WHERE ")
+            .where_space()
+            .push("(group_id, thread_id) IN (");
+        for (index, (group, thread)) in chunk.iter().enumerate() {
+            if index > 0 {
+                q.push(", ");
+            }
+            q.push("(").bind(*group).push(", ").bind(*thread).push(")");
+        }
+        q.push(")");
+        for row in exec.fetch_all(q).await? {
+            let view = ThreadRow::from_db_row(&row)?.into_snapshot()?.thread;
+            group_threads.insert((view.chat, view.id), view);
+        }
+    }
+
+    let mut standing_quiet_checks = BTreeSet::new();
+    for (work, scheduled_at) in &request.standing_quiet_checks {
+        let mut q = exec.sql();
+        q.push("SELECT 1 FROM proj_runs")
+            .indexed_by("proj_runs_standing_quiet")
+            .push(" WHERE ")
+            .where_space()
+            .push("quiet = 1 AND standing_work_id = ")
+            .bind(*work)
+            .push(" AND standing_scheduled_at = ")
+            .bind(*scheduled_at)
+            .push(" LIMIT 1");
+        if exec.fetch_optional(q).await?.is_some() {
+            standing_quiet_checks.insert((*work, *scheduled_at));
+        }
+    }
+
+    Ok(PreloadBatch::from_projection(
+        watermark,
+        request,
+        files.into_values(),
+        run_ids,
+        active_run_ids,
+    )
+    .with_messages(messages_collection)
+    .with_pages(pages)
+    .with_runs(runs)
+    .with_questions(questions)
+    .with_standing_firings(standing_firings)
+    .with_compactions(compactions)
+    .with_group_threads(group_threads)
+    .with_standing_quiet_checks(standing_quiet_checks))
+}
+
+/// Reads every projected row one prompt or recovery history needs inside one
+/// repeatable-read snapshot, with an optional test hook after the Message read.
+pub(crate) async fn read_history_snapshot(
+    exec: &mut DbExec<'_>,
+    request: HistoryRequest,
+    after_messages: &mut (dyn FnMut() -> BoxFuture<'static, ()> + Send),
+) -> Result<HistorySnapshot, StoreError> {
+    let HistoryRequest {
+        run,
+        chat,
+        thread,
+        group,
+        bot,
+        acting,
+        after,
+        cutoff,
+        run_seq,
+        subagent,
+        message_ids,
+        run_ids,
+        include_subagent_catalog,
+    } = request;
+
+    let mut current_q = exec.sql();
+    current_q
+        .push("SELECT ")
+        .push(RUN_COLUMNS)
+        .push(" FROM proj_runs WHERE ")
+        .where_space()
+        .push("run_id = ")
+        .bind(run);
+    let current = exec
+        .fetch_optional(current_q)
+        .await?
+        .ok_or_else(|| corrupt("history snapshot is missing its Run"))?;
+    let current = RunRow::from_db_row(&current)?.into_view()?;
+
+    let expected_thread = thread.filter(|_| group);
+    let thread_key = expected_thread.map(|id| id.to_string()).unwrap_or_default();
+    let mut comp_q = exec.sql();
+    comp_q
+        .push(
+            "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
+             FROM proj_compactions WHERE ",
+        )
+        .where_space()
+        .push("chat_id = ")
+        .bind(chat)
+        .push(" AND thread_key = ")
+        .bind(&thread_key)
+        .push(" AND bot_id = ")
+        .bind(bot)
+        .push(" AND up_to_seq < ")
+        .bind(cutoff.as_i64());
+    let compactions = exec
+        .fetch_all(comp_q)
+        .await?
+        .iter()
+        .map(|row| CompactionRow::from_db_row(row)?.into_view())
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let compaction_up_to = compactions
+        .first()
+        .map(|view| view.up_to_seq)
+        .filter(|up_to| *up_to > after);
+    let (lower_op, lower_seq) = match compaction_up_to {
+        // Keep the single boundary row at `up_to_seq` so `summary_up_to_at`
+        // finds its date while skipping all earlier compacted Messages.
+        Some(up_to) => (" >= ", up_to),
+        None => (" > ", after),
+    };
+    let mut range_q = exec.sql();
+    range_q
+        .push("SELECT ")
+        .push(MESSAGE_COLUMNS)
+        .push(" FROM proj_messages WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(chat);
+    match expected_thread {
+        Some(thread) => {
+            range_q.push(" AND thread_id = ").bind(thread);
+        }
+        None => {
+            range_q.push(" AND thread_id IS NULL");
+        }
+    }
+    range_q
+        .push(" AND seq")
+        .push(lower_op)
+        .bind(lower_seq.as_i64())
+        .push(" AND seq <= ")
+        .bind(cutoff.as_i64())
+        .push(" ORDER BY seq ASC");
+    let mut messages = exec
+        .fetch_all(range_q)
+        .await?
+        .iter()
+        .map(|row| MessageRow::from_db_row(row)?.into_view())
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut seen_messages: HashSet<Id> = messages.iter().map(|message| message.id).collect();
+    let mut extra_ids: Vec<Id> = message_ids
+        .iter()
+        .copied()
+        .filter(|id| !seen_messages.contains(id))
+        .collect();
+    if !seen_messages.contains(&current.message) {
+        extra_ids.push(current.message);
+    }
+    let steer_set: HashSet<Id> = message_ids.iter().copied().collect();
+    let extra_ids = sorted_unique_ids(extra_ids);
+    for chunk in batch_chunks(exec.dialect(), &extra_ids) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(MESSAGE_COLUMNS)
+            .push(" FROM proj_messages WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(chat)
+            .push(" AND message_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let message = MessageRow::from_db_row(&row)?.into_view()?;
+            if message.id != current.message && message.thread_id != expected_thread {
+                continue;
+            }
+            if seen_messages.insert(message.id) {
+                messages.push(message);
+            }
+        }
+    }
+    messages.sort_by_key(|message| message.seq);
+    after_messages().await;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::store::read::run_history_snapshot_hook(run).await;
+
+    let file_ids = sorted_unique_ids(
+        messages
+            .iter()
+            .filter(|message| {
+                compaction_up_to.is_none_or(|up_to| message.seq != up_to)
+                    || steer_set.contains(&message.id)
+                    || message.id == current.message
+            })
+            .filter_map(|message| message.file)
+            .collect(),
+    );
+    let mut files = HashMap::new();
+    for chunk in batch_chunks(exec.dialect(), &file_ids) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(FILE_COLUMNS)
+            .push(" FROM proj_file_scopes WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(chat)
+            .push(" AND file_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let file = FileRow::from_db_row(&row)?.into_view()?;
+            files.insert((file.id, file.chat), file);
+        }
+    }
+
+    let mut runs = HashMap::from([(current.id, current)]);
+    let unique_runs = sorted_unique_ids(run_ids);
+    for chunk in batch_chunks(exec.dialect(), &unique_runs) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(RUN_COLUMNS)
+            .push(" FROM proj_runs WHERE ")
+            .where_space()
+            .push("run_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let run = RunRow::from_db_row(&row)?.into_view()?;
+            runs.insert(run.id, run);
+        }
+    }
+    if let Some(subagent) = subagent {
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(RUN_COLUMNS)
+            .push(" FROM proj_runs WHERE ")
+            .where_space()
+            .push("subagent = ")
+            .bind(subagent)
+            .push(" AND chat_id = ")
+            .bind(chat)
+            .push(" AND bot_id = ")
+            .bind(bot)
+            .push(" AND acting_id = ")
+            .bind(acting)
+            .push(" AND seq < ")
+            .bind(run_seq.as_i64())
+            .push(" ORDER BY seq ASC");
+        for row in exec.fetch_all(q).await? {
+            let run = RunRow::from_db_row(&row)?.into_view()?;
+            runs.insert(run.id, run);
+        }
+    }
+    if include_subagent_catalog {
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(RUN_COLUMNS)
+            .push(" FROM proj_runs WHERE ")
+            .where_space()
+            .push("run_id IN (SELECT r.run_id FROM proj_runs r JOIN proj_messages m ON ")
+            .join_space("m", "r")
+            .push("m.message_id = r.message_id WHERE ")
+            .where_space_of("r")
+            .push("r.chat_id = ")
+            .bind(chat)
+            .push(" AND r.bot_id = ")
+            .bind(bot)
+            .push(" AND r.acting_id = ")
+            .bind(acting)
+            .push(" AND r.subagent IS NOT NULL AND (");
+        if group && let Some(thread) = thread {
+            q.push("m.thread_id = ").bind(thread);
+        } else {
+            q.push("m.thread_id IS NULL");
+        }
+        q.push("))");
+        let mut catalog_anchors = Vec::new();
+        for row in exec.fetch_all(q).await? {
+            let run = RunRow::from_db_row(&row)?.into_view()?;
+            if !seen_messages.contains(&run.message) {
+                catalog_anchors.push(run.message);
+            }
+            runs.insert(run.id, run);
+        }
+        if !catalog_anchors.is_empty() {
+            let anchors = sorted_unique_ids(catalog_anchors);
+            for chunk in batch_chunks(exec.dialect(), &anchors) {
+                let ids = id_strings(chunk);
+                let mut anchor_q = exec.sql();
+                anchor_q
+                    .push("SELECT ")
+                    .push(MESSAGE_COLUMNS)
+                    .push(" FROM proj_messages WHERE ")
+                    .where_space()
+                    .push("chat_id = ")
+                    .bind(chat)
+                    .push(" AND message_id ")
+                    .in_strings(&ids);
+                for row in exec.fetch_all(anchor_q).await? {
+                    let message = MessageRow::from_db_row(&row)?.into_view()?;
+                    if seen_messages.insert(message.id) {
+                        messages.push(message);
+                    }
+                }
+            }
+            messages.sort_by_key(|message| message.seq);
+        }
+    }
+
+    Ok(HistorySnapshot {
+        run,
+        chat,
+        group,
+        bot,
+        acting,
+        cutoff,
+        messages,
+        files,
+        compactions,
+        runs,
+        consumed_messages: message_ids,
+    })
+}
+
+fn push_run_read_select(q: &mut Sql<'_>, detail: bool) {
+    q.push("SELECT ")
+        .push(if detail {
+            RUN_DETAIL_COLUMNS
+        } else {
+            RUN_SUMMARY_COLUMNS
+        })
+        .push(", CASE WHEN proj_runs.status IN (")
+        .push(TERMINAL_RUN_STATUSES)
+        .push(") THEN (SELECT at FROM events WHERE ")
+        .join_space("events", "proj_runs")
+        .push(
+            "seq = proj_runs.usage_seq) END AS finished_at, \
+             m.model_name, m.thinking_level, \
+             CASE WHEN EXISTS(SELECT 1 FROM run_reasoning rr WHERE ",
+        )
+        .join_space("rr", "proj_runs")
+        .push(
+            "rr.run = proj_runs.run_id) THEN 1 ELSE 0 END AS reasoning_present \
+             FROM proj_runs LEFT JOIN run_metadata m ON ",
+        )
+        .join_space("m", "proj_runs")
+        .push("m.run = proj_runs.run_id");
+}
+
+fn push_run_list_filter(q: &mut Sql<'_>, query: &RunListQuery, chat_ids: &[String]) {
+    q.where_space_of("proj_runs")
+        .push("acting_id = ")
+        .bind(query.acting)
+        .push(" AND subagent IS NULL AND chat_id ")
+        .in_json_or_array(chat_ids);
+    if let Some(bot) = query.bot {
+        q.push(" AND bot_id = ").bind(bot);
+    }
+    if let Some(chat) = query.chat {
+        q.push(" AND chat_id = ").bind(chat);
+    }
+    if let Some(thread) = query.thread {
+        q.push(" AND thread_id = ").bind(thread);
+    }
+    if let Some(before) = query.before_seq {
+        q.push(" AND COALESCE(started_seq, seq) < ")
+            .bind(before.as_i64());
+    }
+}
+
+async fn load_run_actions(
+    exec: &mut DbExec<'_>,
+    runs: &mut [RunSnapshot],
+    detail: bool,
+) -> Result<(), StoreError> {
+    if runs.is_empty() {
+        return Ok(());
+    }
+    if detail {
+        let run = runs[0].run.id;
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(ACTION_COLUMNS)
+            .push(" FROM proj_run_actions WHERE ")
+            .where_space()
+            .push("run_id = ")
+            .bind(run)
+            .push(" ORDER BY step, seq, action_id");
+        runs[0].run.actions = exec
+            .fetch_all(q)
+            .await?
+            .iter()
+            .map(|row| ActionRow::from_db_row(row)?.into_view())
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(());
+    }
+    let ids = sorted_unique_ids(runs.iter().map(|snapshot| snapshot.run.id).collect());
+    let mut actions: HashMap<Id, Vec<RunActionTool>> = HashMap::new();
+    for chunk in batch_chunks(exec.dialect(), &ids) {
+        let run_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT run_id, tool, server_id, CASE WHEN tool IN (")
+            .push(FILE_PATH_ACTION_TOOLS)
+            .push(") THEN ")
+            .json_text_field("arguments_json", "path")
+            .push(" ELSE NULL END AS action_path FROM proj_run_actions WHERE ")
+            .where_space()
+            .push("run_id ")
+            .in_strings(&run_ids)
+            .push(" ORDER BY step, seq, action_id");
+        for row in exec.fetch_all(q).await? {
+            let run = row
+                .get_str("run_id")?
+                .parse::<Id>()
+                .map_err(|_| corrupt("projection action Run id"))?;
+            actions.entry(run).or_default().push(RunActionTool {
+                tool: row.get_str("tool")?,
+                server: optional_id(row.get_opt_str("server_id")?)?,
+                path: row.get_opt_str("action_path")?,
+            });
+        }
+    }
+    for snapshot in runs {
+        snapshot.action_tools = actions.remove(&snapshot.run.id).unwrap_or_default();
+    }
+    Ok(())
+}
+
+async fn read_runs(
+    exec: &mut DbExec<'_>,
+    request: RunReadRequest,
+) -> Result<RunSnapshotBatch, StoreError> {
+    let watermark = super::aux::read_last_seq(exec).await?;
+    let mut snapshots = Vec::new();
+    let mut detail = false;
+    match request {
+        RunReadRequest::One(run) => {
+            detail = true;
+            let mut q = exec.sql();
+            push_run_read_select(&mut q, true);
+            q.push(" WHERE ")
+                .where_space_of("proj_runs")
+                .push("run_id = ")
+                .bind(run);
+            if let Some(row) = exec.fetch_optional(q).await? {
+                snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
+            }
+        }
+        RunReadRequest::Ids(ids) => {
+            let ids = sorted_unique_ids(ids);
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let run_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                push_run_read_select(&mut q, false);
+                q.push(" WHERE ")
+                    .where_space_of("proj_runs")
+                    .push("run_id ")
+                    .in_strings(&run_ids);
+                for row in exec.fetch_all(q).await? {
+                    snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
+                }
+            }
+        }
+        RunReadRequest::Children(children) => {
+            let limit = i64::try_from(children.limit)
+                .map_err(|_| corrupt("child Run limit is too large"))?;
+            let mut q = exec.sql();
+            push_run_read_select(&mut q, false);
+            q.push(" WHERE ")
+                .where_space_of("proj_runs")
+                .push("subagent_parent = ")
+                .bind(children.parent)
+                .push(" AND acting_id = ")
+                .bind(children.acting)
+                .push(" AND chat_id = ")
+                .bind(children.chat)
+                .push(" AND subagent IS NOT NULL ORDER BY started_at DESC, seq DESC, run_id DESC LIMIT ")
+                .bind(limit);
+            for row in exec.fetch_all(q).await? {
+                snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
+            }
+        }
+        RunReadRequest::List(query) => {
+            if query.chats.is_empty() {
+                return Ok(RunSnapshotBatch {
+                    runs: Vec::new(),
+                    watermark,
+                });
+            }
+            let chat_ids = id_strings(&query.chats);
+            let terminal_limit = i64::try_from(query.terminal_limit)
+                .map_err(|_| corrupt("Run page limit is too large"))?;
+
+            let mut terminal_q = exec.sql();
+            push_run_read_select(&mut terminal_q, false);
+            terminal_q.push(" WHERE ");
+            push_run_list_filter(&mut terminal_q, &query, &chat_ids);
+            terminal_q
+                .push(" AND status IN (")
+                .push(TERMINAL_RUN_STATUSES)
+                .push(") ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC LIMIT ")
+                .bind(terminal_limit);
+            for row in exec.fetch_all(terminal_q).await? {
+                snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
+            }
+
+            let mut active_q = exec.sql();
+            push_run_read_select(&mut active_q, false);
+            active_q.push(" WHERE ");
+            push_run_list_filter(&mut active_q, &query, &chat_ids);
+            active_q
+                .push(" AND status IN (")
+                .push(ACTIVE_RUN_STATUSES)
+                .push(") ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC");
+            for row in exec.fetch_all(active_q).await? {
+                snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
+            }
+        }
+    }
+    load_run_actions(exec, &mut snapshots, detail).await?;
+    Ok(RunSnapshotBatch {
+        runs: snapshots,
+        watermark,
+    })
+}
+
+async fn read_subagents(
+    exec: &mut DbExec<'_>,
+    query: SubagentQuery,
+) -> Result<SubagentBatch, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT run_id, subagent, chat_id, bot_id, acting_id, origin, seq, started_at, status, ",
+    );
+    if query.active_only {
+        q.push(
+            "subagent_title, CAST(NULL AS TEXT) AS result, CAST(NULL AS TEXT) AS error, \
+             0 AS step_count, 0 AS plan_count, tainted",
+        );
+    } else {
+        q.push("subagent_title, result, error, ")
+            .json_array_len("steps_json")
+            .push(" AS step_count, ")
+            .json_array_len("plan_json")
+            .push(" AS plan_count, tainted");
+    }
+    q.push(" FROM proj_runs");
+    if query.thread.is_some() {
+        q.indexed_by("proj_runs_subagent_thread");
+    }
+    q.push(" WHERE ").where_space().push("subagent IS NOT NULL");
+    if let Some(chat) = query.chat {
+        q.push(" AND chat_id = ").bind(chat);
+    }
+    if let Some(bot) = query.bot {
+        q.push(" AND bot_id = ").bind(bot);
+    }
+    if let Some(acting) = query.acting {
+        q.push(" AND acting_id = ").bind(acting);
+    }
+    if let Some(subagent) = query.subagent {
+        q.push(" AND subagent = ").bind(subagent);
+    }
+    if let Some(thread) = query.thread {
+        match thread {
+            Some(thread) => {
+                q.push(" AND thread_id = ").bind(thread);
+            }
+            None => {
+                q.push(" AND thread_id IS NULL");
+            }
+        }
+    }
+    if query.active_only {
+        q.push(" AND status IN (")
+            .push(ACTIVE_RUN_STATUSES)
+            .push(")");
+    }
+    if query.thread.is_none() || query.limit.is_some() {
+        q.push(" ORDER BY seq DESC, run_id DESC");
+    }
+    if let Some(limit) = query.limit {
+        let limit =
+            i64::try_from(limit).map_err(|_| corrupt("Subagent history limit is too large"))?;
+        q.push(" LIMIT ").bind(limit);
+    }
+    let runs = exec
+        .fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| SubagentReadRow::from_db_row(row)?.into_run())
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SubagentBatch { runs })
+}
+
+async fn read_push_notifications(
+    exec: &mut DbExec<'_>,
+    request: PushNotificationRequest,
+) -> Result<PushNotifications, StoreError> {
+    let mut notifications = PushNotifications::default();
+    let run_ids = sorted_unique_ids(request.runs);
+    for chunk in batch_chunks(exec.dialect(), &run_ids) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push(
+            "SELECT r.run_id, r.chat_id, r.thread_id, r.bot_id, r.acting_id, \
+             r.message_id, r.origin, r.quiet, r.subagent, r.reply_id, \
+             m.reply_to_id AS source_reply_to_id \
+             FROM proj_runs r LEFT JOIN proj_messages m ON ",
+        )
+        .join_space("m", "r")
+        .push("m.message_id = r.message_id WHERE ")
+        .where_space_of("r")
+        .push("r.run_id ")
+        .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let run = PushRun::from_db_row(&row)?;
+            notifications.runs.insert(run.id, run);
+        }
+    }
+
+    let mut messages = request.messages;
+    for run in notifications.runs.values() {
+        messages.push(run.message);
+        if let Some(reply_to) = run.source_reply_to {
+            messages.push(reply_to);
+        }
+        if let Some(reply) = run.reply {
+            messages.push(reply);
+        }
+    }
+    let messages = sorted_unique_ids(messages);
+    for chunk in batch_chunks(exec.dialect(), &messages) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push(
+            "SELECT message_id, chat_id, thread_id, author, mentions_json, reply_to_id \
+             FROM proj_messages WHERE ",
+        )
+        .where_space()
+        .push("message_id ")
+        .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let message = PushMessage::from_db_row(&row)?;
+            notifications.messages.insert(message.id, message);
+        }
+    }
+
+    let mut bots = request.bots;
+    bots.extend(notifications.runs.values().map(|run| run.bot));
+    let bots = sorted_unique_ids(bots);
+    for chunk in batch_chunks(exec.dialect(), &bots) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT entity_id, dto_version, ")
+            .json_text_field("data_json", "entity")
+            .push(" AS entity, ")
+            .json_text_field("data_json", "id")
+            .push(" AS identity, ")
+            .json_text_field("data_json", "name")
+            .push(" AS name, ");
+        match exec.dialect() {
+            Dialect::Sqlite => {
+                q.push(
+                    "CASE WHEN json_type(data_json, '$.name') = 'text' THEN 'string' \
+                     ELSE json_type(data_json, '$.name') END AS name_type",
+                );
+            }
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                q.push("jsonb_typeof(data_json::jsonb -> 'name') AS name_type");
+            }
+        }
+        q.push(" FROM space_entities WHERE ")
+            .where_space()
+            .push("kind = 'bot' AND entity_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let (bot, name) = push_bot_name_from_row(&row)?;
+            notifications.bot_names.insert(bot, name);
+        }
+    }
+
+    Ok(notifications)
+}
+
+async fn read_pending_deliveries(
+    exec: &mut DbExec<'_>,
+    deliveries: PendingDeliveryQuery,
+) -> Result<Vec<RunView>, StoreError> {
+    let PendingDeliveryQuery {
+        bot,
+        chat,
+        acting,
+        cancelled,
+    } = deliveries;
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(RUN_COLUMNS)
+        .push(" FROM proj_runs")
+        .indexed_by("proj_runs_pending_delivery")
+        .push(" WHERE ")
+        .where_space()
+        .push("bot_id = ")
+        .bind(bot);
+    if let Some(chat) = chat {
+        q.push(" AND chat_id = ").bind(chat);
+    }
+    if let Some(acting) = acting {
+        q.push(" AND acting_id = ").bind(acting);
+    }
+    // The partial index carries the terminal statuses; a pump that excludes
+    // stopped children keeps the predicate usable and filters that status out.
+    q.push(" AND subagent IS NOT NULL AND delivered = 0 AND status IN (")
+        .push(TERMINAL_RUN_STATUSES)
+        .push(")");
+    if !cancelled {
+        q.push(" AND status <> 'cancelled'");
+    }
+    q.push(" ORDER BY seq ASC");
+    let mut runs = exec
+        .fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| RunRow::from_db_row(row)?.into_view())
+        .collect::<Result<Vec<_>, _>>()?;
+    for run in &mut runs {
+        let mut anchor_q = exec.sql();
+        anchor_q
+            .push("SELECT thread_id FROM proj_messages WHERE ")
+            .where_space()
+            .push("message_id = ")
+            .bind(run.message)
+            .push(" AND chat_id = ")
+            .bind(run.chat);
+        if let Some(row) = exec.fetch_optional(anchor_q).await?
+            && let Some(thread_id) = row.col_opt_str(0)?
+        {
+            run.thread_id = Some(
+                thread_id
+                    .parse()
+                    .map_err(|_| corrupt("invalid anchor message thread id"))?,
+            );
+        }
+    }
+    Ok(runs)
+}
+
+async fn read_completion_tasks(
+    exec: &mut DbExec<'_>,
+    run: Id,
+) -> Result<CompletionTaskIds, StoreError> {
+    let mut tasks = CompletionTaskIds::default();
+    let mut active_q = exec.sql();
+    active_q
+        .push("SELECT task_id, group_id FROM proj_tasks WHERE ")
+        .where_space()
+        .push("active_run_id = ")
+        .bind(run)
+        .push(" LIMIT 1");
+    if let Some(row) = exec.fetch_optional(active_q).await? {
+        let task = row.col_str(0)?;
+        let group = row.col_str(1)?;
+        let need_source = match exec.dialect() {
+            Dialect::Sqlite => "json_each(d.needs_json) AS need",
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => "json_array_elements_text(d.needs_json::json) AS need(value)",
+        };
+        let mut dep_q = exec.sql();
+        dep_q
+            .push("SELECT d.task_id FROM proj_tasks AS d WHERE ")
+            .where_space_of("d")
+            .push("d.group_id = ")
+            .bind(&group)
+            .push(" AND d.state = 'waiting' AND EXISTS (SELECT 1 FROM ")
+            .push(need_source)
+            .push(" WHERE need.value = ")
+            .bind(&task)
+            .push(") AND NOT EXISTS (SELECT 1 FROM ")
+            .push(need_source)
+            .push(" LEFT JOIN proj_tasks AS completed ON ")
+            .join_space("completed", "d")
+            .push("completed.task_id = need.value WHERE need.value <> ")
+            .bind(&task)
+            .push(
+                " AND (completed.task_id IS NULL OR completed.state <> 'completed')) \
+                 ORDER BY d.task_id",
+            );
+        let dependents = exec
+            .fetch_all(dep_q)
+            .await?
+            .into_iter()
+            .map(|row| required_id(row.col_str(0)?))
+            .collect::<Result<Vec<_>, _>>()?;
+        tasks.active = Some(required_id(task)?);
+        tasks.dependents = dependents;
+    }
+    Ok(tasks)
+}
+
+async fn read_run_status_counts(exec: &mut DbExec<'_>) -> Result<RunStatusCounts, StoreError> {
+    let mut counts = RunStatusCounts::default();
+    let mut q = exec.sql();
+    q.push("SELECT status, COUNT(*) AS count FROM proj_runs")
+        .where_space_only()
+        .push(" GROUP BY status");
+    for row in exec.fetch_all(q).await? {
+        let (status, count) = run_status_count_from_row(&row)?;
+        match status {
+            RunStatus::Queued => counts.queued = count,
+            RunStatus::Running => counts.running = count,
+            RunStatus::Waiting => counts.waiting = count,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {}
+        }
+    }
+    Ok(counts)
+}
+
+async fn read_metrics(exec: &mut DbExec<'_>) -> Result<ProjectionMetrics, StoreError> {
+    let status = read_run_status_counts(exec).await?;
+    let mut approvals_q = exec.sql();
+    approvals_q
+        .push("SELECT COUNT(*) FROM proj_approvals WHERE ")
+        .where_space()
+        .push("decided IS NULL");
+    let approvals_pending = u64::try_from(exec.fetch_i64(approvals_q).await?)
+        .map_err(|_| corrupt("projected Approval count is negative"))?;
+
+    let mut recent_q = exec.sql();
+    recent_q
+        .push(
+            "SELECT run_id, bot_id, status, seq, started_seq, usage_seq, \
+             usage_uncached_input, usage_cache_read, usage_cache_write, \
+             usage_output, usage_reasoning FROM proj_runs",
+        )
+        .where_space_only()
+        .push(" ORDER BY seq DESC LIMIT 10");
+    let recent_runs = exec
+        .fetch_all(recent_q)
+        .await?
+        .iter()
+        .map(ProjectionRecentRun::from_db_row)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(ProjectionMetrics {
+        queued: status.queued,
+        running: status.running,
+        waiting: status.waiting,
+        approvals_pending,
+        recent_runs,
+    })
+}
+
+async fn read_bot_replied_since(
+    exec: &mut DbExec<'_>,
+    query: BotReplyQuery,
+) -> Result<bool, StoreError> {
+    // A repeated Message ID keeps every Bot write as its own cursor row, so a
+    // later human rewrite of the same ID cannot hide an earlier Bot reply.
+    let mut q = exec.sql();
+    q.push("SELECT EXISTS(SELECT 1 FROM proj_message_cursors WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(query.chat);
+    match query.thread {
+        Some(thread) => {
+            q.push(" AND thread_id = ").bind(thread);
+        }
+        None => {
+            q.push(" AND thread_id IS NULL");
+        }
+    }
+    q.push(" AND seq > ")
+        .bind(query.after.as_i64())
+        .push(" AND seq <= ")
+        .bind(query.upto.as_i64())
+        .push(" AND bot_id IS NOT NULL)");
+    Ok(exec.fetch_bool(q).await?)
+}
+
+async fn read_handoff_count(
+    exec: &mut DbExec<'_>,
+    request: HandoffBudgetRequest,
+) -> Result<u64, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT COUNT(*) FROM proj_message_cursors WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(request.chat);
+    match request.thread {
+        Some(thread) => {
+            q.push(" AND thread_id = ").bind(thread);
+        }
+        None => {
+            q.push(" AND thread_id IS NULL");
+        }
+    }
+    q.push(
+        " AND handoff_json IS NOT NULL \
+         AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors WHERE ",
+    )
+    .where_space()
+    .push("chat_id = ")
+    .bind(request.chat);
+    match request.thread {
+        Some(thread) => {
+            q.push(" AND thread_id = ").bind(thread);
+        }
+        None => {
+            q.push(" AND thread_id IS NULL");
+        }
+    }
+    q.push(" AND bot_id IS NULL)");
+    total(exec.fetch_i64(q).await?)
+}
+
+async fn read_lane_runs(
+    exec: &mut DbExec<'_>,
+    query: LaneRunQuery,
+) -> Result<LaneRuns, StoreError> {
+    let (queued, active_run) = match query.subagent {
+        Some(subagent) => {
+            let mut queued_q = exec.sql();
+            queued_q
+                .push("SELECT run_id FROM proj_runs")
+                .indexed_by("proj_runs_active_subagent")
+                .push(" WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(query.bot)
+                .push(" AND subagent = ")
+                .bind(subagent)
+                .push(
+                    " AND subagent IS NOT NULL \
+                     AND status IN ('queued', 'running', 'waiting') AND status = 'queued' \
+                     ORDER BY seq ASC LIMIT 1",
+                );
+            let queued_id = exec.fetch_opt_str(queued_q).await?;
+
+            let mut active_q = exec.sql();
+            active_q
+                .push("SELECT run_id FROM proj_runs")
+                .indexed_by("proj_runs_active_subagent")
+                .push(" WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(query.bot)
+                .push(" AND subagent = ")
+                .bind(subagent)
+                .push(
+                    " AND subagent IS NOT NULL \
+                     AND status IN ('queued', 'running', 'waiting') \
+                     AND status IN ('running', 'waiting') \
+                     ORDER BY seq ASC LIMIT 1",
+                );
+            let active_id = exec.fetch_opt_str(active_q).await?;
+            (parse_id(queued_id)?, parse_id(active_id)?)
+        }
+        None => {
+            let mut queued_q = exec.sql();
+            queued_q
+                .push("SELECT run_id FROM proj_runs")
+                .indexed_by("proj_runs_active_bot")
+                .push(" WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(query.bot)
+                .push(
+                    " AND subagent IS NULL \
+                     AND status IN ('queued', 'running') AND status = 'queued' \
+                     ORDER BY seq ASC LIMIT 1",
+                );
+            let queued_id = exec.fetch_opt_str(queued_q).await?;
+            // A Main lane does not block its own queue on a working Run.
+            (parse_id(queued_id)?, None)
+        }
+    };
+    Ok(LaneRuns { queued, active_run })
+}
+
+async fn read_active_subagent_runs(
+    exec: &mut DbExec<'_>,
+    bot: Id,
+) -> Result<Vec<ActiveSubagentRun>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT run_id, subagent FROM proj_runs")
+        .indexed_by("proj_runs_active_subagent")
+        .push(" WHERE ")
+        .where_space()
+        .push("bot_id = ")
+        .bind(bot)
+        .push(
+            " AND subagent IS NOT NULL \
+             AND status IN ('queued', 'running', 'waiting') \
+             ORDER BY seq ASC",
+        );
+    exec.fetch_all(q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ActiveSubagentRun {
+                run: required_id(row.col_str(0)?)?,
+                subagent: required_id(row.col_str(1)?)?,
+            })
+        })
+        .collect()
+}
+
+async fn read_delivery_context(
+    exec: &mut DbExec<'_>,
+    query: DeliveryContextQuery,
+) -> Result<DeliveryContext, StoreError> {
+    let mut active_q = exec.sql();
+    active_q
+        .push("SELECT run_id FROM proj_runs")
+        .indexed_by("proj_runs_active_bot")
+        .push(" WHERE ")
+        .where_space()
+        .push("bot_id = ")
+        .bind(query.bot)
+        .push(" AND subagent IS NULL AND status IN ('queued', 'running') AND chat_id = ")
+        .bind(query.chat)
+        .push(" AND acting_id = ")
+        .bind(query.acting);
+    let active_runs = exec
+        .fetch_all(active_q)
+        .await?
+        .into_iter()
+        .map(|row| required_id(row.col_str(0)?))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let deliveries_since_user = if query.include_budget {
+        let mut user_q = exec.sql();
+        user_q
+            .push("SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(query.chat);
+        match query.thread {
+            Some(thread) => {
+                user_q.push(" AND thread_id = ").bind(thread);
+            }
+            None => {
+                user_q.push(" AND thread_id IS NULL");
+            }
+        }
+        user_q.push(" AND bot_id IS NULL");
+        let last_user = exec.fetch_i64(user_q).await?;
+
+        let mut count_q = exec.sql();
+        count_q
+            .push("SELECT COUNT(*) FROM proj_runs AS r")
+            .indexed_by("proj_runs_chat_seq")
+            .push(" WHERE ")
+            .where_space_of("r")
+            .push("r.chat_id = ")
+            .bind(query.chat)
+            .push(" AND r.seq > ")
+            .bind(last_user)
+            .push(" AND r.bot_id = ")
+            .bind(query.bot)
+            .push(" AND r.acting_id = ")
+            .bind(query.acting)
+            .push(
+                " AND r.origin = 'subagent_delivery' \
+                 AND (SELECT c.thread_id FROM proj_message_cursors AS c WHERE ",
+            )
+            .join_space("c", "r")
+            .push(
+                "c.chat_id = r.chat_id AND c.message_id = r.message_id \
+                 ORDER BY c.seq ASC LIMIT 1)",
+            );
+        match query.thread {
+            Some(thread) => {
+                count_q.push(" = ").bind(thread);
+            }
+            None => {
+                count_q.push(" IS NULL");
+            }
+        }
+        total(exec.fetch_i64(count_q).await?)?
+    } else {
+        0
+    };
+
+    Ok(DeliveryContext {
+        active_runs,
+        deliveries_since_user,
+    })
+}
+
+async fn read_queue_place(
+    exec: &mut DbExec<'_>,
+    query: QueuePlaceQuery,
+) -> Result<u32, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT COUNT(*) FROM proj_runs")
+        .indexed_by("proj_runs_active_bot")
+        .push(" WHERE ")
+        .where_space()
+        .push("bot_id = ")
+        .bind(query.bot)
+        .push(" AND subagent IS NULL AND status IN ('queued', 'running') AND seq < ")
+        .bind(query.before.as_i64());
+    let active = exec.fetch_i64(q).await?;
+    active
+        .checked_add(1)
+        .and_then(|place| u32::try_from(place).ok())
+        .ok_or_else(|| corrupt("queue place is out of range"))
+}
+
+async fn read_active_task_for_run(
+    exec: &mut DbExec<'_>,
+    run: Id,
+) -> Result<Option<Id>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT task_id FROM proj_tasks")
+        .indexed_by("proj_tasks_active_run")
+        .push(" WHERE ")
+        .where_space()
+        .push("active_run_id = ")
+        .bind(run)
+        .push(" LIMIT 1");
+    parse_id(exec.fetch_opt_str(q).await?)
+}
+
+async fn read_steer_messages(
+    exec: &mut DbExec<'_>,
+    chat: Id,
+    message_ids: Vec<Id>,
+) -> Result<SteerMessages, StoreError> {
+    let mut messages = HashMap::new();
+    let mut file_ids = Vec::new();
+    let unique_messages = sorted_unique_ids(message_ids);
+    for chunk in batch_chunks(exec.dialect(), &unique_messages) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(MESSAGE_COLUMNS)
+            .push(" FROM proj_messages WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(chat)
+            .push(" AND message_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let message = MessageRow::from_db_row(&row)?.into_view()?;
+            if let Some(file) = message.file {
+                file_ids.push(file);
+            }
+            messages.insert(message.id, message);
+        }
+    }
+    let mut files = HashMap::new();
+    let unique_files = sorted_unique_ids(file_ids);
+    for chunk in batch_chunks(exec.dialect(), &unique_files) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(FILE_COLUMNS)
+            .push(" FROM proj_file_scopes WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(chat)
+            .push(" AND file_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let file = FileRow::from_db_row(&row)?.into_view()?;
+            files.insert(file.id, file);
+        }
+    }
+    Ok(SteerMessages { messages, files })
+}
+
+async fn read_standing_active_runs(
+    exec: &mut DbExec<'_>,
+    work: Option<Id>,
+) -> Result<Vec<Id>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT run_id FROM proj_runs")
+        .indexed_by("proj_runs_standing_active")
+        .push(" WHERE ")
+        .where_space()
+        .push("origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')");
+    if let Some(work) = work {
+        q.push(" AND standing_work_id = ").bind(work);
+    }
+    q.push(" ORDER BY seq ASC");
+    exec.fetch_all(q)
+        .await?
+        .into_iter()
+        .map(|row| required_id(row.col_str(0)?))
+        .collect()
+}
+
+async fn read_standing_occurrence(
+    exec: &mut DbExec<'_>,
+    work: Id,
+    scheduled_at: Timestamp,
+) -> Result<StandingOccurrence, StoreError> {
+    let mut firing_q = exec.sql();
+    firing_q
+        .push(
+            "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
+             FROM proj_standing_firings WHERE ",
+        )
+        .where_space()
+        .push("work_id = ")
+        .bind(work)
+        .push(" AND scheduled_at = ")
+        .bind(scheduled_at)
+        .push(" LIMIT 1");
+    let firing = exec
+        .fetch_optional(firing_q)
+        .await?
+        .as_ref()
+        .map(|row| StandingHistoryRow::from_db_row(row)?.into_view())
+        .transpose()?;
+
+    let mut check_q = exec.sql();
+    check_q
+        .push("SELECT run_id FROM proj_runs")
+        .indexed_by("proj_runs_standing_quiet")
+        .push(" WHERE ")
+        .where_space()
+        .push("quiet = 1 AND standing_work_id = ")
+        .bind(work)
+        .push(" AND standing_scheduled_at = ")
+        .bind(scheduled_at)
+        .push(" ORDER BY seq ASC LIMIT 1");
+    let check_id = exec.fetch_opt_str(check_q).await?;
+    Ok(StandingOccurrence {
+        firing,
+        check_run: parse_id(check_id)?,
+    })
+}
+
+async fn read_standing_handled_occurrences(
+    exec: &mut DbExec<'_>,
+    work: Id,
+    from: Timestamp,
+    until: Option<Timestamp>,
+) -> Result<BTreeSet<Timestamp>, StoreError> {
+    let mut fired_q = exec.sql();
+    fired_q
+        .push("SELECT scheduled_at FROM proj_standing_firings WHERE ")
+        .where_space()
+        .push("work_id = ")
+        .bind(work)
+        .push(" AND scheduled_at >= ")
+        .bind(from);
+    if let Some(until) = until {
+        fired_q.push(" AND scheduled_at <= ").bind(until);
+    }
+    let fired = exec.fetch_all(fired_q).await?;
+
+    let mut checked_q = exec.sql();
+    checked_q
+        .push("SELECT DISTINCT standing_scheduled_at FROM proj_runs")
+        .indexed_by("proj_runs_standing_quiet")
+        .push(" WHERE ")
+        .where_space()
+        .push("quiet = 1 AND standing_work_id = ")
+        .bind(work)
+        .push(" AND standing_scheduled_at >= ")
+        .bind(from);
+    if let Some(until) = until {
+        checked_q.push(" AND standing_scheduled_at <= ").bind(until);
+    }
+    let checked = exec.fetch_all(checked_q).await?;
+
+    let mut handled = BTreeSet::new();
+    for row in fired.into_iter().chain(checked) {
+        let micros = row.col_i64(0)?;
+        let timestamp = Timestamp::from_microseconds(micros)
+            .ok_or_else(|| corrupt("Standing Work occurrence timestamp is out of range"))?;
+        handled.insert(timestamp);
+    }
+    Ok(handled)
+}
+
+async fn read_standing_unfired_checks(exec: &mut DbExec<'_>) -> Result<Vec<Id>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT r.run_id FROM proj_runs AS r")
+        .indexed_by("proj_runs_standing_quiet")
+        .push(" WHERE ")
+        .where_space_of("r")
+        .push("r.quiet = 1 AND r.status IN (")
+        .push(TERMINAL_RUN_STATUSES)
+        .push(
+            ") AND r.standing_work_id IS NOT NULL \
+             AND r.standing_scheduled_at IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM proj_standing_firings AS f WHERE ",
+        )
+        .join_space("f", "r")
+        .push(
+            "f.work_id = r.standing_work_id AND f.scheduled_at = r.standing_scheduled_at) \
+             ORDER BY r.seq ASC",
+        );
+    exec.fetch_all(q)
+        .await?
+        .into_iter()
+        .map(|row| required_id(row.col_str(0)?))
+        .collect()
+}
+
+async fn read_wakeup_hydration(
+    exec: &mut DbExec<'_>,
+    request: WakeupHydrationRequest,
+) -> Result<WakeupHydration, StoreError> {
+    let mut hydration = WakeupHydration::default();
+    let work_ids = sorted_unique_ids(request.work_ids);
+    for chunk in batch_chunks(exec.dialect(), &work_ids) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT work_id, scheduled_at FROM proj_standing_firings WHERE ")
+            .where_space()
+            .push("work_id ")
+            .in_strings(&ids)
+            .push(" ORDER BY scheduled_at ASC");
+        for row in exec.fetch_all(q).await? {
+            let work = required_id(row.col_str(0)?)?;
+            let at = Timestamp::from_microseconds(row.col_i64(1)?)
+                .ok_or_else(|| corrupt("Standing Work firing scheduled_at is out of range"))?;
+            hydration.standing_firings.entry(work).or_default().push(at);
+        }
+    }
+
+    let mut quiet_q = exec.sql();
+    quiet_q
+        .push(
+            "SELECT run_id, standing_work_id, bot_id, chat_id, standing_scheduled_at \
+             FROM proj_runs",
+        )
+        .indexed_by("proj_runs_standing_quiet")
+        .push(" WHERE ")
+        .where_space()
+        .push(
+            "quiet = 1 AND standing_work_id IS NOT NULL \
+             AND standing_scheduled_at IS NOT NULL \
+             ORDER BY seq ASC",
+        );
+    for row in exec.fetch_all(quiet_q).await? {
+        let scheduled_at = Timestamp::from_microseconds(row.col_i64(4)?)
+            .ok_or_else(|| corrupt("Standing Work quiet run scheduled_at is out of range"))?;
+        hydration.quiet_runs.push(WakeupQuietRun {
+            run: required_id(row.col_str(0)?)?,
+            work: required_id(row.col_str(1)?)?,
+            bot: required_id(row.col_str(2)?)?,
+            chat: required_id(row.col_str(3)?)?,
+            scheduled_at,
+        });
+    }
+
+    Ok(hydration)
+}
+
+async fn read_thread(
+    exec: &mut DbExec<'_>,
+    group: Option<Id>,
+    thread: Id,
+) -> Result<Option<ThreadView>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(THREAD_COLUMNS)
+        .push(" FROM proj_threads WHERE ")
+        .where_space();
+    if let Some(group) = group {
+        q.push("group_id = ").bind(group).push(" AND ");
+    }
+    q.push("thread_id = ").bind(thread).push(" LIMIT 1");
+    exec.fetch_optional(q)
+        .await?
+        .as_ref()
+        .map(|row| Ok(ThreadRow::from_db_row(row)?.into_snapshot()?.thread))
+        .transpose()
+}
+
+async fn read_files_in_scope(
+    exec: &mut DbExec<'_>,
+    chat: Id,
+    file_ids: Vec<Id>,
+) -> Result<HashMap<Id, FileView>, StoreError> {
+    let mut files = HashMap::new();
+    let ids = sorted_unique_ids(file_ids);
+    for chunk in batch_chunks(exec.dialect(), &ids) {
+        let id_strs = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(FILE_COLUMNS)
+            .push(" FROM proj_file_scopes WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(chat)
+            .push(" AND file_id ")
+            .in_strings(&id_strs);
+        for row in exec.fetch_all(q).await? {
+            let view = FileRow::from_db_row(&row)?.into_view()?;
+            files.insert(view.id, view);
+        }
+    }
+    Ok(files)
+}
+
+async fn read_compaction(
+    exec: &mut DbExec<'_>,
+    chat: Id,
+    thread: Option<Id>,
+    bot: Id,
+) -> Result<Option<CompactionView>, StoreError> {
+    let thread_key = thread.map(|id| id.to_string()).unwrap_or_default();
+    let mut q = exec.sql();
+    q.push(
+        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
+         FROM proj_compactions WHERE ",
+    )
+    .where_space()
+    .push("chat_id = ")
+    .bind(chat)
+    .push(" AND thread_key = ")
+    .bind(&thread_key)
+    .push(" AND bot_id = ")
+    .bind(bot)
+    .push(" LIMIT 1");
+    exec.fetch_optional(q)
+        .await?
+        .as_ref()
+        .map(|row| CompactionRow::from_db_row(row)?.into_view())
+        .transpose()
+}
+
+async fn read_questions_in(
+    exec: &mut DbExec<'_>,
+    chat: Id,
+) -> Result<Vec<QuestionView>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(QUESTION_COLUMNS)
+        .push(" FROM proj_questions WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(chat)
+        .push(" ORDER BY seq ASC");
+    exec.fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| QuestionReadRow::from_db_row(row)?.into_view())
+        .collect()
+}
+
+async fn read_question(
+    exec: &mut DbExec<'_>,
+    question: Id,
+) -> Result<Option<QuestionView>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(QUESTION_COLUMNS)
+        .push(" FROM proj_questions WHERE ")
+        .where_space()
+        .push("question_id = ")
+        .bind(question)
+        .push(" LIMIT 1");
+    exec.fetch_optional(q)
+        .await?
+        .as_ref()
+        .map(|row| QuestionReadRow::from_db_row(row)?.into_view())
+        .transpose()
+}
+
+async fn read_approval(
+    exec: &mut DbExec<'_>,
+    approval: Id,
+) -> Result<Option<ApprovalView>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT card_json FROM proj_approvals WHERE ")
+        .where_space()
+        .push("approval_id = ")
+        .bind(approval)
+        .push(" LIMIT 1");
+    exec.fetch_opt_str(q)
+        .await?
+        .map(|json| {
+            let dto: ApprovalCardDto = serde_json::from_str(&json)
+                .map_err(|error| corrupt(format!("invalid approval card json: {error}")))?;
+            Ok(ApprovalView::from(dto))
+        })
+        .transpose()
+}
+
+async fn read_bot_affected_groups(exec: &mut DbExec<'_>, bot: Id) -> Result<Vec<Id>, StoreError> {
+    let bot_id = bot.to_string();
+    let author = serde_json::to_string(&Author::Bot(bot))
+        .map_err(|error| corrupt(format!("invalid bot author json: {error}")))?;
+    let mut groups = BTreeSet::new();
+
+    let mut activity_q = exec.sql();
+    activity_q
+        .push("SELECT DISTINCT group_id FROM proj_group_bot_activity WHERE ")
+        .where_space()
+        .push("bot_id = ")
+        .bind(&bot_id);
+    for row in exec.fetch_all(activity_q).await? {
+        groups.insert(required_id(row.col_str(0)?)?);
+    }
+
+    let mut msg_q = exec.sql();
+    msg_q
+        .push("SELECT DISTINCT chat_id FROM proj_messages WHERE ")
+        .where_space()
+        .push("author = ")
+        .bind(&author);
+    for row in exec.fetch_all(msg_q).await? {
+        groups.insert(required_id(row.col_str(0)?)?);
+    }
+
+    let handoff_like = format!("%{bot_id}%");
+    let mut handoff_q = exec.sql();
+    handoff_q
+        .push("SELECT chat_id, handoff_json FROM proj_messages WHERE ")
+        .where_space()
+        .push("handoff_json IS NOT NULL AND handoff_json LIKE ")
+        .bind(&handoff_like);
+    for row in exec.fetch_all(handoff_q).await? {
+        let chat = row.col_str(0)?;
+        let handoff_json = row.col_str(1)?;
+        let handoff: neha::record::Handoff = serde_json::from_str(&handoff_json)
+            .map_err(|error| corrupt(format!("invalid message handoff json: {error}")))?;
+        if handoff.path.contains(&bot) {
+            groups.insert(required_id(chat)?);
+        }
+    }
+
+    let mut file_q = exec.sql();
+    file_q
+        .push("SELECT DISTINCT chat_id FROM proj_file_scopes WHERE ")
+        .where_space()
+        .push("author = ")
+        .bind(&author);
+    for row in exec.fetch_all(file_q).await? {
+        groups.insert(required_id(row.col_str(0)?)?);
+    }
+
+    Ok(groups.into_iter().collect())
+}
+
+async fn read_standing_history(
+    exec: &mut DbExec<'_>,
+    work: Id,
+    limit: usize,
+) -> Result<Option<Vec<StandingWorkFireView>>, StoreError> {
+    let mut legacy_q = exec.sql();
+    legacy_q
+        .push("SELECT COUNT(*) FROM proj_standing_firings WHERE ")
+        .where_space()
+        .push("work_id = ")
+        .bind(work)
+        .push(" AND seq IS NULL");
+    if exec.fetch_i64(legacy_q).await? != 0 {
+        return Ok(None);
+    }
+    let limit = read_limit(Some(limit))?.expect("a Standing Work history limit");
+    let mut q = exec.sql();
+    q.push(
+        "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
+         FROM proj_standing_firings WHERE ",
+    )
+    .where_space()
+    .push("work_id = ")
+    .bind(work)
+    .push(" ORDER BY seq DESC, fired_at DESC, scheduled_at DESC LIMIT ")
+    .bind(limit);
+    exec.fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| StandingHistoryRow::from_db_row(row)?.into_view())
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+async fn read_standing_baseline(
+    exec: &mut DbExec<'_>,
+    request: StandingBaselineRequest,
+) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
+    if request.comparable_identity().is_none() {
+        return Ok(None);
+    }
+    let scheduled_at = request.scheduled_at.as_microseconds();
+    let mut runs_q = exec.sql();
+    runs_q
+        .push(
+            "SELECT run_id, actions_json, standing_command, standing_interval, \
+             standing_generation, standing_manual FROM proj_runs WHERE ",
+        )
+        .where_space()
+        .push("standing_work_id = ")
+        .bind(request.work)
+        .push(" AND run_id <> ")
+        .bind(request.current_run)
+        .push(
+            " AND quiet = 1 AND status IN ('succeeded', 'failed') \
+             AND (standing_scheduled_at < ",
+        )
+        .bind(scheduled_at)
+        .push(" OR (standing_scheduled_at = ")
+        .bind(scheduled_at)
+        .push(" AND seq < ")
+        .bind(request.seq.as_i64())
+        .push(")) ORDER BY standing_scheduled_at DESC, seq DESC");
+    let rows = exec.fetch_all(runs_q).await?;
+
+    let mut outcomes_q = exec.sql();
+    outcomes_q
+        .push("SELECT outcome_json FROM proj_standing_firings WHERE ")
+        .where_space()
+        .push("work_id = ")
+        .bind(request.work);
+    let outcomes = exec
+        .fetch_all(outcomes_q)
+        .await?
+        .into_iter()
+        .map(|row| row.col_str(0))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut candidates = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let Ok(candidate) = StandingBaselineCandidateRow::from_db_row(row) else {
+            return Ok(None);
+        };
+        candidates.push(candidate);
+    }
+    Ok(standing_baseline_from_rows(candidates, outcomes, &request))
+}
+
+async fn search_messages(
+    exec: &mut DbExec<'_>,
+    search: MessageSearch,
+) -> Result<Vec<MessageView>, StoreError> {
+    if search.chats.is_empty() || search.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let chats = sorted_unique_ids(search.chats);
+    let limit = read_limit(Some(search.limit))?.expect("a nonzero search limit");
+    let mut rows = Vec::new();
+    match exec.dialect() {
+        Dialect::Sqlite => {
+            let use_fts = search.query.chars().count() >= 3;
+            let fts_query = use_fts.then(|| sqlite_fts_query(&search.query));
+            // One indexed Conversation scan at a time keeps ORDER BY seq DESC on
+            // (chat_id, seq DESC); a multi-Chat ORDER BY would need a temporary sort.
+            for chat in &chats {
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(MESSAGE_COLUMNS)
+                    .push(" FROM proj_messages WHERE ");
+                if let Some(ref fts) = fts_query {
+                    q.push(
+                        "rowid IN (SELECT rowid FROM proj_messages_fts \
+                         WHERE proj_messages_fts MATCH ",
+                    )
+                    .bind(fts.as_str())
+                    .push(") AND instr(text_folded, ")
+                    .bind(search.query.as_str())
+                    .push(") > 0 AND chat_id = ")
+                    .bind(*chat);
+                } else {
+                    q.push("chat_id = ")
+                        .bind(*chat)
+                        .push(" AND instr(text_folded, ")
+                        .bind(search.query.as_str())
+                        .push(") > 0");
+                }
+                if search.files_only {
+                    q.push(" AND file_id IS NOT NULL");
+                }
+                if let Some(since) = search.since {
+                    q.push(" AND at >= ").bind(since);
+                }
+                if let Some(until) = search.until {
+                    q.push(" AND at <= ").bind(until);
+                }
+                q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+                for row in exec.fetch_all(q).await? {
+                    rows.push(MessageRow::from_db_row(&row)?);
+                }
+            }
+        }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            let chat_ids = id_strings(&chats);
+            let pattern = search_like_pattern(&search.query);
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(MESSAGE_COLUMNS)
+                .push(" FROM proj_messages WHERE ")
+                .where_space()
+                .push("chat_id ")
+                .in_strings(&chat_ids)
+                .push(" AND text_folded LIKE ")
+                .bind(pattern.as_str())
+                .push(" ESCAPE '\\'");
+            if search.files_only {
+                q.push(" AND file_id IS NOT NULL");
+            }
+            if let Some(since) = search.since {
+                q.push(" AND at >= ").bind(since);
+            }
+            if let Some(until) = search.until {
+                q.push(" AND at <= ").bind(until);
+            }
+            q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+            for row in exec.fetch_all(q).await? {
+                rows.push(MessageRow::from_db_row(&row)?);
+            }
+        }
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row.seq));
+    rows.truncate(search.limit);
+    rows.into_iter().map(MessageRow::into_view).collect()
+}
+
+fn push_search_files_select(q: &mut Sql<'_>) {
+    q.push("SELECT ")
+        .push(FILE_COLUMNS)
+        .push(", (SELECT message_id FROM proj_messages WHERE ")
+        .join_space("proj_messages", "proj_files")
+        .push(
+            "chat_id = proj_files.chat_id AND file_id = proj_files.file_id \
+             ORDER BY seq ASC LIMIT 1) AS carrier_message_id \
+             FROM proj_files WHERE ",
+        )
+        .where_space();
+}
+
+fn push_search_files_tail<'a>(
+    q: &mut Sql<'a>,
+    pattern: &'a str,
+    since: Option<Timestamp>,
+    until: Option<Timestamp>,
+    limit: i64,
+) {
+    q.push(" AND name_folded LIKE ")
+        .bind(pattern)
+        .push(" ESCAPE '\\'");
+    if let Some(since) = since {
+        q.push(" AND at >= ").bind(since);
+    }
+    if let Some(until) = until {
+        q.push(" AND at <= ").bind(until);
+    }
+    q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+}
+
+async fn search_files(
+    exec: &mut DbExec<'_>,
+    search: FileSearch,
+) -> Result<Vec<FileSearchMatch>, StoreError> {
+    if search.chats.is_empty() || search.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let chats = sorted_unique_ids(search.chats);
+    let limit = read_limit(Some(search.limit))?.expect("a nonzero search limit");
+    let pattern = search_like_pattern(&search.query);
+    let mut rows = Vec::with_capacity(search.limit);
+    match exec.dialect() {
+        Dialect::Sqlite => {
+            for chat in &chats {
+                let mut q = exec.sql();
+                push_search_files_select(&mut q);
+                q.push("chat_id = ").bind(*chat);
+                push_search_files_tail(&mut q, &pattern, search.since, search.until, limit);
+                for candidate in exec.fetch_all(q).await? {
+                    let carrier = candidate.get_opt_str("carrier_message_id")?;
+                    rows.push((FileRow::from_db_row(&candidate)?, carrier));
+                }
+            }
+        }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            let chat_ids = id_strings(&chats);
+            let mut q = exec.sql();
+            push_search_files_select(&mut q);
+            q.push("chat_id ").in_strings(&chat_ids);
+            push_search_files_tail(&mut q, &pattern, search.since, search.until, limit);
+            for candidate in exec.fetch_all(q).await? {
+                let carrier = candidate.get_opt_str("carrier_message_id")?;
+                rows.push((FileRow::from_db_row(&candidate)?, carrier));
+            }
+        }
+    }
+    rows.sort_by_key(|(file, _)| std::cmp::Reverse(file.seq));
+    rows.truncate(search.limit);
+
+    let carrier_ids: Vec<String> = rows
+        .iter()
+        .filter_map(|(_, carrier)| carrier.clone())
+        .collect();
+    let mut carriers = HashMap::new();
+    for chunk in batch_chunks(exec.dialect(), &carrier_ids) {
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(MESSAGE_COLUMNS)
+            .push(" FROM proj_messages WHERE ")
+            .where_space()
+            .push("message_id ")
+            .in_strings(chunk);
+        for row in exec.fetch_all(q).await? {
+            let message = MessageRow::from_db_row(&row)?.into_view()?;
+            carriers.insert(message.id.to_string(), message);
+        }
+    }
+    rows.into_iter()
+        .map(|(file, carrier)| {
+            Ok(FileSearchMatch {
+                file: file.into_view()?,
+                carrier: carrier.and_then(|id| carriers.remove(&id)),
+            })
+        })
+        .collect()
+}
+
+/// Searches one Conversation's projection rows for every folded word.
+///
+/// A Message matches when its own text holds every word, or when the File it
+/// carried does. The File branch joins the carrier's row, so one ORDER BY and
+/// one LIMIT cover both and a page never skips a carrier.
+async fn search_conversation_history(
+    exec: &mut DbExec<'_>,
+    request: HistorySearchRequest,
+) -> Result<Vec<MessageView>, StoreError> {
+    let limit = read_limit(Some(request.limit))?.expect("a history search limit");
+    let mut q = exec.sql();
+    q.non_persistent()
+        .push("SELECT ")
+        .push(MESSAGE_COLUMNS)
+        .push(" FROM proj_messages WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(request.chat);
+
+    if !request.terms.is_empty() {
+        q.push(" AND ((");
+        match exec.dialect() {
+            Dialect::Sqlite => {
+                // One trigram phrase prefilters the rows before the exact per-word
+                // `instr` checks; a word shorter than three characters cannot be a
+                // trigram and is left to `instr` alone.
+                let fts_term = request
+                    .terms
+                    .iter()
+                    .filter(|term| term.chars().count() >= 3)
+                    .max_by_key(|term| term.chars().count());
+                if let Some(term) = fts_term {
+                    q.push(
+                        "rowid IN (SELECT rowid FROM proj_messages_fts \
+                         WHERE proj_messages_fts MATCH ",
+                    )
+                    .bind(sqlite_fts_query(term))
+                    .push(" AND chat_id = ")
+                    .bind(request.chat)
+                    .push(") AND ");
+                }
+                for (index, term) in request.terms.iter().enumerate() {
+                    if index > 0 {
+                        q.push(" AND ");
+                    }
+                    q.push("instr(text_folded, ")
+                        .bind(term.as_str())
+                        .push(") > 0");
+                }
+                q.push(
+                    ") OR (proj_messages.file_id IS NOT NULL \
+                     AND EXISTS (SELECT 1 FROM proj_file_scopes f \
+                     WHERE f.chat_id = proj_messages.chat_id \
+                     AND f.file_id = proj_messages.file_id",
+                );
+                for term in &request.terms {
+                    q.push(" AND instr(f.name_folded, ")
+                        .bind(term.as_str())
+                        .push(") > 0");
+                }
+                q.push(")))");
+            }
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                for (index, term) in request.terms.iter().enumerate() {
+                    if index > 0 {
+                        q.push(" AND ");
+                    }
+                    q.push("text_folded LIKE ")
+                        .bind(search_like_pattern(term))
+                        .push(" ESCAPE '\\'");
+                }
+                q.push(
+                    ") OR (proj_messages.file_id IS NOT NULL \
+                     AND EXISTS (SELECT 1 FROM proj_file_scopes f WHERE ",
+                )
+                .join_space("f", "proj_messages")
+                .push("f.chat_id = proj_messages.chat_id AND f.file_id = proj_messages.file_id");
+                for term in &request.terms {
+                    q.push(" AND f.name_folded LIKE ")
+                        .bind(search_like_pattern(term))
+                        .push(" ESCAPE '\\'");
+                }
+                q.push(")))");
+            }
+        }
+    }
+
+    if let Some(thread) = request.thread {
+        q.push(" AND thread_id = ").bind(thread);
+    }
+    if let Some(author) = request.author {
+        // The tag is one of two SQL constants, never a bound value.
+        match exec.dialect() {
+            Dialect::Sqlite => {
+                q.push(" AND instr(author, '")
+                    .push(author.tag())
+                    .push("') > 0");
+            }
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                q.push(" AND position('")
+                    .push(author.tag())
+                    .push("' in author) > 0");
+            }
+        }
+    }
+    if let Some(since) = request.since {
+        q.push(" AND at >= ").bind(since);
+    }
+    if let Some(until) = request.until {
+        q.push(" AND at <= ").bind(until);
+    }
+    q.push(" AND seq <= ").bind(request.max_seq.as_i64());
+    if let Some(before_seq) = request.before_seq {
+        q.push(" AND seq < ").bind(before_seq.as_i64());
+    }
+    q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+
+    exec.fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| MessageRow::from_db_row(row)?.into_view())
+        .collect()
+}
+
+async fn read_group_thread_activity(
+    exec: &mut DbExec<'_>,
+    request: ThreadActivityRequest,
+) -> Result<Vec<ThreadActivity>, StoreError> {
+    let bound = request.max_seq.as_i64();
+    let mut q = exec.sql();
+    q.push(
+        "SELECT m.thread_id, m.seq, m.at, \
+         (SELECT CAST(COALESCE(SUM(CASE WHEN m3.message_id <> m3.thread_id THEN 1 ELSE 0 END), 0) AS BIGINT) \
+            FROM proj_messages m3 WHERE ",
+    )
+    .join_space("m3", "m")
+    .push("m3.chat_id = m.chat_id AND m3.thread_id = m.thread_id AND m3.seq <= ")
+    .bind(bound)
+    .push(") AS reply_count FROM proj_messages m WHERE ")
+    .where_space_of("m")
+    .push("m.chat_id = ")
+    .bind(request.group)
+    .push(
+        " AND m.seq <= ",
+    )
+    .bind(bound)
+    .push(
+        " AND m.thread_id IS NOT NULL \
+         AND m.seq = (SELECT MAX(m2.seq) FROM proj_messages m2 WHERE ",
+    )
+    .join_space("m2", "m")
+    .push("m2.chat_id = m.chat_id AND m2.thread_id = m.thread_id AND m2.seq <= ")
+    .bind(bound)
+    .push(")");
+
+    exec.fetch_all(q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            ThreadActivity::from_row(
+                row.col_str(0)?,
+                row.col_i64(1)?,
+                row.col_i64(2)?,
+                row.col_i64(3)?,
+            )
+        })
+        .collect()
+}
+
+fn push_history_window_base(q: &mut Sql<'_>, request: &HistoryWindowRequest) {
+    q.push("SELECT ")
+        .push(MESSAGE_COLUMNS)
+        .push(" FROM proj_messages WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(request.chat);
+    if let Some(thread) = request.thread {
+        q.push(" AND thread_id = ").bind(thread);
+    }
+    q.push(" AND seq <= ").bind(request.max_seq.as_i64());
+}
+
+async fn read_conversation_window(
+    exec: &mut DbExec<'_>,
+    request: HistoryWindowRequest,
+) -> Result<Vec<MessageView>, StoreError> {
+    if request.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = read_limit(Some(request.limit))?.expect("a history window limit");
+    let rows = if let Some(around_seq) = request.around_seq {
+        // The centre Message anchors the window: half the rows read at or
+        // before it, the rest after it, so the answer stays centred even when
+        // one side runs out. A one-Message window still holds the centre.
+        let before_count = (request.limit / 2).max(1);
+        let after_count = request.limit - before_count;
+        let before_limit = read_limit(Some(before_count))?.expect("a nonzero history window half");
+        let after_limit =
+            read_limit(Some(after_count))?.expect("a history window half fits the limit");
+
+        let mut before_q = exec.sql();
+        push_history_window_base(&mut before_q, &request);
+        before_q
+            .push(" AND seq <= ")
+            .bind(around_seq.as_i64())
+            .push(" ORDER BY seq DESC LIMIT ")
+            .bind(before_limit);
+        let mut before = exec
+            .fetch_all(before_q)
+            .await?
+            .iter()
+            .map(MessageRow::from_db_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        before.reverse();
+        let mut rows = before;
+        if after_count > 0 {
+            let mut after_q = exec.sql();
+            push_history_window_base(&mut after_q, &request);
+            after_q
+                .push(" AND seq > ")
+                .bind(around_seq.as_i64())
+                .push(" ORDER BY seq ASC LIMIT ")
+                .bind(after_limit);
+            let after = exec
+                .fetch_all(after_q)
+                .await?
+                .iter()
+                .map(MessageRow::from_db_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.extend(after);
+        }
+        rows.sort_by_key(|row| row.seq);
+        rows.truncate(request.limit);
+        rows
+    } else if let Some(after_seq) = request.after_seq {
+        let mut q = exec.sql();
+        push_history_window_base(&mut q, &request);
+        q.push(" AND seq > ").bind(after_seq.as_i64());
+        if let Some(before_seq) = request.before_seq {
+            q.push(" AND seq < ").bind(before_seq.as_i64());
+        }
+        q.push(" ORDER BY seq ASC LIMIT ").bind(limit);
+        exec.fetch_all(q)
+            .await?
+            .iter()
+            .map(MessageRow::from_db_row)
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        // The newest Messages are read newest first and reversed into the
+        // ascending order every window answer uses.
+        let mut q = exec.sql();
+        push_history_window_base(&mut q, &request);
+        if let Some(before_seq) = request.before_seq {
+            q.push(" AND seq < ").bind(before_seq.as_i64());
+        }
+        q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+        let mut rows = exec
+            .fetch_all(q)
+            .await?
+            .iter()
+            .map(MessageRow::from_db_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.reverse();
+        rows
+    };
+    rows.into_iter().map(MessageRow::into_view).collect()
+}

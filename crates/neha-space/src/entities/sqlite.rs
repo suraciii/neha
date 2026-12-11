@@ -3,7 +3,6 @@
 use neha::seq::Seq;
 use sqlx::Row;
 use sqlx::SqliteConnection;
-use sqlx::sqlite::Sqlite;
 
 use super::{EntityChange, EntityKindName, EntityMutation, RUN_TUPLE_KINDS};
 use crate::projection::RunScope;
@@ -15,7 +14,7 @@ const MAX_BINDS: usize = 999;
 const RUN_RANGES_PER_STATEMENT: usize = MAX_BINDS / 3;
 
 pub(crate) async fn write_entities(
-    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+    transaction: &mut SqliteConnection,
     mutations: &[EntityMutation],
 ) -> Result<(), StoreError> {
     for mutation in mutations {
@@ -51,7 +50,7 @@ pub(crate) async fn write_entities(
                 .bind(mutation.kind.as_str())
                 .bind(mutation.entity_id.as_str());
         }
-        query.execute(&mut **transaction).await?;
+        query.execute(&mut *transaction).await?;
     }
     let upserts = mutations
         .iter()
@@ -87,7 +86,7 @@ pub(crate) async fn write_entities(
                 .bind(*data_json)
                 .bind(updated_seq.as_i64());
         }
-        query.execute(&mut **transaction).await?;
+        query.execute(&mut *transaction).await?;
     }
     Ok(())
 }

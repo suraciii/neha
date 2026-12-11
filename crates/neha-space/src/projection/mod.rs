@@ -7,15 +7,11 @@
 
 mod manifest;
 mod mutate;
-#[cfg(feature = "postgres")]
-mod postgres;
-mod sqlite;
 #[cfg(test)]
 mod tests;
+pub(crate) mod writer;
 
 pub(crate) use manifest::HOT_STATE_MANIFEST_VERSION;
-#[cfg(feature = "postgres")]
-pub(crate) use manifest::MARKER_KEYS;
 #[cfg(any(test, feature = "postgres"))]
 pub(crate) use manifest::ProjectionTrust;
 pub(crate) use manifest::validate_append_marker;
@@ -28,14 +24,6 @@ pub(crate) use manifest::{
 };
 pub(crate) use mutate::ProjectionBase;
 pub(crate) use mutate::{ProjectionMaterializeError, ProjectionPlanner};
-#[cfg(feature = "postgres")]
-pub(crate) use postgres::write_projections as write_postgres_projections;
-#[cfg(feature = "postgres")]
-pub(crate) use postgres::{
-    invalidate_postgres_marker, reset_postgres_projections, write_postgres_marker,
-};
-pub(crate) use sqlite::write_projections as write_sqlite_projections;
-pub(crate) use sqlite::{invalidate_sqlite_marker, reset_sqlite_projections, write_sqlite_marker};
 
 use std::collections::{BTreeMap, HashMap};
 

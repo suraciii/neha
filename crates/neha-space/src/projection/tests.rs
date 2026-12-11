@@ -22,7 +22,6 @@ use crate::state::{
 use crate::store::read::{BotReplyQuery, HandoffBudgetRequest, HistorySnapshot, MESSAGE_COLUMNS};
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
-use super::write_sqlite_projections as write_projections;
 use super::*;
 
 const PROJECTION_TABLES: [&str; 15] = [
@@ -180,6 +179,7 @@ fn approval_view(id: Id, run: Id) -> ApprovalView {
     }
 }
 
+#[cfg(feature = "postgres")]
 fn projection_file_row(id: Id, chat: Id, index: usize) -> FileRow {
     FileRow {
         file_id: id.to_string(),
@@ -766,7 +766,8 @@ async fn sqlite_projection_writer_chunks_file_rows_at_999_binds() {
         "file":Id::new(),"chat":chat,"name":format!("Grüße-{index}.csv"),"media_type":"text/csv",
         "size":index,"sha256":"a".repeat(64),
     }))).collect();
-    let limit = super::sqlite::chunk_row_limit(ProjectionTable::Files, 11);
+    let limit =
+        super::writer::chunk_row_limit(crate::db::Dialect::Sqlite, ProjectionTable::Files, 11);
     assert!(
         limit * 11 <= 999,
         "every file chunk stays below the bind budget"
@@ -1612,7 +1613,7 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
     let load_messages = |cutoff: i64| {
         let pool = pool.clone();
         async move {
-            sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT {MESSAGE_COLUMNS} FROM proj_messages \
                  WHERE chat_id = ? AND seq <= ? ORDER BY seq"
             )))
@@ -1622,7 +1623,12 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
             .await
             .unwrap()
             .into_iter()
-            .map(|row| row.into_view().unwrap())
+            .map(|row| {
+                MessageRow::from_db_row(&crate::db::DbRow::Sqlite(row))
+                    .unwrap()
+                    .into_view()
+                    .unwrap()
+            })
             .collect::<Vec<MessageView>>()
         }
     };
@@ -1719,16 +1725,19 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
         .unwrap();
     let cutoff = record.last_seq().await.unwrap();
     let recovered_messages = load_messages(cutoff.as_i64()).await;
+    let compaction_row = sqlx::query(
+        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
+         FROM proj_compactions WHERE chat_id = ?",
+    )
+    .bind(chat.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let compaction: CompactionView =
-        sqlx::query_as::<sqlx::Sqlite, CompactionRow>(sqlx::AssertSqlSafe(
-            "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq              FROM proj_compactions WHERE chat_id = ?",
-        ))
-        .bind(chat.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap()
-        .into_view()
-        .unwrap();
+        CompactionRow::from_db_row(&crate::db::DbRow::Sqlite(compaction_row))
+            .unwrap()
+            .into_view()
+            .unwrap();
     let recovered_snapshot = HistorySnapshot {
         run: Id::new(),
         chat,
@@ -1816,7 +1825,7 @@ async fn appending_ready_bot(
 
 /// Loads the prompt's `proj_messages` rows for one Chat at a cutoff.
 async fn load_prompt_messages(pool: &sqlx::SqlitePool, chat: Id, cutoff: i64) -> Vec<MessageView> {
-    sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE chat_id = ? AND seq <= ? ORDER BY seq"
     )))
     .bind(chat.to_string())
@@ -1825,7 +1834,12 @@ async fn load_prompt_messages(pool: &sqlx::SqlitePool, chat: Id, cutoff: i64) ->
     .await
     .unwrap()
     .into_iter()
-    .map(|row| row.into_view().unwrap())
+    .map(|row| {
+        MessageRow::from_db_row(&crate::db::DbRow::Sqlite(row))
+            .unwrap()
+            .into_view()
+            .unwrap()
+    })
     .collect()
 }
 
@@ -4220,11 +4234,11 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
     let space = Id::new();
     let group = Id::new();
     let thread = Id::new();
-    let mut connection = pool.acquire().await.unwrap();
-    let mut transaction = connection.begin().await.unwrap();
-    write_postgres_projections(
-        &mut transaction,
-        space,
+    let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+        .await
+        .unwrap();
+    super::writer::write_projections(
+        &mut tx.exec(),
         &[
             ProjectionMutation::ThreadUpsert(Box::new(thread_row(thread, group))),
             ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
@@ -4243,20 +4257,18 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
     )
     .await
     .unwrap();
-    let status: String = crate::postgres::space_raw_query_scalar(
-        space,
+    let status: String = sqlx::query_scalar(
         "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
     )
     .bind(*space.as_uuid())
     .bind(thread.to_string())
-    .fetch_one(&mut *transaction)
+    .fetch_one(tx.conn_mut())
     .await
     .unwrap();
     assert_eq!(status, "failed");
 
-    write_postgres_projections(
-        &mut transaction,
-        space,
+    super::writer::write_projections(
+        &mut tx.exec(),
         &[
             ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
                 Id::new(),
@@ -4274,13 +4286,12 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
     )
     .await
     .unwrap();
-    let status: String = crate::postgres::space_raw_query_scalar(
-        space,
+    let status: String = sqlx::query_scalar(
         "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
     )
     .bind(*space.as_uuid())
     .bind(thread.to_string())
-    .fetch_one(&mut *transaction)
+    .fetch_one(tx.conn_mut())
     .await
     .unwrap();
     assert_eq!(
@@ -4288,9 +4299,8 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
         "legacy origin without a Subagent identity stays visible"
     );
 
-    write_postgres_projections(
-        &mut transaction,
-        space,
+    super::writer::write_projections(
+        &mut tx.exec(),
         &[
             ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
                 Id::new(),
@@ -4308,18 +4318,16 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
     )
     .await
     .unwrap();
-    let status: String = crate::postgres::space_raw_query_scalar(
-        space,
+    let status: String = sqlx::query_scalar(
         "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
     )
     .bind(*space.as_uuid())
     .bind(thread.to_string())
-    .fetch_one(&mut *transaction)
+    .fetch_one(tx.conn_mut())
     .await
     .unwrap();
     assert_eq!(status, "working");
-    transaction.commit().await.unwrap();
-    drop(connection);
+    tx.commit().await.unwrap();
     pool.close().await;
 }
 
@@ -4350,24 +4358,26 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
         ))
         .await
         .unwrap();
-    let actions: i64 = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT COUNT(*) FROM proj_run_actions WHERE run_id = $1",
-    )
-    .bind(ids.run.to_string())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
-    assert_eq!(actions, 1);
-    let action: String = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT action_id FROM proj_run_actions WHERE run_id = $1",
-    )
-    .bind(ids.run.to_string())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
-    assert_eq!(action, ids.new_action.to_string());
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let actions: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE run_id = $1")
+                .bind(ids.run.to_string())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+        assert_eq!(actions, 1);
+        let action: String =
+            sqlx::query_scalar("SELECT action_id FROM proj_run_actions WHERE run_id = $1")
+                .bind(ids.run.to_string())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+        assert_eq!(action, ids.new_action.to_string());
+        tx.commit().await.unwrap();
+    }
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -4383,14 +4393,18 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
         ))
         .await
         .unwrap();
-    let actions: i64 = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT COUNT(*) FROM proj_run_actions WHERE run_id = $1",
-    )
-    .bind(ids.run.to_string())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
+    let actions: i64 = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE run_id = $1")
+            .bind(ids.run.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        count
+    };
     assert_eq!(actions, 1);
     pool.close().await;
 }
@@ -4456,28 +4470,32 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
     let mut tables = PROJECTION_TABLES.to_vec();
     tables.extend(["space_entities", "events", "commands"]);
     let mut before = Vec::new();
-    for table in &tables {
-        let count: i64 = crate::postgres::space_raw_query_scalar(
-            space,
-            &format!("SELECT COUNT(*) FROM {table}"),
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
-        if PROJECTION_TABLES.contains(table) {
-            assert!(count > 0, "{table} must be populated");
+    let wakeup_before: Option<i64> = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        for table in &tables {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            if PROJECTION_TABLES.contains(table) {
+                assert!(count > 0, "{table} must be populated");
+            }
+            before.push((*table, count));
         }
-        before.push((*table, count));
-    }
-    let wakeup_before: Option<i64> = crate::postgres::space_raw_query_scalar::<Option<i64>>(
-        space,
-        "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
-    )
-    .bind(*space.as_uuid())
-    .fetch_optional(&*pool)
-    .await
-    .unwrap()
-    .flatten();
+        let wakeup = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
+        )
+        .bind(*space.as_uuid())
+        .fetch_optional(tx.conn_mut())
+        .await
+        .unwrap()
+        .flatten();
+        tx.commit().await.unwrap();
+        wakeup
+    };
     let before_state = projected.shared_state().read().unwrap().clone();
     let before_wakeup = projected.wakeup();
     let before_seq = record.last_seq().await.unwrap();
@@ -4491,25 +4509,29 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
     assert_eq!(record.last_seq().await.unwrap(), before_seq);
     assert_eq!(projected.wakeup(), before_wakeup);
     assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
-    for (table, expected) in before {
-        let count: i64 = crate::postgres::space_raw_query_scalar(
-            space,
-            &format!("SELECT COUNT(*) FROM {table}"),
+    let wakeup_after: Option<i64> = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        for (table, expected) in before {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(count, expected, "{table} changed");
+        }
+        let wakeup = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
         )
-        .fetch_one(&*pool)
+        .bind(*space.as_uuid())
+        .fetch_optional(tx.conn_mut())
         .await
-        .unwrap();
-        assert_eq!(count, expected, "{table} changed");
-    }
-    let wakeup_after: Option<i64> = crate::postgres::space_raw_query_scalar::<Option<i64>>(
-        space,
-        "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
-    )
-    .bind(*space.as_uuid())
-    .fetch_optional(&*pool)
-    .await
-    .unwrap()
-    .flatten();
+        .unwrap()
+        .flatten();
+        tx.commit().await.unwrap();
+        wakeup
+    };
     assert_eq!(wakeup_after, wakeup_before);
     projected.append(failing).await.unwrap();
     pool.close().await;
@@ -4546,8 +4568,8 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
     let mut transaction = connection.begin().await.unwrap();
     let chat = Id::new();
     let message = Id::new();
-    write_projections(
-        &mut transaction,
+    super::writer::write_projections(
+        &mut crate::db::DbExec::Sqlite(&mut transaction),
         &[ProjectionMutation::MessageUpsert(Box::new(message_row(
             message, chat, "Grüße",
         )))],
@@ -4562,8 +4584,8 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
     .fetch_one(&mut *transaction)
     .await
     .unwrap();
-    write_projections(
-        &mut transaction,
+    super::writer::write_projections(
+        &mut crate::db::DbExec::Sqlite(&mut transaction),
         &[ProjectionMutation::MessageUpsert(Box::new(message_row(
             message, chat, "ΣΥΣ",
         )))],
@@ -4587,8 +4609,8 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
             .unwrap(),
         1
     );
-    write_projections(
-        &mut transaction,
+    super::writer::write_projections(
+        &mut crate::db::DbExec::Sqlite(&mut transaction),
         &[ProjectionMutation::MessageDelete(message)],
     )
     .await
@@ -4610,8 +4632,8 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
 
     let group = Id::new();
     let thread = Id::new();
-    write_projections(
-        &mut transaction,
+    super::writer::write_projections(
+        &mut crate::db::DbExec::Sqlite(&mut transaction),
         &[ProjectionMutation::ThreadUpsert(Box::new(thread_row(
             thread, group,
         )))],
@@ -4643,9 +4665,12 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
             chat_id: group,
             thread_id: thread,
         });
-        write_projections(&mut transaction, &mutations)
-            .await
-            .unwrap();
+        super::writer::write_projections(
+            &mut crate::db::DbExec::Sqlite(&mut transaction),
+            &mutations,
+        )
+        .await
+        .unwrap();
         let actual: String =
             sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
                 .bind(thread.to_string())
@@ -4682,32 +4707,42 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         ))
         .await
         .unwrap();
-    for (table, expected) in [
-        ("proj_messages", 2),
-        ("proj_files", 1),
-        ("proj_file_scopes", 1),
-        ("proj_runs", 1),
-        ("proj_run_actions", 1),
-        ("proj_approvals", 1),
-        ("proj_questions", 1),
-        ("proj_pages", 1),
-        ("proj_page_versions", 1),
-        ("proj_compactions", 1),
-    ] {
-        let count: i64 = crate::postgres::space_raw_query_scalar(
-            space,
-            &format!("SELECT COUNT(*) FROM {table}"),
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
-        assert_eq!(count, expected, "{table}");
-    }
-    let hidden: i64 =
-        crate::postgres::space_raw_query_scalar(wrong_space, "SELECT COUNT(*) FROM proj_messages")
-            .fetch_one(&*pool)
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
+        for (table, expected) in [
+            ("proj_messages", 2),
+            ("proj_files", 1),
+            ("proj_file_scopes", 1),
+            ("proj_runs", 1),
+            ("proj_run_actions", 1),
+            ("proj_approvals", 1),
+            ("proj_questions", 1),
+            ("proj_pages", 1),
+            ("proj_page_versions", 1),
+            ("proj_compactions", 1),
+        ] {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(count, expected, "{table}");
+        }
+        tx.commit().await.unwrap();
+    }
+    let hidden: i64 = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, wrong_space)
+            .await
+            .unwrap();
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages")
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        count
+    };
     assert_eq!(hidden, 0, "RLS must hide another Space's messages");
     let fts_table: Option<String> =
         sqlx::query_scalar("SELECT to_regclass('proj_messages_fts')::TEXT")
@@ -4734,43 +4769,52 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     .unwrap();
     sqlx::query("ALTER TABLE proj_messages ALTER COLUMN text_folded TYPE TEXT COLLATE neha_projection_en_us")
         .execute(&admin).await.unwrap();
-    let mut connection = pool.acquire().await.unwrap();
-    let mut transaction = connection.begin().await.unwrap();
-    write_postgres_projections(
-        &mut transaction,
-        space,
-        &[ProjectionMutation::MessageUpsert(Box::new(message_row(
-            ids.root,
-            ids.chat,
-            "conflict update",
-        )))],
-    )
-    .await
-    .unwrap();
-    transaction.commit().await.unwrap();
-    drop(connection);
-    let updated: String = crate::postgres::space_raw_query_scalar(
-        space,
-        "SELECT text FROM proj_messages WHERE message_id = $1",
-    )
-    .bind(ids.root.to_string())
-    .fetch_one(&*pool)
-    .await
-    .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        super::writer::write_projections(
+            &mut tx.exec(),
+            &[ProjectionMutation::MessageUpsert(Box::new(message_row(
+                ids.root,
+                ids.chat,
+                "conflict update",
+            )))],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let updated: String = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let text = sqlx::query_scalar("SELECT text FROM proj_messages WHERE message_id = $1")
+            .bind(ids.root.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        text
+    };
     assert_eq!(updated, "conflict update");
     let before_state = projected.shared_state().read().unwrap().clone();
     let before_wakeup = projected.wakeup();
     let rollback_tables = ["events", "commands", "space_entities", "proj_messages"];
     let mut before_counts = Vec::new();
-    for table in rollback_tables {
-        let count: i64 = crate::postgres::space_raw_query_scalar(
-            space,
-            &format!("SELECT COUNT(*) FROM {table}"),
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
-        before_counts.push((table, count));
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        for table in rollback_tables {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            before_counts.push((table, count));
+        }
+        tx.commit().await.unwrap();
     }
     sqlx::query("CREATE FUNCTION reject_projection_message() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected projection failure'; END; $$")
         .execute(&admin).await.unwrap();
@@ -4789,15 +4833,19 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(21).unwrap());
     assert_eq!(projected.wakeup(), before_wakeup);
     assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
-    for (table, expected) in before_counts {
-        let count: i64 = crate::postgres::space_raw_query_scalar(
-            space,
-            &format!("SELECT COUNT(*) FROM {table}"),
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
-        assert_eq!(count, expected, "{table} changed across rollback");
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        for (table, expected) in before_counts {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(count, expected, "{table} changed across rollback");
+        }
+        tx.commit().await.unwrap();
     }
     sqlx::query("DROP TRIGGER reject_projection_message ON proj_messages")
         .execute(&admin)
@@ -4821,49 +4869,75 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         ))
         .await
         .unwrap();
-    let files: i64 =
-        crate::postgres::space_raw_query_scalar(space, "SELECT COUNT(*) FROM proj_files")
-            .fetch_one(&*pool)
+    let files: i64 = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        count
+    };
     assert_eq!(files, 121);
-    let hidden_files: i64 =
-        crate::postgres::space_raw_query_scalar(wrong_space, "SELECT COUNT(*) FROM proj_files")
-            .fetch_one(&*pool)
+    let hidden_files: i64 = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, wrong_space)
             .await
             .unwrap();
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        count
+    };
     assert_eq!(hidden_files, 0);
 
-    let mut connection = pool.acquire().await.unwrap();
-    let mut transaction = connection.begin().await.unwrap();
-    let chunk_rows = (0..6_000)
-        .map(|index| {
-            ProjectionMutation::FileUpsert(Box::new(projection_file_row(
-                Id::new(),
-                ids.chat,
-                index,
-            )))
-        })
-        .collect::<Vec<_>>();
-    // 6000 rows × 11 binds + space_id = 66001, above PostgreSQL's 65535 limit.
-    write_postgres_projections(&mut transaction, space, &chunk_rows)
-        .await
-        .unwrap();
-    transaction.commit().await.unwrap();
-    drop(connection);
-    let chunked: i64 =
-        crate::postgres::space_raw_query_scalar(space, "SELECT COUNT(*) FROM proj_files")
-            .fetch_one(&*pool)
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
             .unwrap();
+        let chunk_rows = (0..6_000)
+            .map(|index| {
+                ProjectionMutation::FileUpsert(Box::new(projection_file_row(
+                    Id::new(),
+                    ids.chat,
+                    index,
+                )))
+            })
+            .collect::<Vec<_>>();
+        // 6000 rows × 11 binds + space_id = 66001, above PostgreSQL's 65535 limit.
+        super::writer::write_projections(&mut tx.exec(), &chunk_rows)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let chunked: i64 = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        count
+    };
     assert_eq!(chunked, 6_121);
 
     // These direct writer rows are not part of State and therefore are not
     // cascade inputs. Remove them before exercising the real BotDeleted delta.
-    crate::postgres::space_raw_query(space, "DELETE FROM proj_files")
-        .execute(&*pool)
-        .await
-        .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM proj_files")
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
 
     projected
         .append(AppendRequest::new(
@@ -4904,11 +4978,17 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         ))
         .await
         .unwrap();
-    let versions: i64 =
-        crate::postgres::space_raw_query_scalar(space, "SELECT COUNT(*) FROM proj_page_versions")
-            .fetch_one(&*pool)
+    let versions: i64 = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_page_versions")
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        count
+    };
     assert_eq!(versions, 1);
 
     projected
@@ -4923,23 +5003,27 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         ))
         .await
         .unwrap();
-    for table in [
-        "proj_messages",
-        "proj_files",
-        "proj_runs",
-        "proj_run_actions",
-        "proj_pages",
-        "proj_page_versions",
-        "proj_compactions",
-    ] {
-        let count: i64 = crate::postgres::space_raw_query_scalar(
-            space,
-            &format!("SELECT COUNT(*) FROM {table}"),
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
-        assert_eq!(count, 0, "{table}");
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        for table in [
+            "proj_messages",
+            "proj_files",
+            "proj_runs",
+            "proj_run_actions",
+            "proj_pages",
+            "proj_page_versions",
+            "proj_compactions",
+        ] {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        tx.commit().await.unwrap();
     }
     admin.close().await;
 }
@@ -5473,24 +5557,30 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
             .unwrap();
     }
 
-    let pg_rows: Vec<(String, i64, Option<String>)> = crate::postgres::space_raw_query(
-        space,
-        "SELECT text, seq, bot_id FROM proj_message_cursors \
-         WHERE space_id = $1 ORDER BY seq",
-    )
-    .bind(*space.as_uuid())
-    .fetch_all(&*pg_pool)
-    .await
-    .unwrap()
-    .into_iter()
-    .map(|row| {
-        (
-            row.get::<String, _>("text"),
-            row.get::<i64, _>("seq"),
-            row.get::<Option<String>, _>("bot_id"),
+    let pg_rows: Vec<(String, i64, Option<String>)> = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pg_pool, space)
+            .await
+            .unwrap();
+        let rows = sqlx::query(
+            "SELECT text, seq, bot_id FROM proj_message_cursors \
+             WHERE space_id = $1 ORDER BY seq",
         )
-    })
-    .collect();
+        .bind(*space.as_uuid())
+        .fetch_all(tx.conn_mut())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<String, _>("text"),
+                row.get::<i64, _>("seq"),
+                row.get::<Option<String>, _>("bot_id"),
+            )
+        })
+        .collect();
+        tx.commit().await.unwrap();
+        rows
+    };
     let sqlite_pool = pool(&directory).await;
     let sqlite_rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
         "SELECT text, seq, bot_id FROM proj_message_cursors WHERE chat_id = ? ORDER BY seq",

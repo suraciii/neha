@@ -107,17 +107,22 @@ impl Fixture {
         .execute(&*self.pool)
         .await
         .unwrap();
-        neha_space::postgres::space_query(
-            space,
-            "INSERT INTO space_leases (owner_pod_id, fencing_token) VALUES (?, ?) \
+        let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&self.pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO space_leases (space_id, owner_pod_id, fencing_token) \
+             VALUES ($1, $2, $3) \
              ON CONFLICT(space_id) DO UPDATE SET owner_pod_id = excluded.owner_pod_id, \
              fencing_token = excluded.fencing_token",
         )
+        .bind(*space.as_uuid())
         .bind(pod)
         .bind(epoch)
-        .execute(&*self.pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     async fn seed_space(&self, space: Id, address: &str, account: Id) {
@@ -157,16 +162,21 @@ impl Fixture {
     }
 
     async fn set_cold(&self, epoch: i64) {
-        neha_space::postgres::space_query(
-            self.space,
-            "INSERT INTO space_leases (owner_pod_id, fencing_token) VALUES (NULL, ?) \
+        let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&self.pool, self.space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO space_leases (space_id, owner_pod_id, fencing_token) \
+             VALUES ($1, NULL, $2) \
              ON CONFLICT(space_id) DO UPDATE SET owner_pod_id = NULL, \
              fencing_token = excluded.fencing_token",
         )
+        .bind(*self.space.as_uuid())
         .bind(epoch)
-        .execute(&*self.pool)
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
     }
 
     async fn expire(&self, pod: Uuid) {
