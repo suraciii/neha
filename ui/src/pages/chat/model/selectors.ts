@@ -302,10 +302,10 @@ export function createChatSelectors({
     };
     for (const question of Object.values(chatState.questions)) {
       if (question.decision || question.expired || question.closed === true) continue;
-      // Only the Space's answerability marks a Question: its request event
-      // marks the acting User's own, and calibration marks what the
-      // authoritative list admits (or clears it after an access change).
-      if (question.answerable !== true) continue;
+      // Only the Space's authoritative attention table names a Question:
+      // calibration replaces it, and the acting User's own request event adds
+      // its id. A Conversation read's placeholder carries no such identity.
+      if (!chatState.attention.questions[question.question]) continue;
       const conversation = conversationOf(question.chat);
       push({
         kind: "question",
@@ -318,6 +318,7 @@ export function createChatSelectors({
     }
     for (const approval of Object.values(chatState.pending)) {
       if (!isWaitingApproval(approval) || approval.expired === true) continue;
+      if (!chatState.attention.approvals[approval.approval]) continue;
       push({
         kind: "approval",
         approval,
@@ -330,6 +331,7 @@ export function createChatSelectors({
     for (const cards of Object.values(chatState.groupApprovals)) {
       for (const card of cards) {
         if (!isWaitingApproval(card) || card.expired === true) continue;
+        if (!chatState.attention.approvals[card.approval]) continue;
         // The bounded projection says whether this member may answer; a full
         // Card is the Acting User's own.
         if (isAudienceApproval(card) ? card.can_answer !== true : card.acting !== mine) continue;
@@ -345,6 +347,7 @@ export function createChatSelectors({
     }
     for (const request of Object.values(chatState.requests)) {
       if (isRequestAnswered(request)) continue;
+      if (!chatState.attention.requests[request.request]) continue;
       push({
         kind: "credential",
         request,
@@ -359,8 +362,8 @@ export function createChatSelectors({
     for (const [run, wait] of Object.entries(chatState.waits)) {
       if (wait.reason !== "takeover" || wait.answer === "not_now") continue;
       // The wait alone names why the Run stands aside; only the Space's
-      // attention list says whether this User may answer it.
-      if (wait.answerable !== true) continue;
+      // authoritative attention table says whether this User may answer it.
+      if (!chatState.attention.takeovers[run]) continue;
       const conversation = conversationOf(runChatOf(run));
       const bot = runBot(run) ?? conversationBot(conversation);
       push({

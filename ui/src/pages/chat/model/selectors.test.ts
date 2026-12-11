@@ -336,12 +336,12 @@ describe("chat selectors", () => {
             groups: [group("g1")],
             bots: [bot("b1", "One"), bot("b2", "Two")],
             questions: {
-              q1: question("q1", { answerable: true }),
+              q1: question("q1"),
               q2: question("q2", { acting: "u2" }),
               q3: question("q3", { closed: true }),
               // Another member's Group Question counts only when the Space's
-              // authoritative list marked it answerable for this viewer.
-              q4: question("q4", { chat: "g1", acting: "u2", answerable: true }),
+              // authoritative attention table lists it for this viewer.
+              q4: question("q4", { chat: "g1", acting: "u2" }),
               q5: question("q5", { chat: "g1", acting: "u2" }),
             },
             pending: {
@@ -364,15 +364,17 @@ describe("chat selectors", () => {
               v2: request("v2", { chat: "h2", bot: "b2", saved: true }),
             },
             waits: {
-              "r-takeover": {
-                reason: "takeover",
-                text: "Look",
-                request: "t1",
-                answer: null,
-                answerable: true,
-              },
+              "r-takeover": { reason: "takeover", text: "Look", request: "t1", answer: null },
               "r-control": { reason: "control" },
               "r-declined": { reason: "takeover", request: "t2", answer: "not_now" },
+            },
+            // The Space's attention list names every id that may count. A
+            // projection with no identity here never contributes.
+            attention: {
+              questions: { q1: "h1", q4: "g1" },
+              approvals: { a1: "h1", a2: "h2", a3: "missing", a4: "g1" },
+              requests: { v1: "h1" },
+              takeovers: { "r-takeover": "h1" },
             },
           },
           { "r-takeover": "h1" },

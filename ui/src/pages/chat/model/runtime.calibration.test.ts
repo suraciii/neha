@@ -6,8 +6,10 @@ import type {
   Approval,
   AttentionItem,
   AttentionListResult,
+  Bot,
   Chat,
   Commands,
+  Computer,
   Group,
   QuestionView,
   RecordEvent,
@@ -115,7 +117,10 @@ function runtimeWith(command: ReturnType<typeof vi.fn>) {
       setView: vi.fn(),
       settingsOpen: () => false,
       searchOpen: () => false,
-      updateChat: vi.fn(),
+      updateChat: (patch: Partial<typeof chatState>) =>
+        setChatState((draft) => {
+          Object.assign(draft, patch);
+        }),
       updateSettings: vi.fn(),
       updateShell: vi.fn(),
       view: () => "chats",
@@ -269,7 +274,7 @@ describe("calibration", () => {
       }
       throw new Error(`unexpected command ${name}`);
     });
-    const { value, handlers } = runtimeWith(command);
+    const { value, chatState, handlers } = runtimeWith(command);
 
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
@@ -300,7 +305,7 @@ describe("calibration", () => {
       () => {
         const entry = value.attentionEntries().find((known) => known.kind === "question");
         expect(entry?.question.question).toBe("q9");
-        expect(entry?.question.answerable).toBe(true);
+        expect(chatState.attention.questions.q9).toBe("g1");
       },
       { timeout: 3000 },
     );
@@ -349,7 +354,7 @@ describe("calibration", () => {
       ),
     );
     await vi.waitFor(() => expect(seen).toBeGreaterThanOrEqual(2));
-    expect(chatState.questions.q9?.answerable).not.toBe(true);
+    expect(chatState.attention.questions.q9).toBeUndefined();
     expect(value.attentionEntries().some((entry) => entry.kind === "question")).toBe(false);
   });
 
@@ -448,7 +453,7 @@ describe("calibration", () => {
     handlers().onSnapshot?.([], "1", false);
     await vi.waitFor(() => expect(calls).toBe(1));
     expect(value.attentionEntries()).toHaveLength(1);
-    expect(chatState.waits.r9?.answerable).toBe(true);
+    expect(chatState.attention.takeovers.r9).toBe("g1");
 
     // A coalesced calibration starts and its answer waits.
     handlers().onSnapshot?.([], "3", false);
@@ -558,24 +563,329 @@ describe("calibration", () => {
     await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
     expect(value.attentionEntries()).toHaveLength(0);
   });
+
+  it("keeps a calibrated Question counting while its Chat opens", async () => {
+    let items = [chatQuestionItem()];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") return { items } satisfies AttentionListResult;
+      if (name === "chat_read") return [];
+      if (name === "file_list") return [];
+      if (name === "approval_list") return [];
+      // A plain conversation read: no attention identity rides on this row.
+      if (name === "question_list") return [question];
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+
+    await value.selectChat(chat);
+    expect(value.waitingBots()).toBe(1);
+
+    // A new request that lands while the Chat is open still counts.
+    items = [chatQuestionItem(), chatQuestionItemFor("q2", "r2", "m2")];
+    handlers().onEvent?.(
+      event(
+        "neha.question.requested",
+        {
+          question: "q2",
+          message: "m2",
+          run: "r2",
+          chat: "c1",
+          bot: "b1",
+          acting: "u1",
+          step: 1,
+          index: 0,
+          call: "call-0",
+          input: { text: "Which environment?" },
+          expires_at: null,
+        },
+        "8",
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(value.attentionEntries().filter((entry) => entry.kind === "question")).toHaveLength(2),
+    );
+
+    // Answering q1 takes the authoritative identity with the projection.
+    handlers().onEvent?.(
+      event(
+        "neha.question.decided",
+        { question: "q1", run: "r1", decision: { kind: "answered", text: "Dev" } },
+        "9",
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(value.attentionEntries().filter((entry) => entry.kind === "question")).toHaveLength(1),
+    );
+    handlers().onEvent?.(
+      event(
+        "neha.question.decided",
+        { question: "q2", run: "r2", decision: { kind: "answered", text: "Dev" } },
+        "10",
+      ),
+    );
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+  });
+
+  it("keeps a calibrated takeover counting while its Chat opens", async () => {
+    const waitingChat = {
+      ...chat,
+      bot_usable: true,
+      active_run: "r9",
+      status: "waiting",
+      waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
+    };
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list")
+        return { items: [chatTakeoverItem()] } satisfies AttentionListResult;
+      if (name === "chat_read") return [];
+      if (name === "file_list") return [];
+      if (name === "approval_list") return [];
+      if (name === "question_list") return [];
+      if (name === "bot_show") return { bot: bot, computer: computer, chat: waitingChat };
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+
+    await value.selectChat(chat);
+    // The Bot's own read replaced the wait with the same takeover, unmarked:
+    // the authoritative identity still counts it.
+    expect(chatState.waits.r9?.reason).toBe("takeover");
+    expect(value.waitingBots()).toBe(1);
+
+    handlers().onEvent?.(event("neha.run.resumed", { run: "r9" }, "9"));
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+  });
+
+  it("counts the acting User's Question after its two live frames", async () => {
+    let answerable = false;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return { items: answerable ? [chatQuestionItem()] : [] } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(value.waitingBots()).toBe(0);
+
+    // The journal writes the Message before the request. The placeholder row
+    // has no identity; the request frame supplies the acting User's id and the
+    // debounced read confirms it.
+    answerable = true;
+    handlers().onEvent?.(
+      event(
+        "neha.message.added",
+        {
+          message: "m1",
+          chat: "c1",
+          text: "",
+          run: "r1",
+          step: 1,
+          index: 0,
+          call: "call-0",
+          card: { kind: "question", question: "q1", input: { text: "Which environment?" } },
+        },
+        "2",
+      ),
+    );
+    handlers().onEvent?.(
+      event(
+        "neha.question.requested",
+        {
+          question: "q1",
+          message: "m1",
+          run: "r1",
+          chat: "c1",
+          bot: "b1",
+          acting: "u1",
+          step: 1,
+          index: 0,
+          call: "call-0",
+          input: { text: "Which environment?" },
+          expires_at: null,
+        },
+        "3",
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(value.waitingBots()).toBe(1);
+
+    // A role downgrade makes the Space stop naming it: the next authoritative
+    // read takes the identity away.
+    answerable = false;
+    handlers().onEvent?.(
+      event(
+        "neha.group.grant_set",
+        { group: "g1", principal: { kind: "user", id: "u1" }, role: "read" },
+        "4",
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(value.waitingBots()).toBe(0);
+  });
+
+  it("keeps another Group's bounded Approval while an unrelated Chat opens", async () => {
+    const other = { ...chat, id: "c2", bot: "b2", bot_usable: false } as Chat;
+    let listed = true;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat, other];
+      if (name === "group_list") return [group];
+      if (name === "attention_list")
+        return {
+          items: listed ? [boundedGroupApprovalItem()] : [],
+        } satisfies AttentionListResult;
+      if (name === "chat_read") return [];
+      if (name === "file_list") return [];
+      if (name === "approval_list") return [];
+      if (name === "question_list") return [];
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    expect(chatState.groupApprovals.g1).toBeTruthy();
+
+    // Opening a Chat that is not the Group keeps the other Group's Card.
+    await value.selectChat(other);
+    expect(value.waitingBots()).toBe(1);
+
+    // The Group's deletion is the authority that clears it.
+    listed = false;
+    handlers().onEvent?.(
+      event("neha.group.deleted", { group: "g1", was_public: false, members: ["u1"] }, "9"),
+    );
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(chatState.groupApprovals.g1).toBeUndefined();
+  });
+
+  it("prunes a Group lost while offline even when the new list never names it", async () => {
+    let gone = false;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return gone ? [] : [group];
+      if (name === "attention_list")
+        return {
+          items: gone ? [] : [boundedGroupApprovalItem()],
+        } satisfies AttentionListResult;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    expect(chatState.groupApprovals.g1).toBeTruthy();
+
+    // The reconnect snapshot reads a Group list that no longer names g1 and an
+    // attention list with no item in it. Calibration prunes by identity, not
+    // by iterating only the Groups that survived.
+    gone = true;
+    handlers().onSnapshot?.([], "3", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(chatState.groupApprovals.g1).toBeUndefined();
+    expect(chatState.attention.approvals.a4).toBeUndefined();
+  });
 });
+
+const bot = {
+  id: "b1",
+  owner: "u1",
+  name: "Bot",
+  access: { kind: "owner_only" },
+  computer: "comp1",
+  chat: "c1",
+  response_mode: "all",
+} as unknown as Bot;
+const computer = { id: "comp1" } as unknown as Computer;
+
+/// The acting User's takeover request in Chat c1.
+function chatTakeoverItem(): AttentionItem {
+  return {
+    kind: "takeover",
+    conversation: "c1",
+    conversation_kind: "chat",
+    bot: "b1",
+    run: "r9",
+    id: "t9",
+    created_at: "2026-01-01T00:00:04.000Z",
+    waiting_on: "u1",
+    summary: "Sign in",
+    wait: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
+  };
+}
+
+/// Another member's bounded Group Approval: not this User's to read in full,
+/// but the Space says this User may answer it.
+function boundedGroupApprovalItem(): AttentionItem {
+  return {
+    kind: "approval",
+    conversation: "g1",
+    conversation_kind: "group",
+    bot: "b2",
+    run: "gr1",
+    id: "a4",
+    created_at: "2026-01-01T00:00:05.000Z",
+    waiting_on: "u2",
+    summary: "run pwd",
+    approval: {
+      approval: "a4",
+      conversation: "g1",
+      bot: "b2",
+      tool: "shell",
+      summary: "run pwd",
+      reason: "rule",
+      cautions: [],
+      waiting_on: "u2",
+      decided: null,
+      can_answer: true,
+    },
+  } as unknown as AttentionItem;
+}
 
 /// The acting User's own Chat Question as the Space's attention list names it.
 function chatQuestionItem(): AttentionItem {
+  return chatQuestionItemFor("q1", "r1", "m1");
+}
+
+function chatQuestionItemFor(id: string, run: string, message: string): AttentionItem {
   return {
     kind: "question",
     conversation: "c1",
     conversation_kind: "chat",
     bot: "b1",
-    run: "r1",
-    id: "q1",
+    run,
+    id,
     created_at: "2026-01-01T00:00:00.000Z",
     waiting_on: "u1",
     summary: "Which environment?",
     question: {
-      question: "q1",
-      message: "m1",
-      run: "r1",
+      question: id,
+      message,
+      run,
       chat: "c1",
       bot: "b1",
       acting: "u1",

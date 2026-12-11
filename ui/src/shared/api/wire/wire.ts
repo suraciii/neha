@@ -245,7 +245,7 @@ export type {
   RunTrace,
   RunTraceResult,
   RunWaitReason,
-  RunWaitView,
+  RunWaitView as RunWait,
   Search,
   SearchGroup,
   SearchKind,
@@ -340,19 +340,8 @@ export type Card = CardData;
 // The Space's projections are generated from Rust; re-export them here.
 export type { BoardView, TaskView };
 
-// Whether the Space's authoritative attention list currently names a Run's
-// takeover wait, so the roster row and title count it only while it may be
-// answered. Only calibration sets the marker; a record event supplies the wait
-// itself.
-export type RunWait = RunWaitView & { answerable?: boolean };
-
 export type QuestionView = WireQuestionView & {
   closed?: boolean;
-  // Whether this client's authoritative attention list names the Question, so
-  // a Group member who may answer another User's Question counts it without
-  // deriving the Group's role rule in the browser. A Question event carries it
-  // for its acting User, and calibration sets it for every listed Question.
-  answerable?: boolean;
 };
 
 // Chat and Group are distinct Conversation kinds. The tag is optional because
