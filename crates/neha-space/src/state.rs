@@ -289,6 +289,19 @@ pub struct BotView {
     /// Extra folders outside its Workspace it may read but not write.
     #[serde(default)]
     pub read_grants: Vec<String>,
+    /// The file access its owner granted on each Computer it may use.
+    ///
+    /// The Home Computer's entry mirrors the three fields above. A Bot that
+    /// may use only its Home Computer has one entry, and a reader written
+    /// before this map existed reads the top-level fields.
+    #[serde(default)]
+    pub computer_access: HashMap<Id, ComputerAccess>,
+    /// The Computers a Computer Grant lets this Bot use beside its Home.
+    ///
+    /// The projection leaves it empty; a command fills it for the Bot's owner,
+    /// because a non-owner must never learn the owner's other machines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub granted_computers: Vec<Id>,
     /// Its thinking level; absent uses the Space's default.
     #[serde(default)]
     pub thinking: Option<neha::surface::ThinkingLevel>,
@@ -313,6 +326,21 @@ pub struct BotView {
     /// Model usage aggregated from the Runs the record still retains.
     #[serde(default)]
     pub usage: BotUsage,
+}
+
+/// The file access a Bot's owner granted on one Computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct ComputerAccess {
+    /// Whether it may write outside its Workspace fence there.
+    #[serde(default)]
+    pub full_access: bool,
+    /// Extra folders outside its Workspace it may write there.
+    #[serde(default)]
+    pub grants: Vec<String>,
+    /// Extra folders outside its Workspace it may read but not write there.
+    #[serde(default)]
+    pub read_grants: Vec<String>,
 }
 
 /// A Bot's Model usage across retained Runs.
@@ -558,6 +586,18 @@ pub struct ComputerView {
     /// machine's handshake yet, so a client must not assume either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandboxed: Option<bool>,
+    /// The Bots that live on this Computer.
+    ///
+    /// The projection leaves it empty; a command fills it for the Computer's
+    /// owner when it answers, because only the owner knows its Bots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_bots: Vec<Id>,
+    /// The Bots a Computer Grant lets use this Computer.
+    ///
+    /// The projection leaves it empty; a command fills it for the Computer's
+    /// owner, and a reader who is not the owner never sees it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub granted_bots: Vec<Id>,
 }
 
 /// The live state of a Chat, projected from its runs.
@@ -1178,6 +1218,9 @@ pub struct ActionView {
     /// The MCP server the action called, when its tool belongs to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<Id>,
+    /// The Computer the action ran on, when it is a Computer action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
     /// The skill a `run_skill_script` action ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<Id>,
@@ -1209,7 +1252,7 @@ pub struct ActionView {
 }
 
 /// The access a run's actions carry, fixed when it starts.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccessView {
     /// Whether full access was on when the run started.
     pub full_access: bool,
@@ -1226,6 +1269,66 @@ pub struct AccessView {
     /// with a message that asks for the message to be sent again.
     #[serde(default)]
     pub cwd_writable: bool,
+    /// The access each Computer of the Run carries, the Home Computer first.
+    ///
+    /// A record written before a Bot could use a second Computer has none,
+    /// and every action reads the top-level fields.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computers: Vec<neha::record::RunComputerAccess>,
+}
+
+impl AccessView {
+    /// Returns the access one Computer's actions carry.
+    ///
+    /// A Computer the run recorded no access for falls back to the top-level
+    /// fields, which is the whole answer for an older record.
+    #[must_use]
+    pub fn access_for(&self, computer: Id) -> neha::record::RunComputerAccess {
+        if let Some(access) = self
+            .computers
+            .iter()
+            .find(|access| access.computer == computer)
+        {
+            return access.clone();
+        }
+        // Only a record written before the list existed may fall back to the
+        // top-level fields: they are the Home Computer's access, never a
+        // granted Computer's. A Run whose snapshot lacks this target reaches it
+        // with no grants and no full access.
+        if self.computers.is_empty() {
+            neha::record::RunComputerAccess {
+                computer,
+                full_access: self.full_access,
+                grants: self.grants.clone(),
+                read_grants: self.read_grants.clone(),
+                cwd_writable: self.cwd_writable,
+            }
+        } else {
+            neha::record::RunComputerAccess {
+                computer,
+                full_access: false,
+                grants: Vec::new(),
+                read_grants: Vec::new(),
+                cwd_writable: false,
+            }
+        }
+    }
+
+    /// Returns the access fields one Computer's actions carry.
+    ///
+    /// The returned value keeps the top-level shape every older reader knows,
+    /// with the fields scoped to `computer` and its entry beside them.
+    #[must_use]
+    pub fn scoped(&self, computer: Id) -> Self {
+        let entry = self.access_for(computer);
+        Self {
+            full_access: entry.full_access,
+            grants: entry.grants.clone(),
+            read_grants: entry.read_grants.clone(),
+            cwd_writable: entry.cwd_writable,
+            computers: vec![entry],
+        }
+    }
 }
 
 /// Why a run stands aside, as a client reads it.
@@ -1246,6 +1349,9 @@ pub struct RunWaitView {
     /// restarts the wait; a record written before requests had one has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<Id>,
+    /// The Computer whose screen the Run stands aside for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
 }
 
 /// The sentence a run reads on its first request after a User gave the screen
@@ -1646,6 +1752,12 @@ pub struct RuleView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub app_computer: Option<Id>,
+    /// The Computer whose actions this rule covers.
+    ///
+    /// Absent covers the Bot's Home Computer only, so a rule written before a
+    /// Bot could use a second Computer never reaches a granted one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
     /// The cursor of `rule.added`.
     pub seq: Seq,
 }
@@ -2268,6 +2380,12 @@ pub struct State {
     /// The (owner, Computer) pairs that a machine owner allowed every Bot of
     /// theirs to use. A first use reads this beside the Bot-level allowance.
     pub owner_computer_allowed: HashSet<(Id, Id)>,
+    /// The (Computer, Bot) pairs a Computer's owner granted.
+    ///
+    /// A grant lets the Bot run actions on that Computer beside its Home
+    /// Computer. Only the owner of both records one.
+    #[serde(default)]
+    pub computer_grants: HashSet<(Id, Id)>,
     /// The (Bot, acting User, skill, script name) that already ran a skill's
     /// script. The first run of each asks; the query ignores the Bot, so one
     /// User's answer covers their other Bots on the same machine.
@@ -2776,6 +2894,12 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::ComputerUpdated(data) => computers::apply_updated(state, event, data)?,
             EventData::ComputerRenamed(data) => computers::apply_renamed(state, event, data)?,
             EventData::ComputerDeleted(data) => computers::apply_deleted(state, event, data)?,
+            EventData::ComputerGrantAdded(data) => {
+                computers::apply_grant_added(state, event, data)?
+            }
+            EventData::ComputerGrantRemoved(data) => {
+                computers::apply_grant_removed(state, event, data)?
+            }
             EventData::ChatCreated(data) => chats::apply_created(state, data)?,
             EventData::GroupCreated(data) => groups::apply_created(state, event, data)?,
             EventData::GroupMemberAdded(data) => groups::apply_member_added(state, event, data)?,

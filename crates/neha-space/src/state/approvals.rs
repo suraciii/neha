@@ -366,6 +366,7 @@ where
         script: data.script,
         screen: data.screen,
         app_computer: data.app_computer,
+        computer: data.computer,
         seq: event.seq,
     });
     Ok(())

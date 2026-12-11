@@ -326,6 +326,13 @@ pub struct ActionStarted {
     /// The MCP server the action called, when its tool belongs to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<Id>,
+    /// The Computer the action runs on, when it is a Computer action.
+    ///
+    /// A record written before a Run could reach more than one Computer has
+    /// none, and replay puts the action on the Run's Computer. An MCP call and
+    /// a record operation run on no Computer and stay absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
     /// The skill the action runs, when it is a `run_skill_script` action.
     ///
     /// This is the identity the Space dispatched, resolved before the action
@@ -482,6 +489,34 @@ pub struct RunAccess {
     /// Absent in a record written before the marker existed: a run with a
     /// directory and no marker cannot be restored. A run with no directory
     /// never needs it.
+    #[serde(default)]
+    pub cwd_writable: bool,
+    /// The access each Computer of this Run carries.
+    ///
+    /// The Home Computer's entry mirrors the top-level fields. A record
+    /// written before a Bot could use a second Computer has none, and its
+    /// actions read the top-level fields for the Run's one Computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computers: Vec<RunComputerAccess>,
+}
+
+/// One Computer's file access inside a Run.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct RunComputerAccess {
+    /// The Computer this access applies to.
+    pub computer: Id,
+    /// Whether full access was on when the run started.
+    pub full_access: bool,
+    /// The folders the owner had granted for writing when the run started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<String>,
+    /// The folders the owner had granted for reading only when the run
+    /// started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_grants: Vec<String>,
+    /// Whether the run's directory was recorded as a write root for it.
     #[serde(default)]
     pub cwd_writable: bool,
 }
@@ -740,6 +775,12 @@ pub struct ScreenControl {
     pub session: String,
     /// The Bot whose screen it was.
     pub bot: Id,
+    /// The Computer whose screen it was.
+    ///
+    /// A record written before a Bot could use more than one Computer has
+    /// none; replay puts the control on the Run's Computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
     /// The User whose keyboard and mouse it was.
     pub controller: Id,
     /// How the control changed.
@@ -783,6 +824,12 @@ pub const MAX_TAKEOVER_TEXT_BYTES: usize = 1000;
 pub struct RunWaiting {
     /// The run that stands aside.
     pub run: Id,
+    /// The Computer whose screen the Run stands aside for.
+    ///
+    /// A record written before a Bot could use more than one Computer has
+    /// none; replay puts the wait on the Run's Computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
     /// Why it stands aside.
     pub reason: RunWaitReason,
     /// For a takeover request: what the User should do, in one sentence.

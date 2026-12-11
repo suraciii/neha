@@ -7,7 +7,8 @@ use neha::record::ComputerSharing;
 use neha::surface::{CommandCall, ComputerCreate, ComputerUpdate};
 use neha::time::Timestamp;
 use neha_space::commands::responses::{
-    ComputerCapability, ComputerMachineResult, ComputerResetResult, ControlReleaseResult,
+    ComputerCapability, ComputerGrantResult, ComputerMachineResult, ComputerResetResult,
+    ControlReleaseResult,
 };
 use neha_space::state::ComputerView;
 
@@ -111,6 +112,20 @@ pub(super) enum ComputerCommand {
     Revoke {
         /// The Local Computer identifier.
         computer: Id,
+    },
+    /// Let one of your Bots use one of your Computers beside its Home Computer.
+    Grant {
+        /// The Computer the Bot may use.
+        computer: Id,
+        /// The Bot that may use it.
+        bot: Id,
+    },
+    /// Revoke a Bot's use of one of your Computers.
+    Ungrant {
+        /// The Computer the Bot may no longer use.
+        computer: Id,
+        /// The Bot that may no longer use it.
+        bot: Id,
     },
     /// Wake a worker-backed Hosted Computer.
     Wake {
@@ -300,6 +315,32 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 "Revoked Computer {id}. Its daemon stops and the record stays offline; pair it again to use it."
             );
         }
+        ComputerCommand::Grant { computer, bot } => {
+            let credential = Credential::load()?;
+            let result: ComputerGrantResult = client::command_typed(
+                &credential,
+                CommandCall::ComputerGrantAdd { computer, bot },
+            )
+            .await?;
+            println!(
+                "Granted Bot {bot} use of Computer {} ({}). It acts there only in your own private Chat.",
+                result.computer.id,
+                escape_text(&result.computer.name)
+            );
+        }
+        ComputerCommand::Ungrant { computer, bot } => {
+            let credential = Credential::load()?;
+            let result: ComputerGrantResult = client::command_typed(
+                &credential,
+                CommandCall::ComputerGrantRemove { computer, bot },
+            )
+            .await?;
+            println!(
+                "Revoked Bot {bot}'s use of Computer {} ({}).",
+                result.computer.id,
+                escape_text(&result.computer.name)
+            );
+        }
         ComputerCommand::Wake { computer } => {
             let credential = Credential::load()?;
             let result: ComputerMachineResult =
@@ -354,6 +395,16 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             let now = Timestamp::now().as_microseconds();
             for computer in &result {
                 println!("{}", computer_row(computer, rate, now, worker_backed)?);
+                if !computer.home_bots.is_empty() {
+                    let ids: Vec<String> =
+                        computer.home_bots.iter().map(ToString::to_string).collect();
+                    println!("  home: {}", ids.join(", "));
+                }
+                if !computer.granted_bots.is_empty() {
+                    let ids: Vec<String> =
+                        computer.granted_bots.iter().map(ToString::to_string).collect();
+                    println!("  granted: {}", ids.join(", "));
+                }
             }
             if let Some(footer) = hosted_compute_footer(&capabilities) {
                 println!("{footer}");

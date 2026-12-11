@@ -131,6 +131,23 @@ pub(super) fn print_access(credential: &Credential, bot: &BotView) -> Result<()>
 
 /// Writes one Bot's file access: its full-access state, then its grants.
 pub(super) fn write_access(out: &mut impl Write, bot: &BotView) -> Result<()> {
+    // A Bot that may use a granted Computer prints one block per Computer:
+    // the same folder may be writable on one machine and invisible on another.
+    if !bot.granted_computers.is_empty() {
+        writeln!(out, "  home computer: {}", bot.computer)?;
+        write_one_computer(out, bot.full_access, &bot.grants, &bot.read_grants)?;
+        for computer in &bot.granted_computers {
+            let access = bot.computer_access.get(computer);
+            writeln!(out, "  granted computer: {computer}")?;
+            write_one_computer(
+                out,
+                access.is_some_and(|access| access.full_access),
+                access.map_or(&[] as &[String], |access| access.grants.as_slice()),
+                access.map_or(&[] as &[String], |access| access.read_grants.as_slice()),
+            )?;
+        }
+        return Ok(());
+    }
     let full_access = if bot.full_access { "on" } else { "off" };
     writeln!(out, "  full access: {full_access}")?;
     if bot.grants.is_empty() {
@@ -146,6 +163,28 @@ pub(super) fn write_access(out: &mut impl Write, bot: &BotView) -> Result<()> {
         writeln!(out, "  read-only grant {grant}")?;
     }
 
+    Ok(())
+}
+
+/// Writes one Computer's access lines.
+fn write_one_computer(
+    out: &mut impl Write,
+    full_access: bool,
+    grants: &[String],
+    read_grants: &[String],
+) -> Result<()> {
+    let full_access = if full_access { "on" } else { "off" };
+    writeln!(out, "    full access: {full_access}")?;
+    if grants.is_empty() {
+        writeln!(out, "    grants: none")?;
+    } else {
+        for grant in grants {
+            writeln!(out, "    grant {grant}")?;
+        }
+    }
+    for grant in read_grants {
+        writeln!(out, "    read-only grant {grant}")?;
+    }
     Ok(())
 }
 

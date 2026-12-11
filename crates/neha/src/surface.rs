@@ -21,7 +21,7 @@ use crate::usage::Usage;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 28;
+pub const PROTOCOL_VERSION: u16 = 29;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -438,6 +438,21 @@ pub enum CommandCall {
         /// The Local Computer to revoke.
         computer: Id,
     },
+    /// Lets one of the caller's Bots use one of their Computers beside its
+    /// Home Computer.
+    ComputerGrantAdd {
+        /// The Computer the Bot may use.
+        computer: Id,
+        /// The Bot that may use it.
+        bot: Id,
+    },
+    /// Revokes a Bot's use of one of the caller's Computers.
+    ComputerGrantRemove {
+        /// The Computer the Bot may no longer use.
+        computer: Id,
+        /// The Bot that may no longer use it.
+        bot: Id,
+    },
     /// Reads whether this Space runs managed Desktops and how many it allows.
     ComputerCapabilities,
     /// Wakes a worker-backed Desktop.
@@ -848,6 +863,12 @@ pub enum CommandCall {
     RuleAdd {
         /// The Bot it constrains.
         bot: Id,
+        /// The Computer whose actions the rule covers.
+        ///
+        /// Absent covers the Bot's Home Computer only. A Computer tool rule
+        /// never crosses to another Computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer: Option<Id>,
         /// Whether matching actions ask or run without asking.
         effect: RuleEffect,
         /// The tool name.
@@ -2170,6 +2191,12 @@ pub struct ComputerUpdate {
 pub struct BotUpdate {
     /// The Bot to change.
     pub bot: Id,
+    /// The Computer whose file access this update changes.
+    ///
+    /// Absent names the Bot's Home Computer. The Bot's owner may name a
+    /// Computer the Bot has a Computer Grant for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
     /// Its new name.
     ///
     /// The Space trims it and refuses an empty name; absent leaves the name
@@ -2789,6 +2816,10 @@ pub struct TraceReasoning {
 pub struct TraceAction {
     /// The action.
     pub action: Id,
+    /// The Computer the action ran on, when it is a Computer action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer: Option<Id>,
     /// The tool's name.
     pub tool: String,
     /// The MCP server that owns the tool, when one does. A client names an

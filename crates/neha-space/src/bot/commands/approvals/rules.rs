@@ -4,6 +4,7 @@ use super::*;
 
 /// The content of a rule as a command names it.
 pub(crate) struct RuleInput {
+    pub(crate) computer: Option<Id>,
     pub(crate) tool: String,
     pub(crate) command_prefix: Option<String>,
     pub(crate) path_prefix: Option<String>,
@@ -56,17 +57,32 @@ pub(crate) async fn rule_add(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let path_style = {
+    // A rule covers one Computer. Absent names the Bot's Home Computer, and a
+    // granted Computer is accepted only while the grant holds.
+    let (home, target) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
+        let view = state
             .owned_bot(bot, account.id)
-            .and_then(|bot| state.computers.get(&bot.computer))
-            .map(|computer| context.links.path_style(computer.id))
-            .unwrap_or_default()
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let home = view.computer;
+        let target = input.computer.unwrap_or(home);
+        if target != home {
+            let computer = state
+                .computers
+                .get(&target)
+                .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+            if computer.owner != account.id || !state.has_computer_grant(target, bot) {
+                return Err(ApiError::invalid_argument(
+                    "the Bot may not act on that Computer",
+                ));
+            }
+        }
+        (home, target)
     };
+    let path_style = context.links.path_style(target);
     let rule = normalize_rule(input, path_style, effect)?;
     // A rule that names no server and no script matches a tool name, whether
     // the Bot loop runs it or every MCP server of that name's tool. A name
@@ -106,7 +122,16 @@ pub(crate) async fn rule_add(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        resolve_rule(&state, bot, account.id, &rule, effect, validated_server)?
+        resolve_rule(
+            &state,
+            bot,
+            account.id,
+            &rule,
+            effect,
+            validated_server,
+            home,
+            target,
+        )?
     };
     if !resolved.owned {
         return Err(ApiError::not_found("no such Bot"));
@@ -158,7 +183,7 @@ pub(crate) async fn rule_add(
     }
 
     let added = Id::new();
-    let (draft, result) = rule_draft(added, bot, account.id, effect, &resolved, &rule);
+    let (draft, result) = rule_draft(added, bot, account.id, effect, &resolved, &rule, target);
     let appended = append(
         context.store,
         command_id,
@@ -191,6 +216,7 @@ fn normalize_rule(
     effect: RuleEffect,
 ) -> Result<NormalizedRule, ApiError> {
     let RuleInput {
+        computer: _,
         tool,
         command_prefix,
         path_prefix,
@@ -452,6 +478,8 @@ fn resolve_rule(
     rule: &NormalizedRule,
     effect: RuleEffect,
     validated_server: Option<Id>,
+    home: Id,
+    target: Id,
 ) -> Result<ResolvedRule, ApiError> {
     // A script rule names the installed skill by its identifier, so a
     // replacement under the same name never inherits the rule.
@@ -559,6 +587,7 @@ fn resolve_rule(
                 && known.bot == bot
                 && known.effect == effect
                 && known.tool == rule.tool
+                && known.computer.unwrap_or(home) == target
                 && known.command_prefix == rule.command_prefix
                 && known.path_prefix == rule.path_prefix
                 && known.skill == skill
@@ -586,6 +615,7 @@ fn rule_draft(
     effect: RuleEffect,
     resolved: &ResolvedRule,
     input: &NormalizedRule,
+    computer: Id,
 ) -> (EventDraft, Value) {
     let draft = EventDraft::new(
         EventKind::RuleAdded,
@@ -593,6 +623,7 @@ fn rule_draft(
         json!({
             "rule": rule,
             "bot": bot,
+            "computer": computer,
             "user": account,
             "effect": effect,
             "tool": input.tool,
@@ -607,6 +638,7 @@ fn rule_draft(
     let result = json!({
         "rule": rule,
         "bot": bot,
+        "computer": computer,
         "user": account,
         "effect": effect,
         "tool": input.tool,

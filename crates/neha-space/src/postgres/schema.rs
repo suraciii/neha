@@ -161,7 +161,7 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq ON proj_runs(space_id, standing_work_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_runs_status_started ON proj_runs(space_id, status, started_at)",
-    "CREATE TABLE IF NOT EXISTS proj_run_actions (space_id UUID NOT NULL, action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, server_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, error TEXT, image_sha256 TEXT, PRIMARY KEY(space_id, action_id))",
+    "CREATE TABLE IF NOT EXISTS proj_run_actions (space_id UUID NOT NULL, action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, server_id TEXT, computer_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, error TEXT, image_sha256 TEXT, PRIMARY KEY(space_id, action_id))",
     "CREATE INDEX IF NOT EXISTS proj_run_actions_run_step_seq ON proj_run_actions(space_id, run_id, step, seq)",
     "CREATE INDEX IF NOT EXISTS proj_run_actions_run_action ON proj_run_actions(space_id, run_id, action_id)",
     "CREATE TABLE IF NOT EXISTS proj_approvals (space_id UUID NOT NULL, approval_id TEXT NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, action_id TEXT NOT NULL, tool TEXT NOT NULL, summary TEXT NOT NULL, reason TEXT NOT NULL, decided INTEGER, expired INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, handoff INTEGER NOT NULL, card_json TEXT NOT NULL, PRIMARY KEY(space_id, approval_id))",
@@ -473,6 +473,9 @@ static V37_STATIC_SQL: LazyLock<String> = LazyLock::new(|| {
             "ALTER TABLE proj_runs ADD COLUMN IF NOT EXISTS {column} {definition};\n"
         ));
     }
+    // A Run may name the Computer each action ran on. Rows written before the
+    // column existed keep NULL, and a reader falls back to the Run's Computer.
+    sql.push_str("ALTER TABLE proj_run_actions ADD COLUMN IF NOT EXISTS computer_id TEXT;\n");
     sql
 });
 
@@ -1104,10 +1107,12 @@ async fn reset_stale_manifest_markers(
         stale.push("'12'");
         stale.push("'13'");
         stale.push("'14'");
+        stale.push("'15'");
     }
     if !message_cursors_present {
         for version in [
             "'4'", "'5'", "'6'", "'7'", "'8'", "'9'", "'10'", "'11'", "'12'", "'13'", "'14'",
+            "'15'",
         ] {
             if !stale.contains(&version) {
                 stale.push(version);

@@ -197,6 +197,7 @@ pub(crate) enum WaitTransition<'a> {
         text: Option<String>,
         answer: Option<TakeoverAnswer>,
         request: Option<Id>,
+        computer: Option<Id>,
     },
     /// `neha.run.resumed`: close a matching screen wait and return to `Running`.
     ScreenResume(RunResumeReason),
@@ -333,6 +334,7 @@ pub(crate) fn transition<W: WaitSlots>(
             text,
             answer,
             request,
+            computer,
         } => match answer {
             None => {
                 if slots.status() != RunStatus::Running || slots.active_wait().is_some() {
@@ -343,6 +345,7 @@ pub(crate) fn transition<W: WaitSlots>(
                     text,
                     answer: None,
                     request,
+                    computer,
                 })));
                 slots.set_status(RunStatus::Waiting);
             }
@@ -1059,6 +1062,7 @@ mod tests {
                 text: Some("Take control".to_owned()),
                 answer: None,
                 request: Some(id),
+                computer: None,
             },
         }
     }
@@ -1116,6 +1120,7 @@ mod tests {
                     text: None,
                     answer: Some(TakeoverAnswer::NotNow),
                     request: Some(req),
+                    computer: None,
                 },
             )
             .unwrap();

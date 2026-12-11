@@ -78,9 +78,29 @@ pub(super) fn plan_approval(
         .get(&run.bot)
         .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?
         .clone();
-    // The run keeps the Computer it began on, so the first use counts on that
-    // machine even after a move.
-    let computer = run.computer.unwrap_or(bot.computer);
+    // The Run keeps the Computer it began on, and one action may name another
+    // Computer the owner granted. The target is resolved once here and travels
+    // with every decision this call makes.
+    let home = crate::bot::computer_access::home_computer(&run, &bot);
+    let computer = match crate::bot::computer_access::resolve_tool_target(
+        state,
+        &run,
+        &bot,
+        &call.arguments,
+    ) {
+        Ok(computer) => computer,
+        Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
+    };
+    let granted = crate::bot::computer_access::resolve_run_computer_use(
+        state, &run, &bot, computer,
+    )
+    .map_err(|error| LoopError::Record(error.message().to_owned()))?
+        == crate::bot::computer_access::ComputerUseKind::Granted;
+    let access = run
+        .access
+        .as_ref()
+        .map(|access| access.scoped(computer))
+        .unwrap_or_default();
     let computer_view = state
         .computers
         .get(&computer)
@@ -112,6 +132,12 @@ pub(super) fn plan_approval(
     let matching: Vec<RuleView> = tool_rules
         .iter()
         .filter(|rule| rule_matches_at_for(rule, call, log.cwd.as_deref(), script.as_ref(), style))
+        // A rule covers one Computer. A record written before this dimension
+        // existed covers the Home Computer only and never a granted one.
+        .filter(|rule| match rule.computer.or(rule.app_computer) {
+            Some(covered) => covered == computer,
+            None => computer == home,
+        })
         .cloned()
         .collect();
     let app_tool = neha_loop::tools::APP_NAMES.contains(&call.tool.as_str());
@@ -134,6 +160,9 @@ pub(super) fn plan_approval(
     // allow: a compound command can miss the prefix of an Ask rule it must
     // still respect. The ordinary rule logic below answers it.
     let ambiguous_form = ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style);
+    // A copy between two filesystems is a cross-boundary move whatever the
+    // Run read before: the User confirms which machine receives the bytes.
+    let forced_transfer = call.tool == neha_loop::tools::TRANSFER_FILE;
     // A local app action runs only on the consent this run recorded, or on a
     // lasting rule the answer to that consent wrote. A rule that merely shares
     // a screen tool's name is no consent.
@@ -141,7 +170,10 @@ pub(super) fn plan_approval(
         && (state.app_control_runs.contains(&log.run)
             || matching
                 .iter()
-                .any(|r| r.app_computer == Some(computer) && r.effect == RuleEffect::Allow));
+                .any(|r| {
+                    r.computer.or(r.app_computer) == Some(computer)
+                        && r.effect == RuleEffect::Allow
+                }));
     let identity = script.as_ref().map(ScriptCall::identity);
     if app_allowed && !explicit_ask && !ambiguous_form {
         // An answer to this run's first app control covers the rest of the
@@ -150,9 +182,10 @@ pub(super) fn plan_approval(
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
+            computer: (computer != home).then_some(computer),
         }));
     }
-    if !local && !explicit_ask && !ambiguous_form {
+    if !local && !explicit_ask && !ambiguous_form && !forced_transfer {
         // A Hosted Computer is an isolated sandbox, so its built-in actions
         // never ask by themselves. A User who wants to be asked writes an
         // explicit Ask rule for the tool, which still asks through the ordinary
@@ -160,9 +193,10 @@ pub(super) fn plan_approval(
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
+            computer: (computer != home).then_some(computer),
         }));
     }
-    let grant = grant_folder_for(&log.access, log.cwd.as_deref(), call, style);
+    let grant = grant_folder_for(&access, log.cwd.as_deref(), call, style);
     // The Space cannot know a Managed Workspace's absolute path. Without grant
     // support it therefore offers no Grant card: first-use and ordinary rule
     // approval still apply, and the daemon's real write fence decides.
@@ -184,7 +218,7 @@ pub(super) fn plan_approval(
         crate::bot::approval::folder_holds_denied(folder, read_isolation.as_ref(), style)
     });
     let read = read_grant_for(ReadTarget {
-        access: &log.access,
+        access: &access,
         cwd: log.cwd.as_deref(),
         call,
         style,
@@ -217,7 +251,15 @@ pub(super) fn plan_approval(
     let ask_rule_names_it = matching
         .iter()
         .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
-    let (reason, rule, ambiguous) = if read.is_some() {
+    // A Run that read from outside this Computer asks once before it executes
+    // or writes here, whatever rules or prompt mode would otherwise decide.
+    let cross_boundary = granted
+        && local
+        && crate::bot::computer_access::is_execution_or_write(&call.tool)
+        && crate::bot::computer_access::tainted_outside_computer(state, &run, computer);
+    let (reason, rule, ambiguous) = if cross_boundary || forced_transfer {
+        (ApprovalReason::CrossComputerPivot, None, false)
+    } else if read.is_some() {
         (ApprovalReason::ReadGrant, None, false)
     } else if grant.is_some() {
         (ApprovalReason::Grant, None, false)
@@ -261,6 +303,7 @@ pub(super) fn plan_approval(
                 return Ok(ApprovalPlan::Allow(Dispatched {
                     script: identity,
                     mcp: None,
+                    computer: (computer != home).then_some(computer),
                 }));
             }
         }
@@ -274,7 +317,7 @@ pub(super) fn plan_approval(
             // Routine inside the file sandbox, unless the Bot may write
             // anywhere: then nothing fences the first command or script.
             ApprovalReason::FirstUseLocal | ApprovalReason::FirstScriptRun => {
-                !log.access.full_access
+                !access.full_access
             }
             // App control drives a desktop app outside the file sandbox, so no
             // mode skips its first confirmation.
@@ -284,6 +327,7 @@ pub(super) fn plan_approval(
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
+            computer: (computer != home).then_some(computer),
         }));
     }
     let lasting_scope = match reason {
@@ -325,6 +369,9 @@ pub(super) fn plan_approval(
         ApprovalReason::FirstMcpCall => None,
         ApprovalReason::SpaceManagement => None,
         ApprovalReason::Review => None,
+        // The cross-boundary ask is a one-time confirmation for this Run and
+        // never becomes a lasting rule.
+        ApprovalReason::CrossComputerPivot => None,
     };
 
     let lasting_scope_display = lasting_scope.as_ref().map(display_scope);
@@ -343,6 +390,7 @@ pub(super) fn plan_approval(
         dispatched: Dispatched {
             script: identity,
             mcp: None,
+            computer: (computer != home).then_some(computer),
         },
     })))
 }

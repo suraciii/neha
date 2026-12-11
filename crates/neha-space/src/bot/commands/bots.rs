@@ -187,6 +187,11 @@ fn viewed_bot(
     if viewer != bot.owner {
         value["full_access"] = json!(false);
         value["grants"] = json!([]);
+        value["read_grants"] = json!([]);
+        value["computer_access"] = json!({});
+        value["granted_computers"] = json!([]);
+    } else {
+        value["granted_computers"] = json!(state.granted_computers(bot.id));
     }
 
     Ok(value)
@@ -1602,9 +1607,10 @@ fn refuse_hosted_access_change(
         || update.read_grants.is_some()
         || update.read_grant_add.is_some()
         || update.read_grant_remove.is_some();
+    let target = update.computer.unwrap_or(bot.computer);
     let computer = state
         .computers
-        .get(&bot.computer)
+        .get(&target)
         .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
     if computer.kind == "hosted" && access_change {
         return Err(ApiError::invalid_argument(
@@ -1669,9 +1675,34 @@ fn plan_update(
         .owned_bot(update.bot, account)
         .ok_or_else(|| ApiError::not_found("no such Bot"))?
         .clone();
+    // An update names one Computer: its Home Computer when absent, or a
+    // Computer the owner granted. The fields the command edits are that
+    // Computer's, so the Bot's top-level access is re-based on it for the
+    // decision and restored before the answer is built.
+    let home = bot.computer;
+    let target = update.computer.unwrap_or(home);
+    if target != home {
+        let computer = state
+            .computers
+            .get(&target)
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if computer.owner != account || !state.has_computer_grant(target, bot.id) {
+            return Err(ApiError::invalid_argument(
+                "the Bot may not act on that Computer",
+            ));
+        }
+    }
+    let scoped = bot
+        .computer_access
+        .get(&target)
+        .cloned()
+        .unwrap_or_default();
+    bot.full_access = scoped.full_access;
+    bot.grants = scoped.grants;
+    bot.read_grants = scoped.read_grants;
     let computer = state
         .computers
-        .get(&bot.computer)
+        .get(&target)
         .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
     let access = context
         .links
@@ -1965,7 +1996,30 @@ fn plan_update(
             }
         }
     }
+    // Record which Computer the update changed, and put the Bot's top-level
+    // fields back to its Home Computer's entry: a reader that knows only the
+    // Home access must not read the granted Computer's grants as its own.
+    if target != home {
+        bot.computer_access.insert(
+            target,
+            crate::state::ComputerAccess {
+                full_access: bot.full_access,
+                grants: bot.grants.clone(),
+                read_grants: bot.read_grants.clone(),
+            },
+        );
+        let home_access = bot
+            .computer_access
+            .get(&home)
+            .cloned()
+            .unwrap_or_default();
+        bot.full_access = home_access.full_access;
+        bot.grants = home_access.grants;
+        bot.read_grants = home_access.read_grants;
+        data["computer"] = json!(target);
+    }
     bot.usage = usage;
+    bot.granted_computers = state.granted_computers(bot.id);
     let mut result = serde_json::to_value(bot).map_err(json_error)?;
     result["user"] = json!(account);
     let updated = data.as_object().is_some_and(|data| data.len() > 1);
@@ -2036,6 +2090,16 @@ pub(crate) async fn bot_show(
             .transpose()
             .map_err(json_error)?;
         let primary = state.primary_bot(account.id);
+        let mut computer = viewed_computer_for(
+            computer,
+            context.runtime,
+            context.links,
+            context.worker,
+            context.compute_meter(),
+            bot.owner,
+            account.id,
+        );
+        crate::commands::computers::fill_computer_roster(state, &mut computer, account.id);
         Ok(json!({
             "bot": viewed_bot(
                 state,
@@ -2044,15 +2108,7 @@ pub(crate) async fn bot_show(
                 primary,
                 usage,
             )?,
-            "computer": viewed_computer_for(
-                computer,
-                context.runtime,
-                context.links,
-                context.worker,
-                context.compute_meter(),
-                bot.owner,
-                account.id,
-            ),
+            "computer": computer,
             "chat": chat,
         }))
     })

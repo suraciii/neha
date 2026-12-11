@@ -135,6 +135,8 @@ pub(crate) async fn computer_add(
         supports_cwd: true,
         path_style: Default::default(),
         sandboxed: None,
+        home_bots: Vec::new(),
+        granted_bots: Vec::new(),
     };
     let result = json!(viewed_computer(
         &added,
@@ -236,7 +238,11 @@ pub(crate) fn list_computers(
         .iter()
         .filter_map(|computer| state.computers.get(computer))
         .filter(|computer| computer.owner == owner)
-        .map(|computer| viewed_computer(computer, runtime, links, worker, meter))
+        .map(|computer| {
+            let mut view = viewed_computer(computer, runtime, links, worker, meter);
+            fill_computer_roster(state, &mut view, owner);
+            view
+        })
         .collect();
     serde_json::to_value(computers).map_err(json_error)
 }
@@ -264,6 +270,39 @@ pub(crate) fn bots_on(state: &State, computer: Id) -> usize {
         .values()
         .filter(|bot| bot.computer == computer)
         .count()
+}
+
+/// The Bots that use one Computer, across Home Bots and granted Bots.
+pub(crate) fn computer_users(state: &State, computer: Id) -> std::collections::HashSet<Id> {
+    state
+        .bots
+        .values()
+        .filter(|bot| bot.computer == computer)
+        .map(|bot| bot.id)
+        .chain(state.granted_bots(computer))
+        .collect()
+}
+
+/// Fills the Bots a Computer's owner may see on one Computer.
+///
+/// Only the owner learns which Bots live there or may use it: the roster names
+/// the owner's other machines and Bots, so a reader who is not the owner reads
+/// no roster at all.
+pub(crate) fn fill_computer_roster(state: &State, view: &mut ComputerView, viewer: Id) {
+    if view.owner != viewer {
+        view.home_bots.clear();
+        view.granted_bots.clear();
+        return;
+    }
+    let mut home: Vec<Id> = state
+        .bots
+        .values()
+        .filter(|bot| bot.computer == view.id)
+        .map(|bot| bot.id)
+        .collect();
+    home.sort_by_key(|id| id.to_string());
+    view.home_bots = home;
+    view.granted_bots = state.granted_bots(view.id);
 }
 
 /// Creates a Hosted Computer. A worker-backed deployment lets the Supervisor
@@ -361,6 +400,8 @@ fn new_hosted(
         path_style: Default::default(),
         // A Hosted Computer always runs in the Space's own sandbox.
         sandboxed: Some(true),
+        home_bots: Vec::new(),
+        granted_bots: Vec::new(),
     })
 }
 
@@ -674,7 +715,9 @@ pub(crate) async fn computer_update(
                 "the Computer already has that sharing",
             ));
         }
-        if arguments.sharing == ComputerSharing::Exclusive && bots_on(&state, view.id) > 1 {
+        if arguments.sharing == ComputerSharing::Exclusive
+            && computer_users(&state, view.id).len() > 1
+        {
             return Err(ApiError::invalid_argument(
                 "a shared Computer with more than one Bot cannot become exclusive",
             ));
@@ -1193,6 +1236,154 @@ pub(crate) async fn computer_revoke(
         )),
         queued: Vec::new(),
         events: Vec::new(),
+    })
+}
+
+/// Returns one of the caller's Hosted Computers, or the refusal every Desktop
+/// action shares.
+pub(crate) async fn computer_grant_add(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    computer_grant(context, account, command_id, fingerprint, computer, bot, true).await
+}
+
+/// Revokes one of the caller's Bots' use of one of their Computers.
+pub(crate) async fn computer_grant_remove(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    computer_grant(context, account, command_id, fingerprint, computer, bot, false).await
+}
+
+/// Adds or removes one Computer Grant, idempotently.
+async fn computer_grant(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    bot: Id,
+    granted: bool,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // A grant changes who may act on a Computer, which is the assignment the
+    // Computer-assignment lock already orders against Bot creation and moves.
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let (view, present) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        let owned = state
+            .owned_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        if owned.computer == view.id {
+            return Err(ApiError::invalid_argument(
+                "a Bot's Home Computer needs no grant",
+            ));
+        }
+        let present = state.has_computer_grant(view.id, bot);
+        // A grant makes the Bot a user of the Computer, so an exclusive
+        // Computer stays limited to one Bot across Home and granted Bots.
+        if granted
+            && !present
+            && view.sharing == ComputerSharing::Exclusive
+            && (state.bots.values().any(|other| other.computer == view.id)
+                || state
+                    .granted_bots(view.id)
+                    .iter()
+                    .any(|known| *known != bot))
+        {
+            return Err(ApiError::invalid_argument(
+                "an exclusive Computer cannot be used by more than one Bot; set it to shared first",
+            ));
+        }
+        drop(state);
+        (view, present)
+    };
+    let changed = granted != present;
+    let result = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut view =
+            viewed_computer(&view, context.runtime, context.links, context.worker, context.compute_meter());
+        fill_computer_roster(&state, &mut view, account.id);
+        if granted && !view.granted_bots.contains(&bot) {
+            view.granted_bots.push(bot);
+            view.granted_bots.sort_by_key(|id| id.to_string());
+        } else if !granted {
+            view.granted_bots.retain(|known| *known != bot);
+        }
+        json!(crate::commands::responses::ComputerGrantResult {
+            computer: view,
+            bot,
+        })
+    };
+    if !changed {
+        context
+            .store
+            .record_command_result(command_id, fingerprint.clone(), result.clone())
+            .await
+            .map_err(store_error)?;
+        return replay_owned_computer(context.store, command_id, &fingerprint, account)
+            .await?
+            .ok_or_else(|| ApiError::not_found("no such Computer"));
+    }
+    let kind = if granted {
+        EventKind::ComputerGrantAdded
+    } else {
+        EventKind::ComputerGrantRemoved
+    };
+    let draft = EventDraft::new(
+        kind,
+        Author::User(account.id),
+        json!({"computer": computer, "bot": bot}),
+    );
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.first().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
     })
 }
 

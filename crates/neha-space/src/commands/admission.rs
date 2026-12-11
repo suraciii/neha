@@ -260,6 +260,8 @@ command_specs! {
         CommandCall::ComputerRename { .. } => Spec::write(),
         CommandCall::ComputerReset { .. } => Spec::write(),
         CommandCall::ComputerRevoke { .. } => Spec::write(),
+        CommandCall::ComputerGrantAdd { .. } => Spec::write(),
+        CommandCall::ComputerGrantRemove { .. } => Spec::write(),
         CommandCall::ComputerWake { .. } => Spec::write(),
         CommandCall::ComputerStop { .. } => Spec::write(),
         CommandCall::ComputerAdminStop { .. } => Spec::write(),

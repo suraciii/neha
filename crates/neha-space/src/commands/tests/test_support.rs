@@ -312,9 +312,9 @@ pub(super) fn vault_runtime<'a>(
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
     let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
     super::super::RedactingRuntime {
-        inner: super::super::RunRuntime::Managed(
+        inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace).unwrap(),
-        ),
+        )),
         secret: None,
         system_env: Vec::new(),
         computer,
@@ -333,6 +333,8 @@ pub(super) fn vault_runtime<'a>(
         mcp: super::super::McpCatalog::default(),
         screens: &space.plane.screens,
         standing_aside: Mutex::new(None),
+        granted: Mutex::new(std::collections::HashMap::new()),
+        last: Mutex::new(None),
         plane: None,
     }
 }

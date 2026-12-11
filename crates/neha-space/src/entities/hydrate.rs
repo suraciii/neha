@@ -162,6 +162,8 @@ pub(crate) fn hydrate_hot_state_checked(
                     supports_cwd: local,
                     path_style: neha::folder::PathStyle::default(),
                     sandboxed,
+                    home_bots: Vec::new(),
+                    granted_bots: Vec::new(),
                 };
                 state.computers.insert(view.id, view);
             }
@@ -328,6 +330,7 @@ pub(crate) fn hydrate_hot_state_checked(
                         grants: access.grants,
                         read_grants: access.read_grants,
                         cwd_writable: access.cwd_writable,
+                        computers: access.computers,
                     }),
                     steps: Vec::new(),
                     actions: Vec::new(),

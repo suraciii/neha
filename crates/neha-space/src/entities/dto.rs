@@ -243,6 +243,8 @@ copy_dto!(BotDto, BotView {
     full_access: bool = "Default::default",
     grants: Vec<String> = "Default::default",
     read_grants: Vec<String> = "Default::default",
+    computer_access: std::collections::HashMap<Id, crate::state::ComputerAccess> = "Default::default",
+    granted_computers: Vec<Id> = "Default::default",
     thinking: Option<neha::surface::ThinkingLevel> = "Default::default",
     model: Option<Id> = "Default::default",
     model_name: Option<String> = "Default::default",
@@ -358,6 +360,7 @@ copy_dto!(RuleDto, RuleView {
     script: Option<String> = "Default::default",
     screen: bool = "Default::default",
     app_computer: Option<Id> = "Default::default",
+    computer: Option<Id> = "Default::default",
     seq: Seq = "seq_zero",
 } + ordinal: u32);
 
@@ -457,6 +460,8 @@ pub(crate) struct AccessDto {
     pub(crate) read_grants: Vec<String>,
     #[serde(default)]
     pub(crate) cwd_writable: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) computers: Vec<neha::record::RunComputerAccess>,
 }
 
 impl From<&crate::state::AccessView> for AccessDto {
@@ -466,6 +471,7 @@ impl From<&crate::state::AccessView> for AccessDto {
             grants: source.grants.clone(),
             read_grants: source.read_grants.clone(),
             cwd_writable: source.cwd_writable,
+            computers: source.computers.clone(),
         }
     }
 }
@@ -679,6 +685,7 @@ copy_dto!(ActionDto, ActionView {
     tool: String = "String::new",
     arguments: Value = "Default::default",
     server: Option<Id> = "Default::default",
+    computer: Option<Id> = "Default::default",
     skill: Option<Id> = "Default::default",
     script: Option<String> = "Default::default",
     script_sha256: Option<String> = "Default::default",

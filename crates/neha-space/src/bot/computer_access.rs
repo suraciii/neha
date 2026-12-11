@@ -1,0 +1,207 @@
+//! The single authority for which Computer one Run may act on.
+//!
+//! A Bot lives on exactly one Home Computer. A Computer's owner may also grant
+//! that Bot use of another Computer they own. Every path that offers, approves,
+//! or executes a Computer action reads this module, so the five conditions a
+//! grant needs cannot drift apart:
+//!
+//! 1. the Bot belongs to the acting User;
+//! 2. the Computer belongs to the acting User;
+//! 3. a Computer Grant names this `(Computer, Bot)` pair;
+//! 4. the Conversation is the acting User's own private Chat;
+//! 5. the Run came from the acting User, not from Automation or a Subagent.
+
+use neha::id::Id;
+use neha::record::RunOrigin;
+
+use crate::state::{BotView, ComputerView, RunView, State};
+
+/// How a Run reaches one Computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComputerUseKind {
+    /// The Bot's Home Computer, always available.
+    Home,
+    /// A Computer Grant, available only under the five conditions.
+    Granted,
+}
+
+/// Why a Run may not use one Computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComputerUseError {
+    /// The Run acts for someone other than the Bot's owner.
+    NotBotOwner,
+    /// No such Computer.
+    NotFound,
+    /// The Computer belongs to someone other than the acting User.
+    NotComputerOwner,
+    /// No grant names this `(Computer, Bot)` pair.
+    NotGranted,
+    /// A grant applies only in a private, attended Chat.
+    RequiresPrivateAttendedChat,
+}
+
+impl ComputerUseError {
+    /// The sentence a Model or a client reads.
+    #[must_use]
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::NotBotOwner => "only the Bot's owner may use its granted Computers",
+            Self::NotFound => "that Computer does not exist",
+            Self::NotComputerOwner => "the Computer belongs to someone else",
+            Self::NotGranted => "this Bot has no grant for that Computer",
+            Self::RequiresPrivateAttendedChat => {
+                "a granted Computer applies only in the owner's own Chat during an attended Run"
+            }
+        }
+    }
+}
+
+/// Returns how one Run reaches a target Computer, or why it may not.
+pub(crate) fn resolve_run_computer_use(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    target: Id,
+) -> Result<ComputerUseKind, ComputerUseError> {
+    let home = home_computer(run, bot);
+    if target == home {
+        return Ok(ComputerUseKind::Home);
+    }
+    if run.acting != bot.owner {
+        return Err(ComputerUseError::NotBotOwner);
+    }
+    let computer = state
+        .computers
+        .get(&target)
+        .ok_or(ComputerUseError::NotFound)?;
+    if computer.owner != run.acting {
+        return Err(ComputerUseError::NotComputerOwner);
+    }
+    if !state.has_computer_grant(target, bot.id) {
+        return Err(ComputerUseError::NotGranted);
+    }
+    if run.origin != RunOrigin::User || state.groups.contains_key(&run.chat) {
+        return Err(ComputerUseError::RequiresPrivateAttendedChat);
+    }
+    Ok(ComputerUseKind::Granted)
+}
+
+/// The Computer a Run acts on when no action names one.
+#[must_use]
+pub(crate) fn home_computer(run: &RunView, bot: &BotView) -> Id {
+    run.computer.unwrap_or(bot.computer)
+}
+
+/// The Computers a Run may name beside its Home Computer, in record order.
+///
+/// An empty answer is the ordinary single-Computer Run: its prompt and tools
+/// stay exactly what they always were.
+#[must_use]
+pub(crate) fn eligible_granted_computers(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+) -> Vec<Id> {
+    if run.acting != bot.owner
+        || run.origin != RunOrigin::User
+        || state.groups.contains_key(&run.chat)
+    {
+        return Vec::new();
+    }
+    state
+        .granted_computers(bot.id)
+        .into_iter()
+        .filter(|computer| {
+            state.computers.get(computer).is_some_and(|view| {
+                view.owner == run.acting && view.id != home_computer(run, bot)
+            })
+        })
+        .collect()
+}
+
+/// Resolves the `computer` argument one tool call carries.
+///
+/// Absent names the Home Computer. A value may be an exact identifier or a
+/// name that names exactly one Computer the Run may use.
+pub(crate) fn resolve_tool_target(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    arguments: &serde_json::Value,
+) -> Result<Id, String> {
+    let home = home_computer(run, bot);
+    let Some(named) = arguments
+        .get("computer")
+        .or_else(|| arguments.get("to_computer"))
+        .and_then(|value| value.as_str())
+    else {
+        return Ok(home);
+    };
+    let named = named.trim();
+    if named.is_empty() {
+        return Ok(home);
+    }
+    let target = if let Ok(id) = named.parse::<Id>() {
+        id
+    } else {
+        let mut matches: Vec<Id> = std::iter::once(home)
+            .chain(eligible_granted_computers(state, run, bot))
+            .filter(|computer| {
+                state
+                    .computers
+                    .get(computer)
+                    .is_some_and(|view| view.name.eq_ignore_ascii_case(named))
+            })
+            .collect();
+        match matches.len() {
+            0 => return Err(format!("there is no Computer named {named:?}")),
+            1 => matches.remove(0),
+            _ => {
+                return Err(format!(
+                    "more than one Computer is named {named:?}; pass its exact ID"
+                ));
+            }
+        }
+    };
+    resolve_run_computer_use(state, run, bot, target)
+        .map_err(|error| error.message().to_owned())?;
+    Ok(target)
+}
+
+/// Returns whether a Run read something outside the target Computer.
+///
+/// A tool result from an MCP server, or any earlier Computer action that ran
+/// on another Computer, is content the target Computer never produced. A Run
+/// that acts only on the target Computer is not tainted by its own reads: a
+/// User who asks the Bot to tidy files on their laptop must not answer a card
+/// for every command.
+#[must_use]
+pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> bool {
+    let Some(view) = state.runs.get(&run.id) else {
+        return false;
+    };
+    view.actions.iter().any(|action| {
+        action.server.is_some()
+            || action
+                .computer
+                .is_some_and(|computer| computer != target)
+    })
+}
+
+/// Whether one tool name is an execution or write action.
+///
+/// A read is ordinary work wherever it runs. A write or an execution is what
+/// can change the machine, so the cross-boundary guard asks about those.
+#[must_use]
+pub(crate) fn is_execution_or_write(tool: &str) -> bool {
+    matches!(
+        tool,
+        "shell" | "write_file" | "run_skill_script" | "transfer_file"
+    ) || tool.starts_with("app_")
+}
+
+/// Returns the Computer view a Run's target names.
+#[must_use]
+pub(crate) fn computer_view(state: &State, target: Id) -> Option<&ComputerView> {
+    state.computers.get(&target)
+}

@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::search::normalize_search_character;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 40;
+pub const SCHEMA_VERSION: i64 = 41;
 
 /// The dead Space-local identity tables retired by schema 39.
 ///
@@ -404,7 +404,7 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS proj_run_actions (\
          action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, \
          seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, \
-         server_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, \
+         server_id TEXT, computer_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, \
          finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, \
          shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, \
          error TEXT, image_sha256 TEXT, PRIMARY KEY (action_id))",
@@ -686,6 +686,13 @@ const VERSION_FORTY_STATEMENTS: [&str; 6] = [
     V40_UNSYNCED_DEPLOYMENT_INDEX,
 ];
 
+/// Version 41 records the target Computer of every projected action.
+///
+/// A row written before the column existed keeps NULL, and a replay names the
+/// Run's Computer: the only one such an action could have used.
+const VERSION_FORTY_ONE_STATEMENTS: [&str; 1] =
+    ["ALTER TABLE proj_run_actions ADD COLUMN computer_id TEXT"];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -734,6 +741,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     VERSION_THIRTY_EIGHT_STATEMENTS,
     &VERSION_THIRTY_NINE_STATEMENTS,
     &VERSION_FORTY_STATEMENTS,
+    &VERSION_FORTY_ONE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {

@@ -1042,6 +1042,7 @@ fn trace_action(
 ) -> TraceAction {
     TraceAction {
         action: action.id,
+        computer: action.computer,
         tool: action.tool.clone(),
         server: action.server,
         status: action.status,

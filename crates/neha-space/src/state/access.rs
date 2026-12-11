@@ -1522,6 +1522,11 @@ define_state_access! {
         contains owner_computer_allowed_contains; insert insert_owner_computer_allowed;
         retain retain_owner_computer_allowed;
     };
+    set computer_grants : ComputerGrants, (Id, Id) {
+        contains contains_computer_grant; iter computer_grants_iter;
+        insert insert_computer_grant;
+        remove remove_computer_grant; retain retain_computer_grants;
+    };
     set script_runs : ScriptRuns, (Id, Id, Id, String) {
         insert insert_script_run; retain retain_script_runs;
     };

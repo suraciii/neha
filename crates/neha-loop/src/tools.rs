@@ -137,6 +137,16 @@ pub const SCREENSHOT: &str = "screenshot";
 pub const SCREEN_ACT: &str = "screen_act";
 /// The tool that asks the User to take control of the Bot's screen.
 pub const REQUEST_TAKEOVER: &str = "request_takeover";
+/// The tool that lists the Computers this Run may act on.
+pub const LIST_COMPUTERS: &str = "list_computers";
+/// The tool that copies one file between two Computers.
+pub const TRANSFER_FILE: &str = "transfer_file";
+
+/// The largest file `transfer_file` moves, in bytes.
+///
+/// It sits inside the channel's frame limit, so one transfer is one bounded
+/// pair of frames rather than a stream the Space has to reassemble.
+pub const MAX_TRANSFER_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
 /// Creates an Automation for the acting User.
@@ -169,7 +179,7 @@ pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 53] = [
+pub const NAMES: [&str; 55] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -223,6 +233,8 @@ pub const NAMES: [&str; 53] = [
     APP_NAMES[4],
     APP_NAMES[5],
     LOAD_MCP_TOOLS,
+    LIST_COMPUTERS,
+    TRANSFER_FILE,
 ];
 
 /// Whether a built-in name is a Board Task operation.
@@ -1221,6 +1233,92 @@ pub fn takeover_spec() -> ToolSpec {
     }
 }
 
+/// The tools a Run sees only while it may act on a granted Computer.
+#[must_use]
+pub fn multi_computer_specs() -> Vec<ToolSpec> {
+    vec![list_computers_spec(), transfer_file_spec()]
+}
+
+/// Returns whether one built-in Computer tool takes the optional `computer`
+/// argument when the Run has more than one Computer.
+#[must_use]
+pub fn offers_computer_parameter(name: &str) -> bool {
+    matches!(name, SHELL | READ_FILE | WRITE_FILE | LIST_FILES | RUN_SKILL_SCRIPT)
+        || APP_NAMES.contains(&name)
+}
+
+/// Adds the optional `computer` argument to one Computer tool.
+///
+/// A Run with one Computer never calls this, so its schemas stay byte for byte
+/// what they always were.
+pub fn with_computer_parameter(spec: &mut ToolSpec) {
+    let Some(properties) = spec
+        .parameters
+        .get_mut("properties")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    properties.insert(
+        "computer".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Optional target Computer name or ID. Omit to use your Home Computer."
+        }),
+    );
+}
+
+/// Returns the tool that lists the Run's Home and granted Computers.
+#[must_use]
+pub fn list_computers_spec() -> ToolSpec {
+    ToolSpec {
+        name: LIST_COMPUTERS.to_owned(),
+        description: "List the Computers this Chat may act on, with their kind, live status, \
+                      and which capabilities each offers. Read-only and approval-free."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// Returns the tool that copies one file between two Computers.
+#[must_use]
+pub fn transfer_file_spec() -> ToolSpec {
+    ToolSpec {
+        name: TRANSFER_FILE.to_owned(),
+        description: "Copy one file between Computers' separate filesystems. Both ends are \
+                      checked against the Bot's read and write access before anything is read \
+                      or written."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "from_computer": {
+                    "type": "string",
+                    "description": "Optional source Computer name or ID. Omit for the Home Computer."
+                },
+                "from_path": {
+                    "type": "string",
+                    "description": "The source file's path on its Computer."
+                },
+                "to_computer": {
+                    "type": "string",
+                    "description": "Optional destination Computer name or ID. Omit for the Home Computer."
+                },
+                "to_path": {
+                    "type": "string",
+                    "description": "The destination file's path on its Computer."
+                }
+            },
+            "required": ["from_path", "to_path"],
+            "additionalProperties": false
+        }),
+    }
+}
+
 /// The most MCP tools one `load_mcp_tools` call loads.
 const MAX_LOAD_TOOLS: usize = 16;
 
@@ -1567,6 +1665,10 @@ pub fn plan_output(entries: &[PlanEntry]) -> String {
 /// action: it reads what the Space holds, or runs a script it delivers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpaceCall {
+    /// Lists the Computers this Run may act on.
+    ListComputers,
+    /// Copies one file between two Computers.
+    TransferFile(TransferFileCall),
     /// Loads the body of a skill the Bot has.
     Skill {
         /// The skill's name.
@@ -1624,6 +1726,19 @@ pub struct ScreenBatch {
     pub commands: Vec<ScreenCommand>,
     /// Whether the Space takes a fresh picture after the last action.
     pub observe: bool,
+}
+
+/// One `transfer_file` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferFileCall {
+    /// The source Computer, or the Home Computer when absent.
+    pub from_computer: Option<String>,
+    /// The source path.
+    pub from_path: String,
+    /// The destination Computer, or the Home Computer when absent.
+    pub to_computer: Option<String>,
+    /// The destination path.
+    pub to_path: String,
 }
 
 /// One Board tool operation.
@@ -1711,6 +1826,18 @@ struct ScriptArguments {
 #[serde(deny_unknown_fields)]
 struct TakeoverArguments {
     reason: String,
+}
+
+/// The arguments of a `transfer_file` call.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct TransferFileArguments {
+    #[serde(default)]
+    from_computer: Option<String>,
+    from_path: String,
+    #[serde(default)]
+    to_computer: Option<String>,
+    to_path: String,
 }
 
 /// Parses the arguments of a `handoff_to_bot` call.
@@ -1812,6 +1939,20 @@ const MAX_SCRIPT_CALL_BYTES: usize = 300 * 1024;
 /// Turns one raw tool call into what it asks for.
 pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
     match name {
+        LIST_COMPUTERS => Ok(Call::Space(SpaceCall::ListComputers)),
+        TRANSFER_FILE => {
+            let arguments: TransferFileArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            if arguments.from_path.trim().is_empty() || arguments.to_path.trim().is_empty() {
+                return Err("transfer_file names a source and a destination path".to_owned());
+            }
+            Ok(Call::Space(SpaceCall::TransferFile(TransferFileCall {
+                from_computer: arguments.from_computer,
+                from_path: arguments.from_path,
+                to_computer: arguments.to_computer,
+                to_path: arguments.to_path,
+            })))
+        }
         _ if is_space_management(name) => space_management::parse(name, arguments)
             .map(|call| Call::Space(SpaceCall::SpaceManagement(call))),
         SKILL => {

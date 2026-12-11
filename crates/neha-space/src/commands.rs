@@ -81,7 +81,7 @@ mod attention;
 mod billing;
 mod board;
 mod chats;
-mod computers;
+pub(crate) mod computers;
 mod locks;
 mod mcp;
 mod mcp_app;
@@ -109,8 +109,9 @@ pub(crate) use chats::{
     group_member_remove,
 };
 pub(crate) use computers::{
-    bots_on, computer_reset, discard_hosted_workspace, ensure_space_computer, fresh_hosted,
-    hosted_workspace, local_computer, viewed_computer, viewed_computer_for,
+    bots_on, computer_grant_add, computer_grant_remove, computer_reset, discard_hosted_workspace,
+    ensure_space_computer, fresh_hosted, hosted_workspace, local_computer, viewed_computer,
+    viewed_computer_for,
 };
 // The tests drive the delegated check and the unkeyed fingerprint on their
 // own, so the module keeps both reachable without exporting them to callers.
@@ -675,6 +676,12 @@ async fn execute_inner(
         CommandCall::ComputerRevoke { computer } => {
             computer_revoke(context, account, computer).await
         }
+        CommandCall::ComputerGrantAdd { computer, bot } => {
+            computer_grant_add(context, account, command_id, fingerprint, computer, bot).await
+        }
+        CommandCall::ComputerGrantRemove { computer, bot } => {
+            computer_grant_remove(context, account, command_id, fingerprint, computer, bot).await
+        }
         CommandCall::ComputerCapabilities => computer_capabilities(context, account).await,
         CommandCall::ComputerWake { computer } => computer_wake(context, account, computer).await,
         CommandCall::ComputerStop { computer } => computer_stop(context, account, computer).await,
@@ -1077,6 +1084,7 @@ async fn execute_inner(
         }),
         CommandCall::RuleAdd {
             bot,
+            computer,
             effect,
             tool,
             command_prefix,
@@ -1095,6 +1103,7 @@ async fn execute_inner(
                 bot,
                 effect,
                 RuleInput {
+                    computer,
                     tool,
                     command_prefix,
                     path_prefix,

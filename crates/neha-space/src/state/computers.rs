@@ -6,7 +6,8 @@
 //! that keep a Computer consistent with the Bots assigned to it.
 
 use neha::record::{
-    Author, ComputerCreated, ComputerDeleted, ComputerRenamed, ComputerSharing, ComputerUpdated,
+    Author, ComputerCreated, ComputerDeleted, ComputerGrantAdded, ComputerGrantRemoved,
+    ComputerRenamed, ComputerSharing, ComputerUpdated, Event,
 };
 
 use super::*;
@@ -71,6 +72,8 @@ pub(super) fn apply_created<S: StateAccess>(
             supports_cwd: local,
             path_style: Default::default(),
             sandboxed,
+            home_bots: Vec::new(),
+            granted_bots: Vec::new(),
         },
     );
     state.push_computer_order(data.computer);
@@ -162,6 +165,64 @@ where
     }
     state.remove_computer(&data.computer);
     state.retain_computer_order(|computer| *computer != data.computer);
+    state.retain_computer_grants(|(computer, _)| *computer != data.computer);
+    Ok(())
+}
+
+/// Records that a Computer's owner lets one of their Bots use it.
+pub(super) fn apply_grant_added<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: ComputerGrantAdded,
+) -> Result<(), String> {
+    let computer = state
+        .computer(&data.computer)
+        .ok_or("a Computer grant names an existing Computer")?;
+    let bot = state
+        .bot(&data.bot)
+        .ok_or("a Computer grant names an existing Bot")?;
+    if !matches!(event.author, Author::User(author)
+        if author == computer.owner && author == bot.owner)
+    {
+        return Err("a Computer grant comes from the owner of both".to_owned());
+    }
+    if bot.computer == data.computer {
+        return Err("a Bot's Home Computer needs no grant".to_owned());
+    }
+    if state.contains_computer_grant(&(data.computer, data.bot)) {
+        return Ok(());
+    }
+    // A grant makes the Bot a user of the Computer, so an exclusive Computer
+    // may hold only one Bot across its Home Bots and its granted Bots.
+    if computer.sharing == ComputerSharing::Exclusive {
+        let already_used = state.bots().any(|other| other.computer == data.computer)
+            || state
+                .computer_grants_iter()
+                .any(|(granted, _)| *granted == data.computer);
+        if already_used {
+            return Err(
+                "an exclusive Computer cannot be used by more than one Bot; set it to shared first"
+                    .to_owned(),
+            );
+        }
+    }
+    state.insert_computer_grant((data.computer, data.bot));
+    Ok(())
+}
+
+/// Records that a Computer's owner revoked a Bot's use of it.
+pub(super) fn apply_grant_removed<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: ComputerGrantRemoved,
+) -> Result<(), String> {
+    let computer = state
+        .computer(&data.computer)
+        .ok_or("a Computer grant names an existing Computer")?;
+    if !matches!(event.author, Author::User(author) if author == computer.owner) {
+        return Err("a Computer grant removal comes from its owner".to_owned());
+    }
+    state.remove_computer_grant(&(data.computer, data.bot));
     Ok(())
 }
 
@@ -170,5 +231,36 @@ impl State {
     #[must_use]
     pub fn desktop_limits(&self, defaults: (u32, u32)) -> (u32, u32) {
         self.desktop_quotas.unwrap_or(defaults)
+    }
+
+    /// Returns whether a Computer's owner granted this Bot its use.
+    #[must_use]
+    pub fn has_computer_grant(&self, computer: Id, bot: Id) -> bool {
+        self.computer_grants.contains(&(computer, bot))
+    }
+
+    /// Returns the Computers a Bot may use beside its Home Computer, in the
+    /// order the record created them.
+    #[must_use]
+    pub fn granted_computers(&self, bot: Id) -> Vec<Id> {
+        self.computer_order
+            .iter()
+            .copied()
+            .filter(|computer| self.has_computer_grant(*computer, bot))
+            .collect()
+    }
+
+    /// Returns the Bots a Computer Grant lets use this Computer, ordered by
+    /// identifier so two equal states answer the same list.
+    #[must_use]
+    pub fn granted_bots(&self, computer: Id) -> Vec<Id> {
+        let mut bots: Vec<Id> = self
+            .computer_grants
+            .iter()
+            .filter(|(granted, _)| *granted == computer)
+            .map(|(_, bot)| *bot)
+            .collect();
+        bots.sort_by_key(Id::to_string);
+        bots
     }
 }
