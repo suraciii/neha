@@ -12,7 +12,20 @@ You need:
 - A hostname for the phone to use, such as a Tailscale name or a domain whose DNS points at the proxy.
 - A TLS proxy that can forward the original `Host`, the `Origin`, and WebSocket upgrades to `http://127.0.0.1:7337`.
 
-## Start the Space
+## Set it up in the desktop app
+
+The Neha desktop app configures the same two origins for you:
+
+1. Open the Neha menu or tray menu and choose **Remote access settings…**. Only the app's trusted windows can change these settings; a Space page cannot.
+2. Turn on **Remote access** and enter the external HTTPS address, such as `https://my-pc.tailnet.ts.net`.
+3. Keep the port at `7337` unless another program uses it. Copy the reverse-proxy target and one of the tunnel commands from the dialog, then run the tunnel; the commands include the port you chose.
+4. Save. The Local Space restarts on the fixed port. If the port is already in use, the app says so and asks you to choose another one; it never falls back to a random port silently.
+5. Choose **Test connection**. A successful answer reports the latency. A failure names the cause: an invalid address, an invalid TLS certificate, a proxy that did not pass the original `Host` header, a timeout, or an address that does not answer.
+6. Keep **Keep this computer awake while Remote Access is on** enabled so the phone keeps reaching the Space while the screen is off.
+
+The menu then shows the state, such as `Remote access: On (127.0.0.1:7337)`, and offers **Connect phone…**, which opens the Local Space's Account settings and its QR dialog, and **Turn off Remote Access**.
+
+## Start the Space from the terminal
 
 Run `neha serve` with the loopback port and the external host:
 
@@ -90,7 +103,7 @@ NEHA_HOME=/srv/neha/home NEHA_TRUSTED_PROXIES=127.0.0.1,::1 \
 
 An untrusted or omitted value is the safe default. The Space then counts every request from the proxy's address, so one phone's failed sign-ins can exhaust the limit for every phone.
 
-For a proxy on another machine, name its address or CIDR range instead of `127.0.0.1`.
+For a proxy on another machine, name its address or CIDR range instead of `127.0.0.1`. Clearing the desktop dialog's trusted proxy field trusts no proxy, which is the safe default when you do not know the proxy's address.
 
 Name only a proxy you run. Never expose port 7337 to the network: the loopback listener is not a public endpoint, and every request that reaches it must arrive through the proxy.
 

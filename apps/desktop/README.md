@@ -150,7 +150,8 @@ default and saved with the Local Space. Turned on, the shell starts the bundled
 (`NEHA_WORKER_SUPERVISOR_URL`, `NEHA_WORKER_SUPERVISOR_TOKEN`,
 `NEHA_BOT_SPACE_URL=http://host.docker.internal:<bridge_port>`, and
 `NEHA_BOT_HOST=localhost`), and registers the Space's port with
-`PUT /v1/local-space` once the Space listens. `NEHA_PUBLIC_URL` is never set.
+`PUT /v1/local-space` once the Space listens. `NEHA_PUBLIC_URL` comes only from
+Remote Access below; the Supervisor never supplies one.
 The Bots then get Worker-backed Hosted Computers in containers; see
 [Run Hosted Computers in local containers](../../docs/computer.md#run-hosted-computers-in-local-containers).
 
@@ -162,6 +163,50 @@ never fails the Local Space: the shell says so in a native dialog and the Space
 runs without isolated Hosted Computers. While the checkbox is off the shell
 starts no Supervisor and needs no container engine.
 
+## Remote Access
+
+Remote Access lets a phone reach this computer's Local Space through a reverse
+proxy or tunnel the User runs. The trusted launcher edits it
+(`neha://ui/desktop.html?remote-access=1`); a Space page never receives the
+configuration or the connectivity probe. The record is saved with the Space
+list and reads as off for a file written before the feature existed:
+`{ enabled, externalOrigin, port, preventSleep, trustedProxies }`, defaulting to
+off, an empty origin, port `7337`, sleep prevention on, and `127.0.0.1,::1`.
+
+The shell validates the record before saving it: the external address must be
+one canonical `https:` origin with a host and no credentials, path, query, or
+fragment, and it must not name this computer (`localhost`, `*.localhost`, or a
+loopback address); the port must be a complete integer from 1024 to 65535; the
+proxy list is one comma-separated string of at most 512 characters, and every
+entry must be an IP address, an address with a 0-32 or 0-128 prefix, or a DNS
+hostname (labels of 1-63 letters, digits, and interior hyphens; at most 253
+characters). The empty list is valid and trusts no proxy; empty entries inside
+a non-empty list are refused. Turning the switch off ignores the
+address for the next start but keeps the last usable one for the next enable.
+
+With Remote Access on, the Local Space starts as `neha serve --port <port> --ui
+<ui>` with `NEHA_PUBLIC_URL=https://<host>` and
+`NEHA_TRUSTED_PROXIES=<list>`; with it off the Space keeps `--port 0` and both
+variables are removed. A pinned port that is already in use is an explicit
+failure: the shell waits for the child's stdio to close, tells a real socket
+collision apart from a permission or unavailable-address bind failure, and only
+then names the port in a native dialog with **Open Remote Access settings** and
+**Not now**. It never falls back to a random port. Changing the saved settings
+while the Local Space runs stops and starts it once; changing them while it is
+stopped only saves them for the next start. Saves and the menu's Turn off are
+serialized, and a restart that fails still keeps the settings and returns a
+warning so the launcher can offer Try again.
+
+With Remote Access on, sleep prevention on, and the Local Space running, the
+shell holds Electron's `prevent-app-suspension` blocker so the proxy target
+stays reachable; turning any of those off, stopping the Space, or quitting
+releases it. **Test connection** probes `<externalOrigin>/healthz` from the
+main process with a five-second timeout and no redirects: a 2xx with exactly
+`ok` (at most 16 bytes) reports its latency, certificate errors report a TLS
+problem, a redirect or 403/404 reports the proxy not passing the Space's Host,
+a timeout reports a timeout, and every other answer reports unreachable. An
+error page is never read.
+
 ### macOS window and menu
 
 On macOS the window closes to the Dock instead of quitting: the Local Space and
@@ -171,10 +216,20 @@ window again.
 **Neha → Quit when window closes** makes the red close button quit the app
 instead. It is off by default and is saved with the Space list.
 
-The menu bar has one **Neha** menu, then **Spaces**, **Local Computer**, **Edit**,
-and **Window**. The menu bar status item shows the highest Local Computer state
-across Spaces and offers **Show Neha**, each running Space's Stop action,
-**Stop All Local Computers**, and **Quit Neha**.
+The menu bar has one **Neha** menu, then **Spaces**, **Local Computer**,
+**Remote Access**, **Edit**, and **Window**. The menu bar status item shows the
+highest Local Computer state across Spaces and offers **Show Neha**, each
+running Space's Stop action, **Stop All Local Computers**, and **Quit Neha**.
+
+On every platform the **Remote Access** menu shows
+`Remote access: Off` or `Remote access: On (127.0.0.1:<port>)`, opens the
+settings section, offers **Connect phone…** (only when on) to focus the Local
+Space and open its Connect phone dialog, and offers **Turn off Remote Access**
+(only when on) to save it off and restart or leave the Space as appropriate.
+Connect phone passes `#connect-phone` into the page's first navigation, except
+while a fresh Space still needs its `/setup` token. The macOS and Windows status
+items mirror the same status and actions; on Windows a left click shows the
+window.
 
 ## Updates
 

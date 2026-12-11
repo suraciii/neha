@@ -294,14 +294,18 @@ describe("i18n", () => {
       "Web",
       // Platform and integration names, and example names in copy.
       "Android",
+      "Cloudflare",
       "Docker",
       "English",
+      "Funnel",
       "Grace",
       "Linux",
       "Linear",
       "macOS",
       "Notion",
       "Sentry",
+      "Tailnet",
+      "Tailscale",
       "Windows",
       "iOS",
       // Keys, units, and label ranges.

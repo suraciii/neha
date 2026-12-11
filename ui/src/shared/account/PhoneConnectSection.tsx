@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import { api, type ConnectPairResponse, type DeploymentConfig } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
@@ -23,8 +23,19 @@ function codeReady(value: string): boolean {
 // nothing here. A Local Space without an external origin says how to turn it
 // on; one with an origin opens a dialog whose QR link carries a one-time nonce
 // to the phone. The nonce lives only in this dialog's memory.
-export default function PhoneConnectSection(props: { deployment: DeploymentConfig | null }) {
+export default function PhoneConnectSection(props: {
+  deployment: DeploymentConfig | null;
+  // The shell's "Connect phone…" request: open the dialog directly, whether the
+  // request arrives before this pane mounts or while it is already open.
+  autoOpen?: boolean;
+}) {
   const [open, setOpen] = createSignal(false);
+  createEffect(
+    () => props.autoOpen === true,
+    (wanted) => {
+      if (wanted) setOpen(true);
+    },
+  );
   const local = () => props.deployment?.deployment_mode === "local";
   const localSingle = () => local() && props.deployment?.address_mode === "single_origin";
   // The server says whether it can name a connect origin: a Local Space with

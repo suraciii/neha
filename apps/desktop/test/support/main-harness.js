@@ -98,6 +98,7 @@ function loadMain(t, options = {}) {
     },
     BrowserWindow: class {},
     WebContentsView: class {},
+    Tray: options.Tray,
     dialog: {
       showErrorBox: (title, message) => errors.push({ title, message }),
       showMessageBox: async (windowOrOptions, maybeOptions) => {
@@ -116,6 +117,7 @@ function loadMain(t, options = {}) {
       setApplicationMenu: (value) => { menu = value; },
     },
     net: { fetch: async () => new Response("Not found", { status: 404 }) },
+    powerSaveBlocker: options.powerSaveBlocker,
     Notification: options.Notification ?? FakeNotification,
     protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
     session: {

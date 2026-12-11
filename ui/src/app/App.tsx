@@ -305,6 +305,12 @@ export default function App() {
   // The one home-screen hint a successful browser connect leaves behind. It is
   // consumed on the first workspace render.
   const [homeConnectHint, setHomeConnectHint] = createSignal(false);
+  // The shell's "Connect phone…" request: either the Local Space URL's
+  // `#connect-phone` fragment or the menu event on an already-open page. Both
+  // open Settings at Account and ask that pane to open its Connect phone
+  // dialog; a signed-out page ignores the request.
+  const [phoneConnectRequested, setPhoneConnectRequested] = createSignal(false);
+  const [phoneConnectAutoOpen, setPhoneConnectAutoOpen] = createSignal(false);
   const [pendingDeleteBot, setPendingDeleteBot] = createSignal<Bot | null>(null);
   // The Hosted Space this browser serves: the directory's name and the
   // deployment root it belongs to. The roster names it and the window title
@@ -340,6 +346,16 @@ export default function App() {
   function readConnectPair(): string | null {
     const pair = (new URLSearchParams(location.search).get("pair") ?? "").trim();
     return pair === "" ? null : pair;
+  }
+
+  // The shell opens a Local Space at `#connect-phone` for its menu's "Connect
+  // phone…" entry. The fragment is one request: remove it so a refresh does not
+  // repeat the dialog, and keep the request until the workspace says who is
+  // signed in.
+  function consumePhoneConnectDeepLink(): void {
+    if (location.hash !== "#connect-phone") return;
+    history.replaceState(history.state, "", `${location.pathname}${location.search}`);
+    setPhoneConnectRequested(true);
   }
 
   const readDeviceRouteIntoState = () => {
@@ -858,6 +874,37 @@ export default function App() {
     },
   );
 
+  // The shell's "Connect phone…" request waits for the signed-in workspace,
+  // then opens Settings at Account, where the phone dialog lives. A signed-out
+  // page has no account to connect and drops the request.
+  createEffect(
+    () => [phoneConnectRequested(), ready(), offline(), shellState.account?.id ?? null] as const,
+    ([requested, isReady, isOffline, account]) => {
+      if (!requested || !isReady || isOffline) return;
+      setPhoneConnectRequested(false);
+      if (account === null) return;
+      // Opening the surface reads the route's current screen; this one-shot
+      // request must not reopen Settings when those values move.
+      untrack(() => {
+        openSettings();
+        chooseSettingsSection("account");
+      });
+      // A repeated request while the Account pane is already open still has to
+      // reopen the dialog, so drop the flag and raise it once this update lands.
+      setPhoneConnectAutoOpen(false);
+      queueMicrotask(() => setPhoneConnectAutoOpen(true));
+    },
+  );
+
+  // The auto-open is one dialog, not a permanent state: leaving Settings or its
+  // Account pane forgets it, so the next visit starts closed.
+  createEffect(
+    () => [settingsOpen(), settingsSection()] as const,
+    ([open, section]) => {
+      if (!open || section !== "account") setPhoneConnectAutoOpen(false);
+    },
+  );
+
   // The title reads the waiting Bots, so it starts after the runtime exists.
   route.start();
 
@@ -874,6 +921,7 @@ export default function App() {
   }
 
   onSettled(() => {
+    consumePhoneConnectDeepLink();
     if (atConnectRoute()) setConnectPair(readConnectPair());
     setPendingDeviceCode(readDeviceRoute());
     syncEntryRoute();
@@ -901,6 +949,14 @@ export default function App() {
           console.warn("The Local Computer pairing could not be approved:", error);
         });
     });
+  });
+
+  // The shell's "Connect phone…" menu opens this Settings pane on a page that
+  // is already showing the Space. A signed-out or non-Local page ignores it.
+  onSettled(() => {
+    const bridge = spacePageBridge();
+    if (!bridge?.onOpenPhoneConnect) return;
+    return bridge.onOpenPhoneConnect(() => setPhoneConnectRequested(true));
   });
 
   onCleanup(() => {
@@ -1663,6 +1719,7 @@ export default function App() {
                             onSessionExpired={leaveSession}
                             onLeaveSpace={completeSpaceLeave}
                             onEnterDeviceCode={openDeviceEntry}
+                            autoOpenPhoneConnect={phoneConnectAutoOpen}
                             signOut={signOut}
                             signOutEverywhere={signOutEverywhere}
                             spaceMuted={notificationMuted({ kind: "space" })}

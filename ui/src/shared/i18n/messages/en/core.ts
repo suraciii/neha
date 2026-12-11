@@ -192,6 +192,53 @@ const core = {
   "desktop.localComputer.title": "Also use this computer's Local Computer",
   "desktop.or": "or",
   "desktop.remote.hint": "Use the address your Space Admin gave you.",
+  "desktop.remoteAccess.advanced": "Advanced",
+  "desktop.remoteAccess.cloudflared": "Cloudflare Tunnel",
+  "desktop.remoteAccess.cloudflaredNote":
+    "The address changes on restart; use it for temporary trials.",
+  "desktop.remoteAccess.docs": "Full setup steps: {path}",
+  "desktop.remoteAccess.enable": "Enable Remote Access",
+  "desktop.remoteAccess.enableHint":
+    "Adds an external HTTPS origin beside the loopback origin, so phones and other computers can reach this Local Space.",
+  "desktop.remoteAccess.failed": "Remote access could not be saved.",
+  "desktop.remoteAccess.loadFailed": "The current Remote Access settings could not be read.",
+  "desktop.remoteAccess.loopback": "The loopback origin the Local Space answers on.",
+  "desktop.remoteAccess.origin": "External HTTPS address",
+  "desktop.remoteAccess.originHint":
+    "The address your tunnel or reverse proxy serves, with a valid certificate.",
+  "desktop.remoteAccess.originPlaceholder": "https://my-pc.tailnet.ts.net",
+  "desktop.remoteAccess.port": "Local port",
+  "desktop.remoteAccess.portError": "Enter a whole port number from 1024 to 65535.",
+  "desktop.remoteAccess.preventSleep": "Keep this computer awake while Remote Access is on",
+  "desktop.remoteAccess.proxies": "Trusted proxies",
+  "desktop.remoteAccess.proxiesHint":
+    "Addresses allowed to set the forwarded headers. The default trusts this computer's loopback.",
+  "desktop.remoteAccess.quitNote": "Keep the Neha window open while a phone uses the Space.",
+  "desktop.remoteAccess.save": "Save Remote Access",
+  "desktop.remoteAccess.saved": "Saved.",
+  "desktop.remoteAccess.savedRestart": "Applied; the Local Space is restarting.",
+  "desktop.remoteAccess.security.text":
+    "Confirm the account password is strong, and add an Authenticator or Passkey after the first phone connects.",
+  "desktop.remoteAccess.security.title": "Before the first phone connects",
+  "desktop.remoteAccess.ssh": "SSH",
+  "desktop.remoteAccess.sshNote": "Forwards the same port through an SSH host you already use.",
+  "desktop.remoteAccess.tailscale": "Tailscale",
+  "desktop.remoteAccess.tailscaleNote":
+    "Tailnet-only; do not use Funnel. Enable HTTPS certificates once.",
+  "desktop.remoteAccess.test": "Test connection",
+  "desktop.remoteAccess.test.host": "The proxy did not pass the original Host header (403/404).",
+  "desktop.remoteAccess.test.invalid":
+    "Enter a canonical HTTPS address, such as https://my-pc.tailnet.ts.net.",
+  "desktop.remoteAccess.test.timeout": "The proxy did not answer in time.",
+  "desktop.remoteAccess.test.tls": "The TLS certificate is not valid for this address.",
+  "desktop.remoteAccess.test.unreachable":
+    "The address does not answer, so the tunnel may not be running.",
+  "desktop.remoteAccess.testOk": "Connected in {latency} ms",
+  "desktop.remoteAccess.testing": "Testing…",
+  "desktop.remoteAccess.title": "Remote access",
+  "desktop.remoteAccess.tunnel": "Run a tunnel",
+  "desktop.remoteAccess.tunnelHint":
+    "Choose one. Any tunnel that reaches the port above and forwards the original Host header works.",
   "desktop.spaces.hint": "Open a Space, or add another one.",
   "desktop.spaces.hint.empty": "Add the address of a Space you already run.",
   "desktop.spaces.title": "Your Spaces",

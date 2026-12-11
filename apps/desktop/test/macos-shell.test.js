@@ -38,11 +38,11 @@ function menuState(overrides = {}) {
   };
 }
 
-test("macOS has one application menu and the five native top-level menus", () => {
+test("macOS has one application menu and the native top-level menus", () => {
   const menu = buildMenuTemplate(menuState());
   assert.deepEqual(
     menu.map((item) => item.label ?? item.role),
-    ["Neha", "Spaces", "Local Computer", "editMenu", "Window"],
+    ["Neha", "Spaces", "Local Computer", "Remote Access", "editMenu", "Window"],
   );
   assert.equal(menu.filter((item) => item.label === "Neha").length, 1);
   assert.equal(menu.some((item) => item.role === "appMenu"), false);
@@ -72,7 +72,7 @@ test("macOS has one application menu and the five native top-level menus", () =>
   assert.equal(app[7].role, "unhide");
   assert.equal(app[9].role, "quit");
 
-  const window = menu[4];
+  const window = menu[5];
   assert.equal(window.role, "window");
   assert.deepEqual(
     window.submenu.map((item) => item.label ?? item.role ?? item.type),
@@ -109,6 +109,18 @@ test("macOS puts Spaces and the complete Local Computer menu in their own menus"
   assert.deepEqual(
     local.submenu.map((item) => [item.label, item.enabled]),
     [["Online", false], ["Stop Local Computer", true]],
+  );
+
+  const remote = menu[3];
+  assert.equal(remote.label, "Remote Access");
+  assert.deepEqual(
+    remote.submenu.map((item) => [item.label, item.enabled]),
+    [
+      ["Remote access: Off", false],
+      ["Remote access settings…", undefined],
+      ["Connect phone…", false],
+      ["Turn off Remote Access", false],
+    ],
   );
 });
 
@@ -230,6 +242,8 @@ test("non-macOS keeps the existing Neha, Local Computer, Edit structure", () => 
         "Acme (2)",
         "separator",
         "Add a Space…",
+        "separator",
+        "Remote Access",
         "Open Logs Folder",
         "separator",
         "quit",
@@ -240,6 +254,38 @@ test("non-macOS keeps the existing Neha, Local Computer, Edit structure", () => 
       [["Online", false], ["Stop Local Computer", true]],
     );
   }
+});
+
+test("both platforms show Remote Access status and its three actions", () => {
+  const calls = { settings: 0, phone: 0, off: 0 };
+  const menu = buildMenuTemplate(menuState({
+    remoteAccess: { enabled: true, port: 7337 },
+    onRemoteAccessSettings: () => calls.settings++,
+    onConnectPhone: () => calls.phone++,
+    onTurnOffRemoteAccess: () => calls.off++,
+  }));
+  const remote = menu.find((item) => item.label === "Remote Access");
+  assert.ok(remote);
+  assert.deepEqual(
+    remote.submenu.map((item) => [item.label, item.enabled]),
+    [
+      ["Remote access: On (127.0.0.1:7337)", false],
+      ["Remote access settings…", undefined],
+      ["Connect phone…", true],
+      ["Turn off Remote Access", true],
+    ],
+  );
+  remote.submenu[1].click();
+  remote.submenu[2].click();
+  remote.submenu[3].click();
+  assert.deepEqual(calls, { settings: 1, phone: 1, off: 1 });
+
+  // The same menu works from the app menu on Windows and Linux.
+  const linux = buildMenuTemplate(menuState({ platform: "linux" }));
+  const remoteOff = linux[0].submenu.find((item) => item.label === "Remote Access");
+  assert.equal(remoteOff.submenu[0].label, "Remote access: Off");
+  assert.equal(remoteOff.submenu[2].enabled, false);
+  assert.equal(remoteOff.submenu[3].enabled, false);
 });
 
 test("window close and all-windows-closed rules cover their truth tables", () => {

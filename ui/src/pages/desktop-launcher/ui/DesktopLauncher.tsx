@@ -8,6 +8,7 @@ import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import SpaceList from "@/shared/ui/SpaceList";
 import "./DesktopLauncher.css";
+import RemoteAccessSection from "./RemoteAccessSection";
 
 // The launcher a `neha:` window shows before a Space is on screen: the Spaces
 // this computer remembers, the way to add one, and the one Local Space this
@@ -59,6 +60,10 @@ export default function DesktopLauncher() {
   const localComputerNote = () => launcher?.platform === "darwin" || launcher?.platform === "win32";
   // A first run has nothing to choose from, so the address field is already out.
   const addOpen = () => adding() ?? (loaded() && listError() === null && spaces().length === 0);
+  // The shell's Remote Access menu entry opens this page with `?remote-access=1`
+  // (desktop.html), and the section it names takes the view and the keyboard.
+  const remoteAccessHighlighted = () =>
+    new URLSearchParams(location.search).get("remote-access") === "1";
   const hint = () =>
     loaded() && spaces().length === 0 ? t("desktop.spaces.hint.empty") : t("desktop.spaces.hint");
 
@@ -382,6 +387,12 @@ export default function DesktopLauncher() {
                 </Show>
               </div>
             </Show>
+          </Show>
+
+          <Show when={launcher}>
+            {(bridge) => (
+              <RemoteAccessSection launcher={bridge()} highlighted={remoteAccessHighlighted()} />
+            )}
           </Show>
 
           <p class="auth__fine">{t("desktop.fine")}</p>

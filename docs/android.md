@@ -45,9 +45,10 @@ code that Settings → Personal → Account → Connect phone shows, or open the
 external `https://` address and choose **Request a connection to this device**.
 The page shows an eight-character code; approve it on the computer.
 
-The Neha app has no scan entry yet. Use the phone's camera or a browser, and add
-the page to the home screen from Chrome's menu. The app's own scan entry comes
-with the Android app change.
+The Neha Android app scans that code for you. Open the app, choose **Scan QR
+code** beside the address field, and allow the camera the first time. The app
+opens the Space's connect page, where the same approval signs the phone in. If
+camera access is refused, type the address instead; manual entry keeps working.
 
 ## What the app does
 

@@ -44,6 +44,9 @@ export interface SettingsPageProps {
   mobile: Accessor<boolean>;
   onSection: (section: SettingsSection | null) => void;
   onClose: () => void;
+  // A shell request that the Account pane open the Connect phone dialog when it
+  // shows, from the desktop menu's "Connect phone…" entry.
+  autoOpenPhoneConnect?: Accessor<boolean>;
   // Opens one Bot's Chat and Screen from its Desktop row.
   onOpenDesktop: (bot: string) => void;
   onSessionExpired: () => void;
@@ -196,6 +199,9 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
           get account() {
             return account();
+          },
+          get autoOpenPhoneConnect() {
+            return props.autoOpenPhoneConnect?.() ?? false;
           },
           get providers() {
             return props.shell.providers;

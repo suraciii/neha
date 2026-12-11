@@ -151,7 +151,7 @@ A multi-Space Deployment root loads in a separate remote view. The root view is 
 
 Only a trusted page reads or changes the saved Space list. A Space page loads
 over its own origin with the same sandbox and no Node integration. It gets
-exactly these eleven methods and never the list:
+exactly these twelve methods and never the list:
 
 | Method | What the Space page gets |
 | --- | --- |
@@ -166,6 +166,7 @@ exactly these eleven methods and never the list:
 | `openYourSpaces()` | In a multi-Space Deployment, opens that root in the root view and resolves `{ok:true}` or `{ok:false,message?}`; in SingleOrigin, resolves `{ok:false}` |
 | `notify(payload)` | Shows one native notification naming what happened; the payload carries no work content |
 | `onNotificationOpen(callback)` | Calls back with the Chat and optional Message when the User opens a notification, and returns a function that ends the subscription |
+| `onOpenPhoneConnect(callback)` | Calls back when the shell's **Connect phone…** action asks this Space to open its Connect phone dialog, and returns a function that ends the subscription |
 
 The shell exposes these methods only to a page whose origin belongs to a saved
 Space. A Space page learns no other Space's name or address. Until the saved
@@ -283,16 +284,41 @@ The trusted launcher's `nehaDesktop` bridge carries only these members. A Space 
 | `chooseLocal(useLocalComputer, useIsolatedComputers)` | Starts the Local Space with the two saved choices. Each is `true` only when the page passes `true`; a page that omits the second keeps it off |
 | `connectRemote(url)` | Adds the Space at `url` to the saved list and opens it |
 | `platform` | The shell's `process.platform` |
+| `remoteAccess()` | The saved Remote Access configuration plus the Local Space's origin and running state |
+| `setRemoteAccess(config)` | Validates and saves the configuration, then restarts the Local Space when the change needs it; a refusal carries the User-facing message |
+| `testRemoteAccess(origin)` | Probes one external origin from the main process and reports the latency or the failure class |
 
 With `useIsolatedComputers` the shell MUST follow this order and no other:
 
 1. Start `neha supervisor` with `--bind 127.0.0.1:0` and a random Bearer token, and wait until its control API and its bridge each print their address.
 2. On Linux pass no `--bridge-bind`, so the Supervisor binds the Docker bridge gateway itself; elsewhere pass `--bridge-bind 127.0.0.1`. The shell MUST NOT pass a wildcard.
-3. Start the bundled Space with `NEHA_WORKER_SUPERVISOR_URL`, `NEHA_WORKER_SUPERVISOR_TOKEN`, `NEHA_BOT_SPACE_URL=http://host.docker.internal:<bridge_port>`, and `NEHA_BOT_HOST=localhost`. It MUST NOT set `NEHA_PUBLIC_URL`.
+3. Start the bundled Space with `NEHA_WORKER_SUPERVISOR_URL`, `NEHA_WORKER_SUPERVISOR_TOKEN`, `NEHA_BOT_SPACE_URL=http://host.docker.internal:<bridge_port>`, and `NEHA_BOT_HOST=localhost`. It MUST NOT set `NEHA_PUBLIC_URL` unless Remote access is on; when on, that variable names the external origin and MUST NOT replace the loopback bot URLs.
 4. After the Space prints `127.0.0.1:<space_port>`, send `PUT http://127.0.0.1:<sup_port>/v1/local-space` with the Bearer token and `{"url":"http://host.docker.internal:<bridge_port>","host":"localhost:<space_port>"}`; only `204` completes the handshake.
 5. On a Local Space stop, a quit, or an update install, stop the Space first and the Supervisor after it.
 
 A Supervisor that cannot start, or refuses the registration, leaves the Local Space running without one, and the shell MUST tell the User. The shell starts no Supervisor while the saved choice is off, and the token MUST NOT reach a page or a log.
+
+### Remote access
+
+The trusted launcher and the menu own Remote access settings. The Space page's bridge has no member that reads, changes, or probes them.
+
+| Field | Contract |
+| --- | --- |
+| `enabled` | Whether the Local Space serves an external origin; off by default |
+| `externalOrigin` | The canonical external HTTPS origin, `https://<host>` with no path, query, fragment, credentials, or loopback host |
+| `port` | The loopback port, an integer from 1024 to 65535, default `7337` |
+| `preventSleep` | Whether to keep the computer from suspending while Remote access runs; on by default |
+| `trustedProxies` | The comma-separated proxy list passed as `NEHA_TRUSTED_PROXIES`, default `127.0.0.1,::1`; an empty list trusts no proxy |
+
+While enabled, the shell MUST start the bundled Space with `--port <port>` and the external origin, and it MUST set `NEHA_TRUSTED_PROXIES`. While disabled, it MUST start with `--port 0` and set neither variable. A bind failure MUST open a native dialog that names the port and offers the Remote Access settings; the shell MUST NOT choose another port.
+
+`testRemoteAccess` MUST send an HTTPS `GET` to `<origin>/healthz` from the main process with a five-second timeout. It MUST map a certificate failure to `tls`, a `403` or `404` to `host`, a timeout to `timeout`, and a DNS, refused, or unreachable answer to `unreachable`.
+
+The shell MAY keep the computer awake with Electron's `prevent-app-suspension` only while `enabled`, `preventSleep`, and a running Local Space all hold. It MUST release the blocker when any stops holding or the app quits.
+
+The menu MUST show `Remote access: Off` or `Remote access: On (127.0.0.1:<port>)` and offer the settings, **Connect phone**, and **Turn off Remote Access**.
+
+**Connect phone** MUST focus the Local Space and send `desktop:space-open-phone-connect`, or load the Local Space with `#connect-phone` when its window is closed. Either way the client opens Settings → Personal → Account and the QR dialog.
 
 ## Android updates
 
@@ -351,6 +377,16 @@ The client selects navigation and Account security placement from `ux_mode` and 
 The client shows **Connect phone** only while `connect_enabled` is `true`. The answer and every remote-facing answer MUST NOT reveal `NEHA_TRUSTED_PROXIES`, a listener port, a host path, or tunnel details.
 
 Every signed-in User reads `space_settings` for Space settings and the Space's directory name. A refused name read yields `null` without failing the Settings policies, and the client falls back to the host.
+
+### Android scanning
+
+The chooser shell, and only it, can scan a QR code. The Space WebView MUST keep receiving no native interface.
+
+The scanner MUST use an on-device CameraX preview with the ZXing core library and decode `QR_CODE` only. It MUST request the camera when the User taps the scan action and MUST leave typed entry unchanged when the permission is refused.
+
+A scanned string MUST pass `SpaceAddress.parse` before it reaches the Space WebView. That rule MUST keep a `/connect?pair=…` path and query, or an invitation path and fragment, and MUST extract the origin exactly as typed entry does.
+
+The Android app MUST NOT depend on Google Play Services.
 
 ## Navigating between a Space and its Deployment
 
