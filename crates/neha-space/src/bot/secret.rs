@@ -79,6 +79,11 @@ fn find_at(
 /// A block whose END marker is missing masks the rest of the text: an
 /// unterminated key is never left behind. A `-----END` header that names
 /// another kind does not end a private-key block, so the scan keeps looking.
+///
+/// A BEGIN or END header must close with `-----` on its own line, within
+/// [`MAX_HEADER_BYTES`]. Bounding that lookup keeps a text full of unclosed
+/// `-----BEGIN ` markers linear instead of rescanning the rest of the text
+/// once per marker.
 fn private_key_at(text: &str, at: usize) -> Option<Range<usize>> {
     const BEGIN: &str = "-----BEGIN ";
     const END: &str = "-----END ";
@@ -87,14 +92,14 @@ fn private_key_at(text: &str, at: usize) -> Option<Range<usize>> {
         return None;
     }
     let header_start = at + BEGIN.len();
-    let header_end = header_start + text[header_start..].find(DASHES)?;
+    let header_end = header_start + line_dashes(text, header_start)?;
     if !text[header_start..header_end].contains("PRIVATE KEY") {
         return None;
     }
     let mut search = header_end;
     while let Some(found) = text[search..].find(END) {
         let end_header_start = search + found + END.len();
-        let Some(header_len) = text[end_header_start..].find(DASHES) else {
+        let Some(header_len) = line_dashes(text, end_header_start) else {
             return Some(at..text.len());
         };
         let end_header_end = end_header_start + header_len;
@@ -107,7 +112,36 @@ fn private_key_at(text: &str, at: usize) -> Option<Range<usize>> {
     Some(at..text.len())
 }
 
+/// The longest PEM header line one scan reads.
+const MAX_HEADER_BYTES: usize = 128;
+
+/// Returns the offset of the first `-----` at or after `from` on its line.
+///
+/// A header's dashes never cross a line break, and a header is short, so the
+/// lookup stops at the first newline or after [`MAX_HEADER_BYTES`].
+fn line_dashes(text: &str, from: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let end = (from + MAX_HEADER_BYTES).min(bytes.len());
+    let mut at = from;
+    while at < end {
+        if matches!(bytes[at], b'\n' | b'\r') {
+            return None;
+        }
+        if bytes[at..].starts_with(b"-----") {
+            return Some(at - from);
+        }
+        at += 1;
+    }
+
+    None
+}
+
 /// Returns a URL's embedded `user:password` when one precedes its host.
+///
+/// Userinfo follows RFC 3986 §3.2.1 exactly: percent-encoded or the unreserved
+/// and sub-delim bytes. Anything else — a quote, a brace, whitespace, or the
+/// authority's `/`, `?`, `#` — means this is not one URL, so the scan returns
+/// none and never redacts across a JSON document or a shell keyword.
 fn url_credentials_at(text: &str, at: usize) -> Option<Range<usize>> {
     const SCHEME_END: &str = "://";
     if !text[at..].starts_with(SCHEME_END) {
@@ -118,19 +152,16 @@ fn url_credentials_at(text: &str, at: usize) -> Option<Range<usize>> {
     let mut separator = None;
     let mut cursor = start;
     while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'@' => {
-                let separator = separator?;
-                return (separator > start && cursor > separator + 1).then_some(start..cursor);
-            }
-            b':' if separator.is_none() => separator = Some(cursor),
-            // RFC 3986 userinfo keeps the sub-delims `! $ & ' ( ) * + , ; =`
-            // and percent-encoding, so only the authority's own delimiters end
-            // the scan.
-            byte if byte.is_ascii_whitespace() || matches!(byte, b'/' | b'?' | b'#') => {
-                return None;
-            }
-            _ => {}
+        let byte = bytes[cursor];
+        if byte == b'@' {
+            let separator = separator?;
+            return (separator > start && cursor > separator + 1).then_some(start..cursor);
+        }
+        if !is_userinfo_byte(byte) {
+            return None;
+        }
+        if byte == b':' && separator.is_none() {
+            separator = Some(cursor);
         }
         cursor += 1;
         if cursor - start > MAX_USERINFO {
@@ -141,11 +172,41 @@ fn url_credentials_at(text: &str, at: usize) -> Option<Range<usize>> {
     None
 }
 
+/// Returns whether one byte belongs to RFC 3986 userinfo.
+fn is_userinfo_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'-' | b'.'
+                | b'_'
+                | b'~'
+                | b'%'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b':'
+        )
+}
+
 /// Returns an `Authorization` header's whole value.
 ///
 /// The header context is itself high confidence: whatever the value's length
 /// or shape, it is a credential, so the value is redacted without a threshold.
 /// Bare `Bearer`/`Basic` text elsewhere keeps the heuristic scan.
+///
+/// A header quoted before its name, as in the shell form
+/// `curl -H 'Authorization: Bearer tok' https://host`, stops before its own
+/// closing quote so the URL and the rest of the command stay visible to Auto
+/// Review. The JSON form `{"Authorization":"Bearer tok"}` keeps its own value
+/// quote and is handled the same way it was.
 fn authorization_at(text: &str, at: usize) -> Option<Range<usize>> {
     const KEYWORD: &str = "authorization";
     if !word_start(text, at) || !starts_with_ignore_ascii_case(text, at, KEYWORD) {
@@ -154,25 +215,65 @@ fn authorization_at(text: &str, at: usize) -> Option<Range<usize>> {
     let bytes = text.as_bytes();
     let mut cursor = at + KEYWORD.len();
     // A JSON key closes with a quote before its colon, as in
-    // `"Authorization":"Bearer x"`.
-    if matches!(bytes.get(cursor), Some(b'"' | b'\'')) {
+    // `"Authorization":"Bearer x"`. The same quote must not be mistaken for a
+    // shell delimiter around the header later.
+    let key_quoted = matches!(bytes.get(cursor), Some(b'"' | b'\''));
+    if key_quoted {
         cursor += 1;
     }
-    cursor = skip_spaces(bytes, cursor);
+    cursor = skip_horizontal_spaces(bytes, cursor);
     if !matches!(bytes.get(cursor), Some(b':' | b'=')) {
         return None;
     }
-    cursor = skip_spaces(bytes, cursor + 1);
-    // The value may be quoted. Recording the quote keeps an inner apostrophe
-    // or a JSON fragment after the closing quote out of the redacted text.
-    let quote = match bytes.get(cursor) {
-        Some(&byte @ (b'"' | b'\'')) => Some(byte),
-        _ => None,
+    cursor = skip_horizontal_spaces(bytes, cursor + 1);
+    // A quoted value ends at the same, unescaped quote that opened it.
+    if let Some(quote) = bytes
+        .get(cursor)
+        .copied()
+        .filter(|byte| matches!(byte, b'"' | b'\''))
+    {
+        let start = cursor + 1;
+        let end = header_value_end(text, start, Some(quote));
+        return (end > start).then_some(cursor..end);
+    }
+    // The header itself may sit between quotes, as a shell argument does.
+    // Only the header value is redacted; the closing quote and everything
+    // after it stay in the review text.
+    let outer = if !key_quoted && at > 0 {
+        bytes
+            .get(at - 1)
+            .copied()
+            .filter(|byte| matches!(byte, b'"' | b'\''))
+    } else {
+        None
     };
-    let start = cursor + usize::from(quote.is_some());
-    let end = header_value_end(text, start, quote);
-    let redacted = if quote.is_some() { cursor } else { start };
-    (end > start).then_some(redacted..end)
+    if let Some(outer) = outer {
+        let end = quoted_argument_end(text, cursor, outer);
+        return (end > cursor).then_some(cursor..end);
+    }
+    let end = header_value_end(text, cursor, None);
+    (end > cursor).then_some(cursor..end)
+}
+
+/// Returns the end of one value that sits inside an outer quote.
+///
+/// The closing quote is excluded, so the quote and whatever follows it remain
+/// in the review text. A value without its closing quote stops at the line end.
+fn quoted_argument_end(text: &str, start: usize, quote: u8) -> usize {
+    let bytes = text.as_bytes();
+    let mut end = start;
+    while end < bytes.len() {
+        match bytes[end] {
+            b'\n' | b'\r' => break,
+            b'\\' if end + 1 < bytes.len() && !matches!(bytes[end + 1], b'\n' | b'\r') => {
+                end += 2;
+            }
+            byte if byte == quote => break,
+            _ => end += 1,
+        }
+    }
+
+    end
 }
 
 /// Returns the end of one `Authorization` value.
@@ -220,10 +321,10 @@ fn scheme_token_at(text: &str, at: usize) -> Option<Range<usize>> {
     for scheme in ["bearer", "basic"] {
         if starts_with_ignore_ascii_case(text, at, scheme) {
             let after = at + scheme.len();
-            if !matches!(bytes.get(after), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            if !matches!(bytes.get(after), Some(b' ' | b'\t')) {
                 return None;
             }
-            let token = scheme_token(text, skip_spaces(bytes, after))?;
+            let token = scheme_token(text, skip_horizontal_spaces(bytes, after))?;
             return (scheme != "basic" || looks_like_token(&text[token.clone()])).then_some(token);
         }
     }
@@ -332,10 +433,13 @@ fn looks_like_token(token: &str) -> bool {
     has_digit || has_separator || (has_upper && has_lower)
 }
 
-/// Returns the first byte after the spaces and line breaks that begin at `at`.
-fn skip_spaces(bytes: &[u8], at: usize) -> usize {
+/// Returns the first byte after the horizontal spaces that begin at `at`.
+///
+/// A line break is never skipped: an `Authorization:` or scheme word at the
+/// end of one line must not redact text on the next.
+fn skip_horizontal_spaces(bytes: &[u8], at: usize) -> usize {
     let mut cursor = at;
-    while matches!(bytes.get(cursor), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+    while matches!(bytes.get(cursor), Some(b' ' | b'\t')) {
         cursor += 1;
     }
 
@@ -441,6 +545,65 @@ mod tests {
             masked, r#"{"headers":{"Authorization":[redacted]},"other":"keep"}"#,
             "the mask ends at the value's closing quote"
         );
+    }
+
+    #[test]
+    fn a_shell_quoted_header_keeps_the_url_and_arguments_visible() {
+        // The header sits inside the shell's own quotes: only the value is
+        // masked, and the URL plus the rest of the command stay readable.
+        let masked = mask(
+            "curl -H 'Authorization: Bearer abc123456789' \
+             https://alice:hunter2@example.com/x --data @foo",
+        );
+        assert_eq!(
+            masked,
+            "curl -H 'Authorization: [redacted]' \
+             https://[redacted]@example.com/x --data @foo"
+        );
+
+        let masked =
+            mask("curl -H \"Authorization: Bearer tok\" https://example.com/x --data @foo");
+        assert_eq!(
+            masked,
+            "curl -H \"Authorization: [redacted]\" https://example.com/x --data @foo"
+        );
+    }
+
+    #[test]
+    fn a_json_document_with_urls_and_emails_is_left_whole() {
+        let text = r#"{"url":"https://localhost:8080","email":"alice@example.com"}"#;
+        assert_eq!(mask(text), text);
+
+        // A quote inside userinfo means this is not one URL, so nothing is
+        // redacted across it either.
+        let text = "https://alice:pa\"ss@example.com/x";
+        assert_eq!(mask(text), text);
+    }
+
+    #[test]
+    fn a_header_does_not_cross_a_line_break() {
+        for text in [
+            "Authorization:\nKeep this",
+            "Authorization: \nKeep this",
+            "Basic\nKeepThis1",
+            "Bearer\nabc123456789",
+        ] {
+            assert_eq!(mask(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_private_key_header_stays_on_its_line() {
+        // A `-----` on the next line cannot close a BEGIN header, so this is
+        // not a private-key block and the rest of the text is untouched.
+        let text = "-----BEGIN PRIVATE KEY\n----- not a header";
+        assert_eq!(mask(text), text);
+
+        // Many unclosed BEGIN markers return without rescanning the rest of
+        // the text once per marker.
+        let text = "-----BEGIN ".repeat(8_000);
+        assert_eq!(mask(&text), text);
+        assert!(!has_private_key(&text));
     }
 
     #[test]

@@ -2380,6 +2380,34 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
             .any(|entry| entry.memory == rule && !entry.superseded),
         "silent compaction flush must never supersede a User rule"
     );
+    drop(state);
+
+    // The silent flush path plans through `plan_remember`, so a note carrying
+    // a credential is refused there exactly like an explicit `remember`.
+    log.write_flushed_notes(vec![
+        crate::bot::run::FlushedNote {
+            text: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n\
+                     -----END RSA PRIVATE KEY-----"
+                .to_owned(),
+            replaces: Vec::new(),
+        },
+        crate::bot::run::FlushedNote {
+            text: "deploy key sk-proj-Abc123defGHI456jkl".to_owned(),
+            replaces: Vec::new(),
+        },
+    ])
+    .await;
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .active_memories_of(bot)
+            .len(),
+        2,
+        "a silent note that carries a credential writes nothing"
+    );
 }
 
 #[test]

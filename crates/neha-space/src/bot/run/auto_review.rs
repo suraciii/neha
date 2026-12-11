@@ -232,6 +232,33 @@ pub(crate) fn run_externally_tainted(state: &crate::state::State, run: &RunView)
             .run_replies(run.id)
             .iter()
             .any(|reply| !reply.consumed_deliveries.is_empty())
+        // Reading one Subagent's detail answers with its output or error,
+        // which is text the parent Run did not write. That answer is recorded
+        // outside the delivery path, so the reply and its recorded answer are
+        // what rebuild the taint after a restart.
+        || state.run_replies(run.id).iter().any(|reply| {
+            reply.calls.iter().any(|call| {
+                call.server.is_none()
+                    && call.tool == neha_loop::tools::SUBAGENT_LIST
+                    && call
+                        .arguments
+                        .get("subagent")
+                        .is_some_and(|subagent| !subagent.is_null())
+                    && state
+                        .subagent_answers
+                        .get(&(run.id, reply.step, call.call.clone()))
+                        .is_some_and(|answer| subagent_detail_answer(answer))
+            })
+        })
+}
+
+/// Returns whether one recorded `subagent_list` answer is a detail read.
+///
+/// A detail read answers with the Subagent's output or error. A plain list
+/// names the Subagents only, so it carries no text this Run did not write.
+fn subagent_detail_answer(answer: &str) -> bool {
+    serde_json::from_str::<Value>(answer)
+        .is_ok_and(|value| value.get("subagent").is_some() && value.get("output").is_some())
 }
 
 /// Returns whether a recorded Action, Group/Canvas read, or delivery already
@@ -825,6 +852,9 @@ mod tests {
         for kept in [
             "550e8400-e29b-41d4-a716-446655440000",
             "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+            // The header hides only its own value, so the destination the
+            // reviewer has to judge stays visible.
+            "https://[redacted]@example.com/x",
         ] {
             assert!(text.contains(kept), "{kept}: {text}");
         }

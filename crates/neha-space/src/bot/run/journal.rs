@@ -3812,7 +3812,7 @@ impl RunRecorder<'_> {
     }
 
     /// Lists the Conversation's Subagents, or reads one in detail.
-    async fn list_subagents(&self, one: Option<Id>) -> Result<ToolOutput, LoopError> {
+    async fn list_subagents(&mut self, one: Option<Id>) -> Result<ToolOutput, LoopError> {
         let parent = self
             .log
             .store()
@@ -3832,6 +3832,12 @@ impl RunRecorder<'_> {
             })
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
+        // A detail read answers with the Subagent's output or error: text this
+        // Run did not write, so its next durable write is reviewed. A plain
+        // list only names the Subagents and taints nothing.
+        if one.is_some_and(|id| batch.runs.iter().any(|run| run.subagent == id)) {
+            self.tainted = true;
+        }
         Ok(ToolOutput::full(subagent_catalog_answer(&batch.runs, one)))
     }
 
