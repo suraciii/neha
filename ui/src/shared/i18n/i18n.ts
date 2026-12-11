@@ -1,17 +1,38 @@
 import { createSignal } from "solid-js";
 import type { AppKey } from "./messages/en/app";
+import type { BotGrantsKey } from "./messages/en/botGrants";
+import type { ChatActionsKey } from "./messages/en/chatActions";
+import type { ChatGrantsKey } from "./messages/en/chatGrants";
+import type { ChatTargetKey } from "./messages/en/chatTarget";
 import type { CoreKey } from "./messages/en/core";
 import type { HostKey } from "./messages/en/host";
+import type { SettingsGrantsKey } from "./messages/en/settingsGrants";
 
 export type Locale = "en-US" | "zh-CN";
-export type MessageKey = CoreKey | AppKey | HostKey;
+export type MessageKey =
+  | CoreKey
+  | AppKey
+  | HostKey
+  | BotGrantsKey
+  | ChatActionsKey
+  | ChatGrantsKey
+  | ChatTargetKey
+  | SettingsGrantsKey;
 
 // The client's copy is split by surface as well as by language. The shared
 // catalog belongs to every entry point; the main Space and Host catalogs load
 // only in the entries that render them. A page that renders a surface fetches
 // its own language's chunk, so the desktop and Spaces pages never download the
 // other language or the main client's copy.
-export type CatalogDomain = "core" | "app" | "host";
+export type CatalogDomain =
+  | "core"
+  | "app"
+  | "host"
+  | "botGrants"
+  | "chatActions"
+  | "chatGrants"
+  | "chatTarget"
+  | "settingsGrants";
 
 type Catalog = Record<MessageKey, string>;
 type CatalogModule = { default: Partial<Catalog> };
@@ -28,6 +49,26 @@ const loaders: Record<CatalogDomain, Record<Locale, () => Promise<CatalogModule>
   host: {
     "en-US": () => import("./messages/en/host"),
     "zh-CN": () => import("./messages/zh/host"),
+  },
+  botGrants: {
+    "en-US": () => import("./messages/en/botGrants"),
+    "zh-CN": () => import("./messages/zh/botGrants"),
+  },
+  chatActions: {
+    "en-US": () => import("./messages/en/chatActions"),
+    "zh-CN": () => import("./messages/zh/chatActions"),
+  },
+  chatTarget: {
+    "en-US": () => import("./messages/en/chatTarget"),
+    "zh-CN": () => import("./messages/zh/chatTarget"),
+  },
+  chatGrants: {
+    "en-US": () => import("./messages/en/chatGrants"),
+    "zh-CN": () => import("./messages/zh/chatGrants"),
+  },
+  settingsGrants: {
+    "en-US": () => import("./messages/en/settingsGrants"),
+    "zh-CN": () => import("./messages/zh/settingsGrants"),
   },
 };
 
