@@ -1193,13 +1193,12 @@ describe("App management", () => {
     );
     expect(vendorCard(view, "OpenAI").textContent).toContain("12 Models");
 
-    // The primary never reads as broken: pressing it empty says what it needs.
-    press(view, "Connect Provider");
-    await waitFor(() =>
-      expect(element(view, ".field__error").textContent).toContain("Choose a Provider"),
-    );
+    // Before a vendor is chosen, no misleading primary submit button sits at
+    // the foot; once picked, Submit stays disabled until a key is entered.
+    expect(maybeButton(view, "Connect Provider")).toBeNull();
     expect(space.connects).toHaveLength(0);
     flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
+    expect(button(view, "Connect Provider").disabled).toBe(true);
     type(view, "api_key", "sk-test");
     expect(button(view, "Connect Provider").disabled).toBe(false);
 
@@ -1634,7 +1633,9 @@ describe("App management", () => {
     press(view, "Add Provider");
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
-    press(view, "Connect Provider");
+    const connectForm = view.container.querySelector<HTMLFormElement>("form.provider-connect");
+    if (!connectForm) throw new Error("no connect form");
+    fireEvent.submit(connectForm);
     await waitFor(() => expect(element(view, ".field__error")).toBeTruthy());
     type(view, "api_key", "sk-openai");
 
@@ -1981,7 +1982,9 @@ describe("App management", () => {
     const view = renderApp();
 
     await waitFor(() =>
-      expect(view.container.querySelector(".setup h1")?.textContent).toBe("Connect a Provider"),
+      expect(view.container.querySelector(".setup h1")?.textContent).toBe(
+        "Hi, I'm Neha. I don't have a model yet. Pick a provider to get started.",
+      ),
     );
     expect(view.container.textContent).not.toContain("Create your first Bot");
   });
@@ -2471,12 +2474,12 @@ describe("App management", () => {
     space.vendors = [openaiVendor];
     const view = renderApp();
 
-    // The catalog is the default, and the Admin can choose the manual endpoint
-    // from the same card.
+    // The quick provider choices win by default, and the Admin can choose the
+    // custom endpoint from the same row.
     await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
-    expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
+    expect(vendorCard(view, "OpenAI")).toBeTruthy();
     press(view, "Custom endpoint");
-    await waitFor(() => expect(view.container.querySelector(".provider-catalog")).toBeNull());
+    await waitFor(() => expect(view.container.querySelector(".provider-quick")).toBeNull());
     expect(maybeButton(view, "Cancel")).toBeNull();
 
     // The custom form says what it needs before it sends a Provider.
@@ -2489,7 +2492,7 @@ describe("App management", () => {
       ),
     );
     expect(space.frames.some((frame) => frame.name === "provider_add")).toBe(false);
-    press(view, "Built-in catalog");
+    press(view, "Back");
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
     press(view, "Custom endpoint");
@@ -2576,8 +2579,7 @@ describe("App management", () => {
     releaseCatalog();
 
     await waitFor(() => expect(space.asked).toContain("catalog_list"));
-    await waitFor(() => expect(button(view, "Built-in catalog")).toBeTruthy());
-    expect(button(view, "Custom endpoint").getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(button(view, "Back")).toBeTruthy());
     expect(field<HTMLInputElement>(view, "base_url").value).toBe("http://127.0.0.1:8000/v1");
     expect(field<HTMLSelectElement>(view, "protocol").value).toBe("openai_responses");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-typed");
@@ -2641,17 +2643,17 @@ describe("App management", () => {
     // A connectable catalog wins by default, so no endpoint fields compete
     // with the vendor chooser.
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
     expect(view.container.querySelector('[name="base_url"]')).toBeNull();
 
     // A key typed for the catalog never crosses to the other way of connecting.
     flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-catalog");
+    press(view, "Change Provider");
+    await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
     press(view, "Custom endpoint");
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
-    expect(button(view, "Custom endpoint").getAttribute("aria-pressed")).toBe("true");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
-    press(view, "Built-in catalog");
+    press(view, "Back");
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     expect(view.container.querySelector(".provider-catalog__picked")).toBeNull();
     expect(view.container.querySelector('[name="api_key"]')).toBeNull();
@@ -2684,7 +2686,6 @@ describe("App management", () => {
     const view = renderApp();
 
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
     expect(view.container.querySelector(".setup")).toBeTruthy();
   });
 
@@ -2732,7 +2733,7 @@ describe("App management", () => {
     );
     const form = view.container.querySelector<HTMLFormElement>("form.provider-connect");
     expect(form).toBeTruthy();
-    expect(form?.closest(".panel")?.hasAttribute("hidden")).toBe(true);
+    expect(form?.closest(".setup__flow")?.hasAttribute("hidden")).toBe(true);
     expect(form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
     expect(button(view, "Try again")).toBeTruthy();
 
@@ -2767,12 +2768,14 @@ describe("App management", () => {
       expect(view.container.querySelector('.setup .banner[role="alert"]')).toBeTruthy(),
     );
     const form = view.container.querySelector<HTMLFormElement>("form.provider-connect");
-    expect(form?.closest(".panel")?.hasAttribute("hidden")).toBe(true);
+    expect(form?.closest(".setup__flow")?.hasAttribute("hidden")).toBe(true);
     expect(form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
 
     space.refuse.provider_list = undefined;
     press(view, "Try again");
-    await waitFor(() => expect(view.container.querySelector(".panel:not([hidden])")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelector(".setup__flow:not([hidden])")).toBeTruthy(),
+    );
     expect(field<HTMLInputElement>(view, "base_url").value).toBe("http://127.0.0.1:8000/v1");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-draft");
     expect(field<HTMLInputElement>(view, "model").value).toBe("draft-model");

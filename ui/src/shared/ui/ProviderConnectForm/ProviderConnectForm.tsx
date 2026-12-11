@@ -17,25 +17,42 @@ import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { providerTestMessage } from "@/shared/lib/providerTest";
 import Icon from "@/shared/ui/Icon";
 import ProviderMark from "@/shared/ui/ProviderMark";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./ProviderConnectForm.css";
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
 
 // The Providers a reader is most likely to connect, in the order the catalog
-// grid shows them. A vendor the catalog no longer offers is skipped; a
-// directory with fewer than six popular vendors fills from the catalog's own
-// order.
-const POPULAR_VENDOR_ORDER = [
+// grid shows them. Every leading entry is selectable in the embedded catalog,
+// so real directories never fall back to arbitrary alphabetical entries.
+export const POPULAR_VENDOR_ORDER = [
   "openai",
   "anthropic",
-  "google",
   "deepseek",
+  "siliconflow",
+  "alibaba",
+  "moonshotai",
+  "zhipuai",
+  "volcengine",
+  "fireworks-ai",
+  "minimax",
   "openrouter",
+  "google",
   "xai",
   "groq",
   "mistral",
 ];
+
+function safeDocUrl(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface ProviderConnectInput {
   vendor: string;
@@ -124,6 +141,8 @@ export interface ProviderConnectFormProps {
   submitLabel: string;
   /** First run keeps one quiet form: explanatory hints move to its help panel. */
   compact?: boolean;
+  /** First-run conversational onboarding: quick provider choices under a greeting, then a focused step card. */
+  onboarding?: boolean;
   showCancel?: boolean;
   /** A vendor the surface already chose, such as a quick-add card. */
   initialVendor?: string;
@@ -172,20 +191,23 @@ function PreviewMarks(props: { model: PreviewModel }) {
 function VendorCard(props: {
   vendor: CatalogVendor;
   selected: boolean;
+  quick?: boolean;
   onPick: (vendor: CatalogVendor) => void;
 }) {
   return (
     <button
-      class="provider-catalog__card"
+      class={`provider-catalog__card${props.quick ? " provider-catalog__card--quick" : ""}`}
       type="button"
       aria-pressed={props.selected ? "true" : "false"}
       onClick={() => props.onPick(props.vendor)}
     >
       <ProviderMark name={props.vendor.name} />
       <span class="provider-catalog__card-name">{props.vendor.name}</span>
-      <span class="provider-catalog__card-meta">
-        {t("settings.models.providerModels", { count: props.vendor.model_count })}
-      </span>
+      <Show when={!props.quick}>
+        <span class="provider-catalog__card-meta">
+          {t("settings.models.providerModels", { count: props.vendor.model_count })}
+        </span>
+      </Show>
     </button>
   );
 }
@@ -241,9 +263,16 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
   const [discoveryQuery, setDiscoveryQuery] = createSignal("");
   const [picked, setPicked] = createSignal<Set<string>>(new Set());
+  let apiKeyInput: HTMLInputElement | undefined;
+  let vendorSearchInput: HTMLInputElement | undefined;
 
   const known = () => props.vendors.find((entry) => entry.id === vendor());
+  const vendorDocUrl = () => safeDocUrl(known()?.doc);
   const mode = () => (connectable().length > 0 ? (chosenMode() ?? "catalog") : "custom");
+  const isOnboardingQuick = () =>
+    props.onboarding === true && mode() === "catalog" && known() === undefined && !browseAll();
+  const showSubmit = () => mode() === "custom" || known() !== undefined;
+  const submitDisabled = () => props.busy || (mode() === "catalog" && apiKey().trim() === "");
   const pickedNames = createMemo(() =>
     (discovery()?.models ?? []).map((entry) => entry.name).filter((name) => picked().has(name)),
   );
@@ -461,6 +490,20 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     if (props.busy) return;
     setVendor(entry.id);
     setVendorQuery("");
+    setBrowseAll(false);
+    setApiKey("");
+    setPreviewOpen(false);
+    clearCatalogOverrides();
+    setError(null);
+    setErrorField(null);
+    setFailed(false);
+    queueMicrotask(() => apiKeyInput?.focus());
+  }
+
+  function changeVendor() {
+    if (props.busy) return;
+    setVendor("");
+    setBrowseAll(false);
     setApiKey("");
     setPreviewOpen(false);
     clearCatalogOverrides();
@@ -469,15 +512,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     setFailed(false);
   }
 
-  function changeVendor() {
-    if (props.busy) return;
-    setVendor("");
-    setApiKey("");
-    setPreviewOpen(false);
-    clearCatalogOverrides();
-    setError(null);
-    setErrorField(null);
-    setFailed(false);
+  function openBrowseAll() {
+    setBrowseAll(true);
+    queueMicrotask(() => vendorSearchInput?.focus());
   }
 
   function invalidateCustomPreview() {
@@ -758,53 +795,63 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     }
   }
 
+  const providerNameField = () => (
+    <label class="field">
+      <span class="field__label">{t("settings.providers.name")}</span>
+      <input
+        class="input"
+        name="provider_name"
+        type="text"
+        autocomplete="off"
+        placeholder={t("settings.providers.rename.placeholder")}
+        value={providerName()}
+        onInput={(event) => setProviderName(event.currentTarget.value)}
+      />
+      <span class="field__hint">{t("settings.providers.name.hint")}</span>
+    </label>
+  );
+
   return (
     <form
-      class={`provider-connect${props.compact ? " provider-connect--compact" : ""}`}
+      class={[
+        "provider-connect",
+        props.compact ? "provider-connect--compact" : "",
+        props.onboarding ? "provider-connect--onboarding" : "",
+        props.onboarding && !isOnboardingQuick() ? "provider-connect--step-card" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       onSubmit={(event) => void connect(event)}
     >
-      <Show when={connectable().length > 0}>
-        <fieldset class="provider-modes" aria-label={t("setup.provider.mode")}>
-          <button
-            class="provider-mode"
-            type="button"
-            aria-pressed={mode() === "catalog" ? "true" : "false"}
-            onClick={() => chooseMode("catalog")}
-          >
-            {t("setup.provider.catalog")}
-          </button>
-          <button
-            class="provider-mode"
-            type="button"
-            aria-pressed={mode() === "custom" ? "true" : "false"}
-            onClick={() => chooseMode("custom")}
-          >
-            {t("setup.provider.custom")}
-          </button>
-        </fieldset>
+      <Show when={connectable().length > 0 && !props.onboarding}>
+        <div class="provider-modes">
+          <SegmentedControl<ConnectMode>
+            label={t("setup.provider.mode")}
+            value={mode()}
+            items={[
+              { value: "catalog", label: t("setup.provider.catalog") },
+              { value: "custom", label: t("setup.provider.custom") },
+            ]}
+            onChange={chooseMode}
+          />
+        </div>
       </Show>
-      <Show when={mode() === "catalog"}>
+      <Show when={mode() === "catalog" && !props.onboarding}>
         <p class="caption provider-connect__mode-hint">{t("settings.providers.addHint")}</p>
       </Show>
-
-      <label class="field">
-        <span class="field__label">{t("settings.providers.name")}</span>
-        <input
-          class="input"
-          name="provider_name"
-          type="text"
-          autocomplete="off"
-          placeholder={t("settings.providers.rename.placeholder")}
-          value={providerName()}
-          onInput={(event) => setProviderName(event.currentTarget.value)}
-        />
-        <span class="field__hint">{t("settings.providers.name.hint")}</span>
-      </label>
 
       <Show
         when={mode() === "catalog"}
         fallback={
           <>
+            <Show when={props.onboarding && connectable().length > 0}>
+              <div class="provider-catalog__picked">
+                <span class="provider-catalog__picked-name">{t("setup.provider.custom")}</span>
+                <button class="link-btn" type="button" onClick={() => chooseMode("catalog")}>
+                  {t("setup.provider.back")}
+                </button>
+              </div>
+            </Show>
             <div class="field-row">
               <label class="field">
                 <span class="field__label">{t("setup.baseUrl")}</span>
@@ -909,46 +956,127 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         <Show
           when={known()}
           fallback={
-            <section class="provider-catalog" aria-label={t("settings.providers.vendor")}>
-              <input
-                class="input"
-                type="search"
-                name="vendor_search"
-                aria-label={t("settings.models.quick.search")}
-                placeholder={t("settings.models.quick.search")}
-                autocomplete="off"
-                value={vendorQuery()}
-                onInput={(event) => {
-                  setVendorQuery(event.currentTarget.value);
-                  setBrowseAll(false);
-                }}
-              />
-              <Show when={vendorQuery().trim() === ""}>
-                <Show
-                  when={!browseAll()}
-                  fallback={
-                    <>
-                      <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
-                      <div class="provider-catalog__grid">
-                        <For each={allVendors()}>
-                          {(entry) => (
-                            <VendorCard
-                              vendor={entry}
-                              selected={vendor() === entry.id}
-                              onPick={pickVendor}
-                            />
-                          )}
-                        </For>
-                      </div>
-                      <button class="link-btn" type="button" onClick={() => setBrowseAll(false)}>
-                        {t("settings.models.quick.browsePopular")}
-                      </button>
-                    </>
-                  }
-                >
-                  <p class="provider-catalog__label">{t("settings.models.quick.popular")}</p>
-                  <div class="provider-catalog__grid">
+            <Show
+              when={!isOnboardingQuick()}
+              fallback={
+                <section class="provider-quick" aria-label={t("settings.providers.vendor")}>
+                  <div class="provider-quick__choices">
                     <For each={popularVendors()}>
+                      {(entry) => (
+                        <VendorCard
+                          vendor={entry}
+                          selected={vendor() === entry.id}
+                          quick
+                          onPick={pickVendor}
+                        />
+                      )}
+                    </For>
+                    <Show when={connectable().length > popularVendors().length}>
+                      <button class="provider-quick__action" type="button" onClick={openBrowseAll}>
+                        <Icon name="search" size="sm" />
+                        <span>{t("setup.provider.more")}</span>
+                      </button>
+                    </Show>
+                    <button
+                      class="provider-quick__action"
+                      type="button"
+                      onClick={() => chooseMode("custom")}
+                    >
+                      <span>{t("setup.provider.custom")}</span>
+                    </button>
+                  </div>
+                </section>
+              }
+            >
+              <section class="provider-catalog" aria-label={t("settings.providers.vendor")}>
+                <Show when={props.onboarding}>
+                  <div class="provider-catalog__picked">
+                    <span class="provider-catalog__picked-name">
+                      {t("settings.models.quick.all")}
+                    </span>
+                    <button
+                      class="link-btn"
+                      type="button"
+                      onClick={() => {
+                        setBrowseAll(false);
+                        setVendorQuery("");
+                      }}
+                    >
+                      {t("setup.provider.back")}
+                    </button>
+                  </div>
+                </Show>
+                <div class="provider-catalog__search">
+                  <Icon name="search" size="sm" />
+                  <input
+                    class="input"
+                    ref={vendorSearchInput}
+                    type="search"
+                    name="vendor_search"
+                    aria-label={t("settings.models.quick.search")}
+                    placeholder={t("settings.models.quick.search")}
+                    autocomplete="off"
+                    value={vendorQuery()}
+                    onInput={(event) => {
+                      setVendorQuery(event.currentTarget.value);
+                      if (!props.onboarding) setBrowseAll(false);
+                    }}
+                  />
+                </div>
+                <Show when={vendorQuery().trim() === ""}>
+                  <Show
+                    when={!browseAll()}
+                    fallback={
+                      <>
+                        <Show when={!props.onboarding}>
+                          <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
+                        </Show>
+                        <div class="provider-catalog__grid">
+                          <For each={allVendors()}>
+                            {(entry) => (
+                              <VendorCard
+                                vendor={entry}
+                                selected={vendor() === entry.id}
+                                onPick={pickVendor}
+                              />
+                            )}
+                          </For>
+                        </div>
+                        <Show when={!props.onboarding}>
+                          <button
+                            class="link-btn"
+                            type="button"
+                            onClick={() => setBrowseAll(false)}
+                          >
+                            {t("settings.models.quick.browsePopular")}
+                          </button>
+                        </Show>
+                      </>
+                    }
+                  >
+                    <p class="provider-catalog__label">{t("settings.models.quick.popular")}</p>
+                    <div class="provider-catalog__grid">
+                      <For each={popularVendors()}>
+                        {(entry) => (
+                          <VendorCard
+                            vendor={entry}
+                            selected={vendor() === entry.id}
+                            onPick={pickVendor}
+                          />
+                        )}
+                      </For>
+                    </div>
+                    <Show when={connectable().length > popularVendors().length}>
+                      <button class="link-btn" type="button" onClick={() => setBrowseAll(true)}>
+                        {t("settings.models.quick.browseAll")}
+                      </button>
+                    </Show>
+                  </Show>
+                </Show>
+                <Show when={vendorQuery().trim() !== "" && filteredVendors().length > 0}>
+                  <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
+                  <div class="provider-catalog__grid">
+                    <For each={filteredVendors()}>
                       {(entry) => (
                         <VendorCard
                           vendor={entry}
@@ -958,33 +1086,14 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                       )}
                     </For>
                   </div>
-                  <Show when={connectable().length > popularVendors().length}>
-                    <button class="link-btn" type="button" onClick={() => setBrowseAll(true)}>
-                      {t("settings.models.quick.browseAll")}
-                    </button>
-                  </Show>
                 </Show>
-              </Show>
-              <Show when={vendorQuery().trim() !== "" && filteredVendors().length > 0}>
-                <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
-                <div class="provider-catalog__grid">
-                  <For each={filteredVendors()}>
-                    {(entry) => (
-                      <VendorCard
-                        vendor={entry}
-                        selected={vendor() === entry.id}
-                        onPick={pickVendor}
-                      />
-                    )}
-                  </For>
-                </div>
-              </Show>
-              <Show when={vendorQuery().trim() !== "" && filteredVendors().length === 0}>
-                <p class="caption" role="status">
-                  {t("settings.models.quick.empty", { query: vendorQuery().trim() })}
-                </p>
-              </Show>
-            </section>
+                <Show when={vendorQuery().trim() !== "" && filteredVendors().length === 0}>
+                  <p class="caption" role="status">
+                    {t("settings.models.quick.empty", { query: vendorQuery().trim() })}
+                  </p>
+                </Show>
+              </section>
+            </Show>
           }
         >
           {(entry) => (
@@ -1004,10 +1113,26 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
 
       <Show when={mode() !== "catalog" || known() !== undefined}>
         <div class="field">
-          <span class="field__label">{t("setup.apiKey")}</span>
+          <div class="provider-key-field__head">
+            <span class="field__label">{t("setup.apiKey")}</span>
+            <Show when={mode() === "catalog" && vendorDocUrl()}>
+              {(doc) => (
+                <a
+                  class="link-btn provider-key-field__doc"
+                  href={doc()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>{t("setup.apiKey.get")}</span>
+                  <Icon name="arrow-up-right" size="sm" />
+                </a>
+              )}
+            </Show>
+          </div>
           <div class="provider-key-field">
             <input
               class="input"
+              ref={apiKeyInput}
               name="api_key"
               aria-label={t("setup.apiKey")}
               type={showKey() ? "text" : "password"}
@@ -1304,6 +1429,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           {t("setup.advanced")}
         </button>
         <Show when={customAdvanced()}>
+          {providerNameField()}
           <label class="field">
             <span class="field__label">{t("settings.providers.metadataVendor")}</span>
             <select
@@ -1387,6 +1513,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </button>
 
         <Show when={catalogAdvanced()}>
+          {providerNameField()}
           <div class="field-row">
             <label class="field">
               <span class="field__label">{t("settings.providers.baseUrl")}</span>
@@ -1445,23 +1572,32 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </div>
       </Show>
 
-      <div class="provider-connect__actions">
-        <Show
-          when={
-            props.showCancel !== false && (mode() === "catalog" || props.cancelInCustom === true)
-          }
-        >
-          <button class="btn btn--quiet" type="button" onClick={cancel}>
-            {t("common.cancel")}
-          </button>
-        </Show>
-        <button class="btn btn--primary" type="submit" disabled={props.busy}>
-          {props.busy ? t("common.working") : submitText()}
-          <Show when={mode() === "custom"}>
-            <Icon name="arrow-right" size="sm" />
+      <Show
+        when={
+          showSubmit() ||
+          (props.showCancel !== false && (mode() === "catalog" || props.cancelInCustom === true))
+        }
+      >
+        <div class="provider-connect__actions">
+          <Show
+            when={
+              props.showCancel !== false && (mode() === "catalog" || props.cancelInCustom === true)
+            }
+          >
+            <button class="btn btn--quiet" type="button" onClick={cancel}>
+              {t("common.cancel")}
+            </button>
           </Show>
-        </button>
-      </div>
+          <Show when={showSubmit()}>
+            <button class="btn btn--primary" type="submit" disabled={submitDisabled()}>
+              {props.busy ? t("common.working") : submitText()}
+              <Show when={mode() === "custom"}>
+                <Icon name="arrow-right" size="sm" />
+              </Show>
+            </button>
+          </Show>
+        </div>
+      </Show>
     </form>
   );
 }

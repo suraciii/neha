@@ -64,8 +64,8 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
+    flex: 0 1 auto;
     min-width: 0;
-    max-width: 54%;
     height: 34px;
     padding: 0 var(--sp-2) 0 var(--sp-1);
     border-radius: var(--r-md);
@@ -121,8 +121,8 @@
   .spacechip-wrap {
     position: relative;
     display: flex;
+    flex: 0 1 auto;
     min-width: 0;
-    max-width: 54%;
   }
 
   .spacechip-wrap .spacechip {
@@ -569,6 +569,7 @@
 
   .roster__account-wrap {
     position: relative;
+    flex: none;
     min-width: 0;
   }
 

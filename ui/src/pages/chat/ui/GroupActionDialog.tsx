@@ -29,7 +29,20 @@ export default function GroupActionDialog(props: GroupActionDialogProps) {
 
   onSettled(() => {
     cancel?.focus();
-    const remove = openShortcutLayer({ id: `group-${props.action}`, close });
+    let remove = () => {};
+    const layer = {
+      id: `group-${props.action}`,
+      close: () => {
+        if (busy()) {
+          // The shortcut layer pops before it asks, so a refusal while busy
+          // must re-register the dialog on top.
+          remove = openShortcutLayer(layer);
+          return;
+        }
+        props.onClose();
+      },
+    };
+    remove = openShortcutLayer(layer);
     return () => remove();
   });
   const releaseFocus = holdFocusIn({ panel: () => panel, fallback: () => cancel });

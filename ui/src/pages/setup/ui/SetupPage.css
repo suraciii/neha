@@ -1,17 +1,50 @@
 @layer pages {
   /* -------------------------------------------------------------- setup --- */
 
+  /* First run reads as a calm chat canvas with Neha: a centered Bot identity
+   at the top, Neha's greeting with quick provider choices in the lower half,
+   and a muted composer bar waiting at the foot. */
+
   .setup {
-    width: min(100% - 40px, 720px);
-    margin: 0 auto;
-    /* 6px of horizontal breathing room keeps the help control's focus ring
-       inside the scroll container instead of clipping it at the edge. */
-    padding: clamp(28px, 5vh, 64px) 6px 48px;
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    height: 100%;
+    width: 100%;
+    padding: 12px 20px 20px;
     overflow-y: auto;
+    background: var(--bg);
   }
 
   .setup__head {
-    margin-bottom: var(--sp-4);
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-height: 44px;
+    flex: none;
+    padding: 0 6px;
+  }
+
+  .setup__bot-identity {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: 38px;
+    padding: 0 14px 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    pointer-events: none;
+  }
+
+  .setup__bot-name {
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
   }
 
   .setup__top {
@@ -21,111 +54,137 @@
     gap: var(--sp-2);
   }
 
-  .setup__head h1 {
-    margin-top: var(--sp-1);
-    font-size: var(--text-display);
-    line-height: 1.15;
-    letter-spacing: -0.02em;
-    font-weight: 500;
+  .setup__locale {
+    height: var(--h-ctl-sm);
+    padding: 0 12px;
   }
 
-  /* First run reads as one provider form. The form's own hints move into the
-   help surface; the labels, errors and live preview stay. */
+  .setup__stage {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    justify-content: flex-end;
+    width: min(100%, 720px);
+    margin: 0 auto;
+    padding: var(--sp-6) 6px var(--sp-5);
+  }
+
+  .setup__turn {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 12px;
+  }
+
+  .setup__avatar {
+    margin-top: 4px;
+  }
+
+  .setup__turn-body {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .setup__bubble {
+    width: fit-content;
+    max-width: 100%;
+    padding: 12px 16px;
+    border-radius: var(--r-xl);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .setup__greeting {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 400;
+    line-height: 1.55;
+    color: var(--ink);
+  }
+
+  .setup__member-note {
+    margin: var(--sp-1) 0 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .setup__flow {
+    min-width: 0;
+  }
 
   .setup .provider-connect {
     max-width: none;
   }
 
   .setup .banner {
-    margin-bottom: var(--sp-4);
+    margin: 0;
   }
 
-  /* The help note is a 320px popover beside the header. On a wide desktop the
-     page takes the main area's width for its one head row and keeps the form
-     itself in the 720px reading column, so the note lands in the right margin
-     instead of over the form and its Connect action. */
-  /* Below the widest layout the help is one inline disclosure in the head,
-     never a floating note over the form or its Connect action. */
-  .setup__help-inline {
-    position: relative;
+  /* Muted bottom composer bar: immediately tells the User that connecting a
+   model wakes up their chat with Neha. */
+
+  .setup__composer-wrap {
+    flex: none;
+    width: min(100%, 720px);
+    margin: 0 auto;
+    padding: 0 6px;
+  }
+
+  .setup__composer-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 48px;
+    padding: 6px 14px 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink-4);
+    user-select: none;
+  }
+
+  .setup__composer-plus {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--sunken);
+    color: var(--ink-4);
     flex: none;
   }
 
-  .setup__help-inline summary {
-    display: grid;
-    place-items: center;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    border: 1px solid var(--line);
-    border-radius: 50%;
-    color: var(--ink-3);
-    cursor: pointer;
-    list-style: none;
-  }
-
-  .setup__help-inline summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .setup__help-inline[open] summary {
-    border-color: var(--line-strong);
-    color: var(--ink);
-  }
-
-  .setup__help-inline dl {
-    display: grid;
-    gap: 4px;
-    margin: 8px 0 0;
-    padding: 12px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--raised);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-  }
-
-  .setup__help-inline dt {
-    font-weight: 600;
-  }
-
-  .setup__help-inline dd {
-    margin: 0 0 6px;
-    color: var(--ink-2);
-  }
-
-  @media (min-width: 1400px) {
-    .setup {
-      width: calc(100% - 40px);
-    }
-
-    .setup__head {
-      width: 100%;
-    }
-
-    /* The head row keeps the page's full width so the help note lands in the
-       right margin; its title and every section below it share one centred
-       720px reading column. */
-    .setup__head h1 {
-      width: min(100%, 720px);
-      margin-inline: auto;
-    }
-
-    .setup > :not(.setup__head) {
-      width: min(100%, 720px);
-      margin-inline: auto;
-    }
+  .setup__composer-text {
+    font-size: var(--text-md);
+    color: var(--ink-4);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   @media (max-width: 900px) {
     .setup {
-      width: calc(100% - 28px);
-      padding-top: 28px;
+      padding: 12px 14px 16px;
     }
 
-    /* The help control is a primary touch target on a phone. */
-    .setup__help-inline summary {
-      width: var(--h-ctl-md);
+    .setup__bot-identity {
+      position: static;
+      transform: none;
+      margin-inline-end: auto;
+    }
+
+    .setup__locale {
       height: var(--h-ctl-md);
+    }
+
+    .setup__stage {
+      padding: var(--sp-5) 0 var(--sp-4);
+    }
+
+    .setup__composer-wrap {
+      padding: 0;
     }
   }
 }

@@ -24,7 +24,7 @@ import type {
   User,
 } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { rollD20 } from "@/shared/lib/d20";
 import { compareBotIds } from "@/shared/lib/domain";
@@ -468,7 +468,7 @@ export default function Roster(props: RosterProps) {
     if (!spaces) return;
     const rect = spaceChip?.getBoundingClientRect();
     if (!rect) return;
-    spaces.openSpaces({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+    spaces.openSpaces({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }, locale());
     setSpacesOpen(true);
   }
 
@@ -809,7 +809,15 @@ export default function Roster(props: RosterProps) {
       }
     };
     document.addEventListener("pointerdown", cancelLongPressElsewhere, true);
-    const dismiss = (event: MouseEvent) => {
+    const dismiss = (event: Event) => {
+      if (
+        event.type === "mousedown" &&
+        longPressMouseDown !== null &&
+        event.target instanceof Node &&
+        longPressMouseDown.contains(event.target)
+      ) {
+        return;
+      }
       if (
         botMenu() !== null &&
         event.target instanceof Element &&
@@ -834,10 +842,20 @@ export default function Roster(props: RosterProps) {
         setMenuOpen(false);
       }
     };
-    document.addEventListener("mousedown", dismiss);
+    const dismissFromIframe = () => {
+      if (document.activeElement?.tagName !== "IFRAME") return;
+      if (botMenu() !== null) setBotMenu(null);
+      if (newMenuOpen()) setNewMenuOpen(false);
+      if (menuOpen()) setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("mousedown", dismiss, true);
+    window.addEventListener("blur", dismissFromIframe);
     return () => {
       document.removeEventListener("pointerdown", cancelLongPressElsewhere, true);
-      document.removeEventListener("mousedown", dismiss);
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("mousedown", dismiss, true);
+      window.removeEventListener("blur", dismissFromIframe);
     };
   });
 
@@ -849,7 +867,8 @@ export default function Roster(props: RosterProps) {
           ref={account}
           onFocusOut={(event) => {
             const next = event.relatedTarget;
-            if (!(next instanceof Node) || !event.currentTarget.contains(next)) setMenuOpen(false);
+            if (!(next instanceof Node)) return;
+            if (!event.currentTarget.contains(next)) setMenuOpen(false);
           }}
         >
           <button
@@ -936,8 +955,8 @@ export default function Roster(props: RosterProps) {
             ref={newWrap}
             onFocusOut={(event) => {
               const next = event.relatedTarget;
-              if (!(next instanceof Node) || !event.currentTarget.contains(next))
-                setNewMenuOpen(false);
+              if (!(next instanceof Node)) return;
+              if (!event.currentTarget.contains(next)) setNewMenuOpen(false);
             }}
           >
             <button
@@ -1228,10 +1247,17 @@ export default function Roster(props: RosterProps) {
                       <button
                         class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
                         type="button"
+                        data-bot-menu={bot.id}
                         aria-label={t("notify.rowMenu", { name: bot.name })}
                         aria-haspopup="menu"
                         aria-expanded={botMenu() === bot.id ? "true" : "false"}
-                        onClick={(event) => openBotMenu(bot, event.currentTarget)}
+                        onClick={(event) => {
+                          if (botMenu() === bot.id) {
+                            closeBotMenu();
+                            return;
+                          }
+                          openBotMenu(bot, event.currentTarget);
+                        }}
                       >
                         <Icon name="more" />
                       </button>

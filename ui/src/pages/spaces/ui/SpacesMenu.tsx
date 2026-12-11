@@ -1,11 +1,38 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
-import { launcherBridge, type SpaceEntry, spacesBridge, validSpaceUrl } from "@/shared/desktop";
+import {
+  launcherBridge,
+  type SpaceEntry,
+  type SpacesPanelLayout,
+  spacesBridge,
+  validSpaceUrl,
+} from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { watchSystemTheme } from "@/shared/lib/theme";
 import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
 import Icon from "@/shared/ui/Icon";
 import SpaceList from "@/shared/ui/SpaceList";
 import "./SpacesMenu.css";
+
+function initialLayout(): SpacesPanelLayout | null {
+  const params = new URLSearchParams(window.location.search);
+  const x = Number(params.get("x"));
+  const y = Number(params.get("y"));
+  const width = Number(params.get("w"));
+  const height = Number(params.get("h"));
+  if (
+    params.has("x") &&
+    params.has("y") &&
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    Number.isFinite(width) &&
+    width > 0 &&
+    Number.isFinite(height) &&
+    height > 0
+  ) {
+    return { x, y, width, height };
+  }
+  return null;
+}
 
 // The picker the desktop shell shows over a Space's chip: every Space the shell
 // remembers, with the two row actions, and the way to add one. It reads and
@@ -18,6 +45,7 @@ export default function SpacesMenu() {
   const launcher = launcherBridge();
 
   const [spaces, setSpaces] = createSignal<SpaceEntry[]>([]);
+  const [panelLayout, setPanelLayout] = createSignal<SpacesPanelLayout | null>(initialLayout());
   const [loading, setLoading] = createSignal(false);
   const [listed, setListed] = createSignal(false);
   const [loadError, setLoadError] = createSignal<string | null>(null);
@@ -43,8 +71,12 @@ export default function SpacesMenu() {
   // number on its row; the shell says so, and the picker reads the list again.
   onSettled(() => {
     if (!api) return;
-    const stop = api.onChanged(() => void load());
-    return stop;
+    const stopChanged = api.onChanged(() => void load());
+    const stopLayout = api.onLayout?.((next) => setPanelLayout(next));
+    return () => {
+      stopChanged();
+      stopLayout?.();
+    };
   });
 
   let rootElement: HTMLDivElement | undefined;
@@ -291,157 +323,175 @@ export default function SpacesMenu() {
     }
   }
 
+  const panelStyle = () => {
+    const layout = panelLayout();
+    if (!layout) return undefined;
+    return {
+      left: `${layout.x}px`,
+      top: `${layout.y}px`,
+      width: `${layout.width}px`,
+      "max-height": `${layout.height}px`,
+    };
+  };
+
   return (
-    <div class="spaces" ref={rootElement}>
-      <Show when={api} fallback={<p class="spaces__note">{t("desktop.unavailable")}</p>}>
-        <header class="spaces__head">
-          <h1 class="spaces__title">{t("spaces.title")}</h1>
-          <button
-            class="btn btn--quiet spaces__sync"
-            type="button"
-            disabled={syncing()}
-            onClick={() => void sync()}
-          >
-            {syncing() ? t("common.loading") : t("spaces.sync.action")}
-          </button>
-          <button
-            class="spaces__close"
-            type="button"
-            ref={closeButton}
-            aria-label={t("spaces.close")}
-            title={t("spaces.close")}
-            onClick={close}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </header>
-
-        <div class="spaces__body">
-          <Show when={loadError()}>
-            <p class="spaces__error" role="alert">
-              {loadError()}
-            </p>
-          </Show>
-          <Show when={loading()}>
-            <p class="spaces__note">{t("common.loading")}</p>
-          </Show>
-          <Show when={syncNote()}>
-            <p class="spaces__note" role="status">
-              {syncNote()}
-            </p>
-          </Show>
-          <Show when={!loading() && spaces().length > 0}>
-            <SpaceList
-              spaces={spaces()}
-              variant="compact"
-              renaming={renaming()}
-              removing={removing()}
-              busy={busy()}
-              onOpen={(entry) => void open(entry)}
-              onStartRename={(entry) => {
-                setRemoving(null);
-                setRenaming(entry.key);
-              }}
-              onCancelRename={() => setRenaming(null)}
-              onRename={(entry, label) => void rename(entry, label)}
-              onStartRemove={(entry) => {
-                setRenaming(null);
-                setRemoving(entry.key);
-              }}
-              onCancelRemove={() => setRemoving(null)}
-              onRemove={(entry) => void remove(entry)}
-            />
-          </Show>
-          <Show when={!loading() && listed() && spaces().length === 0 && loadError() === null}>
-            <p class="spaces__empty">{t("spaces.empty")}</p>
-          </Show>
-          <Show when={launcher && listed() && !spaces().some((space) => space.kind === "local")}>
+    <div
+      class="spaces-backdrop"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) close();
+      }}
+    >
+      <div class="spaces" ref={rootElement} style={panelStyle()}>
+        <Show when={api} fallback={<p class="spaces__note">{t("desktop.unavailable")}</p>}>
+          <header class="spaces__head">
+            <h1 class="spaces__title">{t("spaces.title")}</h1>
             <button
-              class="spaces__local"
+              class="spaces__sync"
               type="button"
-              disabled={startingLocal()}
-              onClick={() => void chooseLocal()}
+              disabled={syncing()}
+              onClick={() => void sync()}
             >
-              <Icon name="monitor" size="md" />
-              <span class="spaces__local-copy">
-                <span class="spaces__local-title">{t("desktop.local.title")}</span>
-                <span class="spaces__local-text">
-                  {startingLocal() ? t("desktop.starting") : t("desktop.thisComputer.text")}
-                </span>
-              </span>
+              {syncing() ? t("common.loading") : t("spaces.sync.action")}
             </button>
-          </Show>
-          <Show when={rowError()}>
-            <p class="spaces__error" role="alert">
-              {rowError()}
-            </p>
-          </Show>
-        </div>
+            <button
+              class="spaces__close"
+              type="button"
+              ref={closeButton}
+              aria-label={t("spaces.close")}
+              title={t("spaces.close")}
+              onClick={close}
+            >
+              <Icon name="x" size="sm" />
+            </button>
+          </header>
 
-        <div class="spaces__add">
-          <Show
-            when={adding()}
-            fallback={
-              <button class="spaces__add-button" type="button" ref={addButton} onClick={startAdd}>
-                <Icon name="plus" size="sm" />
-                {t("spaces.add.button")}
+          <div class="spaces__body">
+            <Show when={loadError()}>
+              <p class="spaces__error" role="alert">
+                {loadError()}
+              </p>
+            </Show>
+            <Show when={loading()}>
+              <p class="spaces__note">{t("common.loading")}</p>
+            </Show>
+            <Show when={syncNote()}>
+              <p class="spaces__note" role="status">
+                {syncNote()}
+              </p>
+            </Show>
+            <Show when={!loading() && spaces().length > 0}>
+              <SpaceList
+                spaces={spaces()}
+                variant="compact"
+                renaming={renaming()}
+                removing={removing()}
+                busy={busy()}
+                onOpen={(entry) => void open(entry)}
+                onStartRename={(entry) => {
+                  setRemoving(null);
+                  setRenaming(entry.key);
+                }}
+                onCancelRename={() => setRenaming(null)}
+                onRename={(entry, label) => void rename(entry, label)}
+                onStartRemove={(entry) => {
+                  setRenaming(null);
+                  setRemoving(entry.key);
+                }}
+                onCancelRemove={() => setRemoving(null)}
+                onRemove={(entry) => void remove(entry)}
+              />
+            </Show>
+            <Show when={!loading() && listed() && spaces().length === 0 && loadError() === null}>
+              <p class="spaces__empty">{t("spaces.empty")}</p>
+            </Show>
+            <Show when={launcher && listed() && !spaces().some((space) => space.kind === "local")}>
+              <button
+                class="spaces__local"
+                type="button"
+                disabled={startingLocal()}
+                onClick={() => void chooseLocal()}
+              >
+                <Icon name="monitor" size="md" />
+                <span class="spaces__local-copy">
+                  <span class="spaces__local-title">{t("desktop.local.title")}</span>
+                  <span class="spaces__local-text">
+                    {startingLocal() ? t("desktop.starting") : t("desktop.thisComputer.text")}
+                  </span>
+                </span>
               </button>
-            }
-          >
-            <form class="spaces__add-form" onSubmit={(event) => void add(event)}>
-              <label class="field">
-                <span class="field__label">{t("spaces.add.url")}</span>
-                <input
-                  class="input"
-                  name="space_url"
-                  inputmode="url"
-                  autocomplete="url"
-                  placeholder={t("spaces.add.placeholder")}
-                  value={url()}
-                  ref={addInput}
-                  onInput={(event) => setUrl(event.currentTarget.value)}
-                />
-                <span class="field__hint">{t("spaces.add.hint")}</span>
-              </label>
-              <div class="spaces__add-actions">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={connecting()}
-                  onClick={cancelAdd}
-                >
-                  {t("common.cancel")}
+            </Show>
+            <Show when={rowError()}>
+              <p class="spaces__error" role="alert">
+                {rowError()}
+              </p>
+            </Show>
+          </div>
+
+          <div class="spaces__add">
+            <Show
+              when={adding()}
+              fallback={
+                <button class="spaces__add-button" type="button" ref={addButton} onClick={startAdd}>
+                  <Icon name="plus" size="sm" />
+                  {t("spaces.add.button")}
                 </button>
+              }
+            >
+              <form class="spaces__add-form" onSubmit={(event) => void add(event)}>
+                <label class="field">
+                  <span class="field__label">{t("spaces.add.url")}</span>
+                  <input
+                    class="input"
+                    name="space_url"
+                    inputmode="url"
+                    autocomplete="url"
+                    placeholder={t("spaces.add.placeholder")}
+                    value={url()}
+                    ref={addInput}
+                    onInput={(event) => setUrl(event.currentTarget.value)}
+                  />
+                  <span class="field__hint">{t("spaces.add.hint")}</span>
+                </label>
+                <div class="spaces__add-actions">
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    disabled={connecting()}
+                    onClick={cancelAdd}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    class="btn btn--primary"
+                    type="submit"
+                    disabled={connecting() || url().trim() === ""}
+                  >
+                    {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
+                  </button>
+                </div>
+                <Show when={addError()}>
+                  <p class="form__error" role="alert">
+                    {addError()}
+                  </p>
+                </Show>
+              </form>
+            </Show>
+            <Show when={root()}>
+              <div class="spaces__foot">
                 <button
-                  class="btn btn--primary"
-                  type="submit"
-                  disabled={connecting() || url().trim() === ""}
+                  class="link-btn"
+                  type="button"
+                  disabled={openingRoot()}
+                  onClick={() => void openYourSpaces()}
                 >
-                  {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
+                  {t("spaces.add.yourSpaces")}
                 </button>
               </div>
-              <Show when={addError()}>
-                <p class="form__error" role="alert">
-                  {addError()}
-                </p>
-              </Show>
-            </form>
-          </Show>
-          <Show when={root()}>
-            <div class="spaces__foot">
-              <button
-                class="link-btn"
-                type="button"
-                disabled={openingRoot()}
-                onClick={() => void openYourSpaces()}
-              >
-                {t("spaces.add.yourSpaces")}
-              </button>
-            </div>
-          </Show>
-        </div>
-        <DesktopUpdateFooter />
-      </Show>
+            </Show>
+          </div>
+          <DesktopUpdateFooter />
+        </Show>
+      </div>
     </div>
   );
 }

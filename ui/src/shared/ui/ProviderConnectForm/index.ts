@@ -3,4 +3,8 @@ export type {
   ProviderConnectFormProps,
   ProviderConnectInput,
 } from "./ProviderConnectForm";
-export { customProviderArguments, default } from "./ProviderConnectForm";
+export {
+  customProviderArguments,
+  default,
+  POPULAR_VENDOR_ORDER,
+} from "./ProviderConnectForm";

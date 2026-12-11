@@ -30,7 +30,10 @@ import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
-import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
+import ProviderConnectForm, {
+  type CustomProviderInput,
+  POPULAR_VENDOR_ORDER,
+} from "@/shared/ui/ProviderConnectForm";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import type { SettingsReadStatus } from "../model/store";
 import CatalogSection from "./settings/CatalogSection";
@@ -44,16 +47,7 @@ const USAGE_GUIDE =
 // The Providers a reader is most likely to connect, in the order the quick
 // grid shows them. A vendor the catalog no longer offers is skipped; a space
 // with fewer than six popular vendors fills the grid from the catalog's order.
-const POPULAR_VENDORS = [
-  "openai",
-  "anthropic",
-  "google",
-  "deepseek",
-  "openrouter",
-  "xai",
-  "groq",
-  "mistral",
-];
+const POPULAR_VENDORS = POPULAR_VENDOR_ORDER;
 
 // The section's own frame: a full section when it stands alone, a plain block
 // inside the Models workbench so the page never nests two "Models" sections.

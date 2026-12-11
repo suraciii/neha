@@ -99,15 +99,27 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
   );
 
   onSettled(() => {
-    const dismiss = (event: MouseEvent) => {
-      if (!open() || !wrap) return;
-      if (event.target instanceof Node && wrap.contains(event.target)) return;
+    const closeMenu = () => {
       setOpen(false);
       setJoining(false);
       setError(null);
     };
-    document.addEventListener("mousedown", dismiss);
-    return () => document.removeEventListener("mousedown", dismiss);
+    const dismiss = (event: Event) => {
+      if (!open() || !wrap) return;
+      if (event.target instanceof Node && wrap.contains(event.target)) return;
+      closeMenu();
+    };
+    const dismissFromIframe = () => {
+      if (open() && document.activeElement?.tagName === "IFRAME") closeMenu();
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("mousedown", dismiss, true);
+    window.addEventListener("blur", dismissFromIframe);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("mousedown", dismiss, true);
+      window.removeEventListener("blur", dismissFromIframe);
+    };
   });
 
   function startJoin() {

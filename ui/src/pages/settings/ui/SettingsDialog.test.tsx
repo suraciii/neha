@@ -445,6 +445,31 @@ describe("SettingsDialog section boundaries", () => {
     expect(api.passkeys).not.toHaveBeenCalled();
   });
 
+  it("closes on backdrop press when idle and stays open while busy", () => {
+    const onClose = vi.fn();
+    const idle = renderDialog("general", { state: { busy: false }, actions: { onClose } });
+    const idleLayer = idle.container.querySelector<HTMLElement>(".dialog-layer");
+    const idleDialog = idle.container.querySelector<HTMLElement>(".dialog.settings");
+    if (!idleLayer || !idleDialog) throw new Error("missing settings dialog layer");
+
+    fireEvent.pointerDown(idleDialog);
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(idleLayer);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const busyClose = vi.fn();
+    const busy = renderDialog("general", {
+      state: { busy: true },
+      actions: { onClose: busyClose },
+    });
+    const busyLayer = busy.container.querySelector<HTMLElement>(".dialog-layer");
+    if (!busyLayer) throw new Error("missing busy dialog layer");
+    fireEvent.pointerDown(busyLayer);
+    expect(busyClose).not.toHaveBeenCalled();
+  });
+
   it("explains when a Hosted Account has no Your Spaces link", () => {
     const view = renderDialog("account", {
       state: {

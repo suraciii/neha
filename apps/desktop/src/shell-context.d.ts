@@ -76,7 +76,7 @@ export interface ShellContext {
   navigationError?: (error: any) => any;
   notePage?: (entry: any, url: any) => any;
   openLocalSpace?: (useLocalComputer: any, useIsolatedComputers?: boolean) => Promise<any>;
-  openPicker?: (anchor: any) => Promise<any>;
+  openPicker?: (anchor: any, locale?: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
   openRoot?: (value: any, url?: any, returnKey?: any) => Promise<any>;
   openRootHandoff?: (handoff: any) => Promise<any>;
@@ -194,6 +194,7 @@ export interface ShellContext {
   model?: any;
   pairingSessions?: any;
   pickerAnchor?: any;
+  pickerLocale?: any;
   pickerOpen?: any;
   pickerView?: any;
   quitting?: any;
