@@ -18,7 +18,9 @@
 use neha::id::Id;
 
 use crate::config::{OAuthClientConfig, SecurityPolicy};
-use crate::secrets::{OAuthCredential, Secrets, SecretsError, StoredMcpCredential};
+use crate::secrets::{
+    OAuthClientSecret, OAuthCredential, Secrets, SecretsError, StoredMcpCredential,
+};
 
 use super::oauth::{OAuthClient, OAuthError, OAuthTokenResponse, endpoint_allowed};
 
@@ -40,6 +42,8 @@ pub(crate) struct ResolvedMcpCredential {
     oauth: bool,
     /// The slot the token was selected from: the User, or the Space (None).
     owner: Option<Id>,
+    /// The sign-in an OAuth credential descends from, when it is OAuth.
+    authorization: Option<Id>,
 }
 
 impl ResolvedMcpCredential {
@@ -64,6 +68,11 @@ impl ResolvedMcpCredential {
         self.owner
     }
 
+    /// The sign-in an OAuth credential descends from, when it is OAuth.
+    pub(crate) fn authorization(&self) -> Option<Id> {
+        self.authorization
+    }
+
     /// The credential of a server the caller holds none for.
     pub(crate) fn anonymous() -> Self {
         Self {
@@ -71,6 +80,7 @@ impl ResolvedMcpCredential {
             redactions: Vec::new(),
             oauth: false,
             owner: None,
+            authorization: None,
         }
     }
 
@@ -81,6 +91,7 @@ impl ResolvedMcpCredential {
             token,
             oauth: false,
             owner: None,
+            authorization: None,
         }
     }
 }
@@ -95,6 +106,7 @@ impl std::fmt::Debug for ResolvedMcpCredential {
             .field("redactions", &self.redactions.len())
             .field("oauth", &self.oauth)
             .field("owner", &self.owner)
+            .field("authorization", &self.authorization)
             .finish()
     }
 }
@@ -186,7 +198,31 @@ pub(crate) async fn resolve_mcp_bearer(
         .await
     }
     .await?;
-    Ok(with_deployment_redactions(resolved, deployment))
+    Ok(with_connection_redactions(secrets, server, resolved, deployment).await)
+}
+
+/// Adds the connection secrets one answer must be scrubbed of.
+///
+/// A Deployment client secret never reaches the MCP server, and a server with
+/// no credential sends none, yet both are credentials in scope. The list is
+/// bounded by the configuration and the matcher ignores short values.
+async fn with_connection_redactions(
+    secrets: &Secrets,
+    server: Id,
+    mut resolved: ResolvedMcpCredential,
+    deployment: &[OAuthClientConfig],
+) -> ResolvedMcpCredential {
+    for client in deployment {
+        if let Some(secret) = &client.client_secret {
+            resolved.redactions.push(secret.clone());
+        }
+    }
+    if resolved.token().is_none()
+        && let Ok(Some(client)) = client_secret(secrets, server).await
+    {
+        resolved.redactions.push(client.secret);
+    }
+    resolved
 }
 
 /// Renews the credential one MCP call carried after the server refused it,
@@ -220,8 +256,12 @@ pub(crate) async fn refresh_after_rejection(
             return Err(McpCredentialError::AuthRequired);
         }
         if stored.bearer() != stale.token().unwrap_or_default() {
-            // A rotation or a new sign-in replaced the rejected token while the
-            // answer was in flight; use that credential, do not refresh again.
+            // Only the same authorization may rotate under a refused request.
+            // A new sign-in, a static token, or another mailbox is a different
+            // identity: retrying the approved request would run it as that one.
+            if stored.oauth().map(|credential| credential.authorization) != stale.authorization() {
+                return Err(McpCredentialError::AuthRequired);
+            }
             return resolve_stored(secrets, server, &stored, owner, deployment).await;
         }
         let credential = match &stored {
@@ -232,7 +272,7 @@ pub(crate) async fn refresh_after_rejection(
             return Err(McpCredentialError::AuthRequired);
         }
 
-        refresh_singleflight(
+        let renewed = refresh_singleflight(
             secrets,
             oauth,
             server,
@@ -242,27 +282,23 @@ pub(crate) async fn refresh_after_rejection(
             deployment,
             true,
         )
-        .await
+        .await?;
+        // A new sign-in, a replacement, or a delete that won the race is a
+        // different authorization: the refused request must not run again
+        // under it.
+        if renewed.authorization() != stale.authorization() {
+            return Err(McpCredentialError::AuthRequired);
+        }
+        Ok(renewed)
     }
     .await?;
-    Ok(with_deployment_redactions(resolved, deployment))
-}
-
-/// Adds every Deployment client secret to one answer's redactions.
-///
-/// A Deployment client secret never reaches the MCP server, yet a response that
-/// echoes it must still lose it. The list is bounded by the configuration and
-/// the matcher ignores values shorter than its floor.
-fn with_deployment_redactions(
-    mut resolved: ResolvedMcpCredential,
-    deployment: &[OAuthClientConfig],
-) -> ResolvedMcpCredential {
-    for client in deployment {
-        if let Some(secret) = &client.client_secret {
-            resolved.redactions.push(secret.clone());
-        }
-    }
+    // The refused request already sent the stale credential. Both it and the
+    // renewed one must be scrubbed from the answer that follows.
+    let mut resolved = resolved;
     resolved
+        .redactions
+        .extend(stale.redactions().iter().cloned());
+    Ok(with_connection_redactions(secrets, server, resolved, deployment).await)
 }
 
 /// Reads the credential slot a call by `acting` selects: the User's own first,
@@ -308,7 +344,11 @@ async fn resolve_stored(
     deployment: &[OAuthClientConfig],
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
     let mut redactions = stored.secret_values();
-    redactions.extend(client_secret(secrets, server).await?);
+    redactions.extend(
+        client_secret(secrets, server)
+            .await?
+            .map(|client| client.secret),
+    );
     // A Deployment Operator's client secret refreshes this credential when the
     // Space configured no client of its own. It is never sent to the MCP
     // server, but the server's answers still must not be able to echo it.
@@ -325,6 +365,7 @@ async fn resolve_stored(
         redactions,
         oauth: stored.oauth().is_some(),
         owner,
+        authorization: stored.oauth().map(|credential| credential.authorization),
     })
 }
 
@@ -332,7 +373,7 @@ async fn resolve_stored(
 async fn client_secret(
     secrets: &Secrets,
     server: Id,
-) -> Result<Option<String>, McpCredentialError> {
+) -> Result<Option<OAuthClientSecret>, McpCredentialError> {
     match secrets.mcp_oauth_client_secret(server).await {
         Ok(secret) => Ok(secret),
         Err(error) => Err(slot_error(error)),
@@ -427,7 +468,15 @@ async fn refresh_locked(
             && client.auth_method == credential.auth_method
     });
     let secret = match client_secret(secrets, server).await? {
-        Some(secret) => Some(secret),
+        // A secret whose identity is not the envelope's client must never be
+        // sent: `set` may have replaced the row between the two reads.
+        Some(client)
+            if client.client_id != credential.client_id
+                || client.auth_method != credential.auth_method =>
+        {
+            return Err(McpCredentialError::Failed);
+        }
+        Some(client) => Some(client.secret),
         None => deployment_client.and_then(|client| client.client_secret.clone()),
     };
     if credential.auth_method.presents_secret() && secret.is_none() {
@@ -457,6 +506,7 @@ async fn refresh_locked(
                         redactions,
                         oauth: true,
                         owner,
+                        authorization: Some(refreshed.authorization),
                     })
                 }
                 Ok(false) => resolve_slot_now(secrets, server, owner, deployment).await,
@@ -501,6 +551,7 @@ async fn refresh_locked(
                     redactions,
                     oauth: true,
                     owner,
+                    authorization: Some(credential.authorization),
                 })
             } else {
                 Err(McpCredentialError::Unreachable)
@@ -542,6 +593,9 @@ fn refreshed_credential(
 ) -> OAuthCredential {
     OAuthCredential {
         v: 1,
+        // A rotation descends from the same authorization as the token it
+        // replaces; a new sign-in mints its own.
+        authorization: credential.authorization,
         access_token: answer.access_token,
         refresh_token: answer
             .refresh_token
@@ -717,6 +771,7 @@ mod tests {
     fn credential(token_endpoint: &str, expires_at: Option<i64>) -> OAuthCredential {
         OAuthCredential {
             v: 1,
+            authorization: Id::new(),
             access_token: "access-1".to_owned(),
             refresh_token: Some("refresh-1".to_owned()),
             expires_at,
@@ -1230,13 +1285,19 @@ mod tests {
         let (_directory, secrets) = space().await;
         let server = Id::new();
         let token_server = FakeTokenServer::start(Vec::new()).await;
-        let credential = credential_at(
+        let mut credential = credential_at(
             &credential(&format!("{}/token", token_server.base), None),
             now_seconds() + 3600,
         );
+        credential.auth_method = OAuthTokenAuthMethod::ClientSecretBasic;
         store(&secrets, server, &credential).await;
         secrets
-            .store_mcp_oauth_client_secret(server, "client-secret")
+            .store_mcp_oauth_client_secret(
+                server,
+                "client-1",
+                OAuthTokenAuthMethod::ClientSecretBasic,
+                "client-secret",
+            )
             .await
             .unwrap();
 
@@ -1359,5 +1420,139 @@ mod tests {
             token_server.requests().is_empty(),
             "a stale rejection must reuse the rotation instead of refreshing again"
         );
+    }
+    #[tokio::test]
+    async fn a_refresh_never_sends_another_clients_secret() {
+        let (_directory, secrets) = space().await;
+        let server = Id::new();
+        let token_server = FakeTokenServer::start(Vec::new()).await;
+        let credential = credential(
+            &format!("{}/token", token_server.base),
+            Some(now_seconds() + 3600),
+        );
+        store(&secrets, server, &credential).await;
+        // The Space client changed after the envelope was issued: its row now
+        // names another identity.
+        secrets
+            .store_mcp_oauth_client_secret(
+                server,
+                "client-2",
+                OAuthTokenAuthMethod::ClientSecretBasic,
+                "new-secret",
+            )
+            .await
+            .unwrap();
+        let rejected = resolve(&secrets, server).await.unwrap();
+
+        let error = refresh_after_rejection(
+            &secrets,
+            &OAuthClient::new(),
+            server,
+            Id::new(),
+            SecurityPolicy::default(),
+            &[],
+            &rejected,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error, McpCredentialError::Failed);
+        assert!(
+            token_server.requests().is_empty(),
+            "a secret for another client is never sent"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_anonymous_call_still_scrubs_preconfigured_client_secrets() {
+        let (_directory, secrets) = space().await;
+        let server = Id::new();
+        secrets
+            .store_mcp_oauth_client_secret(
+                server,
+                "space-client",
+                OAuthTokenAuthMethod::ClientSecretBasic,
+                "space-secret",
+            )
+            .await
+            .unwrap();
+        let deployment = vec![crate::config::OAuthClientConfig {
+            url: "https://mcp.example/mcp".to_owned(),
+            client_id: "deploy-client".to_owned(),
+            client_secret: Some("deploy-secret".to_owned()),
+            auth_method: OAuthTokenAuthMethod::None,
+            scopes: None,
+            send_resource: true,
+        }];
+
+        let resolved = resolve_mcp_bearer(
+            &secrets,
+            &OAuthClient::new(),
+            server,
+            Id::new(),
+            SecurityPolicy::default(),
+            &deployment,
+        )
+        .await
+        .unwrap();
+
+        assert!(resolved.token().is_none());
+        for secret in ["space-secret", "deploy-secret"] {
+            assert!(
+                resolved.redactions().iter().any(|value| value == secret),
+                "an anonymous answer still scrubs {secret}"
+            );
+        }
+    }
+    #[tokio::test]
+    async fn a_new_sign_in_or_static_replacement_is_not_retried() {
+        let (_directory, secrets) = space().await;
+        let server = Id::new();
+        let token_server = FakeTokenServer::start(Vec::new()).await;
+        let credential = credential(
+            &format!("{}/token", token_server.base),
+            Some(now_seconds() + 3600),
+        );
+        store(&secrets, server, &credential).await;
+        let rejected = resolve(&secrets, server).await.unwrap();
+
+        // Another sign-in for the same slot is a different authorization.
+        let mut other = credential.clone();
+        other.authorization = Id::new();
+        other.access_token = "other-access".to_owned();
+        store(&secrets, server, &other).await;
+        assert_eq!(
+            refresh_after_rejection(
+                &secrets,
+                &OAuthClient::new(),
+                server,
+                Id::new(),
+                SecurityPolicy::default(),
+                &[],
+                &rejected,
+            )
+            .await,
+            Err(McpCredentialError::AuthRequired)
+        );
+
+        // A pasted token is a different credential kind too.
+        secrets
+            .store_mcp_credential(server, None, "pasted")
+            .await
+            .unwrap();
+        assert_eq!(
+            refresh_after_rejection(
+                &secrets,
+                &OAuthClient::new(),
+                server,
+                Id::new(),
+                SecurityPolicy::default(),
+                &[],
+                &rejected,
+            )
+            .await,
+            Err(McpCredentialError::AuthRequired)
+        );
+        assert!(token_server.requests().is_empty());
     }
 }

@@ -375,6 +375,33 @@ pub(crate) async fn complete_sign_in(
             let Some(found) = found else {
                 return Err("the MCP server is no longer connected".to_owned());
             };
+            if let Some(snapshot) = &pending.plan.space_client {
+                let unchanged = found.oauth_client.as_ref().is_some_and(|view| {
+                    view.client_id == snapshot.client_id
+                        && view.auth_method == snapshot.auth_method
+                        && view.scopes == snapshot.scopes
+                        && view.has_secret == snapshot.has_secret
+                });
+                if !unchanged {
+                    return Err("the MCP server's OAuth client changed while signing in".to_owned());
+                }
+                if snapshot.has_secret {
+                    let identity = writes
+                        .secrets
+                        .mcp_oauth_client_secret(existing)
+                        .await
+                        .map_err(|_| "the Space cannot read the OAuth client secret".to_owned())?;
+                    let matches = identity.is_some_and(|client| {
+                        client.client_id == snapshot.client_id
+                            && client.auth_method == snapshot.auth_method
+                    });
+                    if !matches {
+                        return Err(
+                            "the MCP server's OAuth client changed while signing in".to_owned()
+                        );
+                    }
+                }
+            }
             let user = match pending.scope {
                 neha::record::McpScope::Space if found.scope != neha::record::McpScope::Space => {
                     return Err("the Space does not hold this MCP server".to_owned());
@@ -434,6 +461,7 @@ pub(crate) async fn complete_sign_in(
         .map(|seconds| (crate::auth_state::unix_micros_now() / 1_000_000).saturating_add(seconds));
     let credential = StoredMcpCredential::OAuth(OAuthCredential {
         v: 1,
+        authorization: Id::new(),
         access_token: response.access_token.clone(),
         refresh_token: response.refresh_token.clone(),
         expires_at,
@@ -916,7 +944,7 @@ pub(super) async fn sign_in_client(
                     "a preconfigured OAuth client names no MCP server",
                 ));
             };
-            let secret = context
+            let stored = context
                 .secrets
                 .mcp_oauth_client_secret(server)
                 .await
@@ -925,10 +953,17 @@ pub(super) async fn sign_in_client(
                 })?;
             // A record that says the client has a secret but a Vault that holds
             // none describes a connection no sign-in can use: it is refused
-            // instead of silently falling back to another client.
-            Some(secret.ok_or_else(|| {
+            // instead of silently falling back to another client. A secret
+            // that belongs to another identity is refused the same way.
+            let stored = stored.ok_or_else(|| {
                 ApiError::invalid_argument("the MCP server's OAuth client secret is not stored")
-            })?)
+            })?;
+            if stored.client_id != space.client_id || stored.auth_method != space.auth_method {
+                return Err(ApiError::invalid_argument(
+                    "the MCP server's OAuth client secret belongs to another client",
+                ));
+            }
+            Some(stored.secret)
         } else {
             None
         };
@@ -941,6 +976,12 @@ pub(super) async fn sign_in_client(
             // A Space-configured client follows the MCP standard, which binds
             // the token to the resource.
             send_resource: true,
+            space_client: Some(crate::mcp::oauth::SignInSpaceClient {
+                client_id: space.client_id.clone(),
+                auth_method: space.auth_method,
+                scopes: space.scopes.clone(),
+                has_secret: space.has_secret,
+            }),
         });
     }
     if let Some(client) = context
@@ -956,6 +997,7 @@ pub(super) async fn sign_in_client(
             auth_method: client.auth_method,
             scopes: client.scopes.clone(),
             send_resource: client.send_resource,
+            space_client: None,
         });
     }
 
@@ -1047,7 +1089,9 @@ async fn sign_in_status_result(
 /// line's finish read this one rule.
 pub(crate) fn accepts_response_issuer(plan: &crate::oauth::SignInPlan, iss: Option<&str>) -> bool {
     match iss {
-        Some(iss) => crate::oauth::same_issuer(iss, &plan.issuer),
+        // The plan carries the authorization server metadata's canonical
+        // issuer, so the callback compares it as RFC 9207 requires: exactly.
+        Some(iss) => iss == plan.issuer,
         None => !plan.iss_required,
     }
 }

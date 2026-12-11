@@ -187,8 +187,8 @@ async fn an_admin_configures_a_space_servers_client_with_its_secret_atomically()
             .mcp_oauth_client_secret(server)
             .await
             .unwrap()
-            .as_deref(),
-        Some("shhh")
+            .map(|client| client.secret),
+        Some("shhh".to_owned())
     );
     assert!(space.plane.store.last_seq().await.unwrap() > cursor);
 
@@ -257,8 +257,8 @@ async fn setting_a_public_client_removes_the_stored_secret_in_the_same_append() 
             .mcp_oauth_client_secret(server)
             .await
             .unwrap()
-            .as_deref(),
-        Some("shhh")
+            .map(|client| client.secret),
+        Some("shhh".to_owned())
     );
 
     // Clearing the secret leaves a public client behind; the old secret must
@@ -378,8 +378,8 @@ async fn a_failed_append_writes_neither_the_event_nor_the_secret() {
             .mcp_oauth_client_secret(server)
             .await
             .unwrap()
-            .as_deref(),
-        Some("old-secret"),
+            .map(|client| client.secret),
+        Some("old-secret".to_owned()),
         "the failed append leaves the old secret"
     );
 }
@@ -859,4 +859,50 @@ async fn info_reports_a_deployment_client_that_makes_the_sign_in_ready() {
     assert_eq!(client.client_id, "operator-client");
     assert!(client.has_secret);
     assert_eq!(client.source, McpOAuthClientSource::Deployment);
+}
+
+#[tokio::test]
+async fn clearing_an_unconfigured_client_keeps_issued_credentials() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let url = "https://gmail.example.com/mcp";
+    let server = connect_space_server(&space, admin.id, url).await;
+    // A dynamic-registration or Deployment client already issued this
+    // credential; the server never had a Space client.
+    space
+        .plane
+        .secrets
+        .store_stored_mcp_credential(
+            server,
+            None,
+            &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
+                v: 1,
+                authorization: Id::new(),
+                access_token: "dcr-token".to_owned(),
+                refresh_token: Some("dcr-refresh".to_owned()),
+                expires_at: Some(neha::time::Timestamp::now().as_microseconds() / 1_000_000 + 3600),
+                token_endpoint: "https://gmail.example.com/token".to_owned(),
+                client_id: "dcr-client".to_owned(),
+                resource: url.to_owned(),
+                send_resource: true,
+                scope: None,
+                auth_method: neha::record::OAuthTokenAuthMethod::None,
+                refresh_failed: false,
+            }),
+        )
+        .await
+        .unwrap();
+
+    clear(&space, &admin, Id::new(), "clear:unconfigured", server)
+        .await
+        .unwrap();
+
+    let stored = space
+        .plane
+        .secrets
+        .stored_mcp_credential(server, None)
+        .await
+        .unwrap()
+        .expect("clearing no configuration leaves the issued credential");
+    assert_eq!(stored.bearer(), "dcr-token");
 }

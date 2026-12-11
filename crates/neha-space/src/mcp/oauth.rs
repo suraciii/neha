@@ -131,6 +131,9 @@ pub struct SignInPlan {
     pub redirect_uri: String,
     /// The canonical MCP server URL every request binds the token to.
     pub resource: String,
+    /// The Space client this flow used, when it used one. The callback checks
+    /// it is still the Space's client before writing the credential.
+    pub space_client: Option<SignInSpaceClient>,
     /// The validated issuer identifier: the authorization server the metadata
     /// named, byte for byte. A callback's `iss` parameter must equal it.
     pub issuer: String,
@@ -194,6 +197,24 @@ pub struct OAuthClientChoice {
     pub scopes: Option<String>,
     /// Whether the authorization request carries the RFC 8707 `resource`.
     pub send_resource: bool,
+    /// The Space client the flow used, when it used one.
+    ///
+    /// A sign-in that finishes after that client is changed or cleared must
+    /// not write a credential for the old identity.
+    pub space_client: Option<SignInSpaceClient>,
+}
+
+/// The Space-level client one sign-in was planned with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInSpaceClient {
+    /// The client identifier the plan used.
+    pub client_id: String,
+    /// How the client authenticates the token request.
+    pub auth_method: OAuthTokenAuthMethod,
+    /// The scopes the client asks for.
+    pub scopes: Option<String>,
+    /// Whether the client has a stored secret.
+    pub has_secret: bool,
 }
 
 impl OAuthClientChoice {
@@ -206,6 +227,7 @@ impl OAuthClientChoice {
             auth_method: OAuthTokenAuthMethod::None,
             scopes: None,
             send_resource: true,
+            space_client: None,
         }
     }
 }
@@ -710,6 +732,7 @@ impl OAuthClient {
             auth_method,
             scope,
             send_resource: choice.send_resource,
+            space_client: choice.space_client.clone(),
             redirect_uri: discovery.redirect_uri,
             resource: target.resource.clone(),
             issuer: discovery.issuer,
@@ -806,13 +829,22 @@ impl OAuthClient {
         // redirect URI is issuer-specific, so a registration for another
         // issuer's callback can never receive this flow's authorization
         // response.
-        let redirect_uri = redirect_uri_for(redirect_base, issuer_text);
+        // The authorization server's own metadata names the canonical issuer.
+        // The protected resource metadata may differ only by the one trailing
+        // slash Google publishes, and every redirect, state key, and callback
+        // comparison uses the canonical value from here on.
+        let canonical_issuer = metadata
+            .get("issuer")
+            .and_then(Value::as_str)
+            .ok_or_else(|| protocol_error("the authorization server metadata names no issuer"))?
+            .to_owned();
+        let redirect_uri = redirect_uri_for(redirect_base, &canonical_issuer);
 
         Ok(Discovery {
             authorize_endpoint: authorization_endpoint,
             token_endpoint,
             registration_endpoint,
-            issuer: issuer_text.to_owned(),
+            issuer: canonical_issuer,
             redirect_uri,
             iss_required,
             challenge_scope: challenge
@@ -1985,8 +2017,10 @@ fn configured_headers(headers: &BTreeMap<String, String>) -> HeaderMap {
 
 /// Requires one metadata document to name the issuer it was discovered for.
 ///
-/// RFC 8414 section 3.3 compares the two values as strings: a document whose
-/// `issuer` differs in any byte belongs to another authorization server.
+/// RFC 8414 section 3.3 compares the two values as strings. The only accepted
+/// difference is the one trailing slash Google publishes between the protected
+/// resource metadata and the authorization server metadata; every other byte
+/// belongs to another authorization server.
 fn validate_issuer(metadata: &Value, issuer: &str) -> Result<(), OAuthError> {
     let named = metadata
         .get("issuer")
@@ -2005,21 +2039,39 @@ fn validate_issuer(metadata: &Value, issuer: &str) -> Result<(), OAuthError> {
 ///
 /// RFC 8414 compares the identifiers as strings, and a compliant server repeats
 /// the exact issuer. Google publishes `https://accounts.google.com` while its
-/// protected resource metadata names `https://accounts.google.com/`; a trailing
-/// slash changes no origin, path, or authority, so it cannot be the mix-up the
-/// comparison exists to catch.
+/// protected resource metadata names `https://accounts.google.com/`; one
+/// appended slash on an origin-only identifier is the one accepted spelling
+/// difference. A path, userinfo, query, fragment, port, case, or second slash
+/// still names another server.
 #[must_use]
 pub(crate) fn same_issuer(one: &str, other: &str) -> bool {
     if one == other {
         return true;
     }
-    // Only an origin-level issuer may differ by one trailing slash. A path
-    // segment is part of the issuer's identity, so a tenant path never
-    // normalizes: `https://auth.example/tenant` and `/tenant/` are two servers.
-    let (Ok(one), Ok(other)) = (reqwest::Url::parse(one), reqwest::Url::parse(other)) else {
+    // The only tolerated difference is one trailing slash appended to an
+    // origin-only identifier, the spelling Google publishes. Every other byte
+    // is identity: a path, userinfo, query, fragment, port, case, or second
+    // slash makes another issuer.
+    let (short, long) = if one.len() < other.len() {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    if short.ends_with('/')
+        || long.len() != short.len() + 1
+        || !long.starts_with(short)
+        || !long.ends_with('/')
+    {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(short) else {
         return false;
     };
-    one.path() == "/" && other.path() == "/" && one.origin() == other.origin()
+    url.path() == "/"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 /// Builds the refusal of one token request, quoting only a known error code.

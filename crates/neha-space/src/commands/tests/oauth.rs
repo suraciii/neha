@@ -24,6 +24,7 @@ async fn stored_oauth(
 /// its flow.
 fn sign_in_plan() -> crate::oauth::SignInPlan {
     crate::oauth::SignInPlan {
+        space_client: None,
         authorize_url: reqwest::Url::parse("https://auth.example.com/authorize").unwrap(),
         state: "state-token".to_owned(),
         code_verifier: "verifier".to_owned(),
@@ -1165,7 +1166,12 @@ async fn a_space_client_wins_over_a_deployment_client() {
     space
         .plane
         .secrets
-        .store_mcp_oauth_client_secret(server, "space-secret")
+        .store_mcp_oauth_client_secret(
+            server,
+            "space-client",
+            neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+            "space-secret",
+        )
         .await
         .unwrap();
     let context = space.context();
@@ -1408,4 +1414,73 @@ async fn a_finished_sign_in_stores_the_versioned_oauth_envelope() {
 
     token_task.abort();
     mcp_task.abort();
+}
+
+#[tokio::test]
+async fn a_client_change_refuses_a_pending_sign_in() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+
+    // The browser flow was planned for client A; the Admin replaces it with B
+    // before the callback arrives.
+    space
+        .record(
+            Id::new(),
+            "client-b",
+            vec![EventDraft::new(
+                EventKind::McpOAuthClientSet,
+                Author::User(admin.id),
+                json!({
+                    "server": server,
+                    "client_id": "client-b",
+                    "has_secret": false,
+                    "auth_method": "none",
+                    "by": admin.id,
+                    "scope": "space",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let mut plan = sign_in_plan();
+    plan.space_client = Some(crate::mcp::oauth::SignInSpaceClient {
+        client_id: "client-a".to_owned(),
+        auth_method: neha::record::OAuthTokenAuthMethod::None,
+        scopes: Some("mail.readonly".to_owned()),
+        has_secret: false,
+    });
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: Some(server),
+        name: None,
+        url,
+        scope: neha::record::McpScope::Space,
+        plan,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+    };
+    let error = super::super::complete_sign_in(writes, &pending, &token_response("old-client"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("changed while signing in"), "{error}");
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .is_none(),
+        "the old client's callback writes no credential"
+    );
+    server_task.abort();
 }

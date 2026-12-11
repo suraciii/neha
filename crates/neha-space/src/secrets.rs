@@ -305,11 +305,19 @@ impl Secrets {
     pub fn seal_mcp_oauth_client_write(
         &self,
         server: Id,
+        client_id: &str,
+        auth_method: OAuthTokenAuthMethod,
         client_secret: &str,
     ) -> Result<SecretWrite, SecretsError> {
         self.ensure_secrets_ready()?;
         let name = mcp_oauth_client_name(server);
-        let ciphertext = self.seal_named(&name, client_secret.as_bytes())?;
+        let value = OAuthClientSecret {
+            v: 1,
+            client_id: client_id.to_owned(),
+            auth_method,
+            secret: client_secret.to_owned(),
+        };
+        let ciphertext = self.seal_named(&name, value.encode().as_bytes())?;
         Ok(SecretWrite::Upsert { name, ciphertext })
     }
 
@@ -560,16 +568,15 @@ impl Secrets {
     pub async fn mcp_oauth_client_secret(
         &self,
         server: Id,
-    ) -> Result<Option<String>, SecretsError> {
+    ) -> Result<Option<OAuthClientSecret>, SecretsError> {
         self.ensure_secrets_ready()?;
         let name = mcp_oauth_client_name(server);
         let Some(sealed) = self.store.secret(&name).await? else {
             return Ok(None);
         };
         let plain = self.open_named(&name, &sealed)?;
-        String::from_utf8(plain)
-            .map(Some)
-            .map_err(|_| SecretsError::Corrupt)
+        let stored = String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)?;
+        OAuthClientSecret::decode(&stored).map(Some)
     }
 
     /// Stores one server's preconfigured OAuth client secret in a test fixture.
@@ -577,11 +584,19 @@ impl Secrets {
     pub async fn store_mcp_oauth_client_secret(
         &self,
         server: Id,
+        client_id: &str,
+        auth_method: OAuthTokenAuthMethod,
         client_secret: &str,
     ) -> Result<(), SecretsError> {
         self.ensure_secrets_ready()?;
         let name = mcp_oauth_client_name(server);
-        let sealed = self.seal_named(&name, client_secret.as_bytes())?;
+        let value = OAuthClientSecret {
+            v: 1,
+            client_id: client_id.to_owned(),
+            auth_method,
+            secret: client_secret.to_owned(),
+        };
+        let sealed = self.seal_named(&name, value.encode().as_bytes())?;
         self.store.put_secret(name, sealed).await?;
         Ok(())
     }
@@ -610,8 +625,8 @@ impl Secrets {
                 Err(_) => values.push(stored),
             }
         }
-        if let Some(client_secret) = self.mcp_oauth_client_secret(server).await? {
-            values.push(client_secret);
+        if let Some(client) = self.mcp_oauth_client_secret(server).await? {
+            values.push(client.secret);
         }
         Ok(values)
     }
@@ -972,6 +987,61 @@ impl std::fmt::Debug for StoredMcpCredential {
     }
 }
 
+/// The preconfigured OAuth client secret and the identity it belongs to.
+///
+/// The identity travel with the secret so a refresh can prove the secret was
+/// issued for the client its envelope names. Changing the client without
+/// changing this row would otherwise send the new secret under the old id.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthClientSecret {
+    /// The envelope version. Only `1` is written or read.
+    pub v: u8,
+    /// The client identifier this secret authenticates.
+    pub client_id: String,
+    /// How the client presents the secret.
+    pub auth_method: OAuthTokenAuthMethod,
+    /// The secret itself.
+    pub secret: String,
+}
+
+impl OAuthClientSecret {
+    /// Encodes one client secret for its slot.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        serde_json::to_string(self).expect("an OAuth client secret serializes")
+    }
+
+    /// Decodes one slot value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecretsError::Corrupt`] for a value this build cannot read.
+    pub fn decode(stored: &str) -> Result<Self, SecretsError> {
+        let value: Self = serde_json::from_str(stored).map_err(|_| SecretsError::Corrupt)?;
+        if value.v != 1
+            || value.client_id.is_empty()
+            || value.secret.is_empty()
+            || !value.auth_method.presents_secret()
+        {
+            return Err(SecretsError::Corrupt);
+        }
+        Ok(value)
+    }
+}
+
+impl std::fmt::Debug for OAuthClientSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OAuthClientSecret")
+            .field("v", &self.v)
+            .field("client_id", &self.client_id)
+            .field("auth_method", &self.auth_method)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
 /// The versioned OAuth credential one sign-in stores.
 ///
 /// The envelope carries everything a refresh needs, so a later call does not
@@ -984,6 +1054,13 @@ impl std::fmt::Debug for StoredMcpCredential {
 pub struct OAuthCredential {
     /// The envelope version. Only `1` is written or read.
     pub v: u8,
+    /// The sign-in this credential descends from.
+    ///
+    /// A refresh rotation keeps it. A new sign-in, a static replacement, or a
+    /// credential for another mailbox gets a new value, so a late 401 can tell
+    /// an automatic rotation from a different authorization.
+    #[serde(default = "default_authorization")]
+    pub authorization: Id,
     /// The bearer token a request carries.
     pub access_token: String,
     /// The refresh token, when the authorization server issued one.
@@ -1080,6 +1157,11 @@ impl std::fmt::Debug for OAuthCredential {
             .field("refresh_failed", &self.refresh_failed)
             .finish()
     }
+}
+
+/// A fresh authorization identifier for an envelope written without one.
+fn default_authorization() -> Id {
+    Id::new()
 }
 
 /// The default of [`OAuthCredential::send_resource`]: the RFC 8707 parameter
@@ -1523,6 +1605,7 @@ mod tests {
 
         let oauth = OAuthCredential {
             v: 1,
+            authorization: Id::new(),
             access_token: "access-token".to_owned(),
             refresh_token: Some("refresh-token".to_owned()),
             expires_at: Some(1_900_000_000),
@@ -1588,13 +1671,21 @@ mod tests {
             .await
             .unwrap();
         secrets
-            .store_mcp_oauth_client_secret(server, "client-secret")
+            .store_mcp_oauth_client_secret(
+                server,
+                "client",
+                OAuthTokenAuthMethod::ClientSecretBasic,
+                "client-secret",
+            )
             .await
             .unwrap();
-        assert_eq!(
-            secrets.mcp_oauth_client_secret(server).await.unwrap(),
-            Some("client-secret".to_owned())
-        );
+        let stored = secrets
+            .mcp_oauth_client_secret(server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.client_id, "client");
+        assert_eq!(stored.secret, "client-secret");
 
         secrets.discard_mcp_server(server).await.unwrap();
         assert_eq!(secrets.mcp_credential(server, None).await.unwrap(), None);
@@ -1645,6 +1736,7 @@ mod tests {
         let server = Id::new();
         let oauth = OAuthCredential {
             v: 1,
+            authorization: Id::new(),
             access_token: "access".to_owned(),
             refresh_token: Some("refresh".to_owned()),
             expires_at: None,
@@ -1699,6 +1791,7 @@ mod tests {
         let server = Id::new();
         let first = OAuthCredential {
             v: 1,
+            authorization: Id::new(),
             access_token: "access-1".to_owned(),
             refresh_token: Some("refresh-1".to_owned()),
             expires_at: None,

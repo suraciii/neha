@@ -241,6 +241,7 @@ async fn store_expired_credential(
     let now = i64::try_from(now).unwrap();
     let credential = OAuthCredential {
         v: 1,
+        authorization: Id::new(),
         access_token: "access-1".to_owned(),
         refresh_token: Some("refresh-1".to_owned()),
         expires_at: Some(now - 60),

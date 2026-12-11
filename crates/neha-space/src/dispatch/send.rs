@@ -617,7 +617,16 @@ async fn scrub_app_context(
         // A preconfigured client secret may echo in a Card's answer too.
         match opened_secrets.get(&crate::secrets::mcp_oauth_client_name(*server)) {
             Some(Ok(value)) => {
-                builder.add_secret(value);
+                match crate::secrets::OAuthClientSecret::decode(value) {
+                    Ok(client) => {
+                        builder.add_secret(&client.secret);
+                    }
+                    // A row that does not decode is not a secret to guess at:
+                    // drop the entry rather than scrub the wrong text.
+                    Err(_) => {
+                        unreadable_servers.insert(*server);
+                    }
+                }
             }
             Some(Err(_)) => {
                 unreadable_servers.insert(*server);
@@ -640,6 +649,13 @@ async fn scrub_app_context(
                     );
                 }
             }
+        }
+    }
+    // A Deployment preconfigured client secret never reaches the MCP server,
+    // but it is still a credential in scope for an app Card's answer.
+    for client in &context.config.mcp.oauth_clients {
+        if let Some(secret) = &client.client_secret {
+            builder.add_secret(secret);
         }
     }
     crate::vault::add_plain_connection(&mut builder, connection_values.iter().map(String::as_str));

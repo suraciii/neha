@@ -161,7 +161,7 @@ pub(super) async fn mcp_oauth_client_set(
         Some(secret) => vec![
             context
                 .secrets
-                .seal_mcp_oauth_client_write(server, secret)
+                .seal_mcp_oauth_client_write(server, &client_id, auth_method, secret)
                 .map_err(|_| ApiError::internal("cannot seal the OAuth client secret"))?,
         ],
         // A public client keeps no secret; the slot is cleared with the event
@@ -173,13 +173,18 @@ pub(super) async fn mcp_oauth_client_set(
                 .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
         ],
     };
-    // Tokens issued to the previous client do not authorise the new one.
-    secret_writes.push(
-        context
-            .secrets
-            .delete_mcp_oauth_credentials_write(server)
-            .map_err(|_| ApiError::internal("cannot drop the previous OAuth credentials"))?,
-    );
+    // Tokens issued to the previous client do not authorise the new one. A
+    // first configuration changes no existing Space client, so DCR- or
+    // Deployment-issued tokens stay valid; their refresh checks the identity
+    // before any secret is sent.
+    if view.oauth_client.is_some() {
+        secret_writes.push(
+            context
+                .secrets
+                .delete_mcp_oauth_credentials_write(server)
+                .map_err(|_| ApiError::internal("cannot drop the previous OAuth credentials"))?,
+        );
+    }
     let draft = EventDraft::new(
         EventKind::McpOAuthClientSet,
         Author::User(account.id),
@@ -261,17 +266,23 @@ pub(super) async fn mcp_oauth_client_clear(
             "only the Admin, or the owner of a personal server, configures its OAuth client",
         ));
     }
-    let secret_writes = vec![
+    let mut secret_writes = vec![
         context
             .secrets
             .delete_mcp_oauth_client_write(server)
             .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
-        // Every envelope was issued to the client this command removes.
-        context
-            .secrets
-            .delete_mcp_oauth_credentials_write(server)
-            .map_err(|_| ApiError::internal("cannot drop the stored OAuth credentials"))?,
     ];
+    // Only a Space client's removal invalidates its envelopes. Clearing a
+    // server that never had one is idempotent and leaves DCR- or
+    // Deployment-issued sessions alone.
+    if view.oauth_client.is_some() {
+        secret_writes.push(
+            context
+                .secrets
+                .delete_mcp_oauth_credentials_write(server)
+                .map_err(|_| ApiError::internal("cannot drop the stored OAuth credentials"))?,
+        );
+    }
     let draft = EventDraft::new(
         EventKind::McpOAuthClientCleared,
         Author::User(account.id),

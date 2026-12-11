@@ -1626,6 +1626,7 @@ fn preconfigured(
     auth_method: OAuthTokenAuthMethod,
 ) -> OAuthClientChoice {
     OAuthClientChoice {
+        space_client: None,
         client_id: Some(client_id.to_owned()),
         client_secret: client_secret.map(str::to_owned),
         auth_method,
@@ -1644,8 +1645,10 @@ fn asking_for(scope: &str) -> OAuthClientChoice {
 
 /// One stored OAuth credential a refresh test starts from.
 fn credential(base: &str, auth_method: OAuthTokenAuthMethod) -> OAuthCredential {
+    use neha::id::Id;
     OAuthCredential {
         v: 1,
+        authorization: Id::new(),
         access_token: "access-1".to_owned(),
         refresh_token: Some("refresh-1".to_owned()),
         expires_at: Some(100),
@@ -2050,6 +2053,7 @@ async fn authorization_info_reports_the_discovered_surface() {
 #[test]
 fn a_plan_and_its_tokens_are_redacted_when_printed() {
     let plan = SignInPlan {
+        space_client: None,
         authorize_url: reqwest::Url::parse("https://auth.example/authorize?state=state-secret")
             .unwrap(),
         state: "state-secret".to_owned(),
@@ -2224,7 +2228,10 @@ async fn an_issuer_that_differs_only_by_a_trailing_slash_is_the_same_server() {
         )
         .await
         .expect("the trailing slash changes no origin");
-    assert_eq!(plan.issuer, format!("{base}/"));
+    assert_eq!(
+        plan.issuer, base,
+        "the plan keeps the authorization server's canonical issuer"
+    );
 }
 
 #[tokio::test]
@@ -2276,4 +2283,14 @@ fn only_an_origin_level_trailing_slash_is_the_same_issuer() {
         "https://auth.example/one",
         "https://auth.example/two"
     ));
+    for (one, other) in [
+        ("https://user@auth.example", "https://auth.example/"),
+        ("https://auth.example?x=1", "https://auth.example?x=1/"),
+        ("https://auth.example#f", "https://auth.example#f/"),
+        ("https://auth.example:443", "https://auth.example/"),
+        ("https://AUTH.example", "https://auth.example/"),
+        ("https://auth.example//", "https://auth.example/"),
+    ] {
+        assert!(!same_issuer(one, other), "{one} != {other}");
+    }
 }

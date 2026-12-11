@@ -5367,11 +5367,25 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     use neha::record::AppContextEntry;
     use neha::surface::MessageSend;
 
-    let space = TestSpace::open().await;
+    let mut space = TestSpace::open().await;
     let owner = account(true);
     let member = account(false);
     ensure_user(&space, &owner).await;
     ensure_user(&space, &member).await;
+    let deployment_secret = "deploy/secret+delta-93";
+    space.update_config(|config| {
+        config
+            .mcp
+            .oauth_clients
+            .push(crate::config::OAuthClientConfig {
+                url: "https://docs.example/mcp".to_owned(),
+                client_id: "deploy-client".to_owned(),
+                client_secret: Some(deployment_secret.to_owned()),
+                auth_method: neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+                scopes: None,
+                send_resource: true,
+            });
+    });
 
     let server_ok = space
         .connect_server(owner.id, "docs", "https://docs.example/mcp")
@@ -5394,6 +5408,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
             Some(owner.id),
             &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
                 v: 1,
+                authorization: Id::new(),
                 access_token: mcp_cred.to_owned(),
                 refresh_token: Some(mcp_refresh.to_owned()),
                 expires_at: None,
@@ -5614,7 +5629,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
                 AppContextEntry {
                     message: card_ok,
                     text: format!(
-                        "state plain={mcp_cred} refresh={mcp_refresh} b64={embedded_mcp} v={urlsafe_vault} p={lower_provider}"
+                        "state plain={mcp_cred} refresh={mcp_refresh} b64={embedded_mcp} v={urlsafe_vault} p={lower_provider} d={deployment_secret}"
                     ),
                 },
                 AppContextEntry {
@@ -5636,6 +5651,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     for secret in [
         mcp_cred,
         mcp_refresh,
+        deployment_secret,
         vault_secret,
         provider_key,
         &embedded_mcp,
@@ -5936,14 +5952,18 @@ async fn an_app_retry_scrubs_the_refreshed_access_token() {
                                 "annotations": {"readOnlyHint": true},
                             }],
                         }),
+                        "" => json!({}),
                         "tools/call" => json!({
-                            "content": [{"type": "text", "text": "token=access-2"}],
+                            "content": [{
+                                "type": "text",
+                                "text": "old=access-1 new=access-2",
+                            }],
                         }),
                         "resources/read" => json!({
                             "contents": [{
                                 "uri": "ui://app",
                                 "mimeType": "text/html",
-                                "text": "token=access-2",
+                                "text": "old=access-1 new=access-2",
                             }],
                         }),
                         _ => json!({}),
@@ -5988,6 +6008,7 @@ async fn an_app_retry_scrubs_the_refreshed_access_token() {
             None,
             &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
                 v: 1,
+                authorization: Id::new(),
                 access_token: "access-1".to_owned(),
                 refresh_token: Some("refresh-1".to_owned()),
                 expires_at: Some(neha::time::Timestamp::now().as_microseconds() / 1_000_000 + 3600),
@@ -6004,21 +6025,6 @@ async fn an_app_retry_scrubs_the_refreshed_access_token() {
         .unwrap();
     let (_chat, message) = app_card_chat(&space, &admin, server).await;
     let context = space.context();
-    let called = super::super::mcp_app::mcp_app_call(
-        &context,
-        &admin,
-        app_call(message, "echo", json!({}), false),
-    )
-    .await
-    .unwrap();
-    let text = called.result.to_string();
-    assert_eq!(called.result["status"], json!("ok"), "{text}");
-    assert!(
-        !text.contains("access-2"),
-        "the refreshed bearer echoed by the server must be scrubbed: {text}"
-    );
-    assert!(text.contains("[redacted]"), "{text}");
-
     let read = super::super::mcp_app::mcp_app_resource(
         &context,
         &admin,
@@ -6030,7 +6036,49 @@ async fn an_app_retry_scrubs_the_refreshed_access_token() {
     .await
     .unwrap();
     let text = read.result.to_string();
-    assert!(!text.contains("access-2"), "{text}");
+    assert!(
+        !text.contains("access-1") && !text.contains("access-2"),
+        "both the refused and the refreshed bearer must be scrubbed: {text}"
+    );
+    assert!(text.contains("[redacted]"), "{text}");
+
+    // Restore the refused token, as a revocation would, so the tool path also
+    // exercises the refresh and the response beside it echoes both values.
+    let mut stale = space
+        .plane
+        .secrets
+        .stored_mcp_credential(server, None)
+        .await
+        .unwrap()
+        .unwrap()
+        .oauth()
+        .unwrap()
+        .clone();
+    stale.access_token = "access-1".to_owned();
+    stale.refresh_token = Some("refresh-1".to_owned());
+    space
+        .plane
+        .secrets
+        .store_stored_mcp_credential(
+            server,
+            None,
+            &crate::secrets::StoredMcpCredential::OAuth(stale),
+        )
+        .await
+        .unwrap();
+    let called = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "echo", json!({}), false),
+    )
+    .await
+    .unwrap();
+    let text = called.result.to_string();
+    assert_eq!(called.result["status"], json!("ok"), "{text}");
+    assert!(
+        !text.contains("access-1") && !text.contains("access-2"),
+        "a retried app answer must scrub both bearers: {text}"
+    );
     assert!(text.contains("[redacted]"), "{text}");
 
     task.abort();
