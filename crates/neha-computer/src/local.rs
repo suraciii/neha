@@ -996,21 +996,10 @@ impl LocalRuntime {
                 )
             }
             ProcessCall::Read {
-                session,
-                stdout_cursor,
-                stderr_cursor,
-                wait_ms,
+                session, wait_ms, ..
             } => process_reply(
                 manager
-                    .read(
-                        owner,
-                        &session,
-                        ProcessCursors {
-                            stdout: stdout_cursor,
-                            stderr: stderr_cursor,
-                        },
-                        Duration::from_millis(wait_ms),
-                    )
+                    .read(owner, &session, cursors, Duration::from_millis(wait_ms))
                     .await,
             ),
             ProcessCall::Write {

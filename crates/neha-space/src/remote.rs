@@ -811,17 +811,14 @@ impl RemoteRuntime {
                 wait_ms,
             },
             neha_computer::ProcessCall::Read {
-                session,
-                stdout_cursor,
-                stderr_cursor,
-                wait_ms,
+                session, wait_ms, ..
             } => HostFrame::ProcessRead {
                 id,
                 bot,
                 run,
                 session,
-                stdout_cursor,
-                stderr_cursor,
+                stdout_cursor: cursors.stdout,
+                stderr_cursor: cursors.stderr,
                 wait_ms,
             },
             neha_computer::ProcessCall::Write {

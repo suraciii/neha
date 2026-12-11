@@ -808,10 +808,12 @@ impl ProcessManager {
         }
         let session = self.session(owner, session)?;
         let mut written = 0;
+        let mut note = None;
         if let Some(text) = input {
             written = session.write_text(text).await?;
         } else if let Some(signal) = signal {
             session.signal(signal).await?;
+            note = interrupt_note(cfg!(windows), session.pty);
         }
         Ok(ProcessReply {
             session: session.id.clone(),
@@ -822,7 +824,7 @@ impl ProcessManager {
             signal: None,
             pty: session.pty,
             written,
-            note: None,
+            note,
         })
     }
 
@@ -1019,6 +1021,18 @@ impl Drop for StartKeeper {
             self.session.kill();
         }
     }
+}
+
+/// Returns the note an interrupt answers on a platform without a console.
+///
+/// A Windows pipe session cannot receive Ctrl-C the way a terminal can, so
+/// the interrupt ends its whole process tree. The reply says so: the Model
+/// must not keep reading a session it just killed.
+fn interrupt_note(windows: bool, pty: bool) -> Option<String> {
+    (windows && !pty).then(|| {
+        "on this platform an interrupt ends the session's whole process tree, so the session has ended"
+            .to_owned()
+    })
 }
 
 /// Builds one answer chunk from a ring.
@@ -1300,6 +1314,22 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_windows_pipe_interrupt_says_that_it_ended_the_session() {
+        assert!(
+            super::interrupt_note(true, false).is_some_and(|note| note.contains("process tree")),
+            "the Model must hear that the interrupt ended the session"
+        );
+        assert!(
+            super::interrupt_note(true, true).is_none(),
+            "a terminal delivers Ctrl-C through its line discipline"
+        );
+        assert!(
+            super::interrupt_note(false, false).is_none(),
+            "a Unix pipe session's process group receives SIGINT"
+        );
+    }
+
     #[tokio::test]
     async fn a_terminal_session_reads_input_and_stops_on_interrupt() {
         let (_directory, runtime) = workspace();

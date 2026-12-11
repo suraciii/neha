@@ -4699,7 +4699,7 @@ async fn a_process_local_computer_serves_its_own_sessions() {
                     stderr_cursor: cursors.stderr,
                     wait_ms: 5_000,
                 },
-                ProcessCursors::default(),
+                cursors,
             )
             .await;
         assert_eq!(replied.status, ActionStatus::Succeeded, "{replied:?}");
