@@ -386,3 +386,63 @@ fn end_run(plane: &CommandPlane, bot: Id, run: Id) {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+
+    use super::ProcessSessions;
+
+    #[test]
+    fn a_runs_end_names_every_computer_it_used_and_drops_its_sessions() {
+        let sessions = ProcessSessions::default();
+        let run = Id::new();
+        let other = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        sessions.opened(first, run, "process-1");
+        sessions.opened(first, run, "process-2");
+        sessions.opened(second, run, "process-3");
+        sessions.opened(first, other, "process-4");
+        assert_eq!(sessions.active(first), 3);
+        assert_eq!(sessions.active(second), 1);
+
+        let mut computers = sessions.run_ended(run);
+        computers.sort_unstable();
+        let mut expected = vec![first, second];
+        expected.sort_unstable();
+        assert_eq!(computers, expected, "every Computer the Run used is named");
+        assert_eq!(
+            sessions.active(first),
+            1,
+            "another Run's session still counts"
+        );
+        assert_eq!(sessions.active(second), 0);
+        assert!(
+            sessions.run_ended(run).is_empty(),
+            "a second end finds nothing to tell"
+        );
+    }
+
+    #[test]
+    fn an_ended_session_stops_counting_while_its_window_stays_readable() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let run = Id::new();
+        sessions.opened(computer, run, "process-1");
+        assert_eq!(sessions.active(computer), 1);
+        sessions.ended(computer, "process-1");
+        assert_eq!(
+            sessions.active(computer),
+            0,
+            "an ended session no longer keeps the Computer awake"
+        );
+        // The window stays until the Model reads the exit's last output.
+        let cursors = sessions.cursors(computer, "process-1");
+        assert_eq!(cursors, (0, 0));
+        sessions.finished(computer, "process-1");
+        // The Run still remembers the Computer: the Computer may hold a
+        // session this process forgot, so its end still sends the notice.
+        assert_eq!(sessions.run_ended(run), vec![computer]);
+    }
+}
