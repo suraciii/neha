@@ -175,6 +175,12 @@ pub struct ModelRequest {
     pub continuation: Option<Continuation>,
     /// Whether an empty reply is valid.
     pub allow_empty: bool,
+    /// Whether the Model may call the offered tools.
+    ///
+    /// A private call that only reads text keeps the tools in its request so
+    /// the Provider's cached prefix stays warm, and states here that no tool
+    /// call may run. Public Protocols make this explicit on the wire.
+    pub disable_tools: bool,
 }
 
 /// One reply from a Model.

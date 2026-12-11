@@ -203,7 +203,9 @@ async fn anthropic_messages_streams_thinking_text_and_tool_calls() {
     assert_eq!(body["model"], "test-model");
     assert_eq!(body["max_tokens"].as_u64(), Some(2000));
     assert_eq!(body["stream"], true);
-    assert_eq!(body["system"], "be brief\n\nand kind");
+    assert_eq!(body["system"][0]["type"], "text");
+    assert_eq!(body["system"][0]["text"], "be brief\n\nand kind");
+    assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
     assert_eq!(body["thinking"]["type"], "enabled");
     assert_eq!(body["thinking"]["budget_tokens"].as_u64(), Some(1999));
     assert_eq!(body["tools"][0]["name"], "read_file");
@@ -1343,5 +1345,251 @@ async fn anthropic_sends_a_tool_results_picture_as_an_image_block() {
     assert_eq!(blocks[1]["source"]["type"], "base64");
     assert_eq!(blocks[1]["source"]["media_type"], "image/jpeg");
     assert_eq!(blocks[1]["source"]["data"], STANDARD.encode(&image.bytes));
+    task.abort();
+}
+
+/// A request whose history ends with a plain User Message.
+fn cache_breakpoint_request(base_url: &str) -> ChatRequest<'static> {
+    let mut request = anthropic_request(base_url);
+    request.thinking = None;
+    request.messages = vec![
+        ChatMessage::new(ChatRole::System, "be brief"),
+        ChatMessage::new(ChatRole::System, "and kind"),
+        ChatMessage::new(ChatRole::User, "first"),
+        ChatMessage::new(ChatRole::Assistant, "an answer"),
+        ChatMessage::new(ChatRole::User, "second"),
+    ];
+    request
+}
+
+/// Counts the cache breakpoints in one request body.
+fn cache_breakpoints(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(map) => {
+            usize::from(map.contains_key("cache_control"))
+                + map.values().map(cache_breakpoints).sum::<usize>()
+        }
+        serde_json::Value::Array(items) => items.iter().map(cache_breakpoints).sum(),
+        _ => 0,
+    }
+}
+
+#[test]
+fn anthropic_sends_two_cache_breakpoints_on_the_system_and_last_message() {
+    let request = cache_breakpoint_request("https://api.anthropic.com/v1");
+    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true);
+    let body = serde_json::to_value(body).unwrap();
+
+    assert_eq!(body["system"][0]["type"], "text");
+    assert_eq!(body["system"][0]["text"], "be brief\n\nand kind");
+    assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(
+        cache_breakpoints(&serde_json::Value::Array(messages.clone())),
+        1,
+        "only the last message carries a breakpoint: {messages:?}"
+    );
+    assert_eq!(
+        messages.last().unwrap()["content"][0]["cache_control"]["type"],
+        "ephemeral",
+        "the last message's text block carries the breakpoint: {messages:?}"
+    );
+    assert_eq!(cache_breakpoints(&body), 2, "the system and the history");
+}
+
+#[test]
+fn a_message_without_cacheable_blocks_is_skipped_for_the_breakpoint() {
+    let mut messages = vec![
+        serde_json::json!({
+            "role": "user",
+            "content": [{"type": "text", "text": "hello"}],
+        }),
+        serde_json::json!({
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "hmm"},
+                {"type": "redacted_thinking", "data": "opaque"},
+                {"type": "text", "text": ""},
+            ],
+        }),
+    ];
+    super::attach_message_cache_control(&mut messages);
+
+    assert_eq!(
+        messages[0]["content"][0]["cache_control"]["type"], "ephemeral",
+        "the breakpoint falls back to the earlier user message: {messages:?}"
+    );
+    assert!(
+        messages[1]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|block| block.get("cache_control").is_none()),
+        "a thinking-only message carries no breakpoint: {messages:?}"
+    );
+
+    // A string content becomes the one-block array a breakpoint needs.
+    let mut plain = vec![serde_json::json!({"role": "user", "content": "plain text"})];
+    super::attach_message_cache_control(&mut plain);
+    assert_eq!(plain[0]["content"][0]["type"], "text");
+    assert_eq!(plain[0]["content"][0]["text"], "plain text");
+    assert_eq!(plain[0]["content"][0]["cache_control"]["type"], "ephemeral");
+}
+
+#[test]
+fn anthropic_sends_tool_choice_none_only_when_a_private_call_disables_tools() {
+    let mut request = cache_breakpoint_request("https://api.anthropic.com/v1");
+    request.disable_tools = true;
+    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true);
+    let body = serde_json::to_value(body).unwrap();
+    assert_eq!(body["tool_choice"]["type"], "none");
+    assert_eq!(
+        body["tools"][0]["name"], "read_file",
+        "the tool table stays in the request for the cached prefix"
+    );
+
+    request.disable_tools = false;
+    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true);
+    let body = serde_json::to_value(body).unwrap();
+    assert!(
+        body.get("tool_choice").is_none(),
+        "an ordinary call leaves the Model free to call tools: {body}"
+    );
+}
+
+#[tokio::test]
+async fn a_cache_control_rejection_is_retried_once_without_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let ok = named_sse(&[
+        (
+            "message_start",
+            json!({"type": "message_start", "message": {
+                "id": "msg_1", "type": "message", "role": "assistant",
+                "content": [], "usage": {"input_tokens": 1},
+            }}),
+        ),
+        (
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "text", "text": ""},
+            }),
+        ),
+        (
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "done"},
+            }),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        (
+            "message_delta",
+            json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": 1},
+            }),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ]);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let ok = ok.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"type": "error", "error": {
+                            "type": "invalid_request_error",
+                            "message": "messages.0.content.0.cache_control: Extra inputs are not permitted",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(ok)
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(cache_breakpoint_request(&base)).await.unwrap();
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+
+    let bodies = bodies(&recorded);
+    assert_eq!(cache_breakpoints(&bodies[0]), 2);
+    assert_eq!(bodies[1]["system"], "be brief\n\nand kind");
+    assert_eq!(
+        cache_breakpoints(&bodies[1]),
+        0,
+        "the retry sends no cache marker at all: {}",
+        bodies[1]
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn an_unrelated_400_never_disables_cache_control() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"type": "error", "error": {
+                        "type": "invalid_request_error",
+                        "message": "max_tokens: value must be greater than 0",
+                    }})),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client
+        .chat(cache_breakpoint_request(&base))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ModelError::Request { status: 400, .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "a rejected request is not retried for an unrelated reason"
+    );
     task.abort();
 }

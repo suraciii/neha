@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::{
     ChatMessage, ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError,
     ProviderProtocol, Reasoning, ReasoningCapture, Usage, protocol_wire, provider_error,
-    says_input_too_long, send,
+    rejects_named_field, says_input_too_long, send,
 };
 
 /// The Anthropic API version this adapter speaks.
@@ -25,8 +25,8 @@ pub(super) async fn anthropic_messages(
     reasoning: &Reasoning,
 ) -> Result<ChatReply, ModelError> {
     let url = format!("{}/messages", request.base_url.trim_end_matches('/'));
-    let (body, thinking_budget) = anthropic_body(request, reasoning);
-    let response = send(
+    let (body, thinking_budget) = anthropic_body(request, reasoning, true);
+    let response = match send(
         client
             .post(&url)?
             .header("x-api-key", request.api_key)
@@ -34,9 +34,34 @@ pub(super) async fn anthropic_messages(
             .json(&body),
         request,
     )
-    .await?;
+    .await
+    {
+        Ok(response) => response,
+        Err(error) if rejects_cache_control(&error) => {
+            // The stream has not started. Retry this same request once
+            // without the optional cache markers: a third-party proxy may
+            // not accept `cache_control`, and caching must never fail a call.
+            let (body, thinking_budget) = anthropic_body(request, reasoning, false);
+            let response = send(
+                client
+                    .post(&url)?
+                    .header("x-api-key", request.api_key)
+                    .header("anthropic-version", ANTHROPIC_VERSION)
+                    .json(&body),
+                request,
+            )
+            .await?;
+            return read_anthropic_stream(response, request, thinking_budget).await;
+        }
+        Err(error) => return Err(error),
+    };
 
     read_anthropic_stream(response, request, thinking_budget).await
+}
+
+/// Whether a 400 response says the Provider does not accept `cache_control`.
+fn rejects_cache_control(error: &ModelError) -> bool {
+    error.http_status() == Some(400) && rejects_named_field(error, "cache_control")
 }
 
 /// Whether an Anthropic error inside the stream is worth retrying.
@@ -61,13 +86,57 @@ struct AnthropicBody<'a> {
     model: &'a str,
     max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<String>,
+    system: Option<AnthropicSystem>,
     messages: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<AnthropicTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<AnthropicToolChoice>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<AnthropicThinking>,
+}
+
+/// The system instruction, with or without its cache breakpoint.
+///
+/// The cached form is one text block carrying `cache_control`; the fallback
+/// form is the plain string a proxy that refuses the marker reads. Anthropic's
+/// prefix order is `tools → system → messages`, so the system breakpoint
+/// caches the whole tool table with it.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum AnthropicSystem {
+    /// The plain form a fallback request sends.
+    Text(String),
+    /// The cached form: one text block with its breakpoint.
+    Blocks(Vec<AnthropicSystemBlock>),
+}
+
+/// One system text block.
+#[derive(Serialize)]
+struct AnthropicSystemBlock {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<AnthropicCacheControl>,
+}
+
+/// The breakpoint marker an Anthropic content block carries.
+#[derive(Serialize, Clone, Copy)]
+struct AnthropicCacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+/// The one breakpoint marker a request reuses.
+const EPHEMERAL: AnthropicCacheControl = AnthropicCacheControl { kind: "ephemeral" };
+
+/// How Anthropic Messages should choose a tool to call.
+#[derive(Serialize)]
+struct AnthropicToolChoice {
+    #[serde(rename = "type")]
+    kind: &'static str,
 }
 
 /// A tool as Anthropic Messages declares it.
@@ -269,6 +338,7 @@ impl AnthropicBlock {
 fn anthropic_body<'a>(
     request: &'a ChatRequest<'_>,
     reasoning: &Reasoning,
+    cache: bool,
 ) -> (AnthropicBody<'a>, Option<u32>) {
     let native_assistant = request
         .messages
@@ -395,6 +465,14 @@ fn anthropic_body<'a>(
             input_schema: &tool.parameters,
         })
         .collect();
+    // The message breakpoint goes on the last message whose content can carry
+    // one, so the whole conversation before it is cached. Together with the
+    // system breakpoint the request stays at Anthropic's two-breakpoint bound.
+    if cache {
+        attach_message_cache_control(&mut messages);
+    }
+    let tool_choice = (request.disable_tools && !request.tools.is_empty())
+        .then_some(AnthropicToolChoice { kind: "none" });
     let thinking = thinking_budget.map(|budget_tokens| AnthropicThinking {
         kind: "enabled",
         budget_tokens,
@@ -406,16 +484,65 @@ fn anthropic_body<'a>(
             max_tokens: request.max_output,
             system: if system.is_empty() {
                 None
+            } else if cache {
+                Some(AnthropicSystem::Blocks(vec![AnthropicSystemBlock {
+                    kind: "text",
+                    text: system,
+                    cache_control: Some(EPHEMERAL),
+                }]))
             } else {
-                Some(system)
+                Some(AnthropicSystem::Text(system))
             },
             messages,
             tools,
+            tool_choice,
             stream: true,
             thinking,
         },
         thinking_budget,
     )
+}
+
+/// Attaches the message breakpoint to the last content block that can carry it.
+///
+/// A message whose blocks are all empty text or thinking state would make
+/// Anthropic reject the marker, so the search continues to the message before
+/// it. A string content becomes a one-block array, which is the only form that
+/// can carry the marker.
+fn attach_message_cache_control(messages: &mut [Value]) {
+    for message in messages.iter_mut().rev() {
+        let Some(content) = message.get_mut("content") else {
+            continue;
+        };
+        let block = match content {
+            Value::String(text) if !text.is_empty() => {
+                let text = std::mem::take(text);
+                *content = serde_json::json!([
+                    {
+                        "type": "text",
+                        "text": text,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ]);
+                return;
+            }
+            Value::Array(blocks) => blocks.iter_mut().rev().find(|block| {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| !text.is_empty()),
+                    Some("tool_result") => true,
+                    _ => false,
+                }
+            }),
+            _ => None,
+        };
+        if let Some(block) = block {
+            block["cache_control"] = serde_json::json!({"type": "ephemeral"});
+            return;
+        }
+    }
 }
 
 /// Whether a native assistant turn carries a signed thinking block.

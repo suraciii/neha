@@ -609,3 +609,132 @@ async fn chat_completions_sends_a_tool_results_picture_as_a_user_message() {
     );
     task.abort();
 }
+
+fn tool(name: &str) -> ChatTool {
+    ChatTool {
+        name: name.to_owned(),
+        description: "Read a file.".to_owned(),
+        parameters: serde_json::json!({"type": "object"}),
+    }
+}
+
+#[test]
+fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
+    let mut official = request("https://api.openai.com/v1", "sk-test");
+    official.cache_key = Some("neha:cache".to_owned());
+    official.disable_tools = true;
+    official.tools = vec![tool("read_file")];
+    assert!(
+        super::sends_prompt_cache_key(&official),
+        "the public endpoint defines the field"
+    );
+    let body = serde_json::to_value(super::request_body(
+        &official,
+        &crate::model::Reasoning::None,
+        Vec::new(),
+        true,
+    ))
+    .unwrap();
+    assert_eq!(body["prompt_cache_key"], "neha:cache");
+    assert_eq!(body["tool_choice"], "none");
+    assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+
+    let mut proxy = request("https://proxy.example/v1", "sk-test");
+    proxy.cache_key = Some("neha:cache".to_owned());
+    proxy.disable_tools = true;
+    proxy.tools = vec![tool("read_file")];
+    assert!(
+        !super::sends_prompt_cache_key(&proxy),
+        "a compatible Gateway never receives an unknown top-level field"
+    );
+    let body = serde_json::to_value(super::request_body(
+        &proxy,
+        &crate::model::Reasoning::None,
+        Vec::new(),
+        false,
+    ))
+    .unwrap();
+    assert!(body.get("prompt_cache_key").is_none(), "{body}");
+    assert_eq!(body["tool_choice"], "none");
+}
+
+#[tokio::test]
+async fn a_third_party_gateway_sends_no_prompt_cache_key() {
+    use axum::body::Bytes;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let stream = sse(&[
+        serde_json::json!({"choices": [{"delta": {"content": "done"}}]}),
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+    ]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let stream = stream.clone();
+            async move {
+                record(&seen, &body);
+                event_stream(format!("{stream}data: [DONE]\n\n"))
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = request(&base, "sk-test");
+    request.cache_key = Some("neha:cache".to_owned());
+    request.disable_tools = true;
+    request.tools = vec![tool("read_file")];
+
+    client.chat(request).await.unwrap();
+
+    let body = bodies(&recorded).pop().unwrap();
+    assert!(
+        body.get("prompt_cache_key").is_none(),
+        "a proxy of another host never reads the OpenAI-only field: {body}"
+    );
+    assert_eq!(body["tool_choice"], "none", "{body}");
+    task.abort();
+}
+
+#[test]
+fn a_prompt_cache_key_rejection_names_only_the_exact_field() {
+    let rejection = |body: serde_json::Value| crate::model::ModelError::Request {
+        status: 400,
+        detail: body.to_string(),
+        body: body.to_string(),
+    };
+    assert!(crate::model::rejects_named_field(
+        &rejection(serde_json::json!({"error": {
+            "message": "Unsupported parameter: prompt_cache_key",
+            "param": "prompt_cache_key",
+        }})),
+        "prompt_cache_key"
+    ));
+    assert!(crate::model::rejects_named_field(
+        &rejection(serde_json::json!({"error": {
+            "code": "unknown_parameter",
+            "message": "Unknown parameter 'prompt_cache_key'",
+        }})),
+        "prompt_cache_key"
+    ));
+    assert!(
+        !crate::model::rejects_named_field(
+            &rejection(serde_json::json!({"error": {
+                "param": "prompt_cache_key_extra",
+                "message": "Unsupported parameter",
+            }})),
+            "prompt_cache_key"
+        ),
+        "a sibling parameter never triggers the fallback"
+    );
+    assert!(
+        !crate::model::rejects_named_field(
+            &rejection(serde_json::json!({"error": {
+                "message": "the prompt_cache_key is invalid",
+            }})),
+            "prompt_cache_key"
+        ),
+        "a message that names the field without a rejection phrase keeps the request"
+    );
+}
