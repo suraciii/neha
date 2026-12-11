@@ -2066,6 +2066,7 @@ const app: Record<AppKey, string> = {
   "vault.replace.optional": "可选的密文",
   "vault.replace.submit": "更换",
   "vault.replace.title": "更换密文",
+  "vault.panel.subtitle": "{name} 可使用的条目。可添加现有条目或撤销此 Bot 的访问；值永不显示。",
   "vault.panel.allBots.hint":
     "所有 Bot 都可使用此条目。要仅对本 Bot 撤销，请先在凭证库缩小它的 Bot 范围。",
   "vault.row.bots.all": "全部 Bot",

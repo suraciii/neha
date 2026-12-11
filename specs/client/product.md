@@ -1033,7 +1033,7 @@ The User grants an existing entry by choosing it in **Choose an existing entry**
 
 An entry granted to this Bot alone offers **Revoke**, which asks first and then removes this Bot while keeping the entry and its other Bots. An entry left with no Bot stays in the [Vault workspace](#vault), paused.
 
-An entry marked **All Bots** is read-only here and offers no per-Bot control. The User narrows its Bots in the Vault workspace to revoke one Bot.
+An entry marked **All Bots** is read-only here and offers no per-Bot control. It says `Every Bot can use this entry. To revoke it for this Bot, narrow its Bots on the Vault page.`
 
 A one-Run grant stays in the Credential request Card and ends with the Run; this tab lists no one-Run grant.
 
@@ -1041,7 +1041,7 @@ With entries but none granted, the list says `No Bot can use it`. With no entry 
 
 A failed read keeps the tab in place and offers **Try again**. Each grant or revoke confirms in a status line.
 
-The tab reads the entries when it opens and after its own grant or revoke.
+The tab reads the entries when it opens and follows the Vault's changes while it stays open. A grant or revoke another client records reaches the list without reopening the panel.
 
 ## Plugins
 
@@ -1621,4 +1621,3 @@ A failed command keeps the record the client already shows. An idempotent comman
 - Your Spaces opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.
 - A User cannot hide a Bot from the roster yet.
 - A Group's member sheet opens no Bot details panel yet.
-- A Bot's Vault tab does not follow a Vault change another client makes while it is open; it reads again when it opens or after its own grant or revoke.

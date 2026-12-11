@@ -250,7 +250,7 @@ To grant a Bot an entry you already hold, open the Bot's details panel from its 
 
 The tab lists the entries that Bot may use. **Revoke** appears on an entry granted to this Bot alone, asks you to confirm, and then removes this Bot while keeping the entry for its other Bots.
 
-An entry that every Bot may use shows the marker **All Bots** and no Revoke action. To stop one Bot using it, first narrow the entry's Bots in the Vault workspace, then revoke it in the tab.
+An entry that every Bot may use shows the marker **All Bots** and no Revoke action. Its hint says: *Every Bot can use this entry. To revoke it for this Bot, narrow its Bots on the Vault page.*
 
 A grant for one Run stays in the Chat's Credential request Card and ends with that Run, so the Bot's Vault tab never lists it. Deleting a Bot removes it from every entry that named it; an entry left with no Bot is paused.
 

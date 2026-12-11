@@ -2154,6 +2154,8 @@ const app = {
   "vault.replace.optional": "Optional secrets",
   "vault.replace.submit": "Replace",
   "vault.replace.title": "Replace secret",
+  "vault.panel.subtitle":
+    "The entries {name} may use. Grant an existing entry or revoke this Bot's access; values are never shown.",
   "vault.panel.allBots.hint":
     "Every Bot can use this entry. To revoke it for this Bot, narrow its Bots on the Vault page.",
   "vault.row.bots.all": "All Bots",

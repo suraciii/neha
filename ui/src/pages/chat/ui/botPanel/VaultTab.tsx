@@ -282,7 +282,7 @@ export default function VaultTab(props: VaultTabProps) {
   return (
     <section class="bot-section bot-vault" aria-label={t("vault.title")}>
       <h2 class="bot-section__title">{t("vault.title")}</h2>
-      <p class="bot-section__note">{t("chat.credential.warning", { name: props.bot().name })}</p>
+      <p class="bot-section__note">{t("vault.panel.subtitle", { name: props.bot().name })}</p>
 
       <Show when={note()}>
         {(message) => (
