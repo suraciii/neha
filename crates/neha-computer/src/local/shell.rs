@@ -589,12 +589,15 @@ impl LocalRuntime {
                 }
                 #[cfg(target_os = "macos")]
                 Mode::Machine { folder, .. } => {
-                    let (mut process, fence) = super::seatbelt::shell(self, folder, command)
-                        .map_err(|error| {
-                            ActionResult::failed(format!(
-                                "cannot start a fenced macOS shell: {error}"
-                            ))
-                        })?;
+                    let (mut process, fence) = super::seatbelt::shell(
+                        self,
+                        folder,
+                        command,
+                        io.pty.and_then(super::pty::Pty::slave_path),
+                    )
+                    .map_err(|error| {
+                        ActionResult::failed(format!("cannot start a fenced macOS shell: {error}"))
+                    })?;
                     // The fence allows reads in its scratch directory alone,
                     // so the secret files live there and the fence removes
                     // them with the shell.
@@ -603,6 +606,8 @@ impl LocalRuntime {
                     process = self.configure_shell_command(process, io.env);
                     process.env("TMPDIR", fence.temporary.path());
                     process.envs(secret.env.iter().cloned());
+                    #[cfg(unix)]
+                    self.configure_terminal_session(&mut process, io.pty, io.env)?;
                     return Ok(PreparedShell {
                         command: process,
                         _secret_files: secret,
@@ -808,29 +813,7 @@ impl LocalRuntime {
             process.stdin(Stdio::piped());
         }
         #[cfg(unix)]
-        if let Some(pty) = io.pty {
-            // The terminal's slave is the command's every standard stream, so
-            // an interactive CLI sees a terminal instead of a pipe. The
-            // TERM default arrives only when the caller named none: after
-            // `env_clear` a full-screen CLI has no terminal description at
-            // all.
-            process
-                .stdin(pty.stdio().map_err(ActionResult::failed)?)
-                .stdout(pty.stdio().map_err(ActionResult::failed)?)
-                .stderr(pty.stdio().map_err(ActionResult::failed)?);
-            if !io.env.iter().any(|(key, _)| key == "TERM") {
-                process.env("TERM", TERM_DEFAULT);
-            }
-            let descriptor = pty.slave_fd();
-            // SAFETY: the closure runs in the child between `fork` and `exec`,
-            // where `login_tty` calls only `setsid`, `ioctl`, `dup2`, and
-            // `close`; it allocates nothing and touches only this child. The
-            // descriptor is the slave this `Pty` owns, and that value outlives
-            // the spawn.
-            unsafe {
-                process.pre_exec(move || super::pty::claim_controlling_terminal(descriptor));
-            }
-        }
+        self.configure_terminal_session(&mut process, io.pty, io.env)?;
         #[cfg(windows)]
         let _ = io.pty;
         Ok(PreparedShell {
@@ -845,6 +828,42 @@ impl LocalRuntime {
             #[cfg(windows)]
             sandboxed: !self.full_access,
         })
+    }
+
+    /// Makes one command a terminal session's command.
+    ///
+    /// The terminal's slave is its every standard stream, so an interactive
+    /// CLI sees a terminal instead of a pipe, and the child claims the slave
+    /// as its controlling terminal between `fork` and `exec`. The TERM default
+    /// arrives only when the request named none: the environment is cleared for
+    /// every command, so a full-screen CLI would otherwise have no terminal
+    /// description at all.
+    #[cfg(unix)]
+    fn configure_terminal_session(
+        &self,
+        process: &mut Command,
+        pty: Option<&super::pty::Pty>,
+        environment: &[(String, String)],
+    ) -> Result<(), ActionResult> {
+        let Some(pty) = pty else {
+            return Ok(());
+        };
+        process
+            .stdin(pty.stdio().map_err(ActionResult::failed)?)
+            .stdout(pty.stdio().map_err(ActionResult::failed)?)
+            .stderr(pty.stdio().map_err(ActionResult::failed)?);
+        if !environment.iter().any(|(key, _)| key == "TERM") {
+            process.env("TERM", TERM_DEFAULT);
+        }
+        let descriptor = pty.slave_fd();
+        // SAFETY: the closure runs in the child between `fork` and `exec`,
+        // where `login_tty` calls only `setsid`, `ioctl`, `dup2`, and `close`;
+        // it allocates nothing and touches only this child. The descriptor is
+        // the slave this `Pty` owns, and that value outlives the spawn.
+        unsafe {
+            process.pre_exec(move || super::pty::claim_controlling_terminal(descriptor));
+        }
+        Ok(())
     }
 
     /// Applies the common configuration and the request's environment.
@@ -1119,10 +1138,7 @@ impl LocalRuntime {
             None
         };
         #[cfg(not(unix))]
-        let terminal = {
-            let _ = pty;
-            None::<()>
-        };
+        let _ = pty;
         let shell = self.shell_command_with(
             command,
             None,
@@ -1233,6 +1249,7 @@ impl LocalRuntime {
         #[cfg(unix)]
         let terminal = terminal.map(super::pty::Pty::into_master);
         Ok(SessionChild {
+            #[cfg(unix)]
             pid,
             wait: SessionWait::Child(child),
             #[cfg(unix)]
@@ -1317,7 +1334,6 @@ impl LocalRuntime {
         guards._lease = fence.lease;
         let running = prepared.into_session_running();
         Ok(SessionChild {
-            pid: running.pid,
             wait: SessionWait::Boxed(running.wait),
             stdout: running.stdout,
             stderr: running.stderr,
@@ -1437,6 +1453,7 @@ struct WindowsFence {
 /// The shell environment is cleared before every command, so without this a
 /// full-screen CLI has no terminal description to draw with. A pipe session
 /// keeps the shell's own environment, which has none either.
+#[cfg(unix)]
 pub(super) const TERM_DEFAULT: &str = "xterm-256color";
 
 /// What one built shell command receives from the request that asked for it.
@@ -1479,6 +1496,8 @@ impl<'a> ShellIo<'a> {
 /// same way an action's result drops them; a session that outlives the action
 /// that started it must therefore hold them itself.
 pub(super) struct SessionChild {
+    /// The child's process id, for a Unix process group.
+    #[cfg(unix)]
     pub(super) pid: u32,
     /// What reports the session's exit.
     pub(super) wait: SessionWait,
