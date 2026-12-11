@@ -18,6 +18,8 @@ export interface InputProps {
   name?: string;
   value?: string | number;
   placeholder?: string;
+  maxlength?: number;
+  step?: string;
   autocomplete?: string;
   inputmode?: "text" | "search" | "email" | "url" | "numeric" | "decimal" | "tel";
   disabled?: boolean;
@@ -45,6 +47,8 @@ export function Input(props: InputProps) {
       name={props.name}
       value={props.value}
       placeholder={props.placeholder}
+      maxlength={props.maxlength}
+      step={props.step}
       autocomplete={props.autocomplete}
       inputmode={props.inputmode}
       disabled={props.disabled}

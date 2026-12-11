@@ -1394,12 +1394,17 @@ fn vault_commands_round_trip() {
         hint: None,
         bots: None,
         values: None,
+        expected_bots: None,
     });
     let text = serde_json::to_string(&update).unwrap();
     assert!(text.contains("\"name\":\"vault_update\""), "{text}");
     assert!(text.contains("\"label\":\"Production key\""), "{text}");
     assert!(!text.contains("\"hint\""), "an absent field is omitted");
     assert!(!text.contains("\"bots\""), "an absent field is omitted");
+    assert!(
+        !text.contains("\"expected_bots\""),
+        "an absent snapshot is omitted"
+    );
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
 
     for bots in [
@@ -1412,10 +1417,36 @@ fn vault_commands_round_trip() {
             hint: Some("Use it for deploys".to_owned()),
             bots: Some(bots),
             values: None,
+            expected_bots: None,
         });
         let text = serde_json::to_string(&update).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
     }
+    // The Bots list the caller last read travels with the edit so the Space
+    // can refuse a write based on another one.
+    for expected in [
+        crate::vault::VaultBots::All,
+        crate::vault::VaultBots::Chosen(vec![Id::new()]),
+    ] {
+        let update = CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(crate::vault::VaultBots::All),
+            values: None,
+            expected_bots: Some(expected),
+        });
+        let text = serde_json::to_string(&update).unwrap();
+        assert!(text.contains("\"expected_bots\""), "{text}");
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
+    }
+    // A caller written before the snapshot existed still parses: the field is
+    // optional.
+    let without = serde_json::from_str::<VaultUpdate>(&format!(
+        "{{\"entry\":\"{entry}\",\"label\":\"Key\"}}"
+    ))
+    .unwrap();
+    assert_eq!(without.expected_bots, None);
     // An update that names no field still parses; the Space refuses it
     // with an invalid-argument error instead of changing nothing silently.
     let empty: CommandCall = serde_json::from_str(&format!(
@@ -1430,6 +1461,7 @@ fn vault_commands_round_trip() {
             hint: None,
             bots: None,
             values: None,
+            expected_bots: None,
         })
     );
 

@@ -56,6 +56,10 @@ function VaultField(props: VaultFieldProps) {
   };
   const description = () =>
     props.spec.description && props.spec.type !== "boolean" ? props.spec.description : null;
+  // The field title is the control's accessible name: it has no label element
+  // of its own, so a generated value input would otherwise be announced as an
+  // unnamed text box.
+  const ariaLabel = () => t("vault.field.ariaValue", { title: props.spec.title });
 
   function typedValue(): string {
     if (props.value === undefined || props.value === null) return "";
@@ -113,6 +117,8 @@ function VaultField(props: VaultFieldProps) {
                     type={secret() ? (props.reveal ? "text" : "password") : inputType(props.spec)}
                     value={secret() ? props.secretValue : typedValue()}
                     disabled={props.disabled}
+                    ariaLabel={ariaLabel()}
+                    step={props.spec.type === "number" ? "any" : undefined}
                     ariaRequired={props.required}
                     autocomplete={secret() ? "off" : undefined}
                     ariaInvalid={props.error !== null}
@@ -128,6 +134,7 @@ function VaultField(props: VaultFieldProps) {
                   rows={6}
                   value={secret() ? props.secretValue : typedValue()}
                   disabled={props.disabled}
+                  ariaLabel={ariaLabel()}
                   ariaRequired={props.required}
                   ariaInvalid={props.error !== null}
                   ariaDescribedBy={describedBy()}
@@ -146,6 +153,7 @@ function VaultField(props: VaultFieldProps) {
                 name={props.id}
                 value={typedValue()}
                 disabled={props.disabled}
+                ariaLabel={ariaLabel()}
                 ariaRequired={props.required}
                 ariaInvalid={props.error !== null}
                 ariaDescribedBy={describedBy()}

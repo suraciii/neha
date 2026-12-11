@@ -1,6 +1,6 @@
 # Vault
 
-A Bot can ask you for a credential in a Chat, such as an API key, an SSH key, or a database password. The secret goes to the Space's Vault and never enters the Chat or Group, the Record, or the Bot's context. This guide shows how a Bot asks, how you answer with a new or saved entry, how to change an entry or replace its values, and how to see, repair, or remove your entries. It follows [Quick start](quickstart.md), so the Space, a Bot, and a Chat already exist.
+A Bot can ask you for a credential in a Chat, such as an API key, an SSH key, or a database password. The secret goes to the Space's Vault and never enters the Chat or Group, the Record, or the Bot's context. This guide shows how the Vault workspace lets you create, find, change, repair, and remove entries, how a Bot asks for one in a Chat, how you grant or revoke a Bot's access, and how MCP server credentials appear there. It follows [Quick start](quickstart.md), so the Space, a Bot, and a Chat already exist.
 
 ## What the Vault is
 
@@ -12,7 +12,7 @@ A field marked secret is write-only. No client shows it again after you save it,
 
 An entry's name never changes. It derives the environment variables that carry the entry's secret values, and it is how a Bot names the entry. You can change its label, hint, readable values, and Bots, and replace its secret values.
 
-The Vault shows when a Bot last used each entry, or that no Bot has used it yet.
+The Vault workspace shows when a Bot last used each entry, or that no Bot has used it yet.
 
 ## Templates
 
@@ -28,9 +28,61 @@ An `ssh` entry needs at least one secret value, so a key, a passphrase, or a pas
 
 A custom schema is a flat JSON Schema object that declares one to twelve fields and at least one secret field. [Vault design](../specs/vault/design.md#schema) lists the allowed field types, formats, limits, and the `x-secret` rule.
 
+## Open the Vault workspace
+
+In the browser, the roster lists **Vault** below Plugins. Choose it to open the workspace in the main area, with the roster beside it. Settings → Personal → Vault is a summary with one **Open Vault** action that opens the same workspace; it lists and changes no entry.
+
+The head holds **Add credential**. Below it, a search field, template and **Needs attention** filter chips, a Bot filter, and a count of the entries shown. Then **My credentials** lists your entries, and **MCP credentials** lists the credentials that connect MCP servers. The MCP section appears only while a server holds a credential.
+
+A row shows the entry's label, template, name, the variables its secret values arrive under, its readable values, the Bots that may use it, and when a Bot last used it. The row never shows a secret value.
+
+The row's actions are **Edit**, **Replace value**, and **Remove**. Remove asks first inside the row; choose Remove again to finish, or Cancel to keep the entry.
+
+**Add credential**, **Edit**, and **Replace value** open a form that slides in from the right on a wide screen and covers the screen on a phone.
+
+An entry whose value the Space cannot read shows a **Needs attention** warning on its row. Its other fields still show, and Replace value repairs it.
+
+With no entry, the workspace says that a Bot can ask for a credential in a Chat and offers **Add credential**. A search that matches nothing says so and offers to clear the search and filters. A failed read keeps the rows the page already showed and offers Retry.
+
+## Create an entry in the browser
+
+Choose **Add credential** in the Vault workspace. Choose a template: **API key**, **SSH key**, **Website login**, **Database**, or **Custom**.
+
+The form takes a required label and hint, the template's fields, and the Bots that may use the entry. The name field starts from the label and updates with it until you change the name; the name derives the environment variables. The name and the template never change after you save.
+
+Save the entry, and the workspace lists it. You do not need a Chat or a waiting request to create an entry.
+
+The Bots choice offers every Bot, the Bots you pick, or no Bot. An entry can stay paused with no Bot and be granted later.
+
+### Create a custom entry
+
+Choose **Custom** to declare the entry's fields yourself: add a row for each field, and name its key, title, and type. Say whether the field is required, and whether it is secret.
+
+A secret field is write-only: it is never shown again, and the entry needs at least one. A secret string may be multiline, for a private key or a certificate; you can load its value from a file instead of typing it.
+
+A readable field may offer a list of choices or a default value. The key is lower case with underscores, unique in the entry. [Vault design](../specs/vault/design.md#schema) lists the field types, limits, and the `x-secret` rule.
+
+The form checks the schema before it saves. A refused field says what to fix, and nothing is created.
+
+## Find and filter entries
+
+The search field matches an entry's label, name, hint, and readable values; a secret value never matches. The filters narrow the list by template, by Bot, and to **Needs attention**, and the toolbar states how many entries they show.
+
+A Bot filter shows the entries that Bot may use. A template filter shows one template. **Needs attention** shows the entries whose stored value the Space cannot read.
+
+Choose a template chip again, choose **All Bots** on the Bot filter, or clear the search to widen the list.
+
+## MCP server credentials
+
+The Vault workspace shows MCP server credentials read-only. The section lists each server that holds a credential, with its name, who connected it, whether the server serves the Space or one User, where its credential is held, and whether it is connected.
+
+The workspace never shows an MCP credential's value, and it never replaces or removes one. **Manage in Plugins** opens [Plugins](plugins.md#in-the-browser-client), which connects, replaces, and removes them. [MCP servers](mcp.md#in-the-browser-client) covers the connection.
+
+A server with no credential is absent from the section; a public server needs none.
+
 ## Ask for a credential
 
-You do not save the credential in Settings first. Ask the Bot to do the work that needs it. When it needs a credential, the Bot asks in the Chat with a Credential request Card, and the Bot's roster row names the wait.
+You can create an entry in the Vault workspace before a Bot needs one. A Bot can also ask in a Chat: when it needs a credential, it asks with a Credential request Card, and the Bot's roster row names the wait.
 
 The Card names the Bot that asked, the entry's label, the Bot's purpose, and the entry's name. The fields come from the request's template or schema, and the Card may start the readable fields with values such as a host or a username.
 
@@ -180,6 +232,8 @@ The Card's second mode answers a request with an entry you already hold, for one
 
 A persistent grant adds the Bot to the entry's Bots. A Run-only grant changes no sharing and ends with the Run. Both keep the entry's name, values, and last use.
 
+To grant an entry later, change its Bots in the Vault workspace or grant it from the Bot's Vault tab; [Grant or revoke a Bot's access](#grant-or-revoke-a-bots-access) covers both.
+
 ## One-off credentials
 
 A one-off credential answers one request for one Run. The Vault does not list it, and its secret values and grant are removed when the Run finishes, in the same transaction that records the Run's end.
@@ -188,19 +242,21 @@ The Card saves one when `Save to your Vault` is off, and the CLI saves one with 
 
 After the Run, the Space no longer holds the value to scrub it from a later Run's output. Review what the Bot did with the value before the Run ends.
 
-## See entries
+## Grant or revoke a Bot's access
 
-### In the browser
+An entry's Bots decide which Bots may use it. Change them in the Vault workspace's create form or Edit form: choose every Bot, the Bots you pick, or no Bot. An entry with no Bot is paused, not removed.
 
-Settings has a Vault section. Each row shows the entry's label, its template, its hint, its name, the variables its secret values arrive under, the Bots that may use it, and when a Bot last used it.
+To grant a Bot an entry you already hold, open the Bot's details panel from its Chat header and choose its **Vault** tab. Under **Granted access**, choose the entry in **Choose an existing entry**, then choose **Add**. The Bot joins the entry's Bots, and the entry's other Bots stay.
 
-The section never shows or reads back a secret value.
+The tab lists the entries that Bot may use. **Revoke** appears on any entry whose Bots are a chosen list, asks you to confirm, and then removes this Bot while keeping the entry and its other Bots.
 
-An entry whose stored value the Space cannot read shows a Needs attention warning. Its other fields still show, and you can replace the value to repair it.
+If another change got there first, the tab refuses the write, reads the list again, and you can try again.
 
-With no entry, the section says that a Bot asks for a credential in a Chat and the entry appears here.
+An entry that every Bot may use shows the marker **All Bots** and no Revoke action. Its hint says: *Every Bot can use this entry. To revoke it for this Bot, narrow its Bots on the Vault page.*
 
-### From the CLI
+A grant for one Run stays in the Chat's Credential request Card and ends with that Run, so the Bot's Vault tab never lists it. Deleting a Bot removes it from every entry that named it; an entry left with no Bot is paused.
+
+## List entries from the CLI
 
 ```bash
 target/debug/neha vault list
@@ -223,9 +279,9 @@ An entry's name, kind, and schema never change, because the name derives the env
 
 ### In the browser
 
-Settings has an Edit action on each Vault row. The form holds the label, the hint, the readable fields of a structured entry, and the Bots: choose every Bot or a list of them, including no Bot at all.
+The Vault workspace has an Edit action on each row, and its form holds the label, the hint, the readable fields of a structured entry, and the Bots: choose every Bot, a list of them, or no Bot at all. The name and the template stay read-only.
 
-The readable fields of a structured entry show under Fields; leave a field empty to clear an optional one. Choose Save, and the row shows the new values.
+The readable fields of a structured entry show under Fields; leave a field empty to clear an optional one. Choose **Save changes**, and the row shows the new values.
 
 ### From the CLI
 
@@ -249,7 +305,9 @@ You can replace an entry's secret values without changing its name, so its varia
 
 ### In the browser
 
-Choose Replace value on the row in Settings. A single-value entry shows one field that hides the value. A structured entry shows its secret fields, and you fill only the fields you want to change.
+Choose Replace value on the row in the Vault workspace. A single-value entry shows one field that hides the value. A structured entry shows its secret fields, and you fill only the fields you want to change; a blank optional field keeps its stored value.
+
+Choose an optional field's **Clear** box to remove its stored value. A checked box ignores anything typed in that field, and a required secret field has no clear choice.
 
 Choose Replace, and the next action that carries the entry gets the new values.
 
@@ -276,7 +334,7 @@ The entry never holds a half-written value.
 
 ## If an entry needs attention
 
-The Space cannot read an entry's value when its stored value is missing or damaged, for example after a restore with a different master key. Settings shows a needs-attention warning on the row, and `neha vault list` marks the entry `needs attention`.
+The Space cannot read an entry's value when its stored value is missing or damaged, for example after a restore with a different master key. The Vault workspace shows a needs-attention warning on the row, and `neha vault list` marks the entry `needs attention`.
 
 An ordinary Bot action keeps working while an entry needs attention: the Space leaves that entry's variables out, delivers the other entries, and the action runs; no error about the value reaches the Bot.
 
@@ -284,7 +342,7 @@ If the Bot's Computer already received an earlier copy of that entry, a later ac
 
 Two paths refuse instead of running with a partial selection: a call to an MCP server whose answer must be scrubbed of the entry, and a recovered action whose output must be scrubbed of it. Their failure names the entry, never the value.
 
-Repair the entry by replacing its secret values in Settings or with `neha vault replace`; the warning clears when the new values are readable. If you no longer need the entry, remove it instead.
+Repair the entry by replacing its secret values in the Vault workspace or with `neha vault replace`; the warning clears when the new values are readable. If you no longer need the entry, remove it instead.
 
 An upgrade from a version that kept Vault values in `secrets/vault-*.key` files does not import them. The Space leaves those files in place and logs one warning; entries created by that version need to be filled again.
 
@@ -312,4 +370,4 @@ No command reads a value out, so the Space cannot recover a value its master key
 - You can hold at most 1000 entries.
 - A saved entry the Space can read is used without a card for each use.
 - A Bot cannot generate a password or import entries from a password manager.
-- The Vault is not searched.
+- The roster's Search does not cover the Vault. The Vault workspace searches labels, names, hints, and readable values, never secret values.

@@ -1605,6 +1605,7 @@ async fn an_owner_edits_a_vault_entry_and_the_listing_follows() {
             hint: None,
             bots: None,
             values: None,
+            expected_bots: None,
         }),
     )
     .await;
@@ -1637,6 +1638,7 @@ async fn an_owner_edits_a_vault_entry_and_the_listing_follows() {
             hint: Some("Push the release".to_owned()),
             bots: Some(VaultBots::Chosen(vec![bot])),
             values: None,
+            expected_bots: None,
         }),
     )
     .await;
@@ -1666,6 +1668,7 @@ async fn an_owner_edits_a_vault_entry_and_the_listing_follows() {
             hint: None,
             bots: Some(VaultBots::All),
             values: None,
+            expected_bots: None,
         }),
     )
     .await;
@@ -1747,6 +1750,7 @@ async fn another_user_cannot_change_a_vault_entry() {
             hint: None,
             bots: None,
             values: None,
+            expected_bots: None,
         }),
     )
     .await;
@@ -1834,6 +1838,7 @@ async fn a_vault_update_refuses_a_missing_entry_or_an_empty_change() {
             hint: None,
             bots: None,
             values: None,
+            expected_bots: None,
         }),
     )
     .await;
@@ -1864,6 +1869,7 @@ async fn a_vault_update_refuses_a_missing_entry_or_an_empty_change() {
             hint: None,
             bots: None,
             values: None,
+            expected_bots: None,
         }),
     )
     .await;
@@ -1885,6 +1891,7 @@ async fn a_vault_update_refuses_a_missing_entry_or_an_empty_change() {
             hint: None,
             bots: Some(VaultBots::Chosen(vec![missing])),
             values: None,
+            expected_bots: None,
         }),
     )
     .await;
@@ -2144,6 +2151,7 @@ async fn a_replacement_switches_the_sealed_generation() {
             hint: None,
             bots: None,
             values: None,
+            expected_bots: None,
         }),
     )
     .await;
@@ -2433,6 +2441,7 @@ async fn a_bots_change_mid_run_changes_the_next_actions_environment() {
             hint: None,
             bots: Some(VaultBots::Chosen(vec![other_bot])),
             values: None,
+            expected_bots: None,
         }),
     )
     .await;
@@ -2474,6 +2483,7 @@ async fn a_bots_change_mid_run_changes_the_next_actions_environment() {
             hint: None,
             bots: Some(VaultBots::Chosen(vec![local.bot])),
             values: None,
+            expected_bots: None,
         }),
     )
     .await;
@@ -2596,6 +2606,7 @@ async fn a_vault_update_and_replace_replay_their_recorded_results() {
         hint: None,
         bots: None,
         values: None,
+        expected_bots: None,
     });
     let update_id = Id::new();
     let first = command(&mut socket, update_id, update_call.clone()).await;
@@ -3758,6 +3769,7 @@ async fn a_granted_entry_answers_the_card_and_admits_the_bot_to_the_run() {
             hint: None,
             bots: Some(VaultBots::Chosen(Vec::new())),
             values: None,
+            expected_bots: None,
         }),
     )
     .await;

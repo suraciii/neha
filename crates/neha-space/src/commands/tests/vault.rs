@@ -1855,6 +1855,7 @@ async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
             hint: None,
             bots: None,
             values: None,
+            expected_bots: None,
         },
     )
     .await
@@ -1902,6 +1903,7 @@ async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
             hint: None,
             bots: None,
             values: None,
+            expected_bots: None,
         },
     )
     .await
@@ -1921,6 +1923,7 @@ async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
             hint: Some("Use it for deploys.".to_owned()),
             bots: Some(VaultBots::Chosen(vec![bot])),
             values: None,
+            expected_bots: None,
         },
     )
     .await
@@ -1945,6 +1948,120 @@ async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
             "the next action reads the new Bots"
         );
     }
+}
+
+#[tokio::test]
+async fn a_vault_update_refuses_a_stale_bots_snapshot() {
+    let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        secret_set("sk-live-value"),
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+
+    // This caller read the entry while every Bot could use it, then another
+    // writer narrowed the list.
+    let stale = VaultBots::All;
+    super::super::vault_update(
+        &context,
+        &owner,
+        Id::new(),
+        "narrow-bots".to_owned(),
+        VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(VaultBots::Chosen(vec![bot])),
+            values: None,
+            expected_bots: Some(stale.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
+
+    // A write based on the stale list is refused, records no event, and keeps
+    // the label the refusal would have changed.
+    let refused = refused(
+        super::super::vault_update(
+            &context,
+            &owner,
+            Id::new(),
+            "stale-update".to_owned(),
+            VaultUpdate {
+                entry,
+                label: Some("Production key".to_owned()),
+                hint: None,
+                bots: None,
+                values: None,
+                expected_bots: Some(stale),
+            },
+        )
+        .await,
+    );
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert_eq!(
+        refused.to_string(),
+        "the entry's Bots changed; read it again"
+    );
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        cursor,
+        "a stale write records no event"
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.vault_entry(entry).expect("the unchanged entry");
+        assert_eq!(view.label, "Site API key", "a stale write keeps the label");
+        assert_eq!(view.bots, VaultBots::Chosen(vec![bot]));
+    }
+
+    // The list this caller read is accepted.
+    let matching = super::super::vault_update(
+        &context,
+        &owner,
+        Id::new(),
+        "matching-update".to_owned(),
+        VaultUpdate {
+            entry,
+            label: Some("Production key".to_owned()),
+            hint: None,
+            bots: None,
+            values: None,
+            expected_bots: Some(VaultBots::Chosen(vec![bot])),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(matching.events.len(), 1);
+    assert_eq!(matching.events[0].data["label"], json!("Production key"));
+    assert_eq!(matching.events[0].data["bots"], json!({"chosen": [bot]}));
+
+    // A caller that names no snapshot keeps working.
+    let legacy = super::super::vault_update(
+        &context,
+        &owner,
+        Id::new(),
+        "legacy-update".to_owned(),
+        VaultUpdate {
+            entry,
+            label: None,
+            hint: Some("Use it for deploys.".to_owned()),
+            bots: None,
+            values: None,
+            expected_bots: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(legacy.events[0].data["hint"], json!("Use it for deploys."));
+    assert_eq!(legacy.events[0].data["bots"], json!({"chosen": [bot]}));
 }
 
 #[tokio::test]
@@ -1978,6 +2095,7 @@ async fn a_vault_update_is_its_owners_and_takes_only_real_bots() {
                 hint: None,
                 bots: None,
                 values: None,
+                expected_bots: None,
             },
         )
         .await,
@@ -1995,6 +2113,7 @@ async fn a_vault_update_is_its_owners_and_takes_only_real_bots() {
                 hint: None,
                 bots: None,
                 values: None,
+                expected_bots: None,
             },
         )
         .await,
@@ -2014,6 +2133,7 @@ async fn a_vault_update_is_its_owners_and_takes_only_real_bots() {
                 hint: None,
                 bots: None,
                 values: None,
+                expected_bots: None,
             },
         )
         .await,
@@ -2039,6 +2159,7 @@ async fn a_vault_update_is_its_owners_and_takes_only_real_bots() {
                 hint: None,
                 bots: Some(VaultBots::Chosen(vec![missing])),
                 values: None,
+                expected_bots: None,
             },
         )
         .await,
@@ -2062,6 +2183,7 @@ async fn a_vault_update_is_its_owners_and_takes_only_real_bots() {
                 hint: None,
                 bots: None,
                 values: None,
+                expected_bots: None,
             },
         )
         .await,
@@ -2248,6 +2370,7 @@ async fn a_metadata_edit_keeps_the_sealed_generation() {
             hint: None,
             bots: None,
             values: None,
+            expected_bots: None,
         },
     )
     .await
@@ -4924,6 +5047,7 @@ async fn a_structured_entry_saves_lists_and_replaces_its_fields() {
                 "endpoint".to_owned(),
                 json!("https://erp2.example.test"),
             )])),
+            expected_bots: None,
         },
     )
     .await
