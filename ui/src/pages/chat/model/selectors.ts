@@ -166,6 +166,8 @@ export interface ChatSelectorInputs {
   isSubagentRun: (run: string) => boolean;
   plans: Accessor<Record<string, PlanEntry[]>>;
   runChatOf: (run: string) => string | undefined;
+  // The Bot the runtime last saw for a Run, when no projection names it yet.
+  runBotOf: (run: string) => string | null;
   // The Run a queued follow works behind, when the Chat still has one.
   workingPredecessor: Accessor<string | null>;
 }
@@ -181,6 +183,7 @@ export function createChatSelectors({
   isSubagentRun,
   plans,
   runChatOf,
+  runBotOf,
   workingPredecessor,
 }: ChatSelectorInputs) {
   // What each Chat is doing, for the roster row that names it.
@@ -268,7 +271,9 @@ export function createChatSelectors({
       const summary = group.active_runs.find((known) => known.run === run);
       if (summary) return summary.bot;
     }
-    return null;
+    // A Group list read may fail, or its active_runs may arrive after the wait:
+    // the runtime remembered the Bot from the attention item.
+    return runBotOf(run);
   };
 
   // Every Question, Approval, credential request, and takeover request that
@@ -375,8 +380,12 @@ export function createChatSelectors({
   // credential request, takeover — in the Group, so the row reads the same
   // table as the title and the roster.
   const groupWaitingOn = (group: Group): string | null | undefined => {
-    const entry = attentionEntries().find((known) => known.conversation?.id === group.id);
-    if (entry) return entry.waitingOn ?? null;
+    const entries = attentionEntries().filter((known) => known.conversation?.id === group.id);
+    if (entries.length > 0) {
+      const mine = account()?.id;
+      const own = entries.find((known) => known.waitingOn === mine);
+      return own?.waitingOn ?? entries[0]?.waitingOn ?? null;
+    }
     if (statusOf(chatState, group, isSubagentRun) !== "waiting") return undefined;
     const waiting = (chatState.groupApprovals[group.id] ?? []).filter(isWaitingApproval);
     const own = waiting.find(
