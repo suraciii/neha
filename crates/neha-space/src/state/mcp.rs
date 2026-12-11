@@ -8,7 +8,7 @@
 
 use neha::record::{
     Author, BotMcpDisabled, BotMcpEnabled, Event, McpOAuthClientCleared, McpOAuthClientSet,
-    McpScope, McpServerAdded, McpServerRemoved, McpServerUpdated,
+    McpScope, McpServerAdded, McpServerAuthRequired, McpServerRemoved, McpServerUpdated,
 };
 
 use super::*;
@@ -60,8 +60,21 @@ where
         user: data.user,
         by,
         oauth_client: None,
+        auth_required: false,
         seq: event.seq,
     });
+    Ok(())
+}
+
+/// Records whether a package declared that this server's tools need a sign-in.
+pub(super) fn apply_auth_required<S: StateAccess>(
+    state: &mut S,
+    data: McpServerAuthRequired,
+) -> Result<(), String> {
+    let Some(server) = state.mcp_mut(&data.server) else {
+        return Err("an auth-required declaration belongs to an existing server".to_owned());
+    };
+    server.auth_required = data.auth_required;
     Ok(())
 }
 

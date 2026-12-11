@@ -1318,6 +1318,18 @@ pub(crate) async fn discover_server_tools(
                 .await
                 .map_err(credential_discovery_failure)?;
             let url = server.url.as_deref().ok_or(McpDiscoveryFailure::Failed)?;
+            // A lazy-auth server answers the handshake and tool list
+            // anonymously but refuses every call. Read the one declaration
+            // that separates it from an optional-auth public server before
+            // exposing its tools to the model.
+            if credential.token().is_none()
+                && crate::mcp::anonymous_requires_sign_in(
+                    server,
+                    capabilities.deployment_oauth_clients(),
+                )
+            {
+                return Err(McpDiscoveryFailure::AuthRequired);
+            }
             let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
             let classify = |error: crate::mcp::McpError| match error {
                 crate::mcp::McpError::NotConnected { .. } => McpDiscoveryFailure::AuthRequired,

@@ -6734,6 +6734,7 @@ mod read_details {
                 plugin: None,
                 headers: Default::default(),
                 oauth_client: None,
+                auth_required: false,
                 seq: Seq::ZERO,
             });
         details.replace_run(&run);

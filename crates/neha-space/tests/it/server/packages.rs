@@ -2021,3 +2021,139 @@ async fn two_mail_plugins_own_their_inbox_manager_skills() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_builtin_gmail_package_records_its_lazy_auth_declaration() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreviewIndex {
+            index: official.to_owned(),
+            name: "gmail".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(preview["skipped"], json!([]));
+    assert_eq!(
+        preview["servers"][0]["url"],
+        json!("https://gmailmcp.googleapis.com/mcp/v1self")
+    );
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "gmail".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: None,
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+
+    let server = {
+        let state = running.test_fields().state.read().unwrap();
+        let plugin = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .expect("the package is installed");
+        assert_eq!(plugin.servers.len(), 1);
+        state.mcp(plugin.servers[0]).cloned().unwrap()
+    };
+    assert!(
+        server.auth_required,
+        "Gmail is installed as a lazy-auth server"
+    );
+    assert!(server.url.as_deref().unwrap().ends_with("/mcp/v1self"));
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::McpServerAuthRequired
+                && event.data["server"] == json!(server.server)
+                && event.data["auth_required"] == json!(true)
+        }),
+        "the install records the lazy-auth declaration"
+    );
+
+    // An installation from before this declaration has version 1.0.0 and no
+    // auth_required flag. The corrected 1.0.1 must update it in place, keeping
+    // the server id and Vault credential.
+    running
+        .test_fields()
+        .secrets
+        .store_mcp_credential(server.server, None, "kept-token")
+        .await
+        .unwrap();
+    {
+        let mut state = running.test_fields().state.write().unwrap();
+        let old = state
+            .plugins
+            .iter_mut()
+            .find(|view| view.plugin == plugin)
+            .expect("the package is installed");
+        old.version = Some("1.0.0".to_owned());
+        let old_server = state
+            .mcps
+            .iter_mut()
+            .find(|view| view.server == server.server)
+            .expect("the server is installed");
+        old_server.auth_required = false;
+    }
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "gmail".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: Some(preview["digest"].as_str().unwrap().to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(
+        updated["plugin"],
+        json!(plugin),
+        "an update keeps the package id"
+    );
+    {
+        let state = running.test_fields().state.read().unwrap();
+        let plugin = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .expect("the package is still installed");
+        assert_eq!(plugin.version.as_deref(), Some("1.0.1"));
+        assert_eq!(plugin.servers, vec![server.server]);
+        let updated_server = state.mcp(server.server).unwrap();
+        assert!(
+            updated_server.auth_required,
+            "the update adds the declaration"
+        );
+    }
+    assert!(
+        running
+            .test_fields()
+            .secrets
+            .has_mcp_credential(server.server, None)
+            .await
+            .unwrap(),
+        "the update keeps the Vault credential"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

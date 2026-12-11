@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "gmail",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Triage your Gmail inbox, summarize, and draft replies for you to send in Gmail.",
   "author": { "name": "Neha" },
   "homepage": "https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server",
@@ -9,7 +9,8 @@
   "extensions": {
     "ai.neha": {
       "icon": "assets/icon.svg",
-      "engines": { "neha": ">=2026.12.0" }
+      "engines": { "neha": ">=2026.12.0" },
+      "authRequiredServers": ["mcp"]
     }
   }
 }

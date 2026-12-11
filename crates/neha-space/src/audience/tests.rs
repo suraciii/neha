@@ -639,6 +639,7 @@ fn reference_rule(kind: EventKind) -> Kind {
         EventKind::McpServerAdded
         | EventKind::McpServerUpdated
         | EventKind::McpServerRemoved
+        | EventKind::McpServerAuthRequired
         | EventKind::McpOAuthClientSet
         | EventKind::McpOAuthClientCleared => Kind::McpScope,
         EventKind::BotCreated
@@ -682,7 +683,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 115);
+    assert_eq!(EventKind::ALL.len(), 116);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }
@@ -1956,6 +1957,17 @@ fn page_change_candidates_include_both_sides_of_the_audience() {
     };
     assert!(accounts.contains(&fixture.admin));
     assert!(!accounts.contains(&fixture.member));
+
+    let shared_declaration = event(
+        EventKind::McpServerAuthRequired,
+        Author::User(fixture.admin),
+        json!({"server": Id::new(), "auth_required": true, "scope": "space"}),
+    );
+    assert_eq!(
+        candidate_accounts(&shared_declaration, &context),
+        Audience::Everyone,
+        "a Space server's declaration reaches the same members as its addition"
+    );
 }
 
 #[test]

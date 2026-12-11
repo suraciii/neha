@@ -74,6 +74,7 @@ fn mcp(id: Id) -> McpServerView {
         plugin: None,
         headers: Default::default(),
         oauth_client: None,
+        auth_required: false,
         seq: seq(1),
     }
 }

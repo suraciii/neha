@@ -52,6 +52,8 @@ pub struct McpClient {
     session_id: Option<String>,
     /// Whether the handshake settled the protocol revision.
     negotiated: bool,
+    /// Whether the server declared the tools capability.
+    tools_supported: bool,
     /// Whether the handshake completed.
     opened: bool,
     /// How long one request may wait for its answer.
@@ -117,6 +119,7 @@ impl McpClient {
             next_id: 1,
             session_id: None,
             negotiated: false,
+            tools_supported: false,
             opened: false,
             timeout: REQUEST_TIMEOUT,
             headers: reqwest::header::HeaderMap::new(),
@@ -244,9 +247,23 @@ impl McpClient {
         }
         self.session_id = answer.session_id;
         self.negotiated = true;
+        self.tools_supported = answer
+            .result
+            .get("capabilities")
+            .and_then(Value::as_object)
+            .is_some_and(|capabilities| capabilities.get("tools").is_some());
         self.notify("notifications/initialized").await?;
         self.opened = true;
         Ok(())
+    }
+
+    /// Whether the server declared the tools capability.
+    ///
+    /// A resources-only or prompts-only server is legal; a caller checking
+    /// reachability must not send it a `tools/list` it never offered.
+    #[must_use]
+    pub const fn supports_tools(&self) -> bool {
+        self.tools_supported
     }
 
     /// Lists every tool the server offers, following `nextCursor` pagination.

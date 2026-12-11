@@ -151,6 +151,7 @@ fn reads_a_streamable_http_server() {
         [PackageServer {
             key: "reports".to_owned(),
             name: "weekly-tools-reports".to_owned(),
+            auth_required: false,
             transport: PackageTransport::Http {
                 url: "https://deploy.example.com/mcp".to_owned(),
                 headers: [
@@ -212,6 +213,7 @@ fn reads_a_stdio_server() {
         [PackageServer {
             key: "validator".to_owned(),
             name: "weekly-tools-validator".to_owned(),
+            auth_required: false,
             transport: PackageTransport::Stdio(neha::record::StdioServer {
                 command: "node".to_owned(),
                 args: vec![
