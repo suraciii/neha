@@ -1232,8 +1232,7 @@ impl WorkerRuntime {
     /// instead of racing it. The lock lives in the runtime, not on the method
     /// that talks to the Supervisor, so the manager can take it once and call
     /// several operations under it.
-    #[doc(hidden)]
-    pub async fn lock_lifecycle(&self, computer: Id) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn lock_lifecycle(&self, computer: Id) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut lifecycle = self
                 .lifecycle
@@ -1253,8 +1252,7 @@ impl WorkerRuntime {
 
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn http_for_test(&self) -> &Arc<reqwest::Client> {
+    pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
         self.client.http_for_test()
     }
 
@@ -3120,8 +3118,7 @@ fn snapshot(server: &SpaceServer) -> Vec<(Id, String)> {
 }
 
 /// Returns the Workspace path the Supervisor mounts for one Computer.
-#[doc(hidden)]
-pub fn workspace_path(space_id: Option<&str>, computer: Id) -> String {
+pub(crate) fn workspace_path(space_id: Option<&str>, computer: Id) -> String {
     match space_id {
         Some(space_id) => format!("spaces/{space_id}/workspaces/{computer}"),
         None => format!("workspaces/{computer}"),

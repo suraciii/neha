@@ -23,14 +23,11 @@ pub(crate) type SharedRuntime = Arc<Mutex<RuntimeEphemeralState>>;
 
 /// The Space values that are deliberately absent from `State` and snapshots.
 #[derive(Default)]
-#[doc(hidden)]
-pub struct RuntimeEphemeralState {
+pub(crate) struct RuntimeEphemeralState {
     /// The address this Space answers at, once it is bound.
-    #[doc(hidden)]
-    pub url: Option<String>,
+    pub(crate) url: Option<String>,
     /// Short-lived credentials a Bot's shell uses to reach this Space.
-    #[doc(hidden)]
-    pub bot_tokens: HashMap<String, BotToken>,
+    pub(crate) bot_tokens: HashMap<String, BotToken>,
     /// Hosted Computers whose Workspaces are being reset.
     pub(crate) resetting_computers: HashSet<Id>,
     /// Hosted Computers whose reset outcome is still unknown to this process.
@@ -102,8 +99,7 @@ impl RuntimeEphemeralState {
     }
 
     /// Issues a token bound to one Run and its Chat.
-    #[doc(hidden)]
-    pub fn issue_bot_token(&mut self, binding: BotToken) -> String {
+    pub(crate) fn issue_bot_token(&mut self, binding: BotToken) -> String {
         let mut bytes = [0_u8; 32];
         rand::rng().fill(&mut bytes);
         let token = URL_SAFE_NO_PAD.encode(bytes);

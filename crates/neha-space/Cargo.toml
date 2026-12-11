@@ -56,7 +56,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 hkdf = "0.13"
-neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
 neha-mcp = { path = "../neha-mcp", features = ["test-support"] }
 neha-space-api = { path = "../neha-space-api", features = ["test-support"] }
 tar.workspace = true

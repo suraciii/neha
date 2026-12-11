@@ -1305,7 +1305,7 @@ async fn concurrent_moves_of_one_bot_record_one_event() {
     // each reads the Bot's Computer (A) before taking the lock. Once it is
     // released the first command moves; the other still holds A as what it
     // saw, so it is refused instead of becoming a second, different move.
-    let held = running.test_fields().runs.admit(bot).await;
+    let held = running.test_fields().admit_bot(bot).await;
     let first_id = Id::new();
     let second_id = Id::new();
     send_command(
@@ -1405,7 +1405,7 @@ async fn a_replayed_move_does_not_wait_for_the_bots_admit_lock() {
     // A live move (or the pump starting a Run) holds the Bot's admit lock. A
     // replay answers from the record and must not take that place, or a lost
     // answer behind a slow command would wait for work it has already done.
-    let held = running.test_fields().runs.admit(bot).await;
+    let held = running.test_fields().admit_bot(bot).await;
     let replay = tokio::time::timeout(
         Duration::from_secs(2),
         command(

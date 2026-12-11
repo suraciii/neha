@@ -40,8 +40,7 @@ static PAGE_TRANSFER_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<I
 
 #[cfg(feature = "test-support")]
 #[allow(dead_code)]
-#[doc(hidden)]
-pub fn pause_member_leave_for_test(
+pub(crate) fn pause_member_leave_for_test(
     account: Id,
 ) -> (
     std::sync::Arc<tokio::sync::Notify>,
@@ -99,8 +98,7 @@ async fn pause_member_leave_computers(account: Id) {
 
 #[cfg(feature = "test-support")]
 #[allow(dead_code)]
-#[doc(hidden)]
-pub fn pause_page_transfer_for_test(
+pub(crate) fn pause_page_transfer_for_test(
     account: Id,
 ) -> (
     std::sync::Arc<tokio::sync::Notify>,

@@ -346,56 +346,63 @@ impl Hosting {
                 .open_runtime(&space.address)
                 .await
                 .map_err(|_| HostingError::DirectoryUnavailable)?;
-            let context = runtime.server.command_context();
-            let _roles = context.locks.roles().await;
-            let target_local = self.delegated_local(&runtime, space_id, target_id).await?;
-            let caller_local = match caller_id {
-                Some(caller) => Some(
-                    self.delegated_local(&runtime, space_id, caller)
-                        .await?
-                        .ok_or(HostingError::Forbidden(
-                            "only a Space Member can remove another Member",
-                        ))?,
-                ),
-                None => target_local,
-            };
-            let (target_owns, caller_role, target_role) = {
-                let state = context.state.read().map_err(|_| {
-                    HostingError::Unavailable("the Space state is locked".to_owned())
-                })?;
-                let target_role =
-                    target_local.and_then(|id| state.users.get(&id).map(|user| user.role));
-                (
-                    target_role.is_some_and(|role| role.owns()),
-                    caller_local.and_then(|id| state.users.get(&id).map(|user| user.role)),
-                    target_role,
-                )
-            };
-            if target_owns {
-                return Err(if self_leave {
-                    HostingError::Host(HostError::SpaceOwnerCannotLeave)
-                } else {
-                    HostingError::Forbidden("the Space Owner cannot be removed")
-                });
-            }
-            if !self_leave {
-                match caller_role {
-                    Some(neha::role::Role::Owner) => {}
-                    Some(neha::role::Role::Admin)
-                        if target_role.is_some_and(|role| role == neha::role::Role::Member) => {}
-                    _ => {
-                        return Err(HostingError::Forbidden("an Admin removes only a Member"));
+            let server = Arc::clone(&runtime.server);
+            server
+                .with_roles_lock(async {
+                    let target_local = self.delegated_local(&runtime, space_id, target_id).await?;
+                    let caller_local = match caller_id {
+                        Some(caller) => Some(
+                            self.delegated_local(&runtime, space_id, caller)
+                                .await?
+                                .ok_or(HostingError::Forbidden(
+                                    "only a Space Member can remove another Member",
+                                ))?,
+                        ),
+                        None => target_local,
+                    };
+                    let (target_owns, caller_role, target_role) = {
+                        let state = server.state.read().map_err(|_| {
+                            HostingError::Unavailable("the Space state is locked".to_owned())
+                        })?;
+                        let target_role =
+                            target_local.and_then(|id| state.users.get(&id).map(|user| user.role));
+                        (
+                            target_role.is_some_and(|role| role.owns()),
+                            caller_local.and_then(|id| state.users.get(&id).map(|user| user.role)),
+                            target_role,
+                        )
+                    };
+                    if target_owns {
+                        return Err(if self_leave {
+                            HostingError::Host(HostError::SpaceOwnerCannotLeave)
+                        } else {
+                            HostingError::Forbidden("the Space Owner cannot be removed")
+                        });
                     }
-                }
-            }
-            if self_leave {
-                self.cp.store.leave_space(space_id, target_id).await?
-            } else {
-                self.cp
-                    .store
-                    .remove_space_member(space_id, target_id)
-                    .await?
-            }
+                    if !self_leave {
+                        match caller_role {
+                            Some(neha::role::Role::Owner) => {}
+                            Some(neha::role::Role::Admin)
+                                if target_role
+                                    .is_some_and(|role| role == neha::role::Role::Member) => {}
+                            _ => {
+                                return Err(HostingError::Forbidden(
+                                    "an Admin removes only a Member",
+                                ));
+                            }
+                        }
+                    }
+                    if self_leave {
+                        Ok(self.cp.store.leave_space(space_id, target_id).await?)
+                    } else {
+                        Ok(self
+                            .cp
+                            .store
+                            .remove_space_member(space_id, target_id)
+                            .await?)
+                    }
+                })
+                .await?
         } else {
             // A Space may have frozen after the caller read `active`, or we
             // are in Cluster mode where the Space runtime may live on another

@@ -1505,7 +1505,9 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
 
     // Expand repairs the schema; a normal rolling restart then opens the Space.
     let mut connection = admin.acquire().await.unwrap();
-    crate::postgres::expand(&mut connection).await.unwrap();
+    crate::postgres::schema::expand_space_in_tx(&mut connection)
+        .await
+        .unwrap();
     drop(connection);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\

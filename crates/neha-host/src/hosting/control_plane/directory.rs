@@ -586,7 +586,7 @@ impl ControlPlane {
             HostStore::validate_local_signup(&username, display_name)?;
             Some(username)
         };
-        if password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+        if password.len() < crate::password::MIN_PASSWORD_BYTES {
             return Err(HostingError::PasswordTooShort);
         }
         let local_name = match local_name.map(str::trim) {

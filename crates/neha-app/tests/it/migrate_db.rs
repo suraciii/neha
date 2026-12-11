@@ -18,11 +18,10 @@ use neha::record::{
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_host::hosting::{HOST_SCHEMA_VERSION, HostStore};
-use neha_space::schema::V40_TABLES;
 use neha_space::secrets::Secrets;
 use neha_space::test_support::manifest_version;
 use neha_space::test_support::postgres::{
-    RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+    RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
 };
 use neha_space::{Home, Store};
 use serde_json::json;

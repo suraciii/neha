@@ -2,15 +2,17 @@
 
 use std::sync::Arc;
 
+use crate::HOST_SCHEMA_VERSION;
+use crate::postgres::{
+    HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, host_v11_schema_present, host_v12_schema_present,
+    initialize, test_admin_pool, test_pool, verify_schema_versions,
+};
 use neha::id::Id;
 use neha::time::Timestamp;
-use neha_space::postgres::schema::{
-    HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, host_v11_schema_present, host_v12_schema_present,
-    initialize,
+use neha_space::postgres::{build_pool, space_query_scalar};
+use neha_space::test_support::postgres::{
+    purge_space_for_test, purge_tables_for_test, seed_space_secret_for_test,
 };
-use neha_space::postgres::{build_pool, space_query_scalar, test_pool};
-use neha_space::schema::HOST_SCHEMA_VERSION;
-use neha_space::store::postgres::{PostgresStore, purge, purge_tables};
 use sqlx::postgres::PgConnectOptions;
 
 use crate::hosting::HostStore;
@@ -179,12 +181,9 @@ async fn a_closed_space_can_be_purged_with_its_host_row() {
         .await
         .unwrap();
     host.activate_space(space).await.unwrap();
-    let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-    store
-        .put_secret("worker:purge".to_owned(), vec![1, 2, 3])
+    seed_space_secret_for_test(&pool, space, "worker:purge".to_owned(), vec![1, 2, 3])
         .await
         .unwrap();
-    store.close().await.unwrap();
     let old = Timestamp::now().as_microseconds()
         - i64::try_from(crate::hosting::SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX)
         - 1;
@@ -195,10 +194,10 @@ async fn a_closed_space_can_be_purged_with_its_host_row() {
     let token_before = neha_space::postgres::cluster::fencing_token_for_test(&pool, space)
         .await
         .unwrap();
-    purge(&pool, space).await.unwrap();
+    purge_space_for_test(&pool, space).await.unwrap();
     host.delete_space_row(space).await.unwrap();
     assert!(host.space(space).await.unwrap().is_none());
-    for table in purge_tables() {
+    for table in purge_tables_for_test() {
         let count: i64 = space_query_scalar(space, &format!("SELECT COUNT(*) FROM {table}"))
             .fetch_one(&*pool)
             .await
@@ -566,10 +565,8 @@ async fn postgres_host_v11_baseline_requires_expand_and_preserves_rows() {
     let Some(url) = neha_space::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = neha_space::postgres::test_pool(&url).await.unwrap();
-    let admin = neha_space::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
+    let (pool, schema) = test_pool(&url).await.unwrap();
+    let admin = test_admin_pool(&url, &schema).await.unwrap();
     let account_id = neha::id::Id::new().to_string();
     let session_id = neha::id::Id::new().to_string();
     let invitation_id = neha::id::Id::new().to_string();
@@ -643,16 +640,14 @@ async fn postgres_host_v11_baseline_requires_expand_and_preserves_rows() {
         error.to_string().contains("run migrate-schema --expand"),
         "{error}"
     );
-    let error = neha_space::postgres::verify_schema_versions(&pool)
-        .await
-        .unwrap_err();
+    let error = verify_schema_versions(&pool).await.unwrap_err();
     assert!(
         error.to_string().contains("run migrate-schema --expand"),
         "{error}"
     );
 
     let mut connection = admin.acquire().await.unwrap();
-    neha_space::postgres::migrate_schema::expand(&mut connection)
+    crate::postgres::migrate_schema::expand(&mut connection)
         .await
         .unwrap();
     let expanded: (i64, i64) =
@@ -676,9 +671,7 @@ async fn postgres_host_v11_baseline_requires_expand_and_preserves_rows() {
     .await
     .unwrap();
     drop(connection);
-    neha_space::postgres::verify_schema_versions(&pool)
-        .await
-        .unwrap();
+    verify_schema_versions(&pool).await.unwrap();
     initialize(&admin).await.unwrap();
     let host_after_start: (i64, i64) =
         sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
@@ -745,10 +738,8 @@ async fn postgres_host_v10_with_v11_objects_expands_to_v12_without_advancing() {
     let Some(url) = neha_space::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = neha_space::postgres::test_pool(&url).await.unwrap();
-    let admin = neha_space::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
+    let (pool, schema) = test_pool(&url).await.unwrap();
+    let admin = test_admin_pool(&url, &schema).await.unwrap();
     for statement in [
         "DROP TABLE IF EXISTS host_deployment_usage",
         "DROP TABLE IF EXISTS host_space_credit_grants",
@@ -772,14 +763,10 @@ async fn postgres_host_v10_with_v11_objects_expands_to_v12_without_advancing() {
     assert!(!host_v12_schema_present(&mut connection).await.unwrap());
     drop(connection);
     assert!(initialize(&admin).await.is_err());
-    assert!(
-        neha_space::postgres::verify_schema_versions(&pool)
-            .await
-            .is_err()
-    );
+    assert!(verify_schema_versions(&pool).await.is_err());
 
     let mut connection = admin.acquire().await.unwrap();
-    neha_space::postgres::migrate_schema::expand(&mut connection)
+    crate::postgres::migrate_schema::expand(&mut connection)
         .await
         .unwrap();
     sqlx::query(
@@ -793,9 +780,7 @@ async fn postgres_host_v10_with_v11_objects_expands_to_v12_without_advancing() {
     .await
     .unwrap();
     drop(connection);
-    neha_space::postgres::verify_schema_versions(&pool)
-        .await
-        .unwrap();
+    verify_schema_versions(&pool).await.unwrap();
     initialize(&admin).await.unwrap();
     let versions: (i64, i64) =
         sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
@@ -815,10 +800,8 @@ async fn postgres_v12_host_schema_converges_directory_watermark_and_subject_inde
     let Some(url) = neha_space::postgres::test_database_url() else {
         return;
     };
-    let (runtime, schema) = neha_space::postgres::test_pool(&url).await.unwrap();
-    let admin = neha_space::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
+    let (runtime, schema) = test_pool(&url).await.unwrap();
+    let admin = test_admin_pool(&url, &schema).await.unwrap();
 
     // Simulate an existing v12 deployment before N5-3 PR 2 columns/indexes existed.
     for stmt in [

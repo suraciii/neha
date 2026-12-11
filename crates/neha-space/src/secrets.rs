@@ -855,8 +855,7 @@ async fn load_enveloped_master_key(
     Ok(kek::open_master_key(&kek, space_scope, &sealed)?)
 }
 
-#[doc(hidden)]
-pub fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
+pub(crate) fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
     let path = home.root().join("secrets").join("master.key");
     if !path.exists() {
         return Ok(None);

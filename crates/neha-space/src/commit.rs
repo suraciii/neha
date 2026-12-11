@@ -21,11 +21,9 @@ pub(crate) use plan::{
     ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta, VaultRequestRoutingMeta,
 };
 #[allow(unused_imports)]
-#[doc(hidden)]
-pub use plan::{CommitPlan, CommitPlanError};
+pub(crate) use plan::{CommitPlan, CommitPlanError};
 
-#[doc(hidden)]
-pub async fn append(
+pub(crate) async fn append(
     store: &ProjectedStore,
     command: Id,
     fingerprint: String,

@@ -34,7 +34,7 @@ pub enum RecoveryError {
     /// The new password is shorter than the Control Plane accepts.
     #[error(
         "a password is at least {} characters",
-        neha_space::identity::MIN_PASSWORD_BYTES
+        crate::password::MIN_PASSWORD_BYTES
     )]
     PasswordTooShort,
     /// The Host database or its password hashing failed.
@@ -45,7 +45,7 @@ pub enum RecoveryError {
     Interrupted,
     /// Password hashing failed.
     #[error(transparent)]
-    Identity(#[from] neha_space::identity::IdentityError),
+    PasswordHash(#[from] crate::password::PasswordHashError),
 }
 
 /// Replaces one Account's password in a stopped SQLite deployment.
@@ -93,7 +93,7 @@ async fn recover_password_in(
     identifier: &str,
     password: &str,
 ) -> Result<RecoveredAccount, RecoveryError> {
-    if password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+    if password.len() < crate::password::MIN_PASSWORD_BYTES {
         return Err(RecoveryError::PasswordTooShort);
     }
     let account = matching_account(store, identifier).await?;

@@ -25,8 +25,7 @@ pub async fn invalidate_restored_credentials(
 ///
 /// The layout and the current or legacy database file are validated before the
 /// one legacy rename runs, so a symlinked `db` directory cannot redirect it.
-#[doc(hidden)]
-pub async fn prepare_restored_credentials(
+pub(crate) async fn prepare_restored_credentials(
     root: &Path,
     space_id: Option<&str>,
 ) -> Result<(), StoreError> {
@@ -140,8 +139,7 @@ fn ensure_database_present(home: &Home) -> Result<(), StoreError> {
     ))
 }
 
-#[doc(hidden)]
-pub fn ensure_real_directory(path: &Path) -> Result<(), StoreError> {
+pub(crate) fn ensure_real_directory(path: &Path) -> Result<(), StoreError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
         Ok(_) => Err(StoreError::Corrupt(

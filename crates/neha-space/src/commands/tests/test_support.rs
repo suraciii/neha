@@ -213,15 +213,8 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
         settles_command: true,
         allow_silent: false,
         origin: neha::record::RunOrigin::User,
-        standing_work: None,
         quiet: false,
         standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
-        session_time_zone: None,
         cwd: None,
         access: AccessView {
             read_grants: Vec::new(),
@@ -268,7 +261,6 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
         },
         api_key: "key".to_owned(),
         thinking: None,
-        recovery: None,
     }
 }
 
