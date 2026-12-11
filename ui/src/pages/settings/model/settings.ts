@@ -1241,6 +1241,35 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  // A Computer Grant lets one of the caller's Bots use one of their Local
+  // Computers. The write answers the Computer's fresh roster, but the shared
+  // Computers list belongs to the shell, so the open rows read it again rather
+  // than keeping their own copy.
+  async function writeComputerGrant(write: () => Promise<unknown>): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await write();
+      await refreshComputers();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function grantBot(computer: string, bot: string): Promise<boolean> {
+    return await writeComputerGrant(() =>
+      commands.command("computer_grant_add", { computer, bot }),
+    );
+  }
+
+  async function revokeBotGrant(computer: string, bot: string): Promise<boolean> {
+    return await writeComputerGrant(() =>
+      commands.command("computer_grant_remove", { computer, bot }),
+    );
+  }
+
   // The Account section reads the clients signed in as this User when it opens:
   // the list is about sessions, not about the Space's configuration, and it
   // changes whenever another client signs in or out.
@@ -1382,6 +1411,8 @@ export function createSettings(deps: SettingsDeps) {
     resetComputer,
     addComputer,
     revokeComputer,
+    grantBot,
+    revokeBotGrant,
     connectVendor,
     connectProvider,
     addProviderModels,

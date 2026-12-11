@@ -140,7 +140,18 @@ export async function useCatalogs(...domains: CatalogDomain[]): Promise<void> {
 // make a test depend on which entry point it renders.
 export async function loadAllCatalogs(language: Locale): Promise<void> {
   await Promise.all(
-    (["core", "app", "host"] as const).map((domain) => loadDomain(language, domain)),
+    (
+      [
+        "core",
+        "app",
+        "host",
+        "botGrants",
+        "chatActions",
+        "chatGrants",
+        "chatTarget",
+        "settingsGrants",
+      ] as const
+    ).map((domain) => loadDomain(language, domain)),
   );
   setCatalogVersion((version) => version + 1);
 }

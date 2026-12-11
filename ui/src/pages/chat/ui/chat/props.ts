@@ -75,6 +75,8 @@ export interface ChatViewProps {
   activities?: RunActivity[];
   groupWaitingOn?: string | null;
   computer: Computer | null;
+  // Every Computer the page knows, so a row can name one its Bot may use.
+  computers?: Computer[];
   // The desktop shell's paired Computer, null in a browser, and undefined only
   // while that one-shot bridge read is pending.
   localComputerId?: string | null;

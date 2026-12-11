@@ -445,6 +445,8 @@ LAPTOP_ID="<the Local Computer>"
 target/debug/neha computer grant "$LAPTOP_ID" "$BOT_ID"
 ```
 
+In the app, open the Bot's details and choose its **Computer** tab: **Granted Computers** lists each machine you let it use, with that machine's folders, full access, and online state. **Add Computer** offers your other Local Computers, and **Remove** revokes one. The same rosters appear under **Settings → Computers**: a machine's **Home Bots** run there, and its **Granted Bots** may reach it from their own Home.
+
 `neha computer ungrant "$LAPTOP_ID" "$BOT_ID"` revokes it, and revoking takes effect at the next action that names that machine. A grant works only when you own both the Bot and the Computer, and only in your own private Chat with that Bot: a Group, a Board Task, an Automation, or a Subagent cannot use it. An exclusive Computer still holds only one Bot, counting the Bot that lives on it and the Bot a grant lets use it; make it shared first or choose another Computer.
 
 Ask the Bot to work on the second machine by naming it:
@@ -456,6 +458,8 @@ target/debug/neha chat send --bot "$BOT_ID" "Read ~/Desktop/Q4.xlsx on my laptop
 The Bot sees both Computers in its prompt and can pass `computer` (a name or id) to `shell`, `read_file`, `write_file`, `list_files`, and `run_skill_script`. `list_computers` reports which are online, and `transfer_file` copies a file of at most 16 MiB between them. Omitting `computer` runs on the Home Computer, so a prompt that names no machine changes nothing.
 
 The two filesystems stay separate. Reading or writing a path names the Computer it is on, and a Bot never assumes a file from one machine exists on the other.
+
+While a Chat's Bot may use more than its Home Computer, the **Computer** panel above its details shows one button per machine. It follows the machine of the Run's latest action and lets you choose another; the preview and Screen below stay with the Home Computer, while a granted machine shows its details and online state. Activity rows and Approval cards name the machine when an action is not on the Home Computer, and a lasting approval says which machine it covers.
 
 `neha computer grant` names a Local Computer only in this version; a Hosted Computer is refused with that explanation. A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card. The grant never blocks a message and is never woken just because a run started.
 

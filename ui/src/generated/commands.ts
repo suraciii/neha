@@ -2797,6 +2797,10 @@ arguments?: unknown,
  */
 server?: string, 
 /**
+ * The Computer the action ran on, when the record names one.
+ */
+computer?: string, 
+/**
  * The skill a `run_skill_script` action ran.
  */
 skill?: string, 

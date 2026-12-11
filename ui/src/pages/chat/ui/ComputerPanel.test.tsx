@@ -1,7 +1,15 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Chat, ChatStatus, Commands, Computer } from "@/shared/api";
+import type {
+  Bot,
+  Chat,
+  ChatStatus,
+  Commands,
+  Computer,
+  RunActivity,
+  ToolAction,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import ComputerPanel from "./ComputerPanel";
@@ -55,6 +63,55 @@ const computer: Computer = {
   path_style: "posix",
 };
 
+// The other Local Computers a Computer Grant lets this Bot use: one with a
+// screen to watch and one without, both owned by the same User.
+const grantedComputer: Computer = {
+  ...computer,
+  id: "p2",
+  name: "Kitchen PC",
+  workspace: "/home/me/work",
+  online: false,
+};
+
+const otherGrantedComputer: Computer = {
+  ...computer,
+  id: "p3",
+  name: "Lab Box",
+  workspace: "/srv/work",
+  online: true,
+};
+
+const grantedBot: Bot = { ...bot, granted_computers: ["p2", "p3"] };
+
+// The activity a Bot's Run reports: one action, on the Computer it names. The
+// action's target travels with the record's `ActionStarted.computer`.
+function activityAt(computerId: string | null): RunActivity {
+  return {
+    run: "r1",
+    step: 1,
+    actions: [
+      {
+        action: "a1",
+        step: 1,
+        tool: "shell",
+        server: null,
+        status: "running",
+        error: null,
+        image: null,
+        computer: computerId,
+      } as ToolAction,
+    ],
+    plan: [],
+    files: [],
+    error: null,
+    usage: null,
+  };
+}
+
+function targetPills(container: HTMLElement): HTMLButtonElement[] {
+  return [...container.querySelectorAll<HTMLButtonElement>(".computer__target")];
+}
+
 function view(
   overrides: Partial<Computer> = {},
   localComputerId?: string | null,
@@ -66,6 +123,8 @@ function view(
     status?: ChatStatus;
     accountId?: string;
     onClose?: () => void;
+    activity?: RunActivity | null;
+    computers?: Computer[];
   } = {},
 ) {
   const onClose = options.onClose;
@@ -83,9 +142,10 @@ function view(
       commands={commands}
       conversationId="h1"
       background={options.background}
+      computers={options.computers}
       localComputerId={localComputerId}
       status={options.status ?? "idle"}
-      activity={null}
+      activity={options.activity ?? null}
       screenOpen={options.screenOpen}
       onClose={onClose}
       onWatch={onWatch}
@@ -669,5 +729,118 @@ describe("ComputerPanel Hosted Compute controls", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// A Bot whose owner granted it another Local Computer gets one pill per
+// machine above the panel's details. The panel follows the Run's own target
+// until the reader picks one, and a pick stays picked while the Run moves.
+describe("ComputerPanel Computer targets", () => {
+  function commands(): Commands {
+    return { command: vi.fn(async () => ({ subagents: [] })) } as unknown as Commands;
+  }
+
+  it("keeps the single-Computer panel free of the target row", () => {
+    const panel = view({}, null, bot);
+    expect(panel.container.querySelector(".computer__targets")).toBeNull();
+    expect(panel.container.querySelector(".computer__target-detail")).toBeNull();
+  });
+
+  it("shows the Home Computer and each granted Local Computer with its state", () => {
+    const panel = view({}, null, grantedBot, {
+      computers: [computer, grantedComputer, otherGrantedComputer],
+    });
+    const pills = targetPills(panel.container);
+    expect(pills.map((pill) => pill.querySelector(".computer__target-name")?.textContent)).toEqual([
+      "Studio Laptop",
+      "Kitchen PC",
+      "Lab Box",
+    ]);
+    expect(pills[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(pills[1]?.getAttribute("aria-pressed")).toBe("false");
+    expect(pills[0]?.textContent).toContain("Online");
+    expect(pills[0]?.querySelector(".computer__target-tag")?.textContent).toBe("Home");
+    expect(pills[1]?.textContent).toContain("Offline");
+    expect(pills[2]?.textContent).toContain("Online");
+    // No Run is in flight: the Home Computer stays the one the panel shows.
+    expect(panel.container.querySelector(".computer__target-detail")).toBeNull();
+  });
+
+  it("follows the in-flight Run's newest action to a granted Computer", () => {
+    const panel = view({}, null, grantedBot, {
+      computers: [computer, grantedComputer, otherGrantedComputer],
+      status: "working",
+      activity: activityAt("p2"),
+    });
+    const pills = targetPills(panel.container);
+    expect(pills[0]?.getAttribute("aria-pressed")).toBe("false");
+    expect(pills[1]?.getAttribute("aria-pressed")).toBe("true");
+    expect(pills[1]?.textContent).toContain("Working here");
+    expect(pills[1]?.querySelector(".computer__target-pulse")).toBeTruthy();
+    // The chosen machine's summary replaces the Home Computer's card, and the
+    // Chat's own Screen controls are not offered for it.
+    const detail = panel.container.querySelector(".computer__target-detail");
+    expect(detail?.textContent).toContain("Kitchen PC");
+    expect(detail?.textContent).toContain("Local Computer");
+    expect(detail?.querySelector(".computer__watch")).toBeNull();
+  });
+
+  it("keeps the reader's pick when the Run moves, and marks the machine it works on", () => {
+    const [activity, setActivity] = createSignal<RunActivity | null>(activityAt("p2"));
+    const panel = render(() => (
+      <ComputerPanel
+        bot={grantedBot}
+        computer={computer}
+        computers={[computer, grantedComputer, otherGrantedComputer]}
+        accountId="u1"
+        commands={commands()}
+        conversationId="h1"
+        localComputerId={null}
+        status="working"
+        activity={activity()}
+        onWatch={vi.fn()}
+      />
+    ));
+    // The Run started on the granted Computer, so the panel followed it.
+    expect(targetPills(panel.container)[1]?.getAttribute("aria-pressed")).toBe("true");
+    // Choosing the Home Computer pins it.
+    flush(() => fireEvent.click(targetPills(panel.container)[0] as HTMLButtonElement));
+    expect(targetPills(panel.container)[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(panel.container.querySelector(".computer__target-detail")).toBeNull();
+    // The next action moves to another granted Computer: the pick stays, while
+    // the machine now working keeps its live mark.
+    flush(() => setActivity(activityAt("p3")));
+    expect(targetPills(panel.container)[0]?.getAttribute("aria-pressed")).toBe("true");
+    const working = targetPills(panel.container)[2];
+    expect(working?.getAttribute("aria-pressed")).toBe("false");
+    expect(working?.textContent).toContain("Working here");
+    expect(working?.querySelector(".computer__target-pulse")).toBeTruthy();
+    // Choosing the working machine switches the summary to it.
+    flush(() => fireEvent.click(working as HTMLButtonElement));
+    expect(targetPills(panel.container)[2]?.getAttribute("aria-pressed")).toBe("true");
+    expect(panel.container.querySelector(".computer__target-detail")?.textContent).toContain(
+      "Lab Box",
+    );
+  });
+
+  it("explains why a granted Computer's own screen stays out of this Chat", () => {
+    const watchable = {
+      ...grantedComputer,
+      screen: true,
+      supports_local_viewing: true,
+      online: true,
+    };
+    const panel = view({}, null, grantedBot, {
+      computers: [computer, watchable],
+      status: "working",
+      activity: activityAt("p2"),
+    });
+    const detail = panel.container.querySelector(".computer__target-detail");
+    expect(detail?.querySelector(".computer__screen-text")?.textContent).toBe(
+      "This Chat cannot show this Computer's screen.",
+    );
+    expect(detail?.querySelector(".computer__note")?.textContent).toBe(
+      "The Screen in this Chat belongs to the Bot's Home Computer, so this Computer's screen is not shown here.",
+    );
   });
 });

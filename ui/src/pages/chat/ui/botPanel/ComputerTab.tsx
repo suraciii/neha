@@ -1,5 +1,5 @@
-import { type Accessor, For, Show } from "solid-js";
-import type { Bot, Computer } from "@/shared/api";
+import { type Accessor, createEffect, createSignal, For, Show, untrack } from "solid-js";
+import type { Bot, Commands, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
@@ -13,6 +13,8 @@ interface ComputerTabProps {
   computer: Accessor<Computer | null>;
   // BotPanel's Show callback: the Bot whose grants and full access are shown.
   bot: Accessor<Bot>;
+  // BotPanel.commands: the transport that adds and removes Computer Grants.
+  commands: Commands;
   // BotPanel.computers: the Computers this User may move the Bot to.
   computers: Accessor<Computer[]>;
   // BotPanel.isOwner: only the owner moves or configures the Bot.
@@ -82,6 +84,99 @@ export default function ComputerTab(props: ComputerTabProps) {
   // nothing. The Space's answer puts it back on what the Space holds.
   const fullOn = () => props.fullWanted() ?? props.bot().full_access ?? false;
   const targets = () => moveTargets(props.computer(), props.computers());
+  // The Computer Grants the Bot holds, as the Space answered them. A grant the
+  // panel just added or removed shows at once, and the Space's own read
+  // replaces that local answer as soon as it lands.
+  const [addedGrants, setAddedGrants] = createSignal<string[]>([]);
+  const [removedGrants, setRemovedGrants] = createSignal<string[]>([]);
+  const [grantChoice, setGrantChoice] = createSignal("");
+  const [grantPending, setGrantPending] = createSignal(false);
+  const [grantError, setGrantError] = createSignal<string | null>(null);
+  const grantedIds = () => {
+    const known = props.bot().granted_computers ?? [];
+    return [
+      ...known.filter((id) => !removedGrants().includes(id)),
+      ...addedGrants().filter((id) => !known.includes(id)),
+    ];
+  };
+  // The Bot whose grants the panel shows. Another Bot starts from its own
+  // answer, so a grant guessed at on the last one never follows it.
+  let shownBot = untrack(() => props.bot().id);
+  // A read that carries a grant the panel guessed at settles the guess.
+  createEffect(
+    (): { id: string; known: string[] } => ({
+      id: props.bot().id,
+      known: props.bot().granted_computers ?? [],
+    }),
+    ({ id, known }: { id: string; known: string[] }) => {
+      if (id !== shownBot) {
+        shownBot = id;
+        setAddedGrants([]);
+        setRemovedGrants([]);
+        setGrantChoice("");
+        setGrantError(null);
+        return;
+      }
+      setAddedGrants((added) => added.filter((entry) => !known.includes(entry)));
+      setRemovedGrants((removed) => removed.filter((entry) => known.includes(entry)));
+    },
+  );
+  const computerOf = (id: string) => props.computers().find((known) => known.id === id);
+  const grantedRows = () => grantedIds().map((id) => ({ id, computer: computerOf(id) ?? null }));
+  // The owner's Local Computers the Bot can take on beside its Home: a Hosted
+  // Computer and the Home itself are never candidates, nor is one the Bot
+  // already holds.
+  const candidates = () =>
+    props
+      .computers()
+      .filter(
+        (known) =>
+          known.kind === "local" &&
+          known.id !== props.bot().computer &&
+          !grantedIds().includes(known.id),
+      );
+  const accessOf = (id: string): Bot["computer_access"][string] =>
+    props.bot().computer_access?.[id] ?? { full_access: false, grants: [], read_grants: [] };
+  const grantBusy = () => props.busy() || grantPending();
+
+  async function removeGrant(computer: string) {
+    if (grantBusy()) return;
+    setGrantError(null);
+    setRemovedGrants((removed) => (removed.includes(computer) ? removed : [...removed, computer]));
+    setGrantPending(true);
+    try {
+      await props.commands.command("computer_grant_remove", {
+        computer,
+        bot: props.bot().id,
+      });
+    } catch {
+      setRemovedGrants((removed) => removed.filter((id) => id !== computer));
+      setGrantError(t("botGrants.remove.failed"));
+    } finally {
+      setGrantPending(false);
+    }
+  }
+
+  async function addGrant() {
+    const computer = grantChoice();
+    if (computer === "" || grantBusy()) return;
+    setGrantError(null);
+    setAddedGrants((added) => (added.includes(computer) ? added : [...added, computer]));
+    setGrantPending(true);
+    try {
+      await props.commands.command("computer_grant_add", {
+        computer,
+        bot: props.bot().id,
+      });
+      setGrantChoice("");
+    } catch {
+      setAddedGrants((added) => added.filter((id) => id !== computer));
+      setGrantError(t("botGrants.add.failed"));
+    } finally {
+      setGrantPending(false);
+    }
+  }
+
   const kindLabel = () => computerKindLabel(props.computer());
   const sharingLabel = () => {
     const computer = props.computer();
@@ -198,6 +293,135 @@ export default function ComputerTab(props: ComputerTabProps) {
           </div>
         </Show>
       </section>
+
+      {/* The Computers a Computer Grant lets this Bot use beside its Home. A Bot
+          with no grant keeps the panel it always had, so a single-Computer owner
+          never meets an empty area. */}
+      <Show when={props.isOwner() && grantedIds().length > 0}>
+        <section class="bot-section" aria-label={t("botGrants.section")}>
+          <h2 class="bot-section__title">{t("botGrants.section")}</h2>
+          <p class="bot-section__note">{t("botGrants.note")}</p>
+          <For each={grantedRows()}>
+            {(granted) => {
+              const access = () => accessOf(granted.id);
+              const name = () => granted.computer?.name ?? granted.id;
+              const online = () => granted.computer?.online === true;
+              return (
+                <>
+                  <div class="rows">
+                    <div class="row">
+                      <Icon name="monitor" size="sm" />
+                      <span class="row__text">
+                        <span class="row__name">{name()}</span>
+                        <span class="row__meta">
+                          {`${t("botGrants.local")} · ${online() ? t("chat.online") : t("chat.offline")}`}
+                        </span>
+                      </span>
+                      <button
+                        class="row__remove"
+                        type="button"
+                        aria-label={t("botGrants.remove", { computer: name() })}
+                        title={t("botGrants.remove", { computer: name() })}
+                        disabled={grantBusy()}
+                        onClick={() => void removeGrant(granted.id)}
+                      >
+                        <Icon name="x" size="sm" />
+                      </button>
+                    </div>
+                  </div>
+                  <div class="detail-list">
+                    <Row label={t("bot.folders.readWrite")}>
+                      <Show
+                        when={access().grants.length > 0}
+                        fallback={<span class="rows__empty">{t("botGrants.noExtra")}</span>}
+                      >
+                        <div class="rows">
+                          <For each={access().grants}>
+                            {(path) => (
+                              <div class="row">
+                                <Icon name="folder" size="sm" />
+                                <span class="row__text mono">{path}</span>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </Row>
+                    <Row label={t("bot.folders.readOnly")}>
+                      <Show
+                        when={access().read_grants.length > 0}
+                        fallback={<span class="rows__empty">{t("botGrants.noExtra")}</span>}
+                      >
+                        <div class="rows">
+                          <For each={access().read_grants}>
+                            {(path) => (
+                              <div class="row">
+                                <Icon name="folder" size="sm" />
+                                <span class="row__text mono">{path}</span>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </Row>
+                    <Row label={t("bot.fullAccess.label")} inline>
+                      <span>
+                        {access().full_access ? t("bot.fullAccess.on") : t("bot.fullAccess.off")}
+                      </span>
+                    </Row>
+                  </div>
+                </>
+              );
+            }}
+          </For>
+
+          {/* Who may join: the owner's Local Computers that are neither the
+              Bot's Home nor already granted. A Bot with no other candidate says
+              so rather than offering an empty choice. */}
+          <Show
+            when={candidates().length > 0}
+            fallback={<p class="bot-section__note">{t("botGrants.add.none")}</p>}
+          >
+            <form
+              class="field"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void addGrant();
+              }}
+            >
+              <span class="field__label">{t("botGrants.add")}</span>
+              <div class="field-row">
+                <select
+                  class="input"
+                  name="grant_computer"
+                  aria-label={t("botGrants.add.choose")}
+                  value={grantChoice()}
+                  disabled={grantBusy()}
+                  onChange={(event) => setGrantChoice(event.currentTarget.value)}
+                >
+                  <option value="">{t("botGrants.add.choose")}</option>
+                  <For each={candidates()}>
+                    {(candidate) => <option value={candidate.id}>{candidate.name}</option>}
+                  </For>
+                </select>
+                <button
+                  class="btn btn--quiet"
+                  type="submit"
+                  disabled={grantBusy() || grantChoice() === ""}
+                >
+                  {t("common.add")}
+                </button>
+              </div>
+            </form>
+          </Show>
+
+          <Show when={grantError() !== null}>
+            <p class="field__error" role="alert">
+              {grantError()}
+            </p>
+          </Show>
+        </section>
+      </Show>
 
       {/* What the Bot may write is the owner's machine configuration:
           a User it is shared with never reads or changes it. */}

@@ -12,6 +12,7 @@ const { exposeMain } = require("./support/main-harness");
 const {
   UNREADABLE_PAIRINGS,
   applyPairing,
+  isLocalComputerAction,
   localComputerId,
   migratePairing,
   migrationCandidate,
@@ -365,6 +366,29 @@ test("a poll that the Space forgot reports gone", async () => {
   assert.deepEqual(gone, { state: "gone" });
 });
 
+test("only the daemon's finished-Action record counts as remote work", () => {
+  const record = (fields) => JSON.stringify({ service: "neha-computer", ...fields });
+  assert.equal(
+    isLocalComputerAction(record({
+      target: "neha::computer",
+      event: "computer.action",
+      bot_id: COMPUTER,
+      status: "success",
+    })),
+    true,
+  );
+  for (const line of [
+    "not json",
+    record({ target: "neha::computer::status", event: "computer.connected" }),
+    record({ target: "neha::computer", event: "computer.stop" }),
+    record({ target: "neha::computer", event: "computer.action" }),
+    record({ target: "neha::computer", event: "computer.action", bot_id: "" }),
+    JSON.stringify({ service: "another", target: "neha::computer", event: "computer.action", bot_id: COMPUTER }),
+  ]) {
+    assert.equal(isLocalComputerAction(line), false, line);
+  }
+});
+
 test("the native menu follows the daemon and Stop closes every viewer", { timeout: 5000 }, async (t) => {
   const updates = new EventEmitter();
   let menu;
@@ -393,6 +417,7 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
         assert.deepEqual([...args.slice(1, 3)], ["computer", "run"]);
         assert.equal(options.env.NEHA_LOG_FORMAT, "json");
         assert.match(options.env.NEHA_LOG, /neha::computer::status=debug/);
+        assert.match(options.env.NEHA_LOG, /neha::computer=debug/);
         assert.equal(options.env.NEHA_DESKTOP_STOP_ON_EOF, "1");
         assert.equal(options.stdio[0], "pipe");
         // A signal or forced exit cannot send the fixture's final release.
@@ -411,6 +436,8 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
   });
   vm.runInContext(fs.readFileSync(path.join(src, "main.js"), "utf8"), context);
   exposeMain(context);
+  // The in-use state must lapse on its own once the Action stream stops.
+  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 40", context);
   vm.runInContext('runLocalComputer(computerController("local"), "http://127.0.0.1:7337")', context);
   t.after(() => { if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill(); });
   assert.equal(menu[0].label, "Offline");
@@ -423,6 +450,24 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
     assert.equal(menu[0].label, label);
   };
   await emit("computer.connected", {}, "Online");
+  const actionUpdate = once(updates, "menu");
+  daemon.stdin.write(`${JSON.stringify({
+    service: "neha-computer",
+    target: "neha::computer",
+    event: "computer.action",
+    bot_id: COMPUTER,
+    status: "success",
+  })}\n`);
+  await actionUpdate;
+  assert.equal(menu[0].label, "In use by your Local Space");
+  const workingStop = menu.find(item => item.label === "Stop for This computer");
+  assert.ok(workingStop?.enabled, "Stop is offered while this computer works");
+  const deadline = Date.now() + 2000;
+  while (menu[0].label !== "Online" && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(menu[0].label, "Online", "the in-use state lapses with the Action window");
+  assert.equal(menu.find(item => item.label === "Stop Local Computer")?.enabled, true);
   await emit("computer.screen.opened", { viewers: 1, controlled: false }, "Being watched remotely");
   await emit("computer.control.changed", { viewers: 2, controlled: true }, "Controlled remotely");
   await emit("computer.control.changed", { viewers: 2, controlled: false }, "Being watched remotely");

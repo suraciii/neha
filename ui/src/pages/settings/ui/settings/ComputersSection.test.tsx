@@ -86,6 +86,8 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onReset: async () => true,
     onAdd: async () => true,
     onRevoke: async () => true,
+    onGrantBot: async () => true,
+    onRevokeBotGrant: async () => true,
     onNote: () => {},
     ...overrides,
   };
@@ -847,5 +849,116 @@ describe("ComputersSection Hosted Compute rows", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// A Computer Grant lets another of the owner's Bots use a Local Computer. The
+// card keeps the two rosters apart so the owner can tell who lives there from
+// who they let in.
+describe("ComputersSection Computer Grants", () => {
+  const scout: Bot = { ...bot, id: "b1", name: "Scout", computer: "c1" };
+  const nova: Bot = { ...bot, id: "b2", name: "Nova", computer: "c9" };
+  const otherOwners: Bot = { ...bot, id: "b3", name: "Maple", owner: "u2", computer: "c9" };
+  const studio = (overrides: Partial<Computer> = {}) =>
+    makeComputer({ kind: "local", name: "Studio", screen: false, ...overrides });
+
+  it("splits Runs here from Granted access and revokes a granted Bot", async () => {
+    const [computers, setComputers] = createSignal<Computer[]>([
+      studio({ home_bots: ["b1"], granted_bots: ["b2"] }),
+    ]);
+    const onRevokeBotGrant = vi.fn(async () => {
+      setComputers([studio({ home_bots: ["b1"], granted_bots: [] })]);
+      return true;
+    });
+    const onNote = vi.fn();
+    const props = defaults({ bots: [scout, nova], onRevokeBotGrant, onNote });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const row = view.container.querySelector<HTMLElement>(".computer-rows .row");
+    if (!row) throw new Error("no Computer row");
+
+    expect(row.textContent).toContain("Runs here");
+    expect(row.textContent).toContain("Scout");
+    expect(row.textContent).toContain("Granted access");
+    expect(row.textContent).toContain("Nova");
+
+    press(within(row).getByRole("button", { name: "Revoke Nova's access to Studio" }));
+    await waitFor(() => expect(onRevokeBotGrant).toHaveBeenCalledWith("c1", "b2"));
+    await waitFor(() => expect(onNote).toHaveBeenCalledWith("settingsGrants.revoke.done"));
+    await waitFor(() => {
+      const fresh = view.container.querySelector<HTMLElement>(".computer-rows .row");
+      expect(fresh?.textContent).not.toContain("Granted access");
+      expect(fresh?.textContent).not.toContain("Nova");
+      expect(fresh?.textContent).toContain("Scout");
+    });
+  });
+
+  it("grants a chosen non-home Bot from the owner's Bots", async () => {
+    const onGrantBot = vi.fn(async () => true);
+    const onNote = vi.fn();
+    const view = renderSection({
+      computers: [studio({ sharing: "shared", home_bots: ["b1"] })],
+      bots: [scout, nova, otherOwners],
+      onGrantBot,
+      onNote,
+    });
+
+    // No grant exists yet, so the card keeps one roster line, not an empty one.
+    expect(view.queryByText("Granted access")).toBeNull();
+    press(view.getByRole("button", { name: "Grant Bot" }));
+
+    // Only the owner's Bot that neither runs there nor holds a grant is offered.
+    const candidate = view.getByRole("button", { name: "Grant Nova access to Studio" });
+    expect(view.queryByRole("button", { name: "Grant Scout access to Studio" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Grant Maple access to Studio" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(candidate));
+    press(candidate);
+
+    await waitFor(() => expect(onGrantBot).toHaveBeenCalledWith("c1", "b2"));
+    await waitFor(() => expect(onNote).toHaveBeenCalledWith("settingsGrants.grant.done"));
+    expect(view.queryByRole("button", { name: "Grant Nova access to Studio" })).toBeNull();
+    expect(view.getByRole("button", { name: "Grant Bot" })).toBeTruthy();
+  });
+
+  it("disables Grant Bot and names why no Bot can be added", () => {
+    const shared = renderSection({
+      computers: [studio({ sharing: "shared", home_bots: ["b1"] })],
+      bots: [scout],
+    });
+    expect(shared.getByRole<HTMLButtonElement>("button", { name: "Grant Bot" }).disabled).toBe(
+      true,
+    );
+    expect(
+      shared.getByText("Every Bot you own already runs on this Computer or has access."),
+    ).toBeTruthy();
+    cleanup();
+
+    const exclusive = renderSection({
+      computers: [studio({ home_bots: ["b1"] })],
+      bots: [scout, nova],
+    });
+    expect(exclusive.getByRole<HTMLButtonElement>("button", { name: "Grant Bot" }).disabled).toBe(
+      true,
+    );
+    expect(
+      exclusive.getByText("This Computer is exclusive, so only its current Bot can use it."),
+    ).toBeTruthy();
+  });
+
+  it("moves focus into the picker and back to its opener on Cancel", async () => {
+    const view = renderSection({
+      computers: [studio({ sharing: "shared", home_bots: ["b1"] })],
+      bots: [scout, nova],
+    });
+    const opener = view.getByRole("button", { name: "Grant Bot" });
+    press(opener);
+
+    const candidate = view.getByRole("button", { name: "Grant Nova access to Studio" });
+    await waitFor(() => expect(document.activeElement).toBe(candidate));
+    press(view.getByRole("button", { name: "Cancel" }));
+    // The opener is a fresh element once the picker closes, so the keyboard
+    // lands on the button the card renders now.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Grant Bot" })),
+    );
   });
 });

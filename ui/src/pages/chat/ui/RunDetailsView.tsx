@@ -15,7 +15,7 @@ import {
 import type {
   ActionDetail,
   Commands,
-  RunItemDetailResult,
+  Computer,
   RunStatus,
   RunTraceResult,
   StepReasoningDetail,
@@ -43,6 +43,30 @@ interface RunDetailsViewProps {
   // Opens Settings → Models. A Run that failed on a Model or Provider uses it
   // to reach the place its Provider is repaired.
   onOpenSettingsModels?: () => void;
+  // The Computers the Chat knows, so each Action row names the machine it ran
+  // on. Without one of these sources no row gains a label: an older page keeps
+  // the reader it had.
+  computers?: Computer[];
+  computerNames?: Record<string, string>;
+}
+
+// The name the page knows for a Computer. A full record names it best; a
+// caller with only names still labels it; an id the map does not know is shown
+// whole, because a time-ordered identifier's leading part is shared by
+// Computers paired close together.
+function computerNameOf(
+  id: string,
+  computers: Computer[] | undefined,
+  names: Record<string, string> | undefined,
+): string | null {
+  // A page that has told this component nothing about Computers keeps its old
+  // rows: an id alone is not a name a reader can use.
+  if (computers === undefined && names === undefined) return null;
+  const known = computers?.find((computer) => computer.id === id);
+  if (known) return known.name;
+  const named = names?.[id];
+  if (named !== undefined && named.trim() !== "") return named;
+  return id.trim() === "" ? null : id;
 }
 
 interface ReasoningRowProps {
@@ -58,6 +82,8 @@ interface ReasoningRowProps {
 interface ActionRowProps {
   action: TraceAction;
   actionRun: string;
+  // The name of the Computer the action ran on, when it ran on one.
+  computer?: string | null;
   expanded: boolean;
   detail?: ActionDetail;
   loading: boolean;
@@ -281,8 +307,19 @@ function ActionRow(props: ActionRowProps) {
         aria-expanded={props.expanded ? "true" : "false"}
         onClick={props.onToggle}
       >
-        <span class="run-details__tool">
-          {toolDisplayName(action().tool, action().server != null)}
+        <span class="run-details__action-name">
+          <span class="run-details__tool">
+            {toolDisplayName(action().tool, action().server != null)}
+          </span>
+          {/* The target Computer is a label on the call itself, not a step
+              title: a step may reach several machines. */}
+          <Show when={props.computer}>
+            {(computer) => (
+              <span class="run-details__computer">
+                {t("chatActions.runDetails.computer", { computer: computer() })}
+              </span>
+            )}
+          </Show>
         </span>
         <span class="run-details__summary">
           {actionSummary(action().tool, action().summary, action().server != null)}
@@ -874,6 +911,15 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                     <ActionRow
                                       action={action}
                                       actionRun={shown().run.run}
+                                      computer={
+                                        action.computer
+                                          ? computerNameOf(
+                                              action.computer,
+                                              props.computers,
+                                              props.computerNames,
+                                            )
+                                          : null
+                                      }
                                       expanded={actionOpen(action)}
                                       detail={actionDetails()[action.action]}
                                       loading={actionLoading()[action.action] ?? false}

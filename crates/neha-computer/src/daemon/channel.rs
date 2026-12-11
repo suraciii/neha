@@ -1106,6 +1106,15 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             // away, so it can stop the child it owns.
             *current.lock().expect("current action lock") = Some(Arc::clone(&runtime));
             let span = action_span(traceparent.as_deref(), &bot);
+            // The desktop shell names this computer as in use from the start,
+            // not only after the action finishes.
+            tracing::debug!(
+                target: "neha::computer",
+                event = "computer.action",
+                phase = "started",
+                bot_id = %bot,
+                "a Computer action started"
+            );
             let result = {
                 use tracing::Instrument as _;
                 runtime
@@ -1118,6 +1127,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 tracing::debug!(
                     target: "neha::computer",
                     event = "computer.action",
+                    phase = "finished",
                     bot_id = %bot,
                     status = ?result.status,
                     "a Computer action finished"

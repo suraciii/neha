@@ -239,6 +239,8 @@ Closing the window MUST hide it and keep the Local Space and Local Computer runn
 
 The menu bar status item MUST show the Local Computer state and offer **Show Neha**, **Stop Local Computer**, and **Quit Neha**; **Quit Neha** and `Cmd+Q` MUST stop the Local Space and Local Computer before the app exits.
 
+While a paired Space runs an Action on this Local Computer, the status item MUST say that the computer is in use and name that Space. Its Stop action MUST stay available.
+
 The menu bar also holds one **Remote Access** menu. It MUST show `Remote access: Off` or `Remote access: On (127.0.0.1:<port>)` and offer **Remote access settings…**, **Connect phone…**, and **Turn off Remote Access**; the last two are enabled only while Remote Access is on.
 
 ### Windows tray
@@ -692,6 +694,10 @@ A waiting Question Card renders the Bot's recorded Question:
 
 The Card draws the Question Message itself, so the stream shows one copy of the question rather than a text bubble and a Card that repeats it. The supporting text explains how to answer: it leaves once the Question is answered, skipped, expired, or closed, while the Card keeps the question and the answer it recorded.
 
+An Approval names the Computer whose Action it covers: its name, its kind, and whether the Action runs there. A lasting answer names that Computer too, so a later Run on another Computer never inherits it.
+
+The cross-boundary card says the Run read outside the Computer it now asks to change, offers Allow once and Deny only, and never offers a lasting answer.
+
 An Approval for a server's tool names the server and the tool.
 
 The Approval Card, the Question Card, the Credential request Card, and the activity row share one shell: a raised surface with a hairline border. An answer Card uses an ink primary control, a quiet secondary where one applies, and a danger-outlined denial where one applies. A File card stays inside the Message bubble.
@@ -749,6 +755,10 @@ A failed Run leaves a Bot Message that states the failure. The Chat keeps the Me
 ### The Computer panel
 
 On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a collapsible third column beside the roster and the conversation. The panel states the Computer's name, kind, online state, sharing, and its Workspace when the Space knows one.
+
+When its Bot MAY use more than its Home Computer, the panel offers one selector above its details: the Home Computer and each granted Local Computer, with online state. It follows the Computer of the Run's latest Action, and a User who chooses one keeps it selected until they choose again.
+
+The preview and Screen remain the Home Computer's; selecting a granted machine shows its details and online state.
 
 The User hides the panel with its Close control and restores it from the Chat header's panel control.
 
@@ -967,6 +977,8 @@ For a Bot on a Local Computer, the Computer tab shows the folders it can write a
 Turning full access on states the risk and asks the owner to confirm, as the CLI does at a terminal. [Computer](../computer/product.md#what-a-bot-can-do) owns the access model.
 
 The Rules & memory tab lists the Bot's Ask and Allow rules under **Approval rules**, and the owner removes them there. The panel adds Approval rules for Actions the Bot's Computer runs on either Computer kind; on a Hosted Computer an Ask rule makes the sandbox ask.
+
+A rule that names a granted Local Computer shows that Computer's name beside its tool. While the Bot MAY use more than its Home Computer, the add form takes the Computer the rule covers; it covers the Home Computer when the User names no other.
 
 For a Bot on a Hosted Computer, Rules & memory still lists and removes Approval rules for calls the Space answers — a Skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what an Approval rule covers.
 

@@ -515,6 +515,8 @@ async function pollRemotePairing(spaceUrl, device, pollSecret, { fetchImpl = fet
 }
 
 const STATUS_TARGET = "neha::computer::status";
+// The daemon's action span and its one per-Action record share this target.
+const ACTION_TARGET = "neha::computer";
 
 /** The ancestry of live Unix processes. A driver or shell can start a new
  * session, so a signal to the daemon's group alone does not reach them all. */
@@ -592,6 +594,34 @@ function localComputerStatus(line) {
   }
 }
 
+/**
+ * Whether one daemon stderr line records a finished remote Action.
+ *
+ * The daemon reports an Action when it finishes, never when it starts; that
+ * record is the only action-level signal the desktop-managed daemon emits.
+ * The shell uses it as evidence that a Space is working on this computer now.
+ */
+function localComputerActionPhase(line) {
+  let record;
+  try { record = JSON.parse(line); } catch { return null; }
+  if (
+    record?.service !== "neha-computer" ||
+    record.target !== ACTION_TARGET ||
+    record.event !== "computer.action" ||
+    typeof record.bot_id !== "string" ||
+    record.bot_id === ""
+  ) {
+    return null;
+  }
+  // A daemon that predates the phase field reported only finished actions.
+  return record.phase === "started" ? "started" : "finished";
+}
+
+/** Whether one daemon stderr line records a remote Action. */
+function isLocalComputerAction(line) {
+  return localComputerActionPhase(line) !== null;
+}
+
 /** Close the owned daemon's stdin so it releases held input and joins viewers.
  * A repeat click or a stalled shutdown kills only this daemon's tree. */
 function stopComputerDaemon(child, { force = false, graceMs = 8000, closeMs = 500, log = console.error } = {}) {
@@ -627,9 +657,12 @@ function stopComputerDaemon(child, { force = false, graceMs = 8000, closeMs = 50
 }
 
 module.exports = {
+  ACTION_TARGET,
   STATUS_TARGET,
   applyPairing,
   findPairing,
+  isLocalComputerAction,
+  localComputerActionPhase,
   localComputerId,
   localComputerStatus,
   machineName,

@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { Approval, ApprovalScope, Caution } from "@/shared/api";
+import type { Approval, ApprovalScope, Caution, Computer } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
@@ -35,6 +35,30 @@ interface ApprovalCardProps {
   allowAllOffered?: boolean;
   // A retained Chat whose Bot is no longer available shows details only.
   readOnly?: boolean;
+  // The Computers the Chat knows, so the card names the machine the action
+  // would run on and whether it is Local or Hosted. A caller with only names
+  // still labels the machine; with neither, the card keeps its older shape.
+  computers?: Computer[];
+  computerNames?: Record<string, string>;
+  // The Bot's Home Computer. A card on Home keeps its original wording.
+  homeComputer?: string | null;
+}
+
+// The name the page knows for a Computer. A full record names it best; a
+// caller with only names still labels it; an id the map does not know is shown
+// whole, because a time-ordered identifier's leading part is shared by
+// Computers paired close together.
+function computerNameOf(
+  id: string,
+  computers: Computer[] | undefined,
+  names: Record<string, string> | undefined,
+): string | null {
+  if (computers === undefined && names === undefined) return null;
+  const known = computers?.find((computer) => computer.id === id);
+  if (known) return known.name;
+  const named = names?.[id];
+  if (named !== undefined && named.trim() !== "") return named;
+  return id.trim() === "" ? null : id;
 }
 
 // The built-in tools whose action runs a command on the Computer.
@@ -125,6 +149,24 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // their control and bidi characters as escapes and the heading wraps them.
   const tool = () => toolDisplayName(props.approval.tool, Boolean(props.approval.server));
 
+  // The machine this action would run on, when the record names one: the
+  // approval carries its id, and the Chat's Computers say its name and kind.
+  const targetComputer = () =>
+    props.computers?.find((computer) => computer.id === props.approval.computer) ?? null;
+  const targetName = () =>
+    props.approval.computer
+      ? computerNameOf(props.approval.computer, props.computers, props.computerNames)
+      : null;
+  const targetKind = () => {
+    const known = targetComputer();
+    if (!known) return null;
+    return known.kind === "local" ? t("chat.localComputer") : t("chat.hostedComputer");
+  };
+
+  // The Cross-Computer Pivot guard: a Run that read outside its local machine
+  // now asks to act on it. The card says so plainly and takes one answer.
+  const pivot = () => props.approval.reason === "cross_computer_pivot";
+
   // The question the card asks. It names the Bot and what it wants to do.
   const headline = () => t(headlineOf(props.approval), { name: props.botName, tool: tool() });
 
@@ -146,29 +188,37 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
   // Why the Bot asks. The first use of the User's own Computer comes first,
   // whatever else is true; an ambiguous action has no rule behind it, so it
-  // cannot claim one.
-  const reason = () =>
-    props.approval.reason === "first_use_local"
+  // cannot claim one. A Cross-Computer Pivot has its own plain explanation.
+  const reason = () => {
+    const approval = props.approval;
+    if (approval.reason === "cross_computer_pivot") {
+      const computer = targetName();
+      return computer
+        ? t("chatActions.approval.reason.crossComputerPivot", { computer })
+        : t("chatActions.approval.reason.crossComputerPivot.generic");
+    }
+    return approval.reason === "first_use_local"
       ? t("chat.approval.reason.firstUse", { name: props.botName })
-      : props.approval.reason === "first_screen_use"
+      : approval.reason === "first_screen_use"
         ? t("chat.approval.reason.firstScreen", { name: props.botName })
-        : props.approval.reason === "first_app_control"
+        : approval.reason === "first_app_control"
           ? t("chat.approval.reason.firstAppControl")
-          : props.approval.reason === "first_script_run"
+          : approval.reason === "first_script_run"
             ? t("chat.approval.reason.firstScript")
-            : props.approval.reason === "first_mcp_call"
+            : approval.reason === "first_mcp_call"
               ? t("chat.approval.reason.firstMcp")
-              : props.approval.reason === "grant"
+              : approval.reason === "grant"
                 ? t("chat.approval.reason.grant")
-                : props.approval.reason === "read_grant"
+                : approval.reason === "read_grant"
                   ? t("chat.approval.reason.readGrant")
-                  : props.approval.reason === "space_management"
+                  : approval.reason === "space_management"
                     ? t("chat.approval.reason.spaceManagement")
-                    : props.approval.reason === "review"
+                    : approval.reason === "review"
                       ? t("chat.approval.reason.reviewHeading")
-                      : props.approval.ambiguous
+                      : approval.ambiguous
                         ? t("chat.approval.reason.ambiguous")
                         : t("chat.approval.reason.rule");
+  };
 
   // What an Always allow would cover. A null scope is the Space saying that
   // no lasting rule can come from this action; a missing one is a Space that
@@ -210,10 +260,25 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     return local ? t("approval.scope", { scope: t(local.key, local.params) }) : null;
   };
 
+  // Where the action would run, at the top of the card: its machine and kind,
+  // or just its name when the page has names alone.
+  const targetLine = () => {
+    const name = targetName();
+    if (name === null) return null;
+    if (props.homeComputer && props.approval.computer === props.homeComputer) return null;
+    const kind = targetKind();
+    return kind === null
+      ? t("chatActions.approval.computerName", { computer: name })
+      : t("chatActions.approval.computer", { computer: name, kind });
+  };
+
   // Whether the card offers a lasting answer. A folder grant on a Local
   // Computer widens the owner's machine access for later runs, so only the
-  // owner makes one; a User the Bot is shared with allows the action once.
+  // owner makes one; a User the Bot is shared with allows the action once. A
+  // Cross-Computer Pivot never offers one, because the Run would carry the
+  // taint of what it read into a lasting rule.
   const lastingOffered = () =>
+    !pivot() &&
     !props.group &&
     !props.readOnly &&
     props.approval.path_style !== undefined &&
@@ -221,6 +286,21 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     scope() !== null &&
     ((props.approval.reason !== "grant" && props.approval.reason !== "read_grant") ||
       props.canLasting !== false);
+
+  // The lasting answer names the machine it covers, so a reader never takes it
+  // for one that reaches another Computer.
+  const lastingLabel = () => {
+    const name =
+      props.homeComputer && props.approval.computer === props.homeComputer ? null : targetName();
+    if (props.approval.reason === "read_grant") {
+      return name === null
+        ? t("chat.approval.alwaysAllowRead")
+        : t("chatActions.approval.alwaysAllowReadOn", { computer: name });
+    }
+    return name === null
+      ? t("chat.approval.alwaysAllow")
+      : t("chatActions.approval.alwaysAllowOn", { computer: name });
+  };
 
   // The sentence an Always allow covers, shown only when the card offers one.
   const offeredScope = () => (lastingOffered() ? scope() : null);
@@ -265,6 +345,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         />
         <div class="approval__head-text">
           <h2>{headline()}</h2>
+          <Show when={targetLine()}>{(line) => <p class="approval__computer">{line()}</p>}</Show>
           <Show when={server()}>
             <p class="approval__source">{t("approval.server")}</p>
           </Show>
@@ -360,9 +441,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                 disabled={props.pending || !isAnswerable(props.approval)}
                 onClick={() => props.onDecide(props.approval, true, true)}
               >
-                {props.approval.reason === "read_grant"
-                  ? t("chat.approval.alwaysAllowRead")
-                  : t("chat.approval.alwaysAllow")}
+                {lastingLabel()}
               </button>
             </Show>
             <button

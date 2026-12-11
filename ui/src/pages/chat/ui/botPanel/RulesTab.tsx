@@ -1,5 +1,13 @@
-import { type Accessor, createSignal, For, Show } from "solid-js";
-import type { Bot, MemoryEntry, MemoryKind, MemoryList, MemoryScope, Rule } from "@/shared/api";
+import { type Accessor, createEffect, createSignal, For, Show } from "solid-js";
+import type {
+  Bot,
+  Computer,
+  MemoryEntry,
+  MemoryKind,
+  MemoryList,
+  MemoryScope,
+  Rule,
+} from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { toolDisplayName } from "@/shared/lib/toolNames";
@@ -10,6 +18,9 @@ import type { Draft } from "../../model/botPanel";
 interface RulesTabProps {
   // BotPanel's Show callback: the Bot whose owner and memory authors are named.
   bot: Accessor<Bot>;
+  // BotPanel.computers: the Computers this owner may name, so a rule for one of
+  // them reads its name and the add form can offer it.
+  computers: Accessor<Computer[]>;
   // BotPanel.isOwner: only the owner reads, adds, and removes rules.
   isOwner: Accessor<boolean>;
   // BotPanel.rules: the approval rules the Space holds for this Bot.
@@ -30,8 +41,9 @@ interface RulesTabProps {
   path: Accessor<string>;
   // BotPanel.patch: updates the one draft owned by the panel.
   patch: (write: Partial<Draft>) => void;
-  // BotPanel.addRule: validates and sends the drafted rule.
-  addRule: () => void | Promise<void>;
+  // BotPanel.addRule: validates and sends the drafted rule, naming the Computer
+  // when the rule covers one other than the Home Computer.
+  addRule: (computer?: string | null) => void | Promise<void>;
   // BotPanelProps.onRuleRemove: removes one rule by id.
   onRuleRemove: (rule: string) => void | Promise<void>;
   // BotPanelProps.onMemoryRemove: removes one memory entry by id.
@@ -62,6 +74,38 @@ export default function RulesTab(props: RulesTabProps) {
   // edits one entry at a time; opening another drops the first draft.
   const [editing, setEditing] = createSignal<string | null>(null);
   const [editText, setEditText] = createSignal("");
+  // The Computer the drafted rule covers: empty means the Home Computer.
+  const [ruleComputer, setRuleComputer] = createSignal("");
+
+  // The Computers a Computer Grant adds beside the Home. A rule for one of them
+  // names that Computer, and the add form offers each beside the Home.
+  const grantedComputers = () =>
+    (props.bot().granted_computers ?? [])
+      .map((id) => props.computers().find((known) => known.id === id))
+      .filter((known): known is Computer => known !== undefined);
+  const homeComputerName = () =>
+    props.computers().find((known) => known.id === props.bot().computer)?.name ??
+    props.bot().computer;
+  // The Computer a rule covers when it is not the Home Computer, in the owner's
+  // words. A rule that names no Computer, or names the Home, covers the Home.
+  function ruleComputerName(rule: Rule): string | null {
+    if (rule.computer === undefined || rule.computer === null) return null;
+    if (rule.computer === props.bot().computer) return null;
+    return props.computers().find((known) => known.id === rule.computer)?.name ?? rule.computer;
+  }
+  const ruleName = (rule: Rule): string => {
+    const tool = toolDisplayName(rule.tool, rule.server != null);
+    const computer = ruleComputerName(rule);
+    return computer === null ? tool : `${computer} · ${tool}`;
+  };
+  // A Computer that left the Bot is no longer offered, so the add form falls
+  // back to the Home Computer rather than sending a Computer it cannot name.
+  createEffect(
+    () => ({ ids: grantedComputers().map((known) => known.id), chosen: ruleComputer() }),
+    ({ ids, chosen }) => {
+      if (chosen !== "" && !ids.includes(chosen)) setRuleComputer("");
+    },
+  );
 
   // The scope the add form writes: the owner writes an owner entry, and another
   // User writes the entry for their Chat with the Bot. The form offers no Group
@@ -211,9 +255,7 @@ export default function RulesTab(props: RulesTabProps) {
                       {t(`bot.rules.effect.${rule.effect}`)}
                     </span>
                     <span class="row__text">
-                      <span class="row__name mono">
-                        {toolDisplayName(rule.tool, rule.server != null)}
-                      </span>
+                      <span class="row__name mono">{ruleName(rule)}</span>
                       <span class="row__meta">{scope(rule)}</span>
                     </span>
                     <button
@@ -232,20 +274,43 @@ export default function RulesTab(props: RulesTabProps) {
             </div>
           </Show>
 
-          {/* The form adds rules for actions the Bot's Computer runs, and
-              a Hosted Computer takes none of those: it says why instead.
-              A rule for a call the Space answers still applies on a
-              Hosted Bot, and the rows above list and remove it. */}
+          {/* The form adds rules for actions the Bot's Computer runs. A Hosted
+              Computer runs those tools only on the Local Computers granted to
+              it, so it keeps the note when it holds none. A rule for a call the
+              Space answers still applies on a Hosted Bot, and the rows above
+              list and remove it. */}
           <Show
-            when={props.hosted()}
+            when={props.hosted() && grantedComputers().length === 0}
             fallback={
               <form
                 class="bot-form"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  void props.addRule();
+                  void props.addRule(ruleComputer() === "" ? null : ruleComputer());
                 }}
               >
+                {/* A Computer Grant gives the rule a target to name. A Bot that
+                    works on one Computer keeps the form it always had. */}
+                <Show when={grantedComputers().length > 0}>
+                  <div class="field-row">
+                    <label class="field">
+                      <span class="field__label">{t("botGrants.rules.computer")}</span>
+                      <select
+                        class="input"
+                        name="rule_computer"
+                        value={ruleComputer()}
+                        onChange={(event) => setRuleComputer(event.currentTarget.value)}
+                      >
+                        <option value="">
+                          {t("botGrants.rules.home", { computer: homeComputerName() })}
+                        </option>
+                        <For each={grantedComputers()}>
+                          {(known) => <option value={known.id}>{known.name}</option>}
+                        </For>
+                      </select>
+                    </label>
+                  </div>
+                </Show>
                 <div class="field-row">
                   <label class="field">
                     <span class="field__label">{t("bot.rules.effect")}</span>

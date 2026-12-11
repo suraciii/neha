@@ -1423,6 +1423,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       action: action.id,
       step: action.step,
       tool: action.tool,
+      server: action.server ?? null,
+      computer: action.computer ?? null,
       status: actionStatusOf(action.status),
       error: action.error ?? null,
       image: action.image ?? null,
@@ -2485,6 +2487,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         actionOf(event.data),
         toolOf(event.data),
         serverOf(event.data),
+        typeof event.data.computer === "string" ? event.data.computer : null,
       );
     }
     if (event.kind === "neha.action.finished" && run) {

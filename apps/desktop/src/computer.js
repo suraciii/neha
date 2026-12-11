@@ -19,7 +19,7 @@ const { CHANNELS } = require("./ipc-channels");
  */
 module.exports = function createComputer({ ctx, electron, lib }) {
   const { app, dialog, protocol, session } = electron;
-  const { AbortController, MANIFEST, STATUS_TARGET, URL, applyPairing, clearTimeout, cliInvocation, ensureAgentDesktop, fetch, findPairing, fs, localComputerStatus, logs, machineName, migratePairing, migrationCandidate, pairingWorkspace, path, pathsOverlap, pollRemotePairing, process, randomSecret, readPairings, readline, refreshPairing, removePairing, selection, send, sendSpaceRequest, setTimeout, spaceKey, spawn, startRemotePairing, stopComputerDaemon } = lib;
+  const { AbortController, ACTION_TARGET, MANIFEST, STATUS_TARGET, URL, applyPairing, clearTimeout, cliInvocation, ensureAgentDesktop, fetch, findPairing, fs, isLocalComputerAction, localComputerActionPhase, localComputerStatus, logs, machineName, migratePairing, migrationCandidate, pairingWorkspace, path, pathsOverlap, pollRemotePairing, process, randomSecret, readPairings, readline, refreshPairing, removePairing, selection, send, sendSpaceRequest, setTimeout, spaceKey, spawn, startRemotePairing, stopComputerDaemon } = lib;
 function resumeLocalComputer() {
   const controller = ctx.computerController(selection.LOCAL_KEY);
   if (!ctx.localComputerWanted() || controller.watcher || controller.daemon) return;
@@ -85,6 +85,10 @@ function computerController(key) {
       driverState: undefined,
       phase: "offline",
       status: "Offline",
+      // A recent finished Action, when the daemon reported one. The raw status
+      // stays authoritative; this only names remote work while the Space is
+      // otherwise idle.
+      activity: undefined,
       stoppedFromMenu: false,
       autoStart: false,
       // Every explicit stop invalidates work captured by an older dialog,
@@ -153,6 +157,86 @@ function controllerOnline(controller) {
   );
 }
 
+/** The window that counts a finished Action as current work, outside the shell. */
+const DEFAULT_REMOTE_ACTION_ACTIVE_MS = 5_000;
+
+/** The configured in-use window, or the built-in one outside the shell. */
+function remoteActionWindow() {
+  const configured = ctx.REMOTE_ACTION_ACTIVE_MS;
+  return Number.isFinite(configured) && configured > 0
+    ? configured
+    : DEFAULT_REMOTE_ACTION_ACTIVE_MS;
+}
+
+/** The Space a remote-work state names for this controller. */
+function computerUseName(controller) {
+  if (controller.key === selection.LOCAL_KEY) return "your Local Space";
+  return ctx.labelFor(controller.key) || "a Space";
+}
+
+/** Whether the daemon has reported remote work inside the current window. */
+function controllerInUse(controller, now = Date.now()) {
+  const activity = controller.activity;
+  return Boolean(activity && activity.until > now);
+}
+
+/** Stops counting a finished Action as current work. */
+function clearRemoteAction(controller) {
+  const activity = controller.activity;
+  if (!activity) return;
+  clearTimeout(activity.timer);
+  controller.activity = undefined;
+}
+
+/**
+ * Counts one finished remote Action as current work for a short window.
+ *
+ * The managed daemon reports an Action when it finishes, never when it starts,
+ * so the menu can only follow the Action stream: a Run's burst of short
+ * Actions keeps the state on continuously, while one long Action appears when
+ * it ends. The window is short enough that the Space's plain status returns
+ * once the work stops.
+ */
+function noteRemoteActionStart(controller) {
+  if (controller.daemon === undefined) return;
+  clearRemoteAction(controller);
+  /** @type {{ until: number, timer?: any }} */
+  const activity = { until: Number.POSITIVE_INFINITY };
+  controller.activity = activity;
+  ctx.installMenu();
+}
+
+function noteRemoteAction(controller) {
+  if (controller.daemon === undefined) return;
+  const window = remoteActionWindow();
+  clearRemoteAction(controller);
+  /** @type {{ until: number, timer?: any }} */
+  const activity = { until: Date.now() + window };
+  activity.timer = setTimeout(() => {
+    if (controller.activity !== activity) return;
+    clearTimeout(activity.timer);
+    controller.activity = undefined;
+    if (ctx.quitting !== true) ctx.installMenu();
+  }, window + 50);
+  activity.timer?.unref?.();
+  controller.activity = activity;
+  ctx.installMenu();
+}
+
+/**
+ * The status the native menu and tray show for one controller.
+ *
+ * A watched or controlled screen is a stronger, already explicit remote
+ * session, so it keeps its own wording. Remote work is named while the Space
+ * is otherwise idle.
+ */
+function computerStatusLabel(controller) {
+  if (controller.status === "Online" && controllerInUse(controller)) {
+    return `In use by ${computerUseName(controller)}`;
+  }
+  return controller.status;
+}
+
 /** The state the active Space's Local Computer menu item names. */
 function activeComputerState() {
   const key = ctx.rootActive || ctx.activeKey === ctx.LAUNCHER_KEY ? null : ctx.activeKey;
@@ -167,10 +251,11 @@ function activeComputerState() {
   return {
     key,
     label: ctx.labelFor(key),
-    status: controller.phase === "pairing" ? "Pairing" : controller.status,
+    status: controller.phase === "pairing" ? "Pairing" : computerStatusLabel(controller),
+    inUse: controllerInUse(controller),
     canConnect: pairable && !paired && !busy && state.error === null,
     canStart: paired && !busy && (pairable || ctx.localComputerWanted()),
-    canStop: busy,
+    canStop: busy || controllerInUse(controller),
   };
 }
 
@@ -182,6 +267,13 @@ function aggregateComputerStatus() {
   }
   if (controllers.some((controller) => controller.status === "Being watched remotely")) {
     return "Being watched remotely";
+  }
+  const working = controllers.filter(
+    (controller) => controller.status === "Online" && controllerInUse(controller),
+  );
+  if (working.length > 0) {
+    const names = [...new Set(working.map(computerUseName))];
+    return `In use by ${names.join(", ")}`;
   }
   const online = controllers.filter(ctx.controllerOnline).length;
   if (online > 0) return online === 1 ? "Online" : `Online (${online} Spaces)`;
@@ -198,6 +290,7 @@ function aggregateDriverState() {
 }
 
 function setControllerStatus(controller, status) {
+  if (status === "Offline") clearRemoteAction(controller);
   if (controller.status === status) return;
   controller.status = status;
   if (controller.phase !== "pairing") {
@@ -589,7 +682,7 @@ function startControllerDaemon(controller, spaceUrl) {
         NEHA_DESKTOP_SPACE_URL: spaceUrl,
         NEHA_DESKTOP_STOP_ON_EOF: "1",
         NEHA_LOG_FORMAT: "json",
-        NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug`,
+        NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug,${ACTION_TARGET}=debug`,
         ...invocation.env,
       },
       // Give the managed daemon its own Unix process group for forced teardown.
@@ -626,11 +719,21 @@ function startControllerDaemon(controller, spaceUrl) {
     process.stderr.write(`[computer:err] ${line}\n`);
     ctx.desktopLog.scope("computer").error(line);
     if (controller.daemon !== child) return;
+    const phase = localComputerActionPhase(line);
+    if (phase === "started") {
+      noteRemoteActionStart(controller);
+      return;
+    }
+    if (phase === "finished") {
+      noteRemoteAction(controller);
+      return;
+    }
     const status = localComputerStatus(line);
     if (status) ctx.setControllerStatus(controller, status);
   });
   const released = () => {
     if (controller.daemon !== child) return false;
+    clearRemoteAction(controller);
     controller.daemon = undefined;
     controller.phase = "offline";
     controller.status = "Offline";
@@ -1098,5 +1201,5 @@ function showLocalStartFailure(error) {
 // -------------------------------------------------------------------- choices ---
 
 
-  return { activeComputerState, aggregateComputerStatus, aggregateDriverState, beginLocalComputerPairing, computerController, computerWorkspaceFor, connectLocalComputer, connectLocalComputerFromMenu, controllerBusy, controllerDaemonLive, controllerOnline, emitComputerState, finishLocalComputerPairing, forgetComputerController, forgetOwnedPairing, installDriver, pairingCancelled, pairingFor, pairingKeyFor, pairingState, requestIsLive, requestTicket, restartControllerDaemon, resumeComputerControllers, resumeLocalComputer, runLocalComputer, runPairing, sessionCookieName, sessionIsLive, setControllerStatus, showLocalStartFailure, spaceOriginFor, stalePairing, startControllerDaemon, startLocalComputer, startLocalComputerFromMenu, stopAllLocalComputers, stopAllLocalComputersFromMenu, stopController, stopLocalComputerFromMenu, wait, waitForLocalComputerApproval, watchForLocalLogin, workspaceConflict, writeTicketFile };
+  return { activeComputerState, aggregateComputerStatus, aggregateDriverState, beginLocalComputerPairing, computerController, computerWorkspaceFor, connectLocalComputer, connectLocalComputerFromMenu, controllerBusy, controllerDaemonLive, controllerInUse, controllerOnline, emitComputerState, finishLocalComputerPairing, forgetComputerController, forgetOwnedPairing, installDriver, pairingCancelled, pairingFor, pairingKeyFor, pairingState, requestIsLive, requestTicket, restartControllerDaemon, resumeComputerControllers, resumeLocalComputer, runLocalComputer, runPairing, sessionCookieName, sessionIsLive, setControllerStatus, showLocalStartFailure, spaceOriginFor, stalePairing, startControllerDaemon, startLocalComputer, startLocalComputerFromMenu, stopAllLocalComputers, stopAllLocalComputersFromMenu, stopController, stopLocalComputerFromMenu, wait, waitForLocalComputerApproval, watchForLocalLogin, workspaceConflict, writeTicketFile };
 };

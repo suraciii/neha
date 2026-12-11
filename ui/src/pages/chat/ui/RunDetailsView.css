@@ -249,11 +249,30 @@
     white-space: nowrap;
   }
 
+  /* A call's identity: its tool, and under it the Computer it ran on. A Step
+   may reach more than one machine, so the label belongs to the call. */
+
+  .run-details__action-name {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 12rem;
+  }
+
   .run-details__tool {
     min-width: 0;
     max-width: 12rem;
     overflow: hidden;
     font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .run-details__computer {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-4);
     font-size: var(--text-sm);
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -505,6 +524,7 @@
       grid-template-columns: max-content minmax(0, 1fr) auto auto;
     }
 
+    .run-details__action-name,
     .run-details__tool {
       max-width: 6rem;
     }
