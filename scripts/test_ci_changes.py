@@ -113,6 +113,7 @@ def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:
     expected = set(DOMAINS)
     for path in (
         ".github/workflows/ci.yml",
+        ".github/workflows/cross-platform.yml",
         "Justfile",
         "scripts/verify.py",
         "scripts/ci_changes.py",
