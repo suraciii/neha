@@ -26,6 +26,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// The issuer name a Space writes beside a pairwise subject.
 pub const DELEGATED_ISSUER: &str = "neha-host";
 
+/// The default number of Accounts one Space invitation admits.
+pub const DEFAULT_SPACE_INVITATION_MAX_USES: u32 = 1;
+
 /// What the Control Plane knows about a signed-in Account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DelegatedIdentity {

@@ -31,7 +31,8 @@ use super::{OfflineDirectory, OfflineRoster, SpaceBackend, SpaceBackendError, of
 
 /// Reads and maintains cold Spaces in the shared PostgreSQL database.
 #[derive(Clone)]
-pub(crate) struct PgSpaceBackend {
+#[doc(hidden)]
+pub struct PgSpaceBackend {
     pool: PgPool,
     control_pool: PgPool,
     /// Cached once the schema 38 additive projection tables are observed,
@@ -162,7 +163,8 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
 }
 
 impl PgSpaceBackend {
-    pub(crate) fn new(pool: PgPool, control_pool: PgPool) -> Self {
+    #[doc(hidden)]
+    pub fn new(pool: PgPool, control_pool: PgPool) -> Self {
         Self {
             pool,
             control_pool,

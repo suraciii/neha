@@ -110,7 +110,8 @@ impl GatewayAuth {
 
 /// The proxy trust configuration of one listener.
 #[derive(Clone, Debug)]
-pub(crate) struct ProxyConfig {
+#[doc(hidden)]
+pub struct ProxyConfig {
     deployment: DeploymentMode,
     trusted: Option<TrustedProxies>,
     gateway: Option<GatewayAuth>,
@@ -119,7 +120,8 @@ pub(crate) struct ProxyConfig {
 impl ProxyConfig {
     /// Builds the loopback-only policy used by independently opened test runtimes.
     #[cfg(feature = "test-support")]
-    pub(crate) fn local_for_test() -> Self {
+    #[doc(hidden)]
+    pub fn local_for_test() -> Self {
         Self {
             deployment: DeploymentMode::Local,
             trusted: None,
@@ -129,8 +131,9 @@ impl ProxyConfig {
 
     /// Builds the loopback-only policy with a Gateway secret, for wake tests
     /// that must not switch the deployment to Cluster.
-    #[cfg(all(test, feature = "test-support"))]
-    pub(crate) fn local_with_gateway_for_test(secret: &str) -> Self {
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn local_with_gateway_for_test(secret: &str) -> Self {
         Self {
             deployment: DeploymentMode::Local,
             trusted: None,
@@ -142,7 +145,8 @@ impl ProxyConfig {
 
     /// Builds a signed Cluster policy without process-wide environment state.
     #[cfg(feature = "test-support")]
-    pub(crate) fn cluster_for_test(secret: &str, trusted: &str) -> Result<Self, String> {
+    #[doc(hidden)]
+    pub fn cluster_for_test(secret: &str, trusted: &str) -> Result<Self, String> {
         if secret.is_empty() {
             return Err("the test Gateway secret must not be empty".to_owned());
         }
@@ -163,14 +167,16 @@ impl ProxyConfig {
     }
 
     /// Signs one internal Gateway request when Gateway authentication is configured.
-    pub(crate) fn sign_internal(&self, method: &Method, uri: &Uri, host: &str) -> Option<String> {
+    #[doc(hidden)]
+    pub fn sign_internal(&self, method: &Method, uri: &Uri, host: &str) -> Option<String> {
         self.gateway
             .as_ref()
             .and_then(|gateway| gateway.sign(method, uri, host))
     }
 
     /// Reads the proxy and Gateway settings for one deployment mode.
-    pub(crate) fn from_env(deployment: DeploymentMode) -> Result<Self, String> {
+    #[doc(hidden)]
+    pub fn from_env(deployment: DeploymentMode) -> Result<Self, String> {
         let trusted = TrustedProxies::from_env_for(deployment)?;
         let gateway = GatewayAuth::from_env()?;
         if deployment.is_cluster() && gateway.is_none() {
@@ -185,7 +191,8 @@ impl ProxyConfig {
 
     /// Returns the deployment this policy was validated for.
     #[must_use]
-    pub(crate) fn deployment(&self) -> DeploymentMode {
+    #[doc(hidden)]
+    pub fn deployment(&self) -> DeploymentMode {
         self.deployment
     }
 
@@ -193,7 +200,8 @@ impl ProxyConfig {
     ///
     /// Without Gateway authentication, delegated Spaces keep their historical
     /// empty proxy list. A signed deployment shares the root listener's ranges.
-    pub(crate) fn for_delegated_space(&self) -> Self {
+    #[doc(hidden)]
+    pub fn for_delegated_space(&self) -> Self {
         if self.gateway.is_some() {
             self.clone()
         } else {
@@ -212,7 +220,8 @@ impl ProxyConfig {
     /// A loopback peer is not trusted by default. A process inside a sandbox
     /// shares the machine's loopback, so trusting it would let that process
     /// choose the address a sign-in attempt counts against.
-    pub(crate) fn client_ip(
+    #[doc(hidden)]
+    pub fn client_ip(
         &self,
         peer: IpAddr,
         method: &Method,
@@ -251,7 +260,8 @@ impl ProxyConfig {
 
     /// Returns whether an internal control request may pass the proxy gate.
     #[must_use]
-    pub(crate) fn internal_allowed(
+    #[doc(hidden)]
+    pub fn internal_allowed(
         &self,
         peer: IpAddr,
         method: &Method,

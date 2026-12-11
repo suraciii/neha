@@ -83,9 +83,8 @@ RUST_ROOT_FILES = {
 # and Cluster chaos on every main push and merge-queue group.
 CHAOS_CRATE_PREFIXES = (
     "crates/neha-gateway/",
+    "crates/neha-host/",
     "crates/neha-app/tests/chaos/",
-    "crates/neha-space/src/deployment/",
-    "crates/neha-space/src/hosting/",
     "crates/neha-space/src/postgres/",
     "crates/neha-space/src/schema/",
     "crates/neha-space/src/space_backend/",

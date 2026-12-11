@@ -4,9 +4,8 @@ mod browser_client;
 mod commands;
 mod identity;
 mod multiuser;
+#[cfg(feature = "postgres")]
 mod postgres_cluster;
-mod postgres_hosting_takeover;
-mod postgres_stateless_host;
 mod search;
 mod server;
 mod state_public;

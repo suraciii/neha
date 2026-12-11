@@ -80,7 +80,8 @@ impl SpaceServer {
     /// Returns whether a session still signs its account in, without marking
     /// it seen. Callers that have the original credential use the source-aware
     /// method below; this compatibility path treats the id as a Host Session.
-    pub(crate) async fn session_exists(&self, account: Id, session: Id) -> Result<bool, ApiError> {
+    #[doc(hidden)]
+    pub async fn session_exists(&self, account: Id, session: Id) -> Result<bool, ApiError> {
         self.host_session_active(account, session, DelegatedCredentialSource::HostSession)
             .await
     }
@@ -101,7 +102,8 @@ impl SpaceServer {
 
     /// Returns whether the exact credential that admitted a Session is live,
     /// and marks its Host Session seen.
-    pub(crate) async fn session_is_live_with_source(
+    #[doc(hidden)]
+    pub async fn session_is_live_with_source(
         &self,
         account: Id,
         session: &Session,
@@ -160,7 +162,8 @@ impl SpaceServer {
     }
 
     /// Returns the live Session identifiers this Space admits for one Account.
-    pub(crate) async fn live_session_ids(&self, account: Id) -> Result<HashSet<Id>, ApiError> {
+    #[doc(hidden)]
+    pub async fn live_session_ids(&self, account: Id) -> Result<HashSet<Id>, ApiError> {
         let subject = self
             .identity
             .delegated_subject(account)
@@ -182,7 +185,8 @@ impl SpaceServer {
     }
 
     /// Returns every live Session identifier this Space admits.
-    pub(crate) async fn all_live_session_ids(&self) -> Result<HashSet<Id>, ApiError> {
+    #[doc(hidden)]
+    pub async fn all_live_session_ids(&self) -> Result<HashSet<Id>, ApiError> {
         let sessions = self
             .authority
             .all_live_sessions(&self.space_id)
@@ -285,17 +289,16 @@ impl SpaceServer {
 
     /// Drops a session the hosting layer ended and tells every long-lived
     /// reader in this Space to stop.
-    pub(crate) async fn end_delegated_session(&self, session: Id) {
+    #[doc(hidden)]
+    pub async fn end_delegated_session(&self, session: Id) {
         let _ = self.revocations.send(session);
     }
 
     /// Ends every local session and push device of one delegated Account.
     /// Returns whether push cleanup is still pending after sockets were
     /// revoked and the rest of the leave can proceed.
-    pub(crate) async fn end_delegated_sessions(
-        self: &Arc<Self>,
-        account: Id,
-    ) -> Result<bool, ApiError> {
+    #[doc(hidden)]
+    pub async fn end_delegated_sessions(self: &Arc<Self>, account: Id) -> Result<bool, ApiError> {
         // Revoke command sockets before any cleanup that can wait on a screen
         // guard or a Record append. A stalled release must not leave a departed
         // Member's command socket usable while cleanup is pending.
@@ -329,7 +332,8 @@ impl SpaceServer {
     }
 
     /// Disposes of the local resources one delegated Member left behind.
-    pub(crate) async fn remove_delegated_member(
+    #[doc(hidden)]
+    pub async fn remove_delegated_member(
         &self,
         subject: &str,
         generation: i64,
@@ -341,7 +345,8 @@ impl SpaceServer {
     ///
     /// A retried call answers the Membership the subject already owns, so a
     /// create repaired after a crash makes no second owner.
-    pub(crate) async fn provision_delegated_owner(
+    #[doc(hidden)]
+    pub async fn provision_delegated_owner(
         &self,
         subject: &str,
         display_name: &str,
@@ -354,7 +359,8 @@ impl SpaceServer {
     ///
     /// A retried call answers the Membership already bound to the subject, so
     /// finishing a handoff after a transient failure makes no second Member.
-    pub(crate) async fn provision_delegated_member(
+    #[doc(hidden)]
+    pub async fn provision_delegated_member(
         &self,
         subject: &str,
         display_name: &str,

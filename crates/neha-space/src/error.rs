@@ -34,7 +34,8 @@ impl ApiError {
     }
 
     /// Returns the text a client reads.
-    pub(crate) fn message(&self) -> &str {
+    #[doc(hidden)]
+    pub fn message(&self) -> &str {
         &self.message
     }
 
@@ -95,7 +96,8 @@ impl ApiError {
         )
     }
 
-    pub(crate) fn code(&self) -> ErrorCode {
+    #[doc(hidden)]
+    pub fn code(&self) -> ErrorCode {
         self.code
     }
 

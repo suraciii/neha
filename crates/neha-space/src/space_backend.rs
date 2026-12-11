@@ -30,18 +30,21 @@ use crate::state::{GroupMemberView, State};
 use crate::store::Store;
 
 #[cfg(feature = "postgres")]
-pub(crate) mod postgres;
+#[doc(hidden)]
+pub mod postgres;
 
 /// The offline directory facts the hosting layer reconciles.
 #[derive(Clone, Debug)]
-pub(crate) struct OfflineDirectory {
+#[doc(hidden)]
+pub struct OfflineDirectory {
     /// Local Account ids and the roles the Record gives them.
-    pub(crate) roles: Vec<(Id, Role)>,
+    pub roles: Vec<(Id, Role)>,
     /// Delegated subject to local Account id for the hosting issuer.
-    pub(crate) accounts: HashMap<String, Id>,
+    pub accounts: HashMap<String, Id>,
     /// The certified roster watermark read atomically with `roles`, when
     /// `space_entities` is current and trusted.
-    pub(crate) roster_seq: Option<Seq>,
+    #[doc(hidden)]
+    pub roster_seq: Option<Seq>,
 }
 
 /// Decoded offline roster built from `space_entities` (`user` + `space_settings`).
@@ -178,7 +181,8 @@ pub(crate) fn offline_marker_seq(metadata: &ProjectionMetadata) -> Option<Seq> {
 
 /// Offline Space access failed.
 #[derive(Debug, Error)]
-pub(crate) enum SpaceBackendError {
+#[doc(hidden)]
+pub enum SpaceBackendError {
     /// The Space has no local directory.
     #[error("the Space directory is unavailable")]
     DirectoryUnavailable,
@@ -200,7 +204,8 @@ pub(crate) enum SpaceBackendError {
 }
 
 /// The operations hosting needs without opening a Space runtime.
-pub(crate) trait SpaceBackend: Send + Sync {
+#[doc(hidden)]
+pub trait SpaceBackend: Send + Sync {
     /// Returns whether one Space has a usable local directory.
     fn directory_available(
         &self,
@@ -260,13 +265,15 @@ pub(crate) trait SpaceBackend: Send + Sync {
 
 /// The SQLite implementation of offline Space access.
 #[derive(Clone, Debug)]
-pub(crate) struct SqliteSpaceBackend {
+#[doc(hidden)]
+pub struct SqliteSpaceBackend {
     spaces_root: PathBuf,
 }
 
 impl SqliteSpaceBackend {
     /// Creates the backend for `spaces/` under a hosting root.
-    pub(crate) fn new(spaces_root: PathBuf) -> Self {
+    #[doc(hidden)]
+    pub fn new(spaces_root: PathBuf) -> Self {
         Self { spaces_root }
     }
 

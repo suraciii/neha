@@ -174,25 +174,18 @@ const core = {
   "connect.waiting.hint": "On the computer that is signed in to this Space, approve this code.",
   "connect.waiting.title": "Waiting for approval",
   "desktop.error.local": "The local Space could not start. Check the desktop logs.",
-  "desktop.fine": "The desktop app uses the same Space and the same sign-in as the web client.",
-  "desktop.isolated.savedFailed": "The setting could not be saved.",
-  "desktop.isolated.savedNote":
-    "Isolated Hosted Computers keep their files in Docker Workspaces; this computer's Hosted Computer files stay where they are. Switching backends does not move files between them.",
-  "desktop.isolated.savedText":
-    "Changes apply the next time this Local Space starts. A running Local Space keeps the backend it started with.",
-  "desktop.isolated.savedTitle": "Local Space settings",
-  "desktop.isolated.text":
-    "Each Bot gets its own container with a Screen and a browser, apart from this computer's files. Needs a Docker-compatible engine such as Docker Engine, Docker Desktop, OrbStack, or Colima; the first Bot downloads its container.",
-  "desktop.isolated.title": "Use isolated Hosted Computers (Docker)",
+  "desktop.local.desc":
+    "Run a private Space here. Bots work inside this computer's safety fence using folders you allow.",
+  "desktop.local.safetyLabel": "How the safety fence works",
+  "desktop.local.safetyTitle": "Local Computer safety fence",
+  "desktop.local.start": "Start on this computer",
   "desktop.local.title": "This computer",
-  "desktop.localComputer.hostedNote":
-    "A Local Space on this computer has no built-in Hosted Computer. Turn on Local Computer so its Bots can run commands and use files here, or turn on isolated Hosted Computers to run them in containers.",
   "desktop.localComputer.text":
     "Commands run under this platform's Local Computer fence. A Bot reads only its own Workspace directory, the folders you grant, the selected toolchain, and the system runtime; your home directory stays unreadable, and file tools write only granted folders.",
-  "desktop.localComputer.title": "Also use this computer's Local Computer",
-  "desktop.or": "or",
-  "desktop.remote.hint": "Use the address your Space Admin gave you.",
+  "desktop.remote.desc": "Open a Hosted Space with the address or invite link from your team.",
+  "desktop.remote.title": "Connect to a Space",
   "desktop.remoteAccess.advanced": "Advanced",
+  "desktop.remoteAccess.back": "Back",
   "desktop.remoteAccess.cloudflared": "Cloudflare Tunnel",
   "desktop.remoteAccess.cloudflaredNote":
     "The address changes on restart; use it for temporary trials.",
@@ -214,6 +207,7 @@ const core = {
   "desktop.remoteAccess.proxiesHint":
     "Addresses allowed to set the forwarded headers. The default trusts this computer's loopback.",
   "desktop.remoteAccess.quitNote": "Keep the Neha window open while a phone uses the Space.",
+  "desktop.remoteAccess.reset": "Reset",
   "desktop.remoteAccess.save": "Save Remote Access",
   "desktop.remoteAccess.saved": "Saved.",
   "desktop.remoteAccess.savedRestart": "Applied; the Local Space is restarting.",
@@ -222,6 +216,8 @@ const core = {
   "desktop.remoteAccess.security.title": "Before the first phone connects",
   "desktop.remoteAccess.ssh": "SSH",
   "desktop.remoteAccess.sshNote": "Forwards the same port through an SSH host you already use.",
+  "desktop.remoteAccess.statusOff": "Off",
+  "desktop.remoteAccess.statusOn": "On",
   "desktop.remoteAccess.tailscale": "Tailscale",
   "desktop.remoteAccess.tailscaleNote":
     "Tailnet-only; do not use Funnel. Enable HTTPS certificates once.",
@@ -239,12 +235,11 @@ const core = {
   "desktop.remoteAccess.tunnel": "Run a tunnel",
   "desktop.remoteAccess.tunnelHint":
     "Choose one. Any tunnel that reaches the port above and forwards the original Host header works.",
-  "desktop.spaces.hint": "Open a Space, or add another one.",
-  "desktop.spaces.hint.empty": "Add the address of a Space you already run.",
   "desktop.spaces.title": "Your Spaces",
   "desktop.starting": "Starting…",
   "desktop.thisComputer.text": "Start a private Space here.",
   "desktop.unavailable": "Open Neha from the desktop app to choose a Space.",
+  "desktop.welcome.title": "Get started with Neha",
   "desktop.update.check": "Check for updates",
   "desktop.update.checking": "Checking for updates…",
   "desktop.update.available": "Neha v{version} is available",

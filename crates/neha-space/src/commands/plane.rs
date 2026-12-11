@@ -64,9 +64,12 @@ pub use crate::space_backend::DepartureImpact;
 /// tool therefore calls the real command handlers instead of duplicating their
 /// validation, locks, or event writes.
 pub struct CommandPlane {
-    pub(crate) store: Arc<ProjectedStore>,
-    pub(crate) state: crate::state::SharedState,
-    pub(crate) runtime: SharedRuntime,
+    #[doc(hidden)]
+    pub store: Arc<ProjectedStore>,
+    #[doc(hidden)]
+    pub state: crate::state::SharedState,
+    #[doc(hidden)]
+    pub runtime: SharedRuntime,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
     /// The path root of a process-local Hosted Computer; absent when a
@@ -76,35 +79,50 @@ pub struct CommandPlane {
     /// deployment refuses `stdio` servers.
     pub(crate) local_plugins: Option<LocalPluginRoot>,
     pub(crate) blobs: Arc<Blobs>,
-    pub(crate) secrets: Arc<Secrets>,
-    pub(crate) identity: Identity,
-    pub(crate) links: Arc<ComputerLinks>,
-    pub(crate) screens: Arc<Screens>,
+    #[doc(hidden)]
+    pub secrets: Arc<Secrets>,
+    #[doc(hidden)]
+    pub identity: Identity,
+    #[doc(hidden)]
+    pub links: Arc<ComputerLinks>,
+    #[doc(hidden)]
+    pub screens: Arc<Screens>,
     pub(crate) presence: Presence,
     pub(crate) pairings: tokio::sync::Mutex<PairingAttempts>,
     /// The command-plane locks, in the one global order.
     pub(crate) locks: Arc<Locks>,
-    pub(crate) worker_runtime: Option<Arc<WorkerRuntime>>,
+    #[doc(hidden)]
+    pub worker_runtime: Option<Arc<WorkerRuntime>>,
     /// Bills worker-backed Hosted Computer sessions; absent when the Space runs
     /// no Workers (Local, or a deployment with Hosted Computers disabled).
     pub(crate) compute_meter: Option<Arc<crate::compute_meter::ComputeMeter>>,
     /// The Control Plane Hosted Compute policy seam, when a Hosting process
     /// owns this Space's billing configuration.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub(crate) hosted_compute: Option<Arc<dyn HostedComputePricing>>,
     pub(crate) mcp_tools: McpToolsCache,
-    pub(crate) runs: Arc<RunQueue>,
-    pub(crate) expiry: Expiry,
-    pub(crate) standing: Arc<StandingControl>,
-    pub(crate) events: broadcast::Sender<neha::record::Event>,
-    pub(crate) fanout: Arc<FanoutRouter>,
-    pub(crate) revocations: broadcast::Sender<Id>,
-    pub(crate) catalog: Arc<CatalogStore>,
+    #[doc(hidden)]
+    pub runs: Arc<RunQueue>,
+    #[doc(hidden)]
+    pub expiry: Expiry,
+    #[doc(hidden)]
+    pub standing: Arc<StandingControl>,
+    #[doc(hidden)]
+    pub events: broadcast::Sender<neha::record::Event>,
+    #[doc(hidden)]
+    pub fanout: Arc<FanoutRouter>,
+    #[doc(hidden)]
+    pub revocations: broadcast::Sender<Id>,
+    #[doc(hidden)]
+    pub catalog: Arc<CatalogStore>,
     pub(crate) package_indexes: PackageIndexCache,
     pub(crate) signins: tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
-    pub(crate) oauth: OAuthClient,
+    #[doc(hidden)]
+    pub oauth: OAuthClient,
     pub(crate) authority: Arc<dyn SessionAuthority>,
     pub(crate) directory: Arc<dyn SpaceDirectory>,
-    pub(crate) space_id: String,
+    #[doc(hidden)]
+    pub space_id: String,
     /// Deployment hosted Models and Space credit accounting, when this Space
     /// runs under a Control Plane that hosts Models.
     pub(crate) models: Option<Arc<dyn DelegatedModels>>,
@@ -140,7 +158,8 @@ impl CommandPlane {
     }
 
     /// Counts what leaving disposes, without naming any private resource.
-    pub(crate) fn departure_impact(&self, account: Id) -> Result<DepartureImpact, ApiError> {
+    #[doc(hidden)]
+    pub fn departure_impact(&self, account: Id) -> Result<DepartureImpact, ApiError> {
         let state = self
             .state
             .read()

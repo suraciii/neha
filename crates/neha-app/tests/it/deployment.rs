@@ -73,7 +73,7 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     assert_eq!(manifest["neha_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         manifest["host_schema_version"],
-        neha_space::hosting::HOST_SCHEMA_VERSION
+        neha_host::hosting::HOST_SCHEMA_VERSION
     );
     assert_eq!(manifest["space_schema_version"], neha_space::SCHEMA_VERSION);
     assert_eq!(manifest["space_count"], 1);

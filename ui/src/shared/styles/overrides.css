@@ -20,7 +20,11 @@
   html[lang="zh-CN"] .chat__titles h1,
   html[lang="zh-CN"] .page__titles h1,
   html[lang="zh-CN"] .chat__empty h2,
-  html[lang="zh-CN"] .select-chat h2 {
+  html[lang="zh-CN"] .select-chat h2,
+  html[lang="zh-CN"] .launcher__welcome-title,
+  html[lang="zh-CN"] .launcher__card h2,
+  html[lang="zh-CN"] .desktop__option-title,
+  html[lang="zh-CN"] .desktop__remote-title {
     letter-spacing: 0;
   }
 }

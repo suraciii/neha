@@ -5,6 +5,7 @@ members = [
     "crates/neha-app",
     "crates/neha-computer",
     "crates/neha-gateway",
+    "crates/neha-host",
     "crates/neha-host-api",
     "crates/neha-loop",
     "crates/neha-mcp",
