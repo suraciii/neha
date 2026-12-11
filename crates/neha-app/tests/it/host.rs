@@ -256,9 +256,16 @@ fn host_router(host: Host) -> Router {
                     "address_mode": "subdomain",
                     "require_email": true,
                     "email_delivery": false,
+                    "email_otp_enabled": false,
+                    "registration_mode": "invite_only",
+                    "default_space_quota": 1,
+                    "passkey_enabled": false,
                     "default_space_id": null,
                     "root_origin": host.origin,
                     "domain": "localhost",
+                    "origin": host.origin,
+                    "email_verification": false,
+                    "account": null,
                 }))
             }),
         )
@@ -325,9 +332,15 @@ async fn host_me(headers: HeaderMap) -> Json<Value> {
     Json(json!({
         "id": if member { MEMBER_ACCOUNT } else { OWNER_ACCOUNT },
         "email": if member { "member@example.com" } else { "owner@example.com" },
+        "username": null,
+        "email_verified": true,
         "display_name": if member { "Member" } else { "Owner" },
         "is_operator": !member,
         "space_quota": 3,
+        "status": "active",
+        "created_at": CREATED_AT,
+        "has_authenticator": false,
+        "has_password": true,
     }))
 }
 
@@ -340,7 +353,11 @@ async fn host_spaces(State(host): State<Host>) -> Json<Value> {
                 "id": space.id,
                 "address": space.address,
                 "name": space.name,
+                "owner_account_id": OWNER_ACCOUNT,
                 "status": space.status,
+                "created_at": CREATED_AT,
+                "deleted_at": null,
+                "role": "owner",
                 "url": host.space_base,
             }))
             .collect::<Vec<_>>(),
@@ -367,7 +384,10 @@ async fn host_create(State(host): State<Host>, Json(body): Json<Value>) -> Json<
             "id": space.id,
             "address": space.address,
             "name": space.name,
+            "owner_account_id": OWNER_ACCOUNT,
             "status": space.status,
+            "created_at": CREATED_AT,
+            "deleted_at": null,
             "url": host.space_base,
         },
     }))
@@ -474,6 +494,7 @@ async fn host_admin_usage(State(host): State<Host>, RawQuery(query): RawQuery) -
     };
     Json(json!({
         "period": "month",
+        "kind": kind,
         "total_cost_micro_usd": model + compute,
         "model_cost_micro_usd": model,
         "compute_cost_micro_usd": compute,
@@ -482,6 +503,14 @@ async fn host_admin_usage(State(host): State<Host>, RawQuery(query): RawQuery) -
         "cache_savings_micro_usd": 0,
         "calls": 2,
         "active_remaining_exposure_micro_usd": 0,
+        "usage": {
+            "uncached_input": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "output": 0,
+            "reasoning": 0,
+        },
+        "daily": [],
         "by_space": [],
         "by_computer": [],
         "by_model": [],
@@ -572,11 +601,14 @@ fn admin_account_json(account: &Account) -> Value {
     json!({
         "id": account.id,
         "email": account.email,
+        "username": null,
+        "email_verified": true,
         "display_name": account.display_name,
         "is_operator": account.is_operator,
         "space_quota": account.space_quota,
         "status": account.status,
         "created_at": account.created_at,
+        "has_authenticator": false,
     })
 }
 
@@ -612,7 +644,7 @@ async fn host_invitations(State(host): State<Host>, headers: HeaderMap) -> Respo
             .map(|invitation| json!({
                 "id": invitation.id,
                 "quota": invitation.quota,
-                "created_by": "operator-account",
+                "created_by": OWNER_ACCOUNT,
                 "created_at": invitation.created_at,
                 "expires_at": invitation.expires_at,
                 "used_at": invitation.used_at,
@@ -654,11 +686,12 @@ async fn host_invite(
         "invitation": {
             "id": id,
             "quota": quota,
-            "created_by": "operator-account",
+            "created_by": OWNER_ACCOUNT,
             "created_at": CREATED_AT,
             "expires_at": EXPIRES_AT,
             "used_at": null,
             "used_by": null,
+            "expires": false,
         },
     }))
     .into_response()
@@ -702,14 +735,18 @@ async fn host_accept(
         return host_refused();
     };
     invitation.used_at = Some(ACCEPTED_AT);
-    invitation.used_by = Some("existing-account".to_owned());
+    invitation.used_by = Some(MEMBER_ACCOUNT.to_owned());
     Json(json!({
         "account": {
-            "id": "existing-account",
+            "id": MEMBER_ACCOUNT,
             "email": "member@example.com",
+            "username": null,
+            "email_verified": true,
             "display_name": "Member",
             "is_operator": is_operator,
             "space_quota": invitation.quota,
+            "status": "active",
+            "created_at": CREATED_AT,
         },
         "consumed": true,
     }))
@@ -2793,6 +2830,8 @@ async fn space_leave_spaces(State(host): State<SpaceLeaveHost>, headers: HeaderM
             "name": "Work",
             "owner_account_id": OWNER_ACCOUNT,
             "status": "active",
+            "created_at": CREATED_AT,
+            "deleted_at": null,
             "url": host.origin,
         }],
     }))
@@ -3034,19 +3073,27 @@ fn space_member_router(host: SpaceMemberHost) -> Router {
 async fn space_member_list(State(host): State<SpaceMemberHost>, headers: HeaderMap) -> Response {
     host.record("GET", "/api/space/members", &headers).await;
     Json(json!([{
-        "local_user_id": "owner-local",
-        "account_id": "owner-account",
+        "local_user_id": "01900000-0000-7000-8000-0000000000aa",
+        "account_id": OWNER_ACCOUNT,
         "email": "owner@example.com",
+        "username": null,
         "display_name": "Owner",
         "role": "owner",
+        "joined_at": CREATED_AT,
         "is_owner": true,
+        "is_operator": true,
+        "has_authenticator": false,
     }, {
         "local_user_id": host.member_id,
-        "account_id": "member-account",
+        "account_id": MEMBER_ACCOUNT,
         "email": "member@example.com",
+        "username": null,
         "display_name": "Member",
         "role": "member",
+        "joined_at": CREATED_AT,
         "is_owner": false,
+        "is_operator": false,
+        "has_authenticator": false,
     }]))
     .into_response()
 }

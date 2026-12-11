@@ -2,9 +2,10 @@
 
 use std::io::{BufRead, IsTerminal as _, Write};
 
-use crate::host::{self, HostCredential, HostSpace};
+use crate::host::{self, HostCredential};
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
+use neha_space::hosting::SpaceView;
 
 #[derive(Subcommand)]
 pub(super) enum SpaceCommand {
@@ -121,15 +122,8 @@ async fn open(target: &str) -> Result<()> {
     if let Some(saved) = credential.space(target).cloned() {
         let selected = host::space_credential(
             &credential,
-            &HostSpace {
-                id: saved.id.clone(),
-                address: saved.address.clone(),
-                name: saved.name.clone(),
-                owner_account_id: String::new(),
-                status: "active".to_owned(),
-                role: saved.role.clone(),
-                url: Some(saved.url.clone()),
-            },
+            saved.id.parse().context("the saved Space id is invalid")?,
+            &saved.address,
         )
         .await?;
         if let Some(entry) = credential
@@ -148,26 +142,30 @@ async fn open(target: &str) -> Result<()> {
     }
     let spaces = refresh_spaces(&mut credential).await?;
     let space = pick_from(&spaces, target)?;
-    if space.status != "active" {
-        bail!("{} is not active yet; try again in a moment", space.address);
+    if space.space.status != "active" {
+        bail!(
+            "{} is not active yet; try again in a moment",
+            space.space.address
+        );
     }
-    let selected = host::space_credential(&credential, space).await?;
+    let selected =
+        host::space_credential(&credential, space.space.id, &space.space.address).await?;
     if let Some(saved) = credential
         .spaces
         .iter_mut()
-        .find(|saved| saved.id == space.id)
+        .find(|saved| saved.id == space.space.id.to_string())
     {
         saved.local_user_id = Some(selected.account.id.to_string());
     }
-    credential.space_id = Some(space.id.clone());
+    credential.space_id = Some(space.space.id.to_string());
     credential.save()?;
-    println!("Now using {} ({}).", space.name, space.address);
+    println!("Now using {} ({}).", space.space.name, space.space.address);
     Ok(())
 }
 
-async fn refresh_spaces(credential: &mut HostCredential) -> Result<Vec<HostSpace>> {
+async fn refresh_spaces(credential: &mut HostCredential) -> Result<Vec<SpaceView>> {
     let spaces = host::spaces(credential).await?;
-    if spaces.iter().all(|space| space.url.is_some()) {
+    if spaces.iter().all(|space| !space.url.is_empty()) {
         host::populate_known_spaces(credential, &spaces);
         return Ok(spaces);
     }
@@ -180,16 +178,16 @@ async fn rename(target: &str, name: &str) -> Result<()> {
     let mut credential = HostCredential::load()?;
     let spaces = refresh_spaces(&mut credential).await?;
     let space = pick_from(&spaces, target)?;
-    host::rename(&credential, &space.id, name).await?;
+    host::rename(&credential, &space.space.id.to_string(), name).await?;
     if let Some(saved) = credential
         .spaces
         .iter_mut()
-        .find(|saved| saved.id == space.id)
+        .find(|saved| saved.id == space.space.id.to_string())
     {
         saved.name = name.trim().to_owned();
     }
     credential.save()?;
-    println!("Renamed {} to {}.", space.address, name.trim());
+    println!("Renamed {} to {}.", space.space.address, name.trim());
     Ok(())
 }
 
@@ -202,14 +200,16 @@ async fn leave(target: &str, yes: bool) -> Result<()> {
     let mut credential = HostCredential::load()?;
     let spaces = refresh_spaces(&mut credential).await?;
     let space = pick_from(&spaces, target)?;
-    if space.owner_account_id == credential.account.id {
+    if space.space.owner_account_id == credential.account.id {
         bail!(
             "the Space Owner cannot leave {} ({})",
-            crate::cli::escape_text(&space.name),
-            crate::cli::escape_text(&space.address)
+            crate::cli::escape_text(&space.space.name),
+            crate::cli::escape_text(&space.space.address)
         );
     }
-    let impact = host::leave_impact(&credential, &space.id).await.ok();
+    let impact = host::leave_impact(&credential, &space.space.id.to_string())
+        .await
+        .ok();
     {
         let stdout = std::io::stdout();
         let mut output = stdout.lock();
@@ -223,19 +223,26 @@ async fn leave(target: &str, yes: bool) -> Result<()> {
         if !yes {
             let stdin = std::io::stdin();
             let mut input = stdin.lock();
-            confirm_space_leave(space, &mut input, &mut output)?;
+            confirm_space_leave(
+                &space.space.name,
+                &space.space.address,
+                &mut input,
+                &mut output,
+            )?;
         }
     }
-    let cleanup_pending = host::leave_space(&credential, &space.id).await?;
-    credential.spaces.retain(|saved| saved.id != space.id);
-    if credential.space_id.as_deref() == Some(space.id.as_str()) {
+    let cleanup_pending = host::leave_space(&credential, &space.space.id.to_string()).await?;
+    credential
+        .spaces
+        .retain(|saved| saved.id != space.space.id.to_string());
+    if credential.space_id.as_deref() == Some(space.space.id.to_string().as_str()) {
         credential.space_id = None;
     }
     credential.save()?;
     println!(
         "Left {} ({}).",
-        crate::cli::escape_text(&space.name),
-        crate::cli::escape_text(&space.address)
+        crate::cli::escape_text(&space.space.name),
+        crate::cli::escape_text(&space.space.address)
     );
     println!("Your access and sessions in that Space have ended; your other Spaces are unchanged.");
     if cleanup_pending {
@@ -260,52 +267,62 @@ async fn delete(target: &str, name: Option<&str>) -> Result<()> {
     let mut credential = HostCredential::load()?;
     let spaces = refresh_spaces(&mut credential).await?;
     let space = pick_from(&spaces, target)?;
-    if space.owner_account_id != credential.account.id {
+    if space.space.owner_account_id != credential.account.id {
         bail!(
             "only the Owner can delete {} ({}); this Account is not its Owner",
-            crate::cli::escape_text(&space.name),
-            crate::cli::escape_text(&space.address)
+            crate::cli::escape_text(&space.space.name),
+            crate::cli::escape_text(&space.space.address)
         );
     }
     match name {
-        Some(name) => confirm_space_name(name, space)?,
+        Some(name) => confirm_space_name(name, &space.space.name)?,
         None => {
             let stdin = std::io::stdin();
             let mut input = stdin.lock();
             let stdout = std::io::stdout();
             let mut output = stdout.lock();
-            confirm_space_delete(space, &mut input, &mut output)?;
+            confirm_space_delete(
+                &space.space.name,
+                &space.space.address,
+                &mut input,
+                &mut output,
+            )?;
         }
     }
-    host::delete_space(&credential, &space.id, &space.name).await?;
-    credential.spaces.retain(|saved| saved.id != space.id);
-    if credential.space_id.as_deref() == Some(space.id.as_str()) {
+    host::delete_space(&credential, &space.space.id.to_string(), &space.space.name).await?;
+    credential
+        .spaces
+        .retain(|saved| saved.id != space.space.id.to_string());
+    if credential.space_id.as_deref() == Some(space.space.id.to_string().as_str()) {
         credential.space_id = None;
     }
     credential.save()?;
     println!(
         "Deleted {} ({}).",
-        crate::cli::escape_text(&space.name),
-        crate::cli::escape_text(&space.address)
+        crate::cli::escape_text(&space.space.name),
+        crate::cli::escape_text(&space.space.address)
     );
     println!("Its Space quota was released.");
     println!("Its data will be permanently removed after 7 days.");
     println!(
         "Its address {} is permanently sealed and cannot be reused.",
-        crate::cli::escape_text(&space.address)
+        crate::cli::escape_text(&space.space.address)
     );
     Ok(())
 }
 
-fn pick_from<'a>(spaces: &'a [HostSpace], target: &str) -> Result<&'a HostSpace> {
+fn pick_from<'a>(spaces: &'a [SpaceView], target: &str) -> Result<&'a SpaceView> {
     let target = target.trim();
     if let Some(space) = spaces
         .iter()
-        .find(|space| space.id == target || space.address == target)
+        .find(|space| space.space.id.to_string() == target || space.space.address == target)
     {
         return Ok(space);
     }
-    let named: Vec<_> = spaces.iter().filter(|space| space.name == target).collect();
+    let named: Vec<_> = spaces
+        .iter()
+        .filter(|space| space.space.name == target)
+        .collect();
     match named.as_slice() {
         [space] => return Ok(space),
         [] => {}
@@ -313,7 +330,7 @@ fn pick_from<'a>(spaces: &'a [HostSpace], target: &str) -> Result<&'a HostSpace>
     }
     let names = spaces
         .iter()
-        .map(|space| space.address.as_str())
+        .map(|space| space.space.address.as_str())
         .collect::<Vec<_>>()
         .join(", ");
     bail!("no Space named {target}; choose one of: {names}")
@@ -374,15 +391,16 @@ fn write_departure_count(
 
 /// Prints what leaving removes and accepts only an explicit confirmation.
 fn confirm_space_leave(
-    space: &HostSpace,
+    name: &str,
+    address: &str,
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<()> {
     writeln!(
         output,
         "Leave {} ({})?",
-        crate::cli::escape_text(&space.name),
-        crate::cli::escape_text(&space.address)
+        crate::cli::escape_text(name),
+        crate::cli::escape_text(address)
     )?;
     writeln!(
         output,
@@ -400,7 +418,7 @@ fn confirm_space_leave(
     }
     let answer = answer.strip_suffix('\n').unwrap_or(&answer);
     let answer = answer.strip_suffix('\r').unwrap_or(answer);
-    if answer != space.name && !answer.eq_ignore_ascii_case("yes") {
+    if answer != name && !answer.eq_ignore_ascii_case("yes") {
         bail!("Space leaving is not confirmed: answer yes or type the exact Space name");
     }
     Ok(())
@@ -408,15 +426,16 @@ fn confirm_space_leave(
 
 /// Prints what deletion removes and asks for the exact Space name.
 fn confirm_space_delete(
-    space: &HostSpace,
+    name: &str,
+    address: &str,
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<()> {
     writeln!(
         output,
         "Delete {} ({})?",
-        crate::cli::escape_text(&space.name),
-        crate::cli::escape_text(&space.address)
+        crate::cli::escape_text(name),
+        crate::cli::escape_text(address)
     )?;
     writeln!(
         output,
@@ -430,16 +449,16 @@ fn confirm_space_delete(
     }
     let answer = answer.strip_suffix('\n').unwrap_or(&answer);
     let answer = answer.strip_suffix('\r').unwrap_or(answer);
-    confirm_space_name(answer, space)
+    confirm_space_name(answer, name)
 }
 
 /// Accepts only the Space's exact name as confirmation.
-fn confirm_space_name(name: &str, space: &HostSpace) -> Result<()> {
-    if name != space.name {
+fn confirm_space_name(name: &str, space_name: &str) -> Result<()> {
+    if name != space_name {
         bail!(
             "the name {} does not exactly match {}; the Space was not deleted",
             crate::cli::escape_text(name),
-            crate::cli::escape_text(&space.name)
+            crate::cli::escape_text(space_name)
         );
     }
     Ok(())
@@ -451,19 +470,10 @@ mod tests {
 
     use super::{SpaceCommand, confirm_space_delete, confirm_space_leave, confirm_space_name};
     use crate::cli::{Cli, Top};
-    use crate::host::HostSpace;
 
-    fn space() -> HostSpace {
-        HostSpace {
-            id: "space-id".to_owned(),
-            address: "work".to_owned(),
-            name: "Work".to_owned(),
-            owner_account_id: "owner-account".to_owned(),
-            status: "active".to_owned(),
-            role: None,
-            url: None,
-        }
-    }
+    /// The name and address the confirmations read.
+    const NAME: &str = "Work";
+    const ADDRESS: &str = "work";
 
     #[test]
     fn space_lifecycle_commands_parse_without_the_retired_aliases() {
@@ -488,9 +498,8 @@ mod tests {
 
     #[test]
     fn interactive_space_delete_requires_the_exact_name() {
-        let space = space();
         let mut output = Vec::new();
-        confirm_space_delete(&space, &mut "Work\r\n".as_bytes(), &mut output).unwrap();
+        confirm_space_delete(NAME, ADDRESS, &mut "Work\r\n".as_bytes(), &mut output).unwrap();
         let prompted = String::from_utf8(output).unwrap();
         assert!(
             prompted.contains("Type the Space name to confirm"),
@@ -500,7 +509,8 @@ mod tests {
         assert!(prompted.contains("address stays sealed"), "{prompted}");
         for answer in ["work\n", " Work \n", "yes\n", ""] {
             assert!(
-                confirm_space_delete(&space, &mut answer.as_bytes(), &mut Vec::new()).is_err(),
+                confirm_space_delete(NAME, ADDRESS, &mut answer.as_bytes(), &mut Vec::new())
+                    .is_err(),
                 "{answer:?} must not confirm deletion"
             );
         }
@@ -508,10 +518,9 @@ mod tests {
 
     #[test]
     fn interactive_space_leave_requires_an_explicit_answer() {
-        let space = space();
         for answer in ["Work\n", "yes\n", "YES\r\n"] {
             let mut output = Vec::new();
-            confirm_space_leave(&space, &mut answer.as_bytes(), &mut output).unwrap();
+            confirm_space_leave(NAME, ADDRESS, &mut answer.as_bytes(), &mut output).unwrap();
             let prompted = String::from_utf8(output).unwrap();
             assert!(
                 prompted.contains("Type the Space name or yes to confirm"),
@@ -522,7 +531,8 @@ mod tests {
         }
         for answer in ["work\n", " Work \n", "no\n", "\n", ""] {
             assert!(
-                confirm_space_leave(&space, &mut answer.as_bytes(), &mut Vec::new()).is_err(),
+                confirm_space_leave(NAME, ADDRESS, &mut answer.as_bytes(), &mut Vec::new())
+                    .is_err(),
                 "{answer:?} must not confirm leaving"
             );
         }
@@ -556,7 +566,7 @@ mod tests {
 
     #[test]
     fn exact_space_name_is_the_deletion_confirmation() {
-        assert!(confirm_space_name("Work", &space()).is_ok());
-        assert!(confirm_space_name("work", &space()).is_err());
+        assert!(confirm_space_name("Work", NAME).is_ok());
+        assert!(confirm_space_name("work", NAME).is_err());
     }
 }

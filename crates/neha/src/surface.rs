@@ -1558,6 +1558,18 @@ pub enum ProviderProtocol {
     AnthropicMessages,
 }
 
+impl ProviderProtocol {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "chat_completions",
+            Self::OpenAiResponses => "openai_responses",
+            Self::AnthropicMessages => "anthropic_messages",
+        }
+    }
+}
+
 /// How much thought a Model should give a reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
@@ -1575,6 +1587,21 @@ pub enum ThinkingLevel {
     High,
     /// The most thought the Model offers.
     Max,
+}
+
+impl ThinkingLevel {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
 }
 
 impl ThinkingLevel {
@@ -1910,6 +1937,19 @@ pub enum ModelSource {
     Legacy,
 }
 
+impl ModelSource {
+    /// Returns the wire name of the source kind.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Catalog { .. } => "catalog",
+            Self::Discovered => "discovered",
+            Self::Fallback => "fallback",
+            Self::Legacy => "legacy",
+        }
+    }
+}
+
 /// How a Provider learns its Model list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
@@ -1921,6 +1961,18 @@ pub enum ProviderDiscoveryMode {
     Discover,
     /// The Models the Admin named.
     Named,
+}
+
+impl ProviderDiscoveryMode {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Catalog => "catalog",
+            Self::Discover => "discover",
+            Self::Named => "named",
+        }
+    }
 }
 
 /// One Model a new client declares when it connects a Provider.

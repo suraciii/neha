@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use neha::id::Id;
 use neha::surface::{CommandCall, ThinkingLevel};
+use neha_space::commands::responses::VaultSubmitResult;
 use serde_json::Value;
 
 use crate::client;
@@ -43,11 +44,8 @@ mod vault;
 
 // Command modules keep using the CLI module's existing `super::` imports.
 pub(in crate::cli) use output::{
-    compute_usage_text, entity_id, escape_text, find_entity, format_compute_price, format_duration,
-    id_of, text_of, visible_text,
+    compute_usage_text, escape_text, format_compute_price, format_duration, visible_text,
 };
-
-use mcp::mcp_reach_label;
 
 /// Run a Space and talk to its Bots.
 #[derive(Parser)]
@@ -421,80 +419,65 @@ async fn diagnostics(json: bool) -> Result<()> {
     let credential = Credential::load()?;
     let report = client::diagnostics(&credential).await?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::to_value(&report)?)?
+        );
         return Ok(());
     }
 
-    let notice = report["notice"].as_str().unwrap_or("");
     println!("# Neha diagnostics");
     println!();
-    println!("> {notice}");
+    println!("> {}", report.notice);
     println!();
-    let field = |section: &str, name: &str| {
-        report[section][name]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| report[section][name].to_string())
-    };
     println!("## Build");
-    for name in [
-        "version",
-        "schema_version",
-        "protocol_version",
-        "os",
-        "arch",
-    ] {
-        println!("- {name}: {}", field("build", name));
-    }
+    println!("- version: {}", report.build.version);
+    println!("- schema_version: {}", report.build.schema_version);
+    println!("- protocol_version: {}", report.build.protocol_version);
+    println!("- os: {}", report.build.os);
+    println!("- arch: {}", report.build.arch);
     println!();
     println!("## Runtime");
-    for name in [
-        "uptime_seconds",
-        "address",
-        "storage",
-        "workers",
-        "catalog_refresh_hours",
-    ] {
-        println!("- {name}: {}", field("runtime", name));
-    }
+    println!("- uptime_seconds: {}", report.runtime.uptime_seconds);
+    println!("- address: {}", report.runtime.address);
+    println!("- storage: {}", report.runtime.storage);
+    println!("- workers: {}", report.runtime.workers);
+    println!(
+        "- catalog_refresh_hours: {}",
+        report.runtime.catalog_refresh_hours
+    );
     println!();
     println!("## Counts");
-    for name in ["accounts", "bots", "chats", "approvals_pending"] {
-        println!("- {name}: {}", field("counts", name));
+    println!("- accounts: {}", report.counts.accounts);
+    println!("- bots: {}", report.counts.bots);
+    println!("- chats: {}", report.counts.chats);
+    println!("- approvals_pending: {}", report.counts.approvals_pending);
+    for (name, value) in &report.counts.computers {
+        println!("- computers.{name}: {value}");
     }
-    for kind in ["computers", "runs"] {
-        for (name, value) in report["counts"][kind]
-            .as_object()
-            .map(|values| values.iter().collect::<Vec<_>>())
-            .unwrap_or_default()
-        {
-            println!("- {kind}.{name}: {value}");
-        }
+    for (name, value) in &report.counts.runs {
+        println!("- runs.{name}: {value}");
     }
     println!();
     println!("## Recent runs");
     println!("| run | bot | status | queued_seq |");
     println!("| --- | --- | --- | --- |");
-    for run in report["recent_runs"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-    {
+    for run in &report.recent_runs {
         println!(
             "| {} | {} | {} | {} |",
-            run["run"].as_str().unwrap_or(""),
-            run["bot"].as_str().unwrap_or(""),
-            run["status"].as_str().unwrap_or(""),
-            run["queued_seq"].as_str().unwrap_or("")
+            run.run,
+            run.bot,
+            run.status.as_str(),
+            run.queued_seq
         );
     }
     println!();
     println!("## Configuration");
-    println!("- log: {}", field("configuration", "log"));
-    println!("- log_format: {}", field("configuration", "log_format"));
+    println!("- log: {}", report.configuration.log);
+    println!("- log_format: {}", report.configuration.log_format);
     println!(
         "- metrics_enabled: {}",
-        field("configuration", "metrics_enabled")
+        report.configuration.metrics_enabled
     );
 
     Ok(())
@@ -553,8 +536,8 @@ const CLEANUP_FINISHED: &str = "finished";
 /// sanitizes that text and never puts a secret in it; escaping it here too
 /// keeps a hostile package's words from rewriting the terminal, and one line
 /// keeps the report a row.
-fn cleanup_notice(result: &Value, style: CleanupStyle) -> Option<String> {
-    let cleanup = result.get("cleanup")?.as_str()?.trim();
+fn cleanup_notice(cleanup: Option<&str>, style: CleanupStyle) -> Option<String> {
+    let cleanup = cleanup?.trim();
     if cleanup.is_empty() {
         return None;
     }
@@ -571,8 +554,8 @@ fn cleanup_notice(result: &Value, style: CleanupStyle) -> Option<String> {
 }
 
 /// Prints the cleanup warning a command's result carries, when it carries one.
-fn print_cleanup(result: &Value, style: CleanupStyle) {
-    if let Some(notice) = cleanup_notice(result, style) {
+fn print_cleanup(cleanup: Option<&str>, style: CleanupStyle) {
+    if let Some(notice) = cleanup_notice(cleanup, style) {
         println!("{notice}");
     }
 }
@@ -599,17 +582,17 @@ struct CredentialCard {
 
 impl CredentialCard {
     /// Reads the card from the answer's request view.
-    fn from_view(view: &Value) -> Result<Self> {
-        Ok(Self {
-            request: id_of(view, "request")?,
-            run: id_of(view, "run")?,
-            chat: id_of(view, "chat")?,
-            bot: id_of(view, "bot")?,
-            kind: text_of(view, "kind")?.to_owned(),
-            name: visible_text(text_of(view, "name")?),
-            label: visible_text(text_of(view, "label")?),
-            purpose: visible_text(text_of(view, "purpose")?),
-        })
+    fn from_view(view: &neha_space::commands::responses::VaultRequest) -> Self {
+        Self {
+            request: view.request,
+            run: view.run,
+            chat: view.chat,
+            bot: view.bot,
+            kind: view.kind.as_str().to_owned(),
+            name: visible_text(&view.name),
+            label: visible_text(&view.label),
+            purpose: visible_text(&view.purpose),
+        }
     }
 
     /// Renders the card above the prompt, in the approval card's shape.
@@ -635,16 +618,15 @@ impl CredentialCard {
 
 /// Reads one pending credential request from the caller's Vault list.
 async fn credential_card(credential: &Credential, request: Id) -> Result<CredentialCard> {
-    let list = client::command(credential, CommandCall::VaultList { chat: None }).await?;
-    let wanted = request.to_string();
-    let found = list["requests"]
-        .as_array()
-        .context("no credential requests in the answer")?
+    let list: neha_space::commands::responses::VaultList =
+        client::command_typed(credential, CommandCall::VaultList { chat: None }).await?;
+    let found = list
+        .requests
         .iter()
-        .find(|view| view["request"].as_str() == Some(wanted.as_str()))
+        .find(|view| view.request == request)
         .with_context(|| format!("credential request {request} is not waiting for you"))?;
 
-    CredentialCard::from_view(found)
+    Ok(CredentialCard::from_view(found))
 }
 
 /// The line that tells a script how to answer a waiting credential request.
@@ -655,24 +637,23 @@ fn credential_advice(run: Id, request: Id) -> String {
 }
 
 /// The line that reports one answered credential request.
-fn submitted_line(result: &Value, request: Id) -> Result<String> {
-    if result["status"].as_str() == Some("expired") {
-        bail!("Credential request {request} expired; no Vault entry was saved.");
+fn submitted_line(result: &VaultSubmitResult, request: Id) -> Result<String> {
+    match result {
+        VaultSubmitResult::Expired { .. } => {
+            bail!("Credential request {request} expired; no Vault entry was saved.");
+        }
+        VaultSubmitResult::Saved { entry, run, .. } => Ok(format!(
+            "Saved Vault entry {entry} for request {request}; run {run} continues."
+        )),
     }
-    let entry = id_of(result, "entry")?;
-    let run = id_of(result, "run")?;
-
-    Ok(format!(
-        "Saved Vault entry {entry} for request {request}; run {run} continues."
-    ))
 }
 
 /// What an approval view said about an Always allow's reach.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LastingScope {
-    /// The view had no field; the CLI may derive a scope from the action.
+    /// The view omitted the field; the CLI may derive a scope from the action.
     Missing,
-    /// The Space said this action has no lasting scope.
+    /// The Space wrote explicit `null`: this action has no lasting scope.
     Unavailable,
     /// The Space named the scope.
     Named(String),
@@ -682,54 +663,35 @@ enum LastingScope {
 ///
 /// The record names the range rather than a sentence, so the browser can word
 /// it in the reader's language; the CLI is English and words it here.
-fn scope_text(scope: &Value) -> Option<String> {
-    // A Space from before the upgrade sends the range as one sentence.
-    if let Some(said) = scope.as_str() {
-        return (!said.is_empty()).then(|| said.to_owned());
+fn scope_text(scope: &neha_space::commands::responses::ApprovalScopeDisplay) -> Option<String> {
+    use neha::record::ApprovalScope;
+    use neha_space::commands::responses::ApprovalScopeDisplay;
+
+    match scope {
+        // A Space from before the upgrade sends the range as one sentence.
+        ApprovalScopeDisplay::Text(said) => (!said.is_empty()).then(|| said.clone()),
+        ApprovalScopeDisplay::Scope(scope) => match scope {
+            ApprovalScope::Shell { prefix } => {
+                Some(format!("shell commands starting with \"{prefix}\""))
+            }
+            ApprovalScope::Files { path } => Some(format!("files under \"{path}\"")),
+            ApprovalScope::Root {} => Some("files in the Workspace root".to_owned()),
+            ApprovalScope::Tool { tool } => Some(format!("all {tool} actions")),
+            ApprovalScope::Script { skill, script } => {
+                Some(format!("the script {script} of skill {skill}"))
+            }
+            ApprovalScope::Server { server } => Some(format!("this tool of {server}")),
+            ApprovalScope::LocalComputer { .. } => {
+                Some("every Bot of yours on this Local Computer".to_owned())
+            }
+            ApprovalScope::Grant { folder } => Some(format!("writes under {folder}")),
+            ApprovalScope::ReadGrant { folder } => Some(format!("reads under {folder}")),
+            ApprovalScope::Legacy(said) => (!said.is_empty()).then(|| said.clone()),
+            // A screen or app-control scope has no sentence in this build, as
+            // it never had one: no Always allow is offered for it.
+            ApprovalScope::Screen {} | ApprovalScope::AppControl { .. } => None,
+        },
     }
-    let kind = scope.as_object()?;
-    if let Some(shell) = kind.get("shell") {
-        let prefix = shell.get("prefix")?.as_str()?;
-        return Some(format!("shell commands starting with \"{prefix}\""));
-    }
-    if let Some(files) = kind.get("files") {
-        let path = files.get("path")?.as_str()?;
-        return Some(format!("files under \"{path}\""));
-    }
-    if kind.contains_key("root") {
-        return Some("files in the Workspace root".to_owned());
-    }
-    if let Some(text) = kind.get("legacy") {
-        return text
-            .as_str()
-            .filter(|said| !said.is_empty())
-            .map(str::to_owned);
-    }
-    if let Some(tool) = kind.get("tool") {
-        let tool = tool.get("tool")?.as_str()?;
-        return Some(format!("all {tool} actions"));
-    }
-    if let Some(script) = kind.get("script") {
-        let name = script.get("script")?.as_str()?;
-        let skill = script.get("skill")?.as_str()?;
-        return Some(format!("the script {name} of skill {skill}"));
-    }
-    if let Some(server) = kind.get("server") {
-        let server = server.get("server")?.as_str()?;
-        return Some(format!("this tool of {server}"));
-    }
-    if kind.get("local_computer").is_some() {
-        return Some("every Bot of yours on this Local Computer".to_owned());
-    }
-    if let Some(grant) = kind.get("grant") {
-        let folder = grant.get("folder")?.as_str()?;
-        return Some(format!("writes under {folder}"));
-    }
-    if let Some(grant) = kind.get("read_grant") {
-        let folder = grant.get("folder")?.as_str()?;
-        return Some(format!("reads under {folder}"));
-    }
-    None
 }
 
 /// One approval as the interactive prompt shows it.
@@ -742,13 +704,18 @@ struct ApprovalCard {
     /// The short text the Space wrote.
     summary: String,
     /// The reason the Space gave.
-    reason: String,
+    ///
+    /// The declared `ApprovalReason` is a closed enum: a newer Space that adds
+    /// a reason is refused at the typed seam rather than rendered as an
+    /// unknown sentence. The CLI cannot safely guess whether a new reason
+    /// allows a lasting answer.
+    reason: neha::record::ApprovalReason,
     /// The reviewer's sentence, when Auto review asked.
     review_reason: Option<String>,
     /// Whether no rule can judge the action, so the reason cannot name one.
     ambiguous: bool,
     /// The cautions the Space named for the action.
-    cautions: Vec<String>,
+    cautions: Vec<neha::record::Caution>,
     /// What an Always allow would cover, as the Space said or left out.
     lasting_scope: LastingScope,
     /// The directory the run works in, when it named one.
@@ -761,37 +728,32 @@ struct ApprovalCard {
 
 impl ApprovalCard {
     /// Reads one card from the Space's approval view.
-    fn from_view(approval: &Value) -> Result<Self> {
-        Ok(Self {
-            approval: entity_id(approval, &["approval"])?,
-            tool: text_of(approval, "tool")?.to_owned(),
-            summary: approval["summary"].as_str().unwrap_or_default().to_owned(),
-            reason: text_of(approval, "reason")?.to_owned(),
-            review_reason: approval["review_reason"]
-                .as_str()
-                .filter(|reason| !reason.is_empty())
-                .map(str::to_owned),
-            ambiguous: approval["ambiguous"].as_bool().unwrap_or(false),
-            cautions: approval["cautions"]
-                .as_array()
-                .map(|cautions| {
-                    cautions
-                        .iter()
-                        .filter_map(|caution| caution.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            lasting_scope: match approval.get("lasting_scope") {
+    fn from_view(approval: &neha_space::commands::responses::ApprovalCardFull) -> Self {
+        Self {
+            approval: approval.approval,
+            tool: approval.tool.clone(),
+            summary: approval.summary.clone(),
+            reason: approval.reason,
+            review_reason: approval
+                .review_reason
+                .clone()
+                .filter(|reason| !reason.is_empty()),
+            ambiguous: approval.ambiguous.unwrap_or(false),
+            cautions: approval.cautions.clone().unwrap_or_default(),
+            lasting_scope: match &approval.lasting_scope {
+                // A field the Space omitted is derived locally when the tool
+                // and its arguments make that possible. An explicit null is
+                // the Space's answer that this card can never become a rule.
                 None => LastingScope::Missing,
-                Some(Value::Null) => LastingScope::Unavailable,
-                Some(scope) => scope_text(scope)
+                Some(None) => LastingScope::Unavailable,
+                Some(Some(scope)) => scope_text(scope)
                     .map(LastingScope::Named)
                     .unwrap_or(LastingScope::Unavailable),
             },
-            arguments: approval.get("arguments").cloned().unwrap_or(Value::Null),
-            cwd: approval["cwd"].as_str().map(str::to_owned),
+            arguments: approval.arguments.clone().unwrap_or(Value::Null),
+            cwd: approval.cwd.clone(),
             group: false,
-        })
+        }
     }
 
     /// Returns whether the Space would accept a lasting answer.
@@ -808,11 +770,12 @@ impl ApprovalCard {
     fn caution_texts(&self) -> Vec<&'static str> {
         self.cautions
             .iter()
-            .filter_map(|caution| match caution.as_str() {
-                "not_undoable" => Some("This action cannot be undone."),
-                "changes_security" => Some("This action changes sign-in or security settings."),
-                "shares_data" => Some("This action shares data outside this chat."),
-                _ => None,
+            .map(|caution| match caution {
+                neha::record::Caution::NotUndoable => "This action cannot be undone.",
+                neha::record::Caution::ChangesSecurity => {
+                    "This action changes sign-in or security settings."
+                }
+                neha::record::Caution::SharesData => "This action shares data outside this chat.",
             })
             .collect()
     }
@@ -832,19 +795,21 @@ impl ApprovalCard {
         }
         // The first use of a Local Computer offers a lasting answer only when
         // the Space named it: the machine owner's "all my Bots" answer.
-        if self.reason == "first_use_local" {
+        if self.reason == neha::record::ApprovalReason::FirstUseLocal {
             return match &self.lasting_scope {
                 LastingScope::Named(scope) => Some(escape_text(scope)),
                 LastingScope::Unavailable | LastingScope::Missing => None,
             };
         }
-        if self.reason != "rule"
-            && self.reason != "grant"
-            && self.reason != "read_grant"
-            && self.reason != "first_script_run"
-            && self.reason != "first_mcp_call"
-            && self.reason != "first_screen_use"
-        {
+        if !matches!(
+            self.reason,
+            neha::record::ApprovalReason::Rule
+                | neha::record::ApprovalReason::Grant
+                | neha::record::ApprovalReason::ReadGrant
+                | neha::record::ApprovalReason::FirstScriptRun
+                | neha::record::ApprovalReason::FirstMcpCall
+                | neha::record::ApprovalReason::FirstScreenUse
+        ) {
             return None;
         }
 
@@ -879,26 +844,26 @@ impl ApprovalCard {
         // The first use of a Local Computer is the reason even if something
         // else is true; then ambiguity wins because no rule can name what
         // asked.
-        if self.reason == "first_use_local" {
+        if self.reason == neha::record::ApprovalReason::FirstUseLocal {
             "first use of your Local Computer".to_owned()
         } else if self.ambiguous {
             "a form no rule can judge".to_owned()
-        } else if self.reason == "rule" {
+        } else if self.reason == neha::record::ApprovalReason::Rule {
             "a rule you set".to_owned()
-        } else if self.reason == "grant" {
+        } else if self.reason == neha::record::ApprovalReason::Grant {
             "a folder you have not granted".to_owned()
-        } else if self.reason == "read_grant" {
+        } else if self.reason == neha::record::ApprovalReason::ReadGrant {
             "a folder you have not granted to read".to_owned()
-        } else if self.reason == "first_script_run" {
+        } else if self.reason == neha::record::ApprovalReason::FirstScriptRun {
             "the first run of a skill's script".to_owned()
-        } else if self.reason == "first_mcp_call" {
+        } else if self.reason == neha::record::ApprovalReason::FirstMcpCall {
             "an MCP tool that writes and you have not allowed for good".to_owned()
-        } else if self.reason == "review" {
+        } else if self.reason == neha::record::ApprovalReason::Review {
             "Auto review asks before this call runs".to_owned()
-        } else if self.reason == "first_screen_use" {
+        } else if self.reason == neha::record::ApprovalReason::FirstScreenUse {
             "the Bot asks to use the screen".to_owned()
         } else {
-            self.reason.clone()
+            self.reason.as_str().to_owned()
         }
     }
 
@@ -1038,16 +1003,16 @@ fn takeover_advice(run: Id) -> String {
 /// The line that says how a terminal gives a held screen back.
 ///
 /// The command names the Bot the run belongs to, which the wait's view carries.
-/// A view from a record written before the wait named it falls back to the
-/// placeholder the User replaces.
-fn control_release_advice(view: &Value) -> String {
-    match view["bot"].as_str() {
-        Some(bot) => format!(
-            "Give the screen back from a terminal with `neha computer control release {bot}`."
-        ),
-        None => "Give the screen back from a terminal with `neha computer control release <bot>`."
-            .to_owned(),
-    }
+/// The command that ends a takeover from a terminal.
+///
+/// The declared `RunShowResult` always names the Bot; a Space whose answer does
+/// not is rejected at the typed seam. The old untyped code printed a `<bot>`
+/// placeholder instead of a command the User could correct.
+fn control_release_advice(view: &neha_space::commands::responses::RunShowResult) -> String {
+    format!(
+        "Give the screen back from a terminal with `neha computer control release {}`.",
+        view.bot
+    )
 }
 
 /// The prompt a waiting takeover request offers a terminal.
@@ -1097,9 +1062,10 @@ fn read_takeover_choice(
 }
 
 /// What following a run stopped at.
+#[allow(clippy::large_enum_variant)]
 enum Follow {
     /// The run ended; this is its last view.
-    Finished(Value),
+    Finished(neha_space::commands::responses::RunShowResult),
     /// The run still waits for the User, who answers a Question, an
     /// approval, a credential request, or a takeover request from another client.
     Waiting,
@@ -1138,8 +1104,9 @@ async fn follow_run(
             run,
             |view| progress.observed(view),
             |view| {
-                let reason = view["waiting"]["reason"].as_str();
-                if reason == Some("control") {
+                let wait = view.waiting.as_ref();
+                let reason = wait.map(|wait| wait.reason);
+                if reason == Some(neha::record::RunWaitReason::Control) {
                     if !control_reported {
                         control_reported = true;
                         println!(
@@ -1152,10 +1119,12 @@ async fn follow_run(
                     // in the web app or by `neha computer control release`.
                     return false;
                 }
-                if reason == Some("takeover") {
+                if reason == Some(neha::record::RunWaitReason::Takeover) {
                     // An accepted request waits for the screen, which only
                     // the web app can take; another request is asked about.
-                    if view["waiting"]["answer"].as_str() == Some("take_control") {
+                    if wait.and_then(|wait| wait.answer)
+                        == Some(neha::record::TakeoverAnswer::TakeControl)
+                    {
                         if !control_reported {
                             control_reported = true;
                             println!(
@@ -1166,7 +1135,12 @@ async fn follow_run(
                         }
                         return false;
                     }
-                    if handled_takeover.as_deref() == view["waiting"]["request"].as_str() {
+                    if handled_takeover.as_deref()
+                        == wait
+                            .and_then(|wait| wait.request)
+                            .map(|id| id.to_string())
+                            .as_deref()
+                    {
                         return false;
                     }
                 }
@@ -1174,33 +1148,27 @@ async fn follow_run(
             },
         )
         .await?;
-        if view["status"].as_str() != Some("waiting") {
+        if view.status != neha::record::RunStatus::Waiting {
             return Ok(Follow::Finished(view));
         }
         // A waiting run waits on exactly one card: a credential request it
         // asked for, a takeover request, an approval, or a Question. The request is read
         // from the Vault list so this command shows the same card every client
         // shows.
-        if let Some(request) = view["vault_request"].as_str() {
-            let request = request
-                .parse()
-                .context("the run names no credential request")?;
+        if let Some(request) = view.vault_request {
             if let CredentialFollow::Waiting = answer_credential(credential, run, request).await? {
                 return Ok(Follow::Waiting);
             }
             continue;
         }
-        if let Some(question) = view["question"].as_str() {
-            let question = question
-                .parse()
-                .context("the run names no valid Question")?;
+        if let Some(question) = view.question {
             if std::io::stdin().is_terminal() {
                 let directory = approvals::question_directory(credential, Some(chat), None).await?;
-                let found = approvals::find_question(&directory.questions, question)?
+                let found = approvals::find_question(&directory.questions, question)
                     .with_context(|| format!("Question {question} is no longer waiting"))?;
                 approvals::write_question_details(
                     &mut std::io::stdout().lock(),
-                    &found,
+                    found,
                     &directory.bots,
                     &directory.conversations,
                 )?;
@@ -1210,14 +1178,13 @@ async fn follow_run(
             }
             return Ok(Follow::Waiting);
         }
-        let wait = view.get("waiting").filter(|wait| !wait.is_null());
-        if let Some(wait) = wait {
+        if let Some(wait) = view.waiting.as_ref() {
             // Only a takeover reaches a terminal; the closure polls a wait
             // for control on its own.
-            let sentence = wait["text"].as_str().unwrap_or_default().to_owned();
+            let sentence = wait.text.clone().unwrap_or_default();
             // The answer binds to the request it answers: a later request of
             // the same run is a different Card.
-            let Ok(request) = id_of(wait, "request") else {
+            let Some(request) = wait.request else {
                 // A record written before a request had an identity cannot be
                 // answered from a terminal.
                 println!("{}", takeover_advice(run));
@@ -1245,15 +1212,16 @@ async fn follow_run(
                     return Ok(Follow::Waiting);
                 }
                 Some(TakeoverChoice::NotNow) => {
-                    client::command(
-                        credential,
-                        CommandCall::TakeoverDecide {
-                            run,
-                            request,
-                            take_control: false,
-                        },
-                    )
-                    .await?;
+                    let _: neha_space::commands::responses::TakeoverDecision =
+                        client::command_typed(
+                            credential,
+                            CommandCall::TakeoverDecide {
+                                run,
+                                request,
+                                take_control: false,
+                            },
+                        )
+                        .await?;
                     // The answer is resolved; a later request asks again.
                     handled_takeover = None;
                 }
@@ -1263,7 +1231,7 @@ async fn follow_run(
             }
             continue;
         }
-        let approval = id_of(&view, "approval")?;
+        let approval = view.approval.context("the answer has no approval")?;
         if !std::io::stdin().is_terminal() {
             if announce_wait {
                 println!("{}", waiting_advice(run, approval));
@@ -1291,7 +1259,7 @@ async fn follow_run(
             Decision::AlwaysAllow => (true, true),
             Decision::Deny => (false, false),
         };
-        client::command(
+        let _: neha_space::commands::responses::ApprovalDecisionResult = client::command_typed(
             credential,
             CommandCall::ApprovalDecide {
                 approval,
@@ -1325,7 +1293,7 @@ async fn answer_credential(
         println!("{}", credential_advice(run, request));
         return Ok(CredentialFollow::Waiting);
     };
-    let result = client::command(
+    let result: neha_space::commands::responses::VaultSubmitResult = client::command_typed(
         credential,
         CommandCall::VaultSubmit {
             request,
@@ -1340,11 +1308,174 @@ async fn answer_credential(
 
 /// Reads one waiting approval's card from the Space.
 async fn approval_card(credential: &Credential, chat: Id, approval: Id) -> Result<ApprovalCard> {
-    let list = client::command(credential, CommandCall::ApprovalList { chat: Some(chat) }).await?;
-    let found = find_entity(&list, "approval", approval)?
+    use neha_space::commands::responses::ApprovalCard as CommandApprovalCard;
+
+    let list: Vec<CommandApprovalCard> =
+        client::command_typed(credential, CommandCall::ApprovalList { chat: Some(chat) }).await?;
+    let found = list
+        .iter()
+        .find_map(|card| match card {
+            CommandApprovalCard::Full(full) if full.approval == approval => Some(full),
+            CommandApprovalCard::Full(_) | CommandApprovalCard::Audience(_) => None,
+        })
         .with_context(|| format!("approval {approval} is no longer waiting"))?;
 
-    ApprovalCard::from_view(&found)
+    Ok(ApprovalCard::from_view(found))
+}
+
+/// The typed-surface check: the CLI reads command answers through their
+/// declared types, and the Host client reads generated Control Plane types.
+#[cfg(test)]
+mod typed_surface {
+    use std::path::{Path, PathBuf};
+
+    /// Every CLI source file, the parent CLI module, and the Host client.
+    fn sources() -> Vec<PathBuf> {
+        fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(directory).expect("the CLI source directory") {
+                let path = entry.expect("a source entry").path();
+                if path.is_dir() {
+                    collect(&path, files);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![root.join("cli.rs"), root.join("host.rs")];
+        collect(&root.join("cli"), &mut files);
+        files
+    }
+
+    /// Returns one line's string index, when the line indexes by a field name.
+    ///
+    /// A bracket followed by a quote can also open a string array; the
+    /// character before the bracket tells the two apart. Calls such as
+    /// `json!({"field": …})` and `vec!["…"]` are not indexing.
+    fn indexed_field(line: &str) -> Option<&str> {
+        let bytes = line.as_bytes();
+        let mut index = 0;
+        while index + 1 < bytes.len() {
+            if bytes[index] == b'[' && bytes[index + 1] == b'"' {
+                let before = line[..index].trim_end().as_bytes().last().copied();
+                if before.is_some_and(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b')' | b']' | b'}' | b'"')
+                }) && !matches!(
+                    line[..index].split_whitespace().next_back(),
+                    Some("in" | "return" | "else" | "match" | "yield")
+                ) {
+                    return Some(line.trim());
+                }
+            }
+            index += 1;
+        }
+        None
+    }
+
+    /// Returns the field name a `.get("…")` call reads, when the line has one.
+    ///
+    /// The bracket scan cannot see a map lookup; a response read spelled that
+    /// way is just as untyped.
+    fn fetched_field(line: &str) -> Option<&str> {
+        let marker = ".get(\"";
+        let rest = &line[line.find(marker)? + marker.len()..];
+        Some(&rest[..rest.find('"')?])
+    }
+
+    /// Returns whether a dynamic field read is the documented exception.
+    ///
+    /// A command Card's `arguments` and an interactive app's `input` are
+    /// genuinely dynamic JSON; the CLI derives a lasting scope or reads an app
+    /// value from them. Tests may inspect fixture JSON directly.
+    fn dynamic_read_allowed(path: &Path, field: &str) -> bool {
+        if path.file_name().is_some_and(|name| name == "tests.rs") {
+            return true;
+        }
+        match path.file_name().and_then(|name| name.to_str()) {
+            Some("cli.rs") => matches!(field, "command" | "path"),
+            Some("chats.rs") => matches!(field, "page" | "version"),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn the_cli_reads_command_answers_through_their_declared_types() {
+        // Spell the retired patterns in two pieces, so this check does not
+        // match itself.
+        let untyped_command = concat!(".command::<", "Value>");
+        let untyped_helper = concat!("client::", "command(");
+        let untyped_answer = concat!("Result<", "Value>");
+        for path in sources() {
+            let source = std::fs::read_to_string(&path).expect("a CLI source file");
+            for (number, line) in source.lines().enumerate() {
+                // A comment may explain the retired patterns; only code counts.
+                let code = line.split("//").next().unwrap_or_default();
+                assert!(
+                    !code.contains(untyped_command),
+                    "{}:{}: an untyped command result",
+                    path.display(),
+                    number + 1
+                );
+                assert!(
+                    !code.contains(untyped_helper),
+                    "{}:{}: the untyped command helper",
+                    path.display(),
+                    number + 1
+                );
+                assert!(
+                    !code.contains(untyped_answer),
+                    "{}:{}: an untyped answer type",
+                    path.display(),
+                    number + 1
+                );
+                if let Some(field) = indexed_field(code) {
+                    assert!(
+                        dynamic_read_allowed(&path, field),
+                        "{}:{}: a field read on a command answer: {field}",
+                        path.display(),
+                        number + 1
+                    );
+                }
+                if let Some(field) = fetched_field(code) {
+                    assert!(
+                        dynamic_read_allowed(&path, field),
+                        "{}:{}: a field read on a command answer: .get({field:?})",
+                        path.display(),
+                        number + 1
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_typed_surface_scanner_finds_real_indexing_and_not_array_literals() {
+        assert_eq!(
+            indexed_field("let status = result[\"status\"];"),
+            Some("let status = result[\"status\"];")
+        );
+        assert_eq!(indexed_field("for answer in [\"yes\", \"no\"] {"), None);
+        assert_eq!(indexed_field("let view = json!({\"a\": 1});"), None);
+
+        // A Host answer index is not exempt: only a test file may read fixture
+        // JSON dynamically, and a production response read stays a failure.
+        let host = Path::new("/repo/crates/neha-app/src/host.rs");
+        assert_eq!(
+            indexed_field("let credit = answer[\"credit\"];"),
+            Some("let credit = answer[\"credit\"];")
+        );
+        assert!(!dynamic_read_allowed(host, "credit"));
+        assert_eq!(
+            fetched_field("let credit = answer.get(\"credit\");"),
+            Some("credit")
+        );
+        assert!(!dynamic_read_allowed(host, "credit"));
+        // The two documented dynamic values stay readable.
+        assert!(dynamic_read_allowed(Path::new("src/cli.rs"), "command"));
+        assert!(dynamic_read_allowed(Path::new("src/cli/chats.rs"), "page"));
+        assert!(!dynamic_read_allowed(Path::new("src/cli.rs"), "status"));
+    }
 }
 
 #[cfg(test)]

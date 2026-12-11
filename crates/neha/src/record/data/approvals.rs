@@ -74,6 +74,25 @@ pub enum ApprovalReason {
     Review,
 }
 
+impl ApprovalReason {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FirstUseLocal => "first_use_local",
+            Self::FirstScreenUse => "first_screen_use",
+            Self::FirstAppControl => "first_app_control",
+            Self::Rule => "rule",
+            Self::Grant => "grant",
+            Self::ReadGrant => "read_grant",
+            Self::FirstScriptRun => "first_script_run",
+            Self::FirstMcpCall => "first_mcp_call",
+            Self::SpaceManagement => "space_management",
+            Self::Review => "review",
+        }
+    }
+}
+
 /// A caution the User reads before allowing an action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]

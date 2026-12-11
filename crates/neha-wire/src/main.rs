@@ -354,6 +354,8 @@ fn main() {
         neha_space::hosting::AdminBillingConfigPatch,
         neha_space::hosting::AdminCatalogResponse,
         neha_space::hosting::AdminCatalogVendor,
+        neha_space::hosting::AdminCreditAdjustmentResponse,
+        neha_space::hosting::AdminCreditBalanceView,
         neha_space::hosting::AdminCreditsOverview,
         neha_space::hosting::AdminModelDeclaration,
         neha_space::hosting::AdminModelUpdatedResponse,

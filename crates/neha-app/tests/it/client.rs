@@ -122,8 +122,29 @@ async fn waiting_space(listener: tokio::net::TcpListener, run: Id, approval: Id)
             Some("command") => {
                 let result = serde_json::json!({
                     "id": run,
+                    "chat": Id::new(),
+                    "bot": Id::new(),
+                    "acting": Id::new(),
+                    "command": Id::new(),
+                    "origin": "user",
+                    "quiet": false,
+                    "message": Id::new(),
+                    "delivered": false,
+                    "seq": "0",
                     "status": "waiting",
+                    "reply": null,
+                    "usage": null,
+                    "usage_seq": "0",
+                    "error": null,
                     "approval": approval,
+                    "vault_request": null,
+                    "question": null,
+                    "cwd": null,
+                    "once_grant": null,
+                    "steps": [],
+                    "actions": [],
+                    "plan": [],
+                    "waiting": null,
                 });
                 let reply = serde_json::json!({
                     "type": "confirmed",
@@ -153,11 +174,8 @@ async fn a_waiting_run_returns_before_the_deadline() {
         .await
         .unwrap();
 
-    assert_eq!(view["status"], "waiting");
-    assert_eq!(
-        view["approval"].as_str(),
-        Some(approval.to_string().as_str())
-    );
+    assert_eq!(view.status, neha::record::RunStatus::Waiting);
+    assert_eq!(view.approval, Some(approval));
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "a waiting run ends the wait immediately, not at the deadline"

@@ -31,6 +31,19 @@ pub enum RunStatus {
 }
 
 impl RunStatus {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
     /// Whether the run still holds its Bot: it waits in the queue, works, or
     /// waits for a person.
     #[must_use]
@@ -67,6 +80,20 @@ pub enum RunOrigin {
     Subagent,
     /// The Space started it to deliver finished Subagent work to the parent.
     SubagentDelivery,
+}
+
+impl RunOrigin {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::StandingWork => "standing_work",
+            Self::BoardTask => "board_task",
+            Self::Subagent => "subagent",
+            Self::SubagentDelivery => "subagent_delivery",
+        }
+    }
 }
 
 /// The data of `neha.run.queued`.
@@ -176,6 +203,19 @@ pub enum ActionStatus {
     TimedOut,
     /// The action's result never returned.
     Unknown,
+}
+
+impl ActionStatus {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::TimedOut => "timed_out",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// One tool call a step did not run, and the text the Model read in place of
@@ -590,6 +630,18 @@ pub enum PlanState {
     Done,
 }
 
+impl PlanState {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Doing => "doing",
+            Self::Done => "done",
+        }
+    }
+}
+
 /// One entry of a plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -850,5 +902,27 @@ impl RunResumed {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RunStatus;
+
+    #[test]
+    fn every_run_status_names_its_wire_value() {
+        for status in [
+            RunStatus::Queued,
+            RunStatus::Running,
+            RunStatus::Waiting,
+            RunStatus::Succeeded,
+            RunStatus::Failed,
+            RunStatus::Cancelled,
+        ] {
+            assert_eq!(
+                serde_json::to_value(status).expect("a Run status serializes"),
+                serde_json::json!(status.as_str())
+            );
+        }
     }
 }

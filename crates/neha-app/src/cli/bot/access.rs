@@ -4,9 +4,10 @@ use std::io::Write;
 
 use anyhow::{Result, anyhow, bail};
 use neha::surface::{BotUpdate, CommandCall};
-use serde_json::Value;
+use neha_space::commands::responses::BotUpdateResult;
+use neha_space::state::BotView;
 
-use super::{id_of, owns_bot, text_of};
+use super::owns_bot;
 use crate::client;
 use crate::client::Credential;
 
@@ -109,13 +110,15 @@ fn recorded_grant(
 }
 
 /// Sends one access change and returns the updated Bot.
-pub(super) async fn update_access(credential: &Credential, update: BotUpdate) -> Result<Value> {
-    client::command(credential, CommandCall::BotUpdate(update)).await
+pub(super) async fn update_access(credential: &Credential, update: BotUpdate) -> Result<BotView> {
+    let result: BotUpdateResult =
+        client::command_typed(credential, CommandCall::BotUpdate(update)).await?;
+    Ok(result.bot)
 }
 
 /// Prints one Bot's file access from a `bot show` answer or an access change.
-pub(super) fn print_access(credential: &Credential, bot: &Value) -> Result<()> {
-    println!("Bot {} ({})", id_of(bot, "id")?, text_of(bot, "name")?);
+pub(super) fn print_access(credential: &Credential, bot: &BotView) -> Result<()> {
+    println!("Bot {} ({})", bot.id, bot.name);
     if owns_bot(credential, bot) {
         write_access(&mut std::io::stdout().lock(), bot)
     } else {
@@ -127,34 +130,20 @@ pub(super) fn print_access(credential: &Credential, bot: &Value) -> Result<()> {
 }
 
 /// Writes one Bot's file access: its full-access state, then its grants.
-pub(super) fn write_access(out: &mut impl Write, bot: &Value) -> Result<()> {
-    let full_access = if bot["full_access"].as_bool().unwrap_or(false) {
-        "on"
-    } else {
-        "off"
-    };
+pub(super) fn write_access(out: &mut impl Write, bot: &BotView) -> Result<()> {
+    let full_access = if bot.full_access { "on" } else { "off" };
     writeln!(out, "  full access: {full_access}")?;
-    match bot["grants"].as_array() {
-        Some(grants) if !grants.is_empty() => {
-            for grant in grants {
-                writeln!(out, "  grant {}", grant.as_str().unwrap_or_default())?;
-            }
+    if bot.grants.is_empty() {
+        writeln!(out, "  grants: none")?;
+    } else {
+        for grant in &bot.grants {
+            writeln!(out, "  grant {grant}")?;
         }
-        _ => writeln!(out, "  grants: none")?,
     }
     // A read-only grant is its own line; without one the output stays exactly
     // what a client written before read-only grants prints.
-    if let Some(grants) = bot["read_grants"]
-        .as_array()
-        .filter(|grants| !grants.is_empty())
-    {
-        for grant in grants {
-            writeln!(
-                out,
-                "  read-only grant {}",
-                grant.as_str().unwrap_or_default()
-            )?;
-        }
+    for grant in &bot.read_grants {
+        writeln!(out, "  read-only grant {grant}")?;
     }
 
     Ok(())
@@ -164,7 +153,8 @@ pub(super) fn write_access(out: &mut impl Write, bot: &Value) -> Result<()> {
 mod tests {
     use clap::Parser as _;
     use neha::id::Id;
-    use serde_json::json;
+    use neha::record::BotAccess;
+    use neha_space::state::{BotUsage, BotView};
 
     use super::super::super::{Cli, Top};
     use super::super::BotCommand;
@@ -300,25 +290,48 @@ mod tests {
         }
     }
 
+    /// One Bot with every field the access lines read.
+    fn bot(full_access: bool, grants: Vec<&str>) -> BotView {
+        BotView {
+            id: Id::new(),
+            owner: Id::new(),
+            access: BotAccess::OwnerOnly,
+            manage_bots: false,
+            name: "ada".to_owned(),
+            instructions: None,
+            computer: Id::new(),
+            chat: Id::new(),
+            created: neha::time::Timestamp::UNIX_EPOCH,
+            full_access,
+            grants: grants.into_iter().map(str::to_owned).collect(),
+            read_grants: Vec::new(),
+            thinking: None,
+            model: None,
+            model_name: None,
+            skills: Vec::new(),
+            mcps: Vec::new(),
+            picture: None,
+            response_mode: Default::default(),
+            usage: BotUsage::default(),
+        }
+    }
+
     #[test]
     fn bot_access_prints_the_full_access_state_and_every_grant() {
-        let bot = json!({
-            "id": Id::new(),
-            "name": "ada",
-            "full_access": true,
-            "grants": ["/data/shared", "/var/tmp/notes"],
-        });
         let mut shown = Vec::new();
-        write_access(&mut shown, &bot).unwrap();
+        write_access(
+            &mut shown,
+            &bot(true, vec!["/data/shared", "/var/tmp/notes"]),
+        )
+        .unwrap();
         assert_eq!(
             String::from_utf8(shown).unwrap(),
             "  full access: on\n  grant /data/shared\n  grant /var/tmp/notes\n"
         );
 
         // A Bot without grants says so instead of printing nothing.
-        let bot = json!({"id": Id::new(), "name": "ada", "full_access": false, "grants": []});
         let mut shown = Vec::new();
-        write_access(&mut shown, &bot).unwrap();
+        write_access(&mut shown, &bot(false, Vec::new())).unwrap();
         assert_eq!(
             String::from_utf8(shown).unwrap(),
             "  full access: off\n  grants: none\n"

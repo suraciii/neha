@@ -937,6 +937,16 @@ pub enum RunStopStatus {
     Cancelled,
 }
 
+impl RunStopStatus {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 /// One Subagent as `subagent_list` answers it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -1032,6 +1042,20 @@ pub enum ApprovalScopeDisplay {
     Text(String),
 }
 
+/// Reads an explicit `null` as present, and leaves a missing field to `default`.
+///
+/// `Option<Option<T>>` alone reads both as `None`; this deserializer keeps the
+/// Space's explicit "no lasting scope" distinct from an older answer that did
+/// not name the field.
+fn deserialize_present<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<ApprovalScopeDisplay>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<ApprovalScopeDisplay>::deserialize(deserializer).map(Some)
+}
+
 /// One Approval as `approval_list` answers it.
 ///
 /// The caller's own Approval carries the full card; another member's carries
@@ -1084,9 +1108,19 @@ pub struct ApprovalCardFull {
     #[ts(optional = nullable)]
     pub cautions: Option<Vec<neha::record::Caution>>,
     /// What an Always allow would cover.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// The Space writes an explicit `null` when the card can never become a
+    /// lasting rule, and omits the field on answers recorded before it named
+    /// one. The two are different: only the omitted field may be derived
+    /// locally from the tool and its arguments.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[ts(optional = nullable)]
-    pub lasting_scope: Option<ApprovalScopeDisplay>,
+    #[ts(as = "Option<ApprovalScopeDisplay>")]
+    pub lasting_scope: Option<Option<ApprovalScopeDisplay>>,
     /// The reader-safe copy of the scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -1568,7 +1602,7 @@ pub struct ProviderTestResult {
 }
 
 /// What one Provider probe found.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderTestStatus {
@@ -1586,6 +1620,22 @@ pub enum ProviderTestStatus {
     ServerError,
     /// The endpoint answers something other than a Model listing.
     UnsupportedListing,
+}
+
+impl ProviderTestStatus {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::AuthFailed => "auth_failed",
+            Self::MissingV1 => "missing_v1",
+            Self::NotFound => "not_found",
+            Self::Unreachable => "unreachable",
+            Self::ServerError => "server_error",
+            Self::UnsupportedListing => "unsupported_listing",
+        }
+    }
 }
 
 /// The Provider a write recorded.

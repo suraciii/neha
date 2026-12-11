@@ -6,10 +6,13 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use neha::id::Id;
 use neha::record::McpScope;
 use neha::surface::{CommandCall, McpSignInStart};
-use serde_json::Value;
+use neha_space::commands::responses::{
+    McpSignInStartResult, McpSignInState, McpSignInStatusResult,
+};
+use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::{escape_text, id_of, mcp_scope_text, text_of};
+use super::{escape_text, mcp_scope_text};
 use crate::client::{self, Credential};
 
 /// How often `neha mcp add` asks how a browser sign-in is doing.
@@ -419,25 +422,21 @@ enum SignInState {
 }
 
 /// Reads one `mcp_sign_in_status` answer.
-fn sign_in_state(answer: &Value) -> Result<SignInState> {
-    match answer.get("state").and_then(Value::as_str) {
-        Some("pending") => Ok(SignInState::Pending),
-        Some("finished") => Ok(SignInState::Finished {
-            server: id_of(answer, "server")?,
-            connected: answer
-                .get("connected")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+fn sign_in_state(answer: &McpSignInStatusResult) -> Result<SignInState> {
+    match answer.state {
+        McpSignInState::Pending => Ok(SignInState::Pending),
+        McpSignInState::Finished => Ok(SignInState::Finished {
+            server: answer
+                .server
+                .context("the sign-in finished without naming its server")?,
+            connected: answer.connected,
         }),
-        Some("failed") => Ok(SignInState::Failed {
+        McpSignInState::Failed => Ok(SignInState::Failed {
             reason: answer
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("the Space gave no reason")
-                .to_owned(),
+                .reason
+                .clone()
+                .unwrap_or_else(|| "the Space gave no reason".to_owned()),
         }),
-        Some(state) => bail!("the Space reported an unknown sign-in state {state:?}"),
-        None => bail!("the answer has no sign-in state"),
     }
 }
 
@@ -457,7 +456,7 @@ async fn poll_sign_in<F, Fut>(
 ) -> Result<SignInState>
 where
     F: FnMut(Id) -> Fut,
-    Fut: std::future::Future<Output = Result<Value>>,
+    Fut: std::future::Future<Output = Result<McpSignInStatusResult>>,
 {
     loop {
         let left = sign_in_left(deadline)?;
@@ -490,13 +489,13 @@ fn sign_in_left(deadline: tokio::time::Instant) -> Result<Duration> {
 /// connection, the Space's greeting, sending the command, and reading its answer
 /// must all fit in what remains, so a Space that accepts a socket and never
 /// greets it cannot hold the command past the sign-in budget.
-pub(super) async fn sign_in_command(
+pub(super) async fn sign_in_command<T: DeserializeOwned>(
     credential: &Credential,
     deadline: tokio::time::Instant,
     command: CommandCall,
-) -> Result<Value> {
+) -> Result<T> {
     let left = sign_in_left(deadline)?;
-    match tokio::time::timeout(left, client::command(credential, command)).await {
+    match tokio::time::timeout(left, client::command_typed(credential, command)).await {
         Ok(result) => result,
         Err(_) => Err(sign_in_timeout(SIGN_IN_TIMEOUT)),
     }
@@ -549,13 +548,13 @@ async fn finish_sign_in(
             reason: "the authorization server refused the sign-in".to_owned(),
         });
     };
-    let answered = sign_in_command(credential, deadline, command).await?;
+    let answered: McpSignInStatusResult = sign_in_command(credential, deadline, command).await?;
     match sign_in_state(&answered)? {
         // The finish answers like a poll; should the Space hand the exchange
         // to its own work, keep asking until it ends.
         SignInState::Pending => {
             poll_sign_in(sign_in, deadline, SIGN_IN_POLL, |sign_in| {
-                client::command(credential, CommandCall::McpSignInStatus { sign_in })
+                client::command_typed(credential, CommandCall::McpSignInStatus { sign_in })
             })
             .await
         }
@@ -618,9 +617,10 @@ pub(super) async fn run(
     scope: McpScope,
     receiver: SignInReceiver,
 ) -> Result<()> {
-    let started = sign_in_command(credential, deadline, CommandCall::McpSignInStart(start)).await?;
-    let sign_in = id_of(&started, "sign_in")?;
-    let address = text_of(&started, "url")?;
+    let started: McpSignInStartResult =
+        sign_in_command(credential, deadline, CommandCall::McpSignInStart(start)).await?;
+    let sign_in = started.sign_in;
+    let address = started.url.as_str();
     if open_browser(address) {
         println!("Opening the browser to sign in.");
     } else {
@@ -650,6 +650,7 @@ mod tests {
     use neha::id::Id;
     use neha::record::McpScope;
     use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
+    use neha_space::commands::responses::{McpSignInState, McpSignInStatusResult};
     use serde_json::json;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio_tungstenite::tungstenite::Message;
@@ -1059,7 +1060,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let space = tokio::spawn(ungreeting_space(listener));
         let started = std::time::Instant::now();
-        let error = sign_in_command(
+        let error = sign_in_command::<McpSignInStatusResult>(
             &credential_at(address),
             tokio::time::Instant::now() + Duration::from_millis(100),
             CommandCall::McpSignInStatus { sign_in: Id::new() },
@@ -1090,7 +1091,7 @@ mod tests {
             listener,
             reached,
             release_rx,
-            json!({"state": "finished", "server": server, "connected": true}),
+            json!({"sign_in": Id::new(), "state": "finished", "server": server, "connected": true}),
         ));
         let credential = credential_at(address);
         let (callback, mut browser) = callback_browser(
@@ -1155,7 +1156,7 @@ mod tests {
             listener,
             reached,
             release_rx,
-            json!({"state": "failed", "reason": "the sign-in expired"}),
+            json!({"sign_in": Id::new(), "state": "failed", "server": null, "connected": false, "reason": "the sign-in expired"}),
         ));
         let credential = credential_at(address);
         let (callback, mut browser) = callback_browser(
@@ -1214,7 +1215,7 @@ mod tests {
                 .send(Message::Text(
                     serde_json::to_string(&ServerFrame::Confirmed {
                         id,
-                        result: json!({"state": "finished", "server": server, "connected": true}),
+                        result: json!({"sign_in": Id::new(), "state": "finished", "server": server, "connected": true}),
                     })
                     .unwrap()
                     .into(),
@@ -1257,22 +1258,31 @@ mod tests {
         );
     }
 
+    /// One `mcp_sign_in_status` answer.
+    fn status(
+        state: McpSignInState,
+        server: Option<Id>,
+        connected: bool,
+        reason: Option<&str>,
+    ) -> McpSignInStatusResult {
+        McpSignInStatusResult {
+            sign_in: Id::new(),
+            state,
+            server,
+            connected,
+            reason: reason.map(str::to_owned),
+        }
+    }
+
     #[test]
     fn a_sign_in_answer_reads_pending_finished_or_failed() {
         let server = Id::new();
         assert_eq!(
-            sign_in_state(&json!({"state": "pending", "server": null, "connected": false}))
-                .unwrap(),
+            sign_in_state(&status(McpSignInState::Pending, None, false, None)).unwrap(),
             SignInState::Pending
         );
         assert_eq!(
-            sign_in_state(&json!({
-                "state": "finished",
-                "server": server,
-                "connected": true,
-                "reason": null,
-            }))
-            .unwrap(),
+            sign_in_state(&status(McpSignInState::Finished, Some(server), true, None)).unwrap(),
             SignInState::Finished {
                 server,
                 connected: true,
@@ -1280,24 +1290,19 @@ mod tests {
         );
         // A finished sign-in the Space could not reach still ends the wait.
         assert_eq!(
-            sign_in_state(&json!({
-                "state": "finished",
-                "server": server,
-                "connected": false,
-            }))
-            .unwrap(),
+            sign_in_state(&status(McpSignInState::Finished, Some(server), false, None)).unwrap(),
             SignInState::Finished {
                 server,
                 connected: false,
             }
         );
         assert_eq!(
-            sign_in_state(&json!({
-                "state": "failed",
-                "server": null,
-                "connected": false,
-                "reason": "the sign-in expired",
-            }))
+            sign_in_state(&status(
+                McpSignInState::Failed,
+                None,
+                false,
+                Some("the sign-in expired")
+            ))
             .unwrap(),
             SignInState::Failed {
                 reason: "the sign-in expired".to_owned(),
@@ -1305,19 +1310,14 @@ mod tests {
         );
         // A failure the Space explained with nothing still ends the wait.
         assert_eq!(
-            sign_in_state(&json!({"state": "failed", "reason": null})).unwrap(),
+            sign_in_state(&status(McpSignInState::Failed, None, false, None)).unwrap(),
             SignInState::Failed {
                 reason: "the Space gave no reason".to_owned(),
             }
         );
-        // An answer this CLI does not understand is an error, not a wait.
-        for answer in [json!({"state": "expired"}), json!({})] {
-            let error = sign_in_state(&answer).unwrap_err().to_string();
-            assert!(error.contains("sign-in state"), "{answer}: {error}");
-        }
         // A finished answer without its server names nothing to report.
         assert!(
-            sign_in_state(&json!({"state": "finished", "connected": true})).is_err(),
+            sign_in_state(&status(McpSignInState::Finished, None, true, None)).is_err(),
             "a finished sign-in names its server"
         );
     }
@@ -1402,9 +1402,9 @@ mod tests {
 
         // A pending answer asks again, and a finished one ends the wait.
         let mut answers = [
-            json!({"state": "pending"}),
-            json!({"state": "pending"}),
-            json!({"state": "finished", "server": server, "connected": true}),
+            status(McpSignInState::Pending, None, false, None),
+            status(McpSignInState::Pending, None, false, None),
+            status(McpSignInState::Finished, Some(server), true, None),
         ]
         .into_iter();
         let mut asks = 0;
@@ -1436,7 +1436,14 @@ mod tests {
             sign_in,
             tokio::time::Instant::now() + Duration::from_secs(5),
             Duration::ZERO,
-            |_| async { Ok(json!({"state": "failed", "reason": "the sign-in expired"})) },
+            |_| async {
+                Ok(status(
+                    McpSignInState::Failed,
+                    None,
+                    false,
+                    Some("the sign-in expired"),
+                ))
+            },
         )
         .await
         .unwrap();
@@ -1452,7 +1459,7 @@ mod tests {
             sign_in,
             tokio::time::Instant::now(),
             Duration::ZERO,
-            |_| async { Ok(json!({"state": "pending"})) },
+            |_| async { Ok(status(McpSignInState::Pending, None, false, None)) },
         )
         .await
         .unwrap_err()
@@ -1469,7 +1476,7 @@ mod tests {
             Duration::ZERO,
             |_| async {
                 tokio::time::sleep(Duration::from_secs(60)).await;
-                Ok(json!({"state": "pending"}))
+                Ok(status(McpSignInState::Pending, None, false, None))
             },
         )
         .await

@@ -4768,12 +4768,29 @@ fn waiting_run_view(
 ) -> serde_json::Value {
     serde_json::json!({
         "id": run,
+        "chat": neha::id::Id::new(),
         "bot": bot,
+        "acting": neha::id::Id::new(),
+        "command": neha::id::Id::new(),
+        "origin": "user",
+        "quiet": false,
+        "message": neha::id::Id::new(),
+        "delivered": false,
+        "seq": "0",
         "status": "waiting",
+        "reply": null,
+        "usage": null,
+        "usage_seq": "0",
+        "error": null,
         "approval": null,
-        "waiting": waiting,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "once_grant": null,
         "steps": [],
         "actions": [],
+        "plan": [],
+        "waiting": waiting,
     })
 }
 
@@ -4781,12 +4798,44 @@ fn waiting_run_view(
 fn finished_run_view(run: neha::id::Id, reply: neha::id::Id) -> serde_json::Value {
     serde_json::json!({
         "id": run,
+        "chat": neha::id::Id::new(),
+        "bot": neha::id::Id::new(),
+        "acting": neha::id::Id::new(),
+        "command": neha::id::Id::new(),
+        "origin": "user",
+        "quiet": false,
+        "message": neha::id::Id::new(),
+        "delivered": false,
+        "seq": "0",
         "status": "succeeded",
         "reply": reply,
+        "usage": null,
+        "usage_seq": "0",
+        "error": null,
         "approval": null,
-        "waiting": null,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "once_grant": null,
         "steps": [],
         "actions": [],
+        "plan": [],
+        "waiting": null,
+    })
+}
+
+/// A Message a fake Space returns from a Chat or Conversation read.
+fn message_view(message: neha::id::Id, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": message,
+        "chat": neha::id::Id::new(),
+        "author": {"kind": "bot", "id": neha::id::Id::new()},
+        "acting": null,
+        "text": text,
+        "file": null,
+        "at": "2026-12-11T00:00:00.000000Z",
+        "seq": "0",
+        "run": null,
     })
 }
 
@@ -4957,24 +5006,13 @@ async fn a_chat_send_follows_every_resumed_target() {
                     "the fake Space follows an unknown Run".to_owned(),
                 ));
             };
-            Ok(serde_json::json!({
-                "id": run,
-                "status": "succeeded",
-                "reply": reply,
-                "approval": null,
-                "waiting": null,
-                "steps": [],
-                "actions": [],
-            }))
+            Ok(finished_run_view(run, reply))
         }
         CommandCall::ChatRead { .. } | CommandCall::ConversationRead { .. } => {
-            Ok(serde_json::json!([{
-                "id": first_reply,
-                "text": "first done",
-            }, {
-                "id": second_reply,
-                "text": "second done",
-            }]))
+            Ok(serde_json::json!([
+                message_view(first_reply, "first done"),
+                message_view(second_reply, "second done"),
+            ]))
         }
         other => Err((
             neha::error::ErrorCode::InvalidArgument,
@@ -5056,12 +5094,14 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
                 assert_eq!(answered_request, request);
                 assert!(!take_control, "the terminal only answers Not now");
                 answered.store(true, Ordering::SeqCst);
-                Ok(serde_json::json!({"run": run, "status": "declined"}))
+                Ok(
+                    serde_json::json!({"run": run, "user": neha::id::Id::new(), "status": "declined"}),
+                )
             }
-            CommandCall::ChatRead { .. } => Ok(serde_json::json!([{
-                "id": reply,
-                "text": "The Bot signed in another way.",
-            }])),
+            CommandCall::ChatRead { .. } => Ok(serde_json::json!([message_view(
+                reply,
+                "The Bot signed in another way."
+            )])),
             other => Err((
                 neha::error::ErrorCode::InvalidArgument,
                 format!("the fake Space did not expect {other:?}"),
@@ -5149,10 +5189,10 @@ async fn a_run_waiting_for_control_keeps_following() {
                     Ok(finished_run_view(run, reply))
                 }
             }
-            CommandCall::ChatRead { .. } => Ok(serde_json::json!([{
-                "id": reply,
-                "text": "The Bot continued after the User finished.",
-            }])),
+            CommandCall::ChatRead { .. } => Ok(serde_json::json!([message_view(
+                reply,
+                "The Bot continued after the User finished."
+            ),])),
             other => Err((
                 neha::error::ErrorCode::InvalidArgument,
                 format!("the fake Space did not expect {other:?}"),
@@ -5204,9 +5244,12 @@ async fn computer_control_release_prints_the_space_answer() {
 
     let bot = neha::id::Id::new();
     let (url, commands, space) = fake_space(move |command| match command {
-        CommandCall::ControlRelease { bot: asked } => {
-            Ok(serde_json::json!({"bot": asked, "action": "released"}))
-        }
+        CommandCall::ControlRelease { bot: asked } => Ok(serde_json::json!({
+            "user": neha::id::Id::new(),
+            "bot": asked,
+            "computer": neha::id::Id::new(),
+            "action": "released",
+        })),
         other => Err((
             neha::error::ErrorCode::InvalidArgument,
             format!("the fake Space did not expect {other:?}"),
@@ -5244,9 +5287,13 @@ async fn computer_control_release_prints_a_withdrawn_takeover() {
 
     let bot = neha::id::Id::new();
     let (url, _commands, space) = fake_space(move |command| match command {
-        CommandCall::ControlRelease { bot: asked } => {
-            Ok(serde_json::json!({"bot": asked, "action": "withdrawn", "session": null}))
-        }
+        CommandCall::ControlRelease { bot: asked } => Ok(serde_json::json!({
+            "user": neha::id::Id::new(),
+            "bot": asked,
+            "computer": neha::id::Id::new(),
+            "action": "withdrawn",
+            "session": null,
+        })),
         other => Err((
             neha::error::ErrorCode::InvalidArgument,
             format!("the fake Space did not expect {other:?}"),
@@ -5320,6 +5367,8 @@ async fn run_inspection_list_prints_the_space_answer() {
                 "started_at": "2026-12-07T08:09:10Z",
                 "duration_ms": 340,
                 "action_count": 2,
+                "has_reasoning": false,
+                "has_details": true,
                 "total_tokens": 12,
                 "error": null,
             }],
@@ -5374,6 +5423,8 @@ async fn run_inspection_show_json_merges_pages_and_loads_details() {
         "status": "succeeded",
         "duration_ms": 1_200,
         "action_count": 2,
+        "has_reasoning": false,
+        "has_details": true,
         "total_tokens": 9,
         "error": null,
     });
@@ -5383,6 +5434,7 @@ async fn run_inspection_show_json_merges_pages_and_loads_details() {
             "cwd": "/tmp/work",
             "steps": [{
                 "step": 1,
+                "omitted_actions": 0,
                 "usage": null,
                 "reasoning": null,
                 "actions": [{
@@ -5397,16 +5449,31 @@ async fn run_inspection_show_json_merges_pages_and_loads_details() {
                     },
                     "output": {"text": "/tmp\n", "inlined": true, "bytes": 5},
                     "error": null,
+                    "truncated": false,
+                    "omitted_bytes": 0,
                 }],
             }],
+            "has_earlier": false,
             "has_later": true,
-            "subagents": [{"run": subagent}],
+            "subagents": [{
+                "run": subagent,
+                "chat": neha::id::Id::new(),
+                "bot": neha::id::Id::new(),
+                "message": neha::id::Id::new(),
+                "origin": "user",
+                "status": "succeeded",
+                "action_count": 0,
+                "has_reasoning": false,
+                "has_details": false,
+                "total_tokens": 0,
+            }],
         })),
         CommandCall::RunTrace(trace) if trace.step_cursor == Some(2) => Ok(serde_json::json!({
             "run": header,
             "cwd": "/tmp/work",
             "steps": [{
                 "step": 2,
+                "omitted_actions": 0,
                 "usage": null,
                 "reasoning": null,
                 "actions": [{
@@ -5417,8 +5484,11 @@ async fn run_inspection_show_json_merges_pages_and_loads_details() {
                     "arguments": {"text": null, "inlined": false, "bytes": 28},
                     "output": {"text": null, "inlined": false, "bytes": 4},
                     "error": null,
+                    "truncated": false,
+                    "omitted_bytes": 0,
                 }],
             }],
+            "has_earlier": true,
             "has_later": false,
             "subagents": [],
         })),
@@ -5432,6 +5502,8 @@ async fn run_inspection_show_json_merges_pages_and_loads_details() {
                 "tool": "shell",
                 "arguments": {"command": "printf done"},
                 "output": "done",
+                "truncated": false,
+                "omitted_bytes": 0,
             },
         })),
         other => Err((

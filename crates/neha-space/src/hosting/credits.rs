@@ -81,6 +81,45 @@ pub struct AdminSpaceCreditDetail {
     pub grants: Vec<HostSpaceCreditGrant>,
 }
 
+/// One Space's credit balance as a credit adjustment answers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminCreditBalanceView {
+    /// The Space.
+    pub space_id: Id,
+    /// Deployment credit granted so far, in micro-USD.
+    pub granted_micro_usd: u64,
+    /// Deployment credit spent so far, in micro-USD.
+    pub spent_micro_usd: u64,
+    /// Consumed Deployment spend attributable to Hosted Compute, in micro-USD.
+    pub compute_spent_micro_usd: u64,
+    /// Whether the Space is suspended from Deployment Models.
+    pub suspended: bool,
+    /// When the balance last changed, in microseconds since the Unix epoch.
+    pub updated_at: i64,
+}
+
+impl From<&HostSpaceCreditRecord> for AdminCreditBalanceView {
+    fn from(record: &HostSpaceCreditRecord) -> Self {
+        Self {
+            space_id: record.space_id,
+            granted_micro_usd: record.granted_micro_usd,
+            spent_micro_usd: record.spent_micro_usd,
+            compute_spent_micro_usd: record.compute_spent_micro_usd,
+            suspended: record.suspended,
+            updated_at: record.updated_at,
+        }
+    }
+}
+
+/// The answer of one credit grant, revoke, or suspension change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminCreditAdjustmentResponse {
+    /// The Space's balance after the change.
+    pub credit: AdminCreditBalanceView,
+}
+
 /// Operator-facing Deployment hosted Model usage summary.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
@@ -815,7 +854,50 @@ impl ControlPlane {
 
 #[cfg(test)]
 mod tests {
-    use super::explicit_rate_changes;
+    use super::{AdminCreditAdjustmentResponse, AdminCreditBalanceView, explicit_rate_changes};
+    use crate::hosting::store::HostSpaceCreditRecord;
+    use neha::id::Id;
+
+    #[test]
+    fn a_credit_adjustment_answer_keeps_the_previous_json_shape() {
+        let space_id = Id::new();
+        let record = HostSpaceCreditRecord {
+            space_id,
+            granted_micro_usd: 10_000_000,
+            spent_micro_usd: 3_000_000,
+            compute_spent_micro_usd: 2_000_000,
+            suspended: false,
+            updated_at: 42,
+        };
+        let answer = AdminCreditAdjustmentResponse {
+            credit: AdminCreditBalanceView::from(&record),
+        };
+        assert_eq!(
+            serde_json::to_value(&answer).expect("a credit answer"),
+            serde_json::json!({
+                "credit": {
+                    "space_id": space_id,
+                    "granted_micro_usd": 10_000_000,
+                    "spent_micro_usd": 3_000_000,
+                    "compute_spent_micro_usd": 2_000_000,
+                    "suspended": false,
+                    "updated_at": 42,
+                }
+            })
+        );
+        let decoded: AdminCreditAdjustmentResponse = serde_json::from_value(serde_json::json!({
+            "credit": {
+                "space_id": space_id,
+                "granted_micro_usd": 10_000_000,
+                "spent_micro_usd": 3_000_000,
+                "compute_spent_micro_usd": 2_000_000,
+                "suspended": false,
+                "updated_at": 42,
+            }
+        }))
+        .expect("the typed answer");
+        assert_eq!(decoded, answer);
+    }
 
     #[test]
     fn an_explicit_zero_changes_a_nonzero_environment_default() {

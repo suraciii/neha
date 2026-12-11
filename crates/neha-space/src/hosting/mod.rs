@@ -71,9 +71,9 @@ pub use runtime::local_domain;
 pub(crate) use transport::SharedTransport;
 
 pub use credits::{
-    AdminBillingConfigPatch, AdminComputerUsageRow, AdminCreditsOverview, AdminDailyUsage,
-    AdminModelUsageRow, AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow,
-    AdminUsageSummary,
+    AdminBillingConfigPatch, AdminComputerUsageRow, AdminCreditAdjustmentResponse,
+    AdminCreditBalanceView, AdminCreditsOverview, AdminDailyUsage, AdminModelUsageRow,
+    AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUsageSummary,
 };
 pub use providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,

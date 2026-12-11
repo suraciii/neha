@@ -3,15 +3,22 @@
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
+use neha::surface::ModelSource;
 use neha::surface::{
     CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSetEnabled,
     ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest,
     Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
 };
-use neha::usage::{ModelPricing, format_micro_usd, parse_usd_to_micro_usd};
-use serde_json::Value;
+use neha::usage::{ModelPricing, ProviderScope, format_micro_usd, parse_usd_to_micro_usd};
+use neha_space::catalog::{CatalogRefresh, CatalogStatus};
+use neha_space::commands::responses::{
+    CatalogPreview, CatalogVendor, ModelDefaultResult, ModelSetEnabledResult, PreviewModel,
+    ProviderEditResult, ProviderKeyResult, ProviderModelsUpdatedResult, ProviderPreviewResult,
+    ProviderRefreshResult, ProviderTestResult, ProviderWriteResult, RecordedModel, SpaceSettings,
+};
+use neha_space::state::{ModelView, ProviderView};
 
-use super::{id_of, parse_thinking, text_of, visible_text};
+use super::{parse_thinking, visible_text};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -322,7 +329,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     overrides: overrides.clone(),
                 })
                 .collect();
-            let result = client::command(
+            let result: ProviderWriteResult = client::command_typed(
                 &credential,
                 CommandCall::ProviderAdd(ProviderAdd {
                     name,
@@ -341,19 +348,9 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                 }),
             )
             .await?;
-            println!(
-                "Connected Provider {} to {base_url}.",
-                id_of(&result, "provider")?
-            );
-            for model in result["models"]
-                .as_array()
-                .context("no Models in the answer")?
-            {
-                println!(
-                    "  Model {} ({})",
-                    id_of(model, "id")?,
-                    text_of(model, "name")?
-                );
+            println!("Connected Provider {} to {base_url}.", result.provider);
+            for model in &result.models {
+                println!("  Model {}", visible_text(&model.name));
             }
         }
         ProviderCommand::Preview {
@@ -371,7 +368,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     overrides: ModelOverrides::default(),
                 })
                 .collect();
-            let result = client::command(
+            let result: ProviderPreviewResult = client::command_typed(
                 &credential,
                 CommandCall::ProviderPreview(ProviderPreview {
                     base_url,
@@ -383,11 +380,20 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                 }),
             )
             .await?;
-            print_resolved_provider(&result, "Provider preview")?;
+            print_resolved_provider(
+                "Provider preview",
+                result.protocol.as_str(),
+                Some(result.base_url.as_str()),
+                result.metadata_vendor.as_deref(),
+                Some(result.discovery_mode.as_str()),
+                result.default_model.as_deref(),
+                &result.models,
+            )?;
             if let Some(wanted) = default_thinking {
-                let effective = result["default_model"]
-                    .as_str()
-                    .and_then(|name| preview_model_named(&result, name))
+                let effective = result
+                    .default_model
+                    .as_deref()
+                    .and_then(|name| result.models.iter().find(|model| model.name == name))
                     .and_then(|model| effective_thinking(model, wanted));
                 match effective {
                     Some(level) => println!(
@@ -412,7 +418,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             personal,
         } => {
             let api_key = provider_key()?;
-            let result = client::command(
+            let result: ProviderWriteResult = client::command_typed(
                 &credential,
                 CommandCall::ProviderConnect(ProviderConnect {
                     name,
@@ -425,38 +431,22 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                 }),
             )
             .await?;
-            println!(
-                "Connected Provider {} from {vendor}.",
-                id_of(&result, "provider")?
-            );
-            for model in result["models"]
-                .as_array()
-                .context("no Models in the answer")?
-            {
-                println!(
-                    "  Model {} ({})",
-                    id_of(model, "id")?,
-                    text_of(model, "name")?
-                );
+            println!("Connected Provider {} from {vendor}.", result.provider);
+            for model in &result.models {
+                println!("  Model {}", visible_text(&model.name));
             }
         }
         ProviderCommand::Refresh { provider } => {
-            let result =
-                client::command(&credential, CommandCall::ProviderRefresh { provider }).await?;
-            for model in result["models"]
-                .as_array()
-                .context("no Models in the answer")?
-            {
-                println!(
-                    "  Model {} ({})",
-                    id_of(model, "id")?,
-                    text_of(model, "name")?
-                );
+            let result: ProviderRefreshResult =
+                client::command_typed(&credential, CommandCall::ProviderRefresh { provider })
+                    .await?;
+            for model in &result.models {
+                println!("  Model {} ({})", model.id, visible_text(&model.name));
             }
         }
         ProviderCommand::Enable { provider } | ProviderCommand::Disable { provider } => {
             let enabled = matches!(command, ProviderCommand::Enable { .. });
-            let result = client::command(
+            let result: ProviderEditResult = client::command_typed(
                 &credential,
                 CommandCall::ProviderEdit(provider_state_edit(provider, enabled)),
             )
@@ -464,7 +454,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             println!(
                 "{} Provider {}.",
                 if enabled { "Enabled" } else { "Disabled" },
-                id_of(&result, "provider")?
+                result.provider
             );
         }
         ProviderCommand::Edit {
@@ -485,20 +475,17 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                 add_models,
                 remove_models,
             )?;
-            let result = client::command(&credential, CommandCall::ProviderEdit(edit)).await?;
-            println!("Updated Provider {}.", id_of(&result, "provider")?);
-            if let Some(models) = result.get("models").and_then(Value::as_array) {
+            let result: ProviderEditResult =
+                client::command_typed(&credential, CommandCall::ProviderEdit(edit)).await?;
+            println!("Updated Provider {}.", result.provider);
+            if let Some(models) = result.models.as_ref() {
                 for model in models {
-                    println!(
-                        "  Model {} ({})",
-                        id_of(model, "id")?,
-                        visible_text(text_of(model, "name")?)
-                    );
+                    println!("  Model {} ({})", model.id, visible_text(&model.name));
                 }
             }
         }
         ProviderCommand::Test { provider, model } => {
-            let result = client::command(
+            let result: ProviderTestResult = client::command_typed(
                 &credential,
                 CommandCall::ProviderTest(ProviderTest {
                     provider: Some(provider),
@@ -510,40 +497,22 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                 }),
             )
             .await?;
-            print_provider_test(&result)?;
-            if result["ok"].as_bool() != Some(true) {
-                bail!(
-                    "Provider test failed: {}",
-                    result["status"].as_str().unwrap_or("unknown")
-                );
+            print_provider_test(&result);
+            if !result.ok {
+                bail!("Provider test failed: {}", result.status.as_str());
             }
         }
         ProviderCommand::Remove { provider } => {
-            client::command(&credential, CommandCall::ProviderRemove { provider }).await?;
+            let _: ProviderKeyResult =
+                client::command_typed(&credential, CommandCall::ProviderRemove { provider })
+                    .await?;
             println!("Removed Provider {provider}.");
         }
         ProviderCommand::List => {
-            let result = client::command(&credential, CommandCall::ProviderList).await?;
-            for provider in result.as_array().context("no Providers in the answer")? {
-                let scope = provider["scope"].as_str().unwrap_or("space");
-                let name = provider["name"]
-                    .as_str()
-                    .map(visible_text)
-                    .unwrap_or_else(|| "-".to_owned());
-                println!(
-                    "{}  {}  {}  {}  {}  {}{}",
-                    id_of(provider, "id")?,
-                    scope,
-                    name,
-                    provider["vendor"].as_str().unwrap_or("-"),
-                    text_of(provider, "protocol")?,
-                    text_of(provider, "base_url")?,
-                    if provider["enabled"].as_bool() == Some(false) {
-                        "  paused"
-                    } else {
-                        ""
-                    }
-                );
+            let result: Vec<ProviderView> =
+                client::command_typed(&credential, CommandCall::ProviderList).await?;
+            for provider in &result {
+                println!("{}", provider_row(provider));
             }
         }
     }
@@ -555,17 +524,20 @@ pub(super) async fn catalog(command: CatalogCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
         CatalogCommand::List => {
-            let result = client::command(&credential, CommandCall::CatalogList).await?;
-            for provider in result.as_array().context("no Providers in the answer")? {
-                let protocol = provider["protocol"].as_str().unwrap_or("unsupported");
-                let selectable = provider["selectable"].as_bool().unwrap_or(false);
+            let result: Vec<CatalogVendor> =
+                client::command_typed(&credential, CommandCall::CatalogList).await?;
+            for provider in &result {
+                let protocol = provider.protocol.map_or_else(
+                    || "unsupported".to_owned(),
+                    |protocol| protocol.as_str().to_owned(),
+                );
                 println!(
                     "{}  {}  {}  {} models{}",
-                    text_of(provider, "id")?,
-                    text_of(provider, "name")?,
+                    provider.id,
+                    provider.name,
                     protocol,
-                    provider["model_count"].as_u64().unwrap_or_default(),
-                    if selectable {
+                    provider.model_count,
+                    if provider.selectable {
                         ""
                     } else {
                         "  (not connectable)"
@@ -575,44 +547,44 @@ pub(super) async fn catalog(command: CatalogCommand) -> Result<()> {
         }
         CatalogCommand::Show { vendor, protocol } => {
             let title = format!("Catalog {vendor}");
-            let result =
-                client::command(&credential, CommandCall::CatalogShow { vendor, protocol }).await?;
-            print_resolved_provider(&result, &title)?;
+            let result: CatalogPreview =
+                client::command_typed(&credential, CommandCall::CatalogShow { vendor, protocol })
+                    .await?;
+            print_resolved_provider(
+                &title,
+                result.protocol.as_str(),
+                result.base_url.as_deref(),
+                None,
+                None,
+                result.default_model.as_deref(),
+                &result.models,
+            )?;
         }
         CatalogCommand::Status => {
-            let status = client::command(&credential, CommandCall::CatalogStatus).await?;
+            let status: CatalogStatus =
+                client::command_typed(&credential, CommandCall::CatalogStatus).await?;
             println!(
                 "Catalog: {} ({} Providers, {} Models)",
-                text_of(&status, "source")?,
-                status["provider_count"].as_u64().unwrap_or_default(),
-                status["model_count"].as_u64().unwrap_or_default()
+                status.source, status.provider_count, status.model_count
             );
-            if status["builtin"].as_bool().unwrap_or(false) {
+            if status.builtin {
                 println!("  Built-in snapshot; run `neha catalog refresh` to cache a fresh one.");
             } else {
-                println!(
-                    "  Cache: {}",
-                    status["cache_path"].as_str().unwrap_or_default()
-                );
-                if let Some(age) = status["age_seconds"].as_u64() {
-                    println!(
-                        "  Age: {age}s; stale: {}",
-                        status["stale"].as_bool().unwrap_or(false)
-                    );
+                println!("  Cache: {}", status.cache_path);
+                if let Some(age) = status.age_seconds {
+                    println!("  Age: {age}s; stale: {}", status.stale);
                 }
-                if let Some(etag) = status["etag"].as_str() {
+                if let Some(etag) = status.etag.as_deref() {
                     println!("  ETag: {etag}");
                 }
             }
         }
         CatalogCommand::Refresh => {
-            let result = client::command(&credential, CommandCall::CatalogRefresh).await?;
-            let status = &result["status"];
+            let result: CatalogRefresh =
+                client::command_typed(&credential, CommandCall::CatalogRefresh).await?;
             println!(
                 "Catalog refreshed: {} Providers, {} Models (changed: {}).",
-                status["provider_count"].as_u64().unwrap_or_default(),
-                status["model_count"].as_u64().unwrap_or_default(),
-                result["changed"].as_bool().unwrap_or(false)
+                result.status.provider_count, result.status.model_count, result.changed
             );
         }
     }
@@ -624,25 +596,22 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
         ModelCommand::List => {
-            let result = client::command(&credential, CommandCall::ModelList).await?;
-            let models = result.as_array().context("no Models in the answer")?;
-            let settings = client::command(&credential, CommandCall::SpaceSettings).await?;
-            let default = models
-                .iter()
-                .find(|model| model["is_default"].as_bool().unwrap_or(false));
+            let models: Vec<ModelView> =
+                client::command_typed(&credential, CommandCall::ModelList).await?;
+            let settings: SpaceSettings =
+                client::command_typed(&credential, CommandCall::SpaceSettings).await?;
+            let default = models.iter().find(|model| model.is_default);
             match default {
                 Some(model) => println!(
                     "Default Model: {} ({})",
-                    id_of(model, "id")?,
-                    visible_text(text_of(model, "name")?)
+                    model.id,
+                    visible_text(&model.name)
                 ),
                 None => println!("Default Model: none"),
             }
-            let wanted = settings["default_thinking_preference"]
-                .as_str()
-                .or_else(|| settings["default_thinking"].as_str())
-                .map(parse_thinking)
-                .transpose()?
+            let wanted = settings
+                .default_thinking_preference
+                .or(settings.default_thinking)
                 .unwrap_or(ThinkingLevel::Medium);
             match default {
                 Some(model) => match effective_thinking(model, wanted) {
@@ -658,30 +627,26 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 },
                 None => println!("Default thinking: {}", thinking_level_text(wanted)),
             }
-            for model in models {
-                let default = if model["is_default"].as_bool().unwrap_or(false) {
-                    "  default"
-                } else {
-                    ""
-                };
+            for model in &models {
                 println!(
                     "{}  {}  {}{}{}",
-                    id_of(model, "id")?,
-                    visible_text(text_of(model, "name")?),
+                    model.id,
+                    visible_text(&model.name),
                     model_summary(model),
                     model_markers(model),
-                    default
+                    if model.is_default { "  default" } else { "" }
                 );
             }
         }
         ModelCommand::Default { model } => {
             let model = resolve_model(&credential, &model).await?;
-            let result = client::command(&credential, CommandCall::ModelDefault { model }).await?;
+            let result: ModelDefaultResult =
+                client::command_typed(&credential, CommandCall::ModelDefault { model }).await?;
             let selected =
                 response_model(&result, model).context("no default Model in the answer")?;
             println!(
                 "The default Model is now {model} ({}).",
-                visible_text(text_of(selected, "name")?)
+                visible_text(&selected.name)
             );
         }
         ModelCommand::Enable { models } => set_models_enabled(&credential, &models, true).await?,
@@ -726,9 +691,8 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 let existing = model_list(&credential)
                     .await?
                     .into_iter()
-                    .find(|view| view["id"].as_str() == Some(model.to_string().as_str()))
-                    .and_then(|view| view.get("pricing").cloned())
-                    .and_then(|value| serde_json::from_value::<ModelPricing>(value).ok());
+                    .find(|view| view.id == model)
+                    .and_then(|view| view.pricing);
                 let input = match input_price.as_deref() {
                     Some(raw) => parse_usd_to_micro_usd(raw)
                         .map_err(|e| anyhow::anyhow!("invalid --input-price: {e}"))?,
@@ -791,7 +755,7 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                     .collect::<Result<Vec<_>>>()?;
                 overrides.thinking = Some(ThinkingOverride::Mapping(Thinking { levels: options }));
             }
-            let result = client::command(
+            let result: ProviderModelsUpdatedResult = client::command_typed(
                 &credential,
                 CommandCall::ModelSet(ModelSet { model, overrides }),
             )
@@ -800,8 +764,9 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
         }
         ModelCommand::Reset { model, fields } => {
             let model = resolve_model(&credential, &model).await?;
-            let result =
-                client::command(&credential, CommandCall::ModelReset { model, fields }).await?;
+            let result: ProviderModelsUpdatedResult =
+                client::command_typed(&credential, CommandCall::ModelReset { model, fields })
+                    .await?;
             print_model_update(&result, model, None)?;
         }
         ModelCommand::Thinking { action } => {
@@ -818,14 +783,17 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 ModelThinkingCommand::Reset { model } => (model, None),
             };
             let model = resolve_model(&credential, &reference).await?;
-            let result =
-                client::command(&credential, CommandCall::ModelThinkingSet { model, levels })
+            let result: ProviderModelsUpdatedResult =
+                client::command_typed(&credential, CommandCall::ModelThinkingSet { model, levels })
                     .await?;
-            let selected = response_model(&result, model).context("no Model in the answer")?;
-            let name = visible_text(text_of(selected, "name")?);
-            let thinking = selected.get("thinking");
-            let sends = match thinking.and_then(thinking_mapping_text) {
-                Some(text) => format!("it sends {text}"),
+            let selected = result
+                .models
+                .iter()
+                .find(|view| view.id == model)
+                .context("no Model in the answer")?;
+            let name = visible_text(&selected.name);
+            let sends = match selected.thinking.as_ref() {
+                Some(thinking) => format!("it sends {}", thinking_mapping_text(thinking)),
                 None => "it sends no reasoning control".to_owned(),
             };
             println!("The thinking levels of {name} are updated; {sends}.");
@@ -836,15 +804,10 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
 }
 
 /// Reads the Models the Space offers.
-async fn model_list(credential: &Credential) -> Result<Vec<Value>> {
-    let result = client::command(credential, CommandCall::ModelList).await?;
-    Ok(result
-        .as_array()
-        .context("no Models in the answer")?
-        .clone())
+async fn model_list(credential: &Credential) -> Result<Vec<ModelView>> {
+    client::command_typed(credential, CommandCall::ModelList).await
 }
 
-/// Enables or disables a Model through its stated `enabled` override.
 /// Enables or disables several Models, grouped into one write per Provider.
 async fn set_models_enabled(
     credential: &Credential,
@@ -858,13 +821,13 @@ async fn set_models_enabled(
         let model = resolve_model(credential, reference).await?;
         let provider = listed
             .iter()
-            .find(|view| view["id"].as_str() == Some(model.to_string().as_str()))
-            .and_then(|view| id_of(view, "provider").ok())
+            .find(|view| view.id == model)
+            .map(|view| view.provider)
             .context("the Model has no Provider")?;
         by_provider.entry(provider).or_default().push(model);
     }
     for (provider, models) in by_provider {
-        let result = client::command(
+        let result: ModelSetEnabledResult = client::command_typed(
             credential,
             CommandCall::ModelSetEnabled(ModelSetEnabled {
                 provider,
@@ -873,17 +836,16 @@ async fn set_models_enabled(
             }),
         )
         .await?;
-        let updated = result["updated"].as_u64().unwrap_or(0);
         println!(
-            "{} {updated} Models of Provider {provider}.",
-            if enabled { "Enabled" } else { "Disabled" }
+            "{} {} Models of Provider {provider}.",
+            if enabled { "Enabled" } else { "Disabled" },
+            result.updated
         );
-        if let Some(skipped) = result["skipped_default"].as_array()
-            && !skipped.is_empty()
-        {
-            let ids = skipped
+        if !result.skipped_default.is_empty() {
+            let ids = result
+                .skipped_default
                 .iter()
-                .filter_map(|id| id.as_str())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
             println!("  Kept the Space default Model {ids} enabled.");
@@ -900,41 +862,28 @@ async fn resolve_model(credential: &Credential, reference: &str) -> Result<Id> {
     let models = model_list(credential).await?;
     let matching = models
         .iter()
-        .filter(|model| model["name"].as_str() == Some(reference))
+        .filter(|model| model.name == reference)
         .collect::<Vec<_>>();
     match matching.as_slice() {
-        [model] => id_of(model, "id"),
+        [model] => Ok(model.id),
         [] => bail!("no Model is named {reference:?}"),
         _ => {
             let candidates = matching
                 .iter()
-                .map(|model| {
-                    let id = id_of(model, "id")?;
-                    let provider = id_of(model, "provider")?;
-                    Ok::<_, anyhow::Error>(format!("{id} (Provider {provider})"))
-                })
-                .collect::<Result<Vec<_>>>()?
+                .map(|model| format!("{} (Provider {})", model.id, model.provider))
+                .collect::<Vec<_>>()
                 .join(", ");
             bail!("Model name {reference:?} is ambiguous; use a Model id. Candidates: {candidates}")
         }
     }
 }
 
-/// Finds one Model in a command answer.
-fn response_model(result: &Value, model: Id) -> Option<&Value> {
-    let wanted = model.to_string();
-    result["models"]
-        .as_array()?
-        .iter()
-        .find(|view| view["id"].as_str() == Some(wanted.as_str()))
-}
-
-/// Finds one named Model in a preview answer.
-fn preview_model_named<'a>(result: &'a Value, name: &str) -> Option<&'a Value> {
-    result["models"]
-        .as_array()?
-        .iter()
-        .find(|model| model["name"].as_str() == Some(name))
+/// Finds one Model in a default-Model answer.
+fn response_model(result: &ModelDefaultResult, model: Id) -> Option<&RecordedModel> {
+    match result {
+        ModelDefaultResult::Space { models, .. } => models.iter().find(|view| view.id == model),
+        ModelDefaultResult::Deployment { .. } => None,
+    }
 }
 
 /// Reads the protocol of the Provider that offers one Model.
@@ -942,43 +891,180 @@ async fn model_protocol(credential: &Credential, model: Id) -> Result<ProviderPr
     let models = model_list(credential).await?;
     let selected = models
         .iter()
-        .find(|view| view["id"].as_str() == Some(model.to_string().as_str()))
+        .find(|view| view.id == model)
         .context("no such Model")?;
-    let provider = id_of(selected, "provider")?;
-    let result = client::command(credential, CommandCall::ProviderList).await?;
+    let result: Vec<ProviderView> =
+        client::command_typed(credential, CommandCall::ProviderList).await?;
     let selected = result
-        .as_array()
-        .context("no Providers in the answer")?
         .iter()
-        .find(|view| view["id"].as_str() == Some(provider.to_string().as_str()))
+        .find(|view| view.id == selected.provider)
         .context("the Model has no Provider")?;
-    parse_protocol(text_of(selected, "protocol")?)
+    parse_protocol(&selected.protocol)
+}
+
+/// The facts one printed Model row reads.
+trait ModelFacts {
+    fn name(&self) -> &str;
+    fn context_limit(&self) -> u32;
+    fn max_output(&self) -> u32;
+    fn reads_images(&self) -> bool;
+    fn tools(&self) -> bool;
+    fn thinks(&self) -> bool;
+    fn thinking(&self) -> Option<&Thinking>;
+    fn thinking_levels(&self) -> &[ThinkingLevel];
+    fn source(&self) -> Option<&ModelSource>;
+    fn metadata_unavailable(&self) -> Option<bool>;
+    fn overrides(&self) -> Option<&ModelOverrides>;
+    fn display_name(&self) -> Option<&str>;
+    fn status(&self) -> Option<&str>;
+    fn pricing(&self) -> Option<&ModelPricing>;
+    fn scope(&self) -> Option<ProviderScope>;
+}
+
+impl ModelFacts for ModelView {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn context_limit(&self) -> u32 {
+        self.context_limit
+    }
+    fn max_output(&self) -> u32 {
+        self.max_output
+    }
+    fn reads_images(&self) -> bool {
+        self.reads_images
+    }
+    fn tools(&self) -> bool {
+        self.tools
+    }
+    fn thinks(&self) -> bool {
+        self.thinks
+    }
+    fn thinking(&self) -> Option<&Thinking> {
+        self.thinking.as_ref()
+    }
+    fn thinking_levels(&self) -> &[ThinkingLevel] {
+        &self.thinking_levels
+    }
+    fn source(&self) -> Option<&ModelSource> {
+        self.source.as_ref()
+    }
+    fn metadata_unavailable(&self) -> Option<bool> {
+        self.metadata_unavailable
+    }
+    fn overrides(&self) -> Option<&ModelOverrides> {
+        self.overrides.as_ref()
+    }
+    fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
+    }
+    fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+    fn pricing(&self) -> Option<&ModelPricing> {
+        self.pricing.as_ref()
+    }
+    fn scope(&self) -> Option<ProviderScope> {
+        Some(self.scope)
+    }
+}
+
+impl ModelFacts for PreviewModel {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn context_limit(&self) -> u32 {
+        self.context_limit
+    }
+    fn max_output(&self) -> u32 {
+        self.max_output
+    }
+    fn reads_images(&self) -> bool {
+        self.reads_images
+    }
+    fn tools(&self) -> bool {
+        self.tools
+    }
+    fn thinks(&self) -> bool {
+        self.thinks
+    }
+    fn thinking(&self) -> Option<&Thinking> {
+        self.thinking.as_ref()
+    }
+    fn thinking_levels(&self) -> &[ThinkingLevel] {
+        &self.thinking_levels
+    }
+    fn source(&self) -> Option<&ModelSource> {
+        self.source.as_ref()
+    }
+    fn metadata_unavailable(&self) -> Option<bool> {
+        self.metadata_unavailable
+    }
+    fn overrides(&self) -> Option<&ModelOverrides> {
+        self.overrides.as_ref()
+    }
+    fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
+    }
+    fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+    fn pricing(&self) -> Option<&ModelPricing> {
+        self.pricing.as_ref()
+    }
+    fn scope(&self) -> Option<ProviderScope> {
+        None
+    }
+}
+
+/// One `neha provider list` row: identity, scope, protocol, address, and state.
+fn provider_row(provider: &ProviderView) -> String {
+    let name = provider
+        .name
+        .as_deref()
+        .map(visible_text)
+        .unwrap_or_else(|| "-".to_owned());
+    format!(
+        "{}  {}  {}  {}  {}  {}{}",
+        provider.id,
+        provider.scope.as_str(),
+        name,
+        provider.vendor.as_deref().unwrap_or("-"),
+        provider.protocol,
+        provider.base_url,
+        if provider.enabled == Some(false) {
+            "  paused"
+        } else {
+            ""
+        }
+    )
 }
 
 /// Prints the resolved fields shared by catalog and custom previews.
-fn print_resolved_provider(result: &Value, title: &str) -> Result<()> {
+fn print_resolved_provider<T: ModelFacts>(
+    title: &str,
+    protocol: &str,
+    base_url: Option<&str>,
+    metadata_vendor: Option<&str>,
+    discovery_mode: Option<&str>,
+    default_model: Option<&str>,
+    models: &[T],
+) -> Result<()> {
     println!("{title}");
-    println!("  Protocol: {}", text_of(result, "protocol")?);
-    println!("  Base URL: {}", result["base_url"].as_str().unwrap_or("-"));
-    if let Some(vendor) = result["metadata_vendor"].as_str() {
+    println!("  Protocol: {protocol}");
+    println!("  Base URL: {}", base_url.unwrap_or("-"));
+    if let Some(vendor) = metadata_vendor {
         println!("  Metadata vendor: {vendor}");
     }
-    if let Some(mode) = result["discovery_mode"].as_str() {
+    if let Some(mode) = discovery_mode {
         println!("  Discovery: {mode}");
     }
-    println!(
-        "  Default Model: {}",
-        result["default_model"].as_str().unwrap_or("none")
-    );
-    let default = result["default_model"].as_str();
-    for model in result["models"]
-        .as_array()
-        .context("no Models in the answer")?
-    {
-        let is_default = default == model["name"].as_str();
+    println!("  Default Model: {}", default_model.unwrap_or("none"));
+    for model in models {
+        let is_default = default_model == Some(model.name());
         println!(
             "  {}  {}{}{}",
-            visible_text(text_of(model, "name")?),
+            visible_text(model.name()),
             model_summary(model),
             model_markers(model),
             if is_default { "  default" } else { "" }
@@ -988,39 +1074,31 @@ fn print_resolved_provider(result: &Value, title: &str) -> Result<()> {
 }
 
 /// The capability fields and source printed for one resolved Model.
-fn model_summary(model: &Value) -> String {
-    let images = if model["reads_images"].as_bool().unwrap_or(false) {
+fn model_summary<T: ModelFacts>(model: &T) -> String {
+    let images = if model.reads_images() {
         "images"
     } else {
         "no images"
     };
-    let tools = if model["tools"].as_bool().unwrap_or(true) {
-        "tools"
-    } else {
-        "no tools"
-    };
+    let tools = if model.tools() { "tools" } else { "no tools" };
     format!(
         "context {}  max output {}  {images}  {}  {tools}  source {}",
-        model["context_limit"].as_u64().unwrap_or_default(),
-        model["max_output"].as_u64().unwrap_or_default(),
+        model.context_limit(),
+        model.max_output(),
         thinking_text(model),
         model_source(model)
     )
 }
 
 /// Stable markers that follow a Model's resolved fields.
-fn model_markers(model: &Value) -> String {
+fn model_markers<T: ModelFacts>(model: &T) -> String {
     let mut markers = Vec::new();
-    match model["scope"].as_str() {
-        Some("deployment") => markers.push("deployment".to_owned()),
-        Some("personal") => markers.push("personal".to_owned()),
-        _ => {}
+    match model.scope() {
+        Some(ProviderScope::Deployment) => markers.push("deployment".to_owned()),
+        Some(ProviderScope::Personal) => markers.push("personal".to_owned()),
+        Some(ProviderScope::Space) | None => {}
     }
-    if let Some(pricing) = model
-        .get("pricing")
-        .filter(|value| !value.is_null())
-        .and_then(|value| serde_json::from_value::<ModelPricing>(value.clone()).ok())
-    {
+    if let Some(pricing) = model.pricing() {
         if pricing.input == 0 && pricing.output == 0 {
             markers.push("free".to_owned());
         } else {
@@ -1031,11 +1109,7 @@ fn model_markers(model: &Value) -> String {
             ));
         }
     }
-    if let Some(overrides) = model
-        .get("overrides")
-        .filter(|value| !value.is_null())
-        .and_then(|value| serde_json::from_value::<ModelOverrides>(value.clone()).ok())
-    {
+    if let Some(overrides) = model.overrides() {
         if !overrides.is_empty_except_enabled() {
             markers.push("custom".to_owned());
         }
@@ -1043,17 +1117,17 @@ fn model_markers(model: &Value) -> String {
             markers.push("disabled".to_owned());
         }
     }
-    if model["status"].as_str() == Some("deprecated") {
+    if model.status() == Some("deprecated") {
         markers.push("deprecated".to_owned());
     }
-    if model["metadata_unavailable"]
-        .as_bool()
+    if model
+        .metadata_unavailable()
         .unwrap_or_else(|| model_source(model) == "fallback")
     {
         markers.push("metadata unavailable".to_owned());
     }
-    if let Some(display_name) = model["display_name"].as_str()
-        && display_name != model["name"].as_str().unwrap_or_default()
+    if let Some(display_name) = model.display_name()
+        && display_name != model.name()
     {
         markers.push(format!("display_name {}", visible_text(display_name)));
     }
@@ -1065,37 +1139,29 @@ fn model_markers(model: &Value) -> String {
 }
 
 /// The source marker of one Model; an older answer names a legacy Model.
-fn model_source(model: &Value) -> &'static str {
-    match model["source"]["kind"].as_str() {
-        Some("catalog") => "catalog",
-        Some("discovered") => "discovered",
-        Some("fallback") => "fallback",
-        Some("legacy") => "legacy",
-        None => "legacy",
-        _ => "unknown",
-    }
+fn model_source<T: ModelFacts>(model: &T) -> &'static str {
+    model.source().map_or("legacy", ModelSource::as_str)
 }
 
 /// The thinking capabilities printed for one Model.
-fn thinking_text(model: &Value) -> String {
-    if !model["thinks"].as_bool().unwrap_or(false) {
+fn thinking_text<T: ModelFacts>(model: &T) -> String {
+    if !model.thinks() {
         return "no thinking".to_owned();
     }
-    if let Some(thinking) = model.get("thinking").filter(|value| !value.is_null()) {
+    if let Some(thinking) = model.thinking() {
         let text = thinking_line(Some(thinking));
         if text != "thinks" {
             return text;
         }
     }
     // A record written before mappings existed names its levels the old way.
-    if let Some(levels) = model["thinking_levels"].as_array()
-        && !levels.is_empty()
-    {
+    if !model.thinking_levels().is_empty() {
         return format!(
             "thinks ({})",
-            levels
+            model
+                .thinking_levels()
                 .iter()
-                .filter_map(Value::as_str)
+                .map(|level| level.as_str())
                 .collect::<Vec<_>>()
                 .join(",")
         );
@@ -1104,31 +1170,16 @@ fn thinking_text(model: &Value) -> String {
 }
 
 /// The closest thinking level the default Model accepts.
-fn effective_thinking(model: &Value, wanted: ThinkingLevel) -> Option<ThinkingLevel> {
-    if !model["thinks"].as_bool().unwrap_or(false) {
+fn effective_thinking<T: ModelFacts>(model: &T, wanted: ThinkingLevel) -> Option<ThinkingLevel> {
+    if !model.thinks() {
         return None;
     }
-    let mut levels = model["thinking"]["levels"]
-        .as_array()
-        .map(|options| {
-            options
-                .iter()
-                .filter_map(|option| option["level"].as_str())
-                .filter_map(|level| parse_thinking(level).ok())
-                .collect::<Vec<_>>()
-        })
+    let mut levels: Vec<ThinkingLevel> = model
+        .thinking()
+        .map(|thinking| thinking.levels.iter().map(|option| option.level).collect())
         .unwrap_or_default();
     if levels.is_empty() {
-        levels = model["thinking_levels"]
-            .as_array()
-            .map(|levels| {
-                levels
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter_map(|level| parse_thinking(level).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+        levels = model.thinking_levels().to_vec();
     }
     if levels.is_empty() {
         levels = ThinkingLevel::ALL.to_vec();
@@ -1142,9 +1193,17 @@ fn effective_thinking(model: &Value, wanted: ThinkingLevel) -> Option<ThinkingLe
 ///
 /// A stated `enabled` names the new state of `neha model enable|disable`; no
 /// state is a set or reset that leaves enabled as it was.
-fn print_model_update(result: &Value, model: Id, state: Option<bool>) -> Result<()> {
-    let selected = response_model(result, model).context("no updated Model in the answer")?;
-    let name = visible_text(text_of(selected, "name")?);
+fn print_model_update(
+    result: &ProviderModelsUpdatedResult,
+    model: Id,
+    state: Option<bool>,
+) -> Result<()> {
+    let selected = result
+        .models
+        .iter()
+        .find(|view| view.id == model)
+        .context("no updated Model in the answer")?;
+    let name = visible_text(&selected.name);
     match state {
         Some(true) => println!("Enabled Model {model} ({name})."),
         Some(false) => println!("Disabled Model {model} ({name})."),
@@ -1252,27 +1311,26 @@ fn provider_edit(
 }
 
 /// Prints the structured `provider test` answer.
-fn print_provider_test(result: &Value) -> Result<()> {
-    let status = result["status"].as_str().unwrap_or("unknown");
-    let latency = result["latency_ms"].as_u64().unwrap_or_default();
-    let http = result["http_status"]
-        .as_u64()
+fn print_provider_test(result: &ProviderTestResult) {
+    let status = result.status.as_str();
+    let latency = result.latency_ms;
+    let http = result
+        .http_status
         .map(|code| format!(" HTTP {code}"))
         .unwrap_or_default();
     println!("Provider test: {status}{http} in {latency}ms");
-    if let Some(count) = result["model_count"].as_u64() {
+    if let Some(count) = result.model_count {
         println!("  Models: {count}");
     }
-    if let Some(found) = result["model_found"].as_bool() {
+    if let Some(found) = result.model_found {
         println!("  Wanted Model listed: {found}");
     }
-    if let Some(suggested) = result["suggested_base_url"].as_str() {
+    if let Some(suggested) = result.suggested_base_url.as_deref() {
         println!("  Suggested base URL: {suggested}");
     }
-    if let Some(message) = result["message"].as_str() {
+    if let Some(message) = result.message.as_deref() {
         println!("  {message}");
     }
-    Ok(())
 }
 
 /// Converts a CLI thinking value to the typed value `model_set` carries.
@@ -1347,28 +1405,26 @@ pub(super) fn parse_thinking_level(value: &str) -> Result<ThinkingLevelInput> {
 ///
 /// A level whose entry sends nothing keeps its bare name; a value renders with
 /// a `t` suffix when it is a token budget.
-fn thinking_mapping_text(thinking: &Value) -> Option<String> {
-    let levels = thinking.get("levels")?.as_array()?;
-    Some(
-        levels
-            .iter()
-            .map(|option| {
-                let level = option["level"].as_str().unwrap_or_default();
-                match option.get("api") {
-                    Some(Value::String(value)) => format!("{level}={value}"),
-                    Some(Value::Number(value)) => format!("{level}={value}t"),
-                    _ => level.to_owned(),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(","),
-    )
+fn thinking_mapping_text(thinking: &Thinking) -> String {
+    thinking
+        .levels
+        .iter()
+        .map(|option| {
+            let level = option.level.as_str();
+            match &option.api {
+                Some(ThinkingApi::Text(value)) => format!("{level}={value}"),
+                Some(ThinkingApi::Tokens(tokens)) => format!("{level}={tokens}t"),
+                None => level.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Prints what one Model's thinking mapping sends.
-fn thinking_line(thinking: Option<&Value>) -> String {
-    match thinking.and_then(thinking_mapping_text) {
-        Some(text) => format!("thinks ({text})"),
+fn thinking_line(thinking: Option<&Thinking>) -> String {
+    match thinking {
+        Some(thinking) => format!("thinks ({})", thinking_mapping_text(thinking)),
         None => "thinks".to_owned(),
     }
 }
@@ -1395,10 +1451,59 @@ fn provider_key_optional() -> Option<String> {
 mod tests {
     use super::parse_override_field;
     use super::provider_add_overrides;
-    use super::{model_markers, provider_edit, provider_state_edit};
+    use super::{model_markers, provider_edit, provider_row, provider_state_edit};
     use neha::id::Id;
-    use neha::surface::{ModelOverrideField, ProviderProtocol, ThinkingOverride};
-    use serde_json::json;
+    use neha::surface::{ModelOverrideField, ModelOverrides, ProviderProtocol, ThinkingOverride};
+    use neha::usage::ProviderScope;
+    use neha_space::state::{ModelView, ProviderView};
+
+    /// One Provider whose owner and scope can disagree, as a Deployment
+    /// Provider's do: no owner, but the authoritative `deployment` scope.
+    fn provider(scope: ProviderScope, owner: Option<Id>) -> ProviderView {
+        ProviderView {
+            id: Id::new(),
+            protocol: "chat_completions".to_owned(),
+            base_url: "https://models.example.com/v1".to_owned(),
+            vendor: None,
+            metadata_vendor: None,
+            name: Some("Example".to_owned()),
+            enabled: None,
+            discovery_mode: None,
+            owner,
+            scope,
+        }
+    }
+
+    #[test]
+    fn a_provider_row_names_its_authoritative_scope() {
+        // A Deployment-hosted Provider has no owner but is not a Space
+        // Provider; the row reads the scope the Space assigned.
+        let deployment = provider(ProviderScope::Deployment, None);
+        assert!(
+            provider_row(&deployment).contains("  deployment  "),
+            "{}",
+            provider_row(&deployment)
+        );
+        let space = provider(ProviderScope::Space, None);
+        assert!(
+            provider_row(&space).contains("  space  "),
+            "{}",
+            provider_row(&space)
+        );
+        let personal = provider(ProviderScope::Personal, Some(Id::new()));
+        assert!(
+            provider_row(&personal).contains("  personal  "),
+            "{}",
+            provider_row(&personal)
+        );
+        let mut paused = provider(ProviderScope::Space, None);
+        paused.enabled = Some(false);
+        assert!(
+            provider_row(&paused).ends_with("  paused"),
+            "{}",
+            provider_row(&paused)
+        );
+    }
 
     #[test]
     fn a_provider_declaration_without_capability_flags_inherits_everything() {
@@ -1515,26 +1620,63 @@ mod tests {
         );
     }
 
+    /// One Model with every field a marker reads.
+    fn model(overrides: Option<ModelOverrides>) -> ModelView {
+        ModelView {
+            id: Id::new(),
+            provider: Id::new(),
+            name: "alpha".to_owned(),
+            context_limit: 64_000,
+            max_output: 8_000,
+            reads_images: false,
+            thinks: false,
+            tools: true,
+            thinking: None,
+            thinking_levels: Vec::new(),
+            source: None,
+            overrides,
+            display_name: None,
+            status: None,
+            release_date: None,
+            metadata_unavailable: None,
+            field_sources: None,
+            pricing: None,
+            scope: ProviderScope::Space,
+            is_default: false,
+        }
+    }
+
     #[test]
     fn a_paused_model_is_marked_disabled_without_claiming_a_custom_override() {
-        assert_eq!(model_markers(&json!({"name": "alpha"})), "");
+        assert_eq!(model_markers(&model(None)), "");
         assert_eq!(
-            model_markers(&json!({"name": "alpha", "overrides": {"enabled": false}})),
+            model_markers(&model(Some(ModelOverrides {
+                enabled: Some(false),
+                ..ModelOverrides::default()
+            }))),
             "  disabled"
         );
         assert_eq!(
-            model_markers(&json!({"name": "alpha", "overrides": {"enabled": true}})),
+            model_markers(&model(Some(ModelOverrides {
+                enabled: Some(true),
+                ..ModelOverrides::default()
+            }))),
             "",
             "enabled is the default and never marks a Model custom"
         );
         assert_eq!(
-            model_markers(&json!({"name": "alpha", "overrides": {"context_limit": 4_321}})),
+            model_markers(&model(Some(ModelOverrides {
+                context_limit: Some(4_321),
+                ..ModelOverrides::default()
+            }))),
             "  custom"
         );
         assert_eq!(
-            model_markers(
-                &json!({"name": "alpha", "overrides": {"context_limit": 4_321, "enabled": false}})
-            ),
+            model_markers(&model(Some(ModelOverrides {
+                context_limit: Some(4_321),
+                enabled: Some(false),
+                ..ModelOverrides::default()
+            }))),
             "  custom  disabled"
         );
     }

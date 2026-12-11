@@ -124,19 +124,16 @@ async fn a_silent_display_allows_the_computer_to_connect_without_a_screen() {
         assert!(!setup.is_empty());
         let signed_in = neha_app::client::test_support::load_credential_from(&credential).unwrap();
         loop {
-            let views =
-                neha_app::client::command(&signed_in, neha::surface::CommandCall::ComputerList)
-                    .await
-                    .unwrap();
-            let local = views
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|c| c["kind"] == "local")
-                .unwrap();
-            if local["online"] == true {
-                assert_eq!(local["screen"], false);
-                assert_eq!(local["permissions"][0]["state"], "unknown");
+            let views: Vec<neha_space::state::ComputerView> = neha_app::client::command_typed(
+                &signed_in,
+                neha::surface::CommandCall::ComputerList,
+            )
+            .await
+            .unwrap();
+            let local = views.iter().find(|c| c.kind == "local").unwrap();
+            if local.online {
+                assert!(!local.screen);
+                assert_eq!(local.permissions[0].state, "unknown");
                 break;
             }
             tokio::task::yield_now().await;

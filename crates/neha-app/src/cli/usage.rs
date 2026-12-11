@@ -1,6 +1,6 @@
 //! The `neha usage` and `neha quota` command families.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::{
@@ -9,7 +9,7 @@ use neha::surface::{
 };
 use neha::usage::{UsageKindFilter, format_micro_usd, parse_usd_to_micro_usd};
 
-use super::{compute_usage_text, escape_text, format_duration, id_of, text_of};
+use super::{compute_usage_text, escape_text, format_duration};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -152,7 +152,7 @@ pub(super) async fn usage(command: UsageCommand) -> Result<()> {
                 Some(reference) => Some(resolve_bot(&credential, reference).await?),
                 None => None,
             };
-            let raw = client::command(
+            let summary: UsageSummaryResult = client::command_typed(
                 &credential,
                 CommandCall::UsageSummary(UsageSummaryRequest {
                     scope: UsageQueryScope::Me,
@@ -163,15 +163,16 @@ pub(super) async fn usage(command: UsageCommand) -> Result<()> {
             )
             .await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&raw)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::to_value(&summary)?)?
+                );
                 return Ok(());
             }
-            let summary: UsageSummaryResult =
-                serde_json::from_value(raw).context("cannot decode usage summary")?;
             print!("{}", usage_summary_text(&summary, false, kind));
         }
         UsageCommand::Space { period, kind, json } => {
-            let raw = client::command(
+            let summary: UsageSummaryResult = client::command_typed(
                 &credential,
                 CommandCall::UsageSummary(UsageSummaryRequest {
                     scope: UsageQueryScope::Space,
@@ -182,11 +183,12 @@ pub(super) async fn usage(command: UsageCommand) -> Result<()> {
             )
             .await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&raw)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::to_value(&summary)?)?
+                );
                 return Ok(());
             }
-            let summary: UsageSummaryResult =
-                serde_json::from_value(raw).context("cannot decode Space usage summary")?;
             print!("{}", usage_summary_text(&summary, true, kind));
         }
     }
@@ -197,24 +199,32 @@ pub(super) async fn quota(command: QuotaCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
         QuotaCommand::Show { json } => {
-            match client::command(&credential, CommandCall::SpaceQuotaGet).await {
-                Ok(raw) => {
+            match client::command_typed::<SpaceQuotaGetResult>(
+                &credential,
+                CommandCall::SpaceQuotaGet,
+            )
+            .await
+            {
+                Ok(view) => {
                     if json {
-                        println!("{}", serde_json::to_string_pretty(&raw)?);
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::to_value(&view)?)?
+                        );
                         return Ok(());
                     }
-                    let view: SpaceQuotaGetResult =
-                        serde_json::from_value(raw).context("cannot decode Space quota view")?;
                     print_space_quota(&view);
                 }
                 Err(_) => {
-                    let raw = client::command(&credential, CommandCall::QuotaStatus).await?;
+                    let view: QuotaStatusResult =
+                        client::command_typed(&credential, CommandCall::QuotaStatus).await?;
                     if json {
-                        println!("{}", serde_json::to_string_pretty(&raw)?);
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::to_value(&view)?)?
+                        );
                         return Ok(());
                     }
-                    let view: QuotaStatusResult =
-                        serde_json::from_value(raw).context("cannot decode quota status")?;
                     print_member_quota_status(&view);
                 }
             }
@@ -227,15 +237,13 @@ pub(super) async fn quota(command: QuotaCommand) -> Result<()> {
                 ),
                 QuotaDefaultAction::Clear => None,
             };
-            let raw = client::command(
+            let view: SpaceQuotaGetResult = client::command_typed(
                 &credential,
                 CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
                     monthly_limit_micro_usd,
                 }),
             )
             .await?;
-            let view: SpaceQuotaGetResult =
-                serde_json::from_value(raw).context("cannot decode Space quota view")?;
             match view.default_monthly_limit_micro_usd {
                 Some(limit) => println!(
                     "Space default monthly Member limit set to {} ({}).",
@@ -266,7 +274,7 @@ pub(super) async fn quota(command: QuotaCommand) -> Result<()> {
                 bail!("pass one of --limit <USD>, --unlimited, or --default");
             };
             let user_id = resolve_user(&credential, &user).await?;
-            let raw = client::command(
+            let view: SpaceQuotaGetResult = client::command_typed(
                 &credential,
                 CommandCall::SpaceQuotaMemberSet(SpaceQuotaMemberSet {
                     user: user_id,
@@ -275,8 +283,6 @@ pub(super) async fn quota(command: QuotaCommand) -> Result<()> {
                 }),
             )
             .await?;
-            let view: SpaceQuotaGetResult =
-                serde_json::from_value(raw).context("cannot decode Space quota view")?;
             if let Some(member) = view.members.iter().find(|m| m.user_id == user_id) {
                 let effective = member
                     .effective_limit_micro_usd
@@ -301,15 +307,14 @@ async fn resolve_bot(credential: &Credential, reference: &str) -> Result<Id> {
     if let Ok(id) = reference.parse::<Id>() {
         return Ok(id);
     }
-    let bots = client::command(credential, CommandCall::BotList).await?;
+    let bots: Vec<neha_space::commands::responses::BotListEntry> =
+        client::command_typed(credential, CommandCall::BotList).await?;
     let matching: Vec<_> = bots
-        .as_array()
-        .context("no Bots in the answer")?
         .iter()
-        .filter(|bot| bot["name"].as_str() == Some(reference))
+        .filter(|bot| bot.bot.name == reference)
         .collect();
     match matching.as_slice() {
-        [bot] => id_of(bot, "id"),
+        [bot] => Ok(bot.bot.id),
         [] => bail!("no Bot is named {reference:?}"),
         _ => bail!("Bot name {reference:?} is ambiguous; pass its Bot id"),
     }
@@ -319,26 +324,19 @@ async fn resolve_user(credential: &Credential, reference: &str) -> Result<Id> {
     if let Ok(id) = reference.parse::<Id>() {
         return Ok(id);
     }
-    let users = client::command(credential, CommandCall::UserList).await?;
+    let users: Vec<neha_space::state::UserView> =
+        client::command_typed(credential, CommandCall::UserList).await?;
     let matching: Vec<_> = users
-        .as_array()
-        .context("no Users in the answer")?
         .iter()
-        .filter(|user| user["display_name"].as_str() == Some(reference))
+        .filter(|user| user.display_name == reference)
         .collect();
     match matching.as_slice() {
-        [user] => id_of(user, "id"),
+        [user] => Ok(user.id),
         [] => bail!("no User is named {reference:?}"),
         _ => {
             let names = matching
                 .iter()
-                .filter_map(|u| {
-                    Some(format!(
-                        "{} ({})",
-                        text_of(u, "display_name").ok()?,
-                        id_of(u, "id").ok()?
-                    ))
-                })
+                .map(|u| format!("{} ({})", u.display_name, u.id))
                 .collect::<Vec<_>>()
                 .join(", ");
             bail!("User name {reference:?} is ambiguous; pass a User id: {names}")
@@ -820,64 +818,74 @@ mod tests {
     /// One Space report with Member and Computer breakdowns and a Deployment
     /// credit that Hosted Compute has partly spent.
     fn space_summary() -> UsageSummaryResult {
-        let mut value = serde_json::to_value(summary()).expect("a usage summary");
-        value["scope"] = json!("space");
-        value["by_member"] = json!([{
-            "user_id": "01900000-0000-7000-8000-000000000001",
-            "display_name": "Ada",
-            "role": "owner",
-            "month_spent_micro_usd": 5_000_000,
-            "period_spent_micro_usd": 5_000_000,
-            "space_cost_micro_usd": 0,
-            "deployment_cost_micro_usd": 1_000_000,
-            "compute_cost_micro_usd": 4_000_000,
-            "compute_seconds": 45_300,
-            "compute_sessions": 8,
-            "usage": {
-                "uncached_input": 10,
-                "cache_read": 20,
-                "cache_write": 0,
-                "output": 30,
-                "reasoning": 0
-            },
-            "calls": 1,
-            "unpriced_calls": 0,
-            "mode": "custom",
-            "effective_limit_micro_usd": 20_000_000,
-            "exhausted": false
-        }]);
-        value["by_computer"] = json!([
-            {
-                "computer_name": "Space Computer",
-                "is_default": true,
-                "deleted": false,
-                "sessions": 8,
-                "seconds": 45_300,
-                "cost_micro_usd": 4_200_000,
-                "owner_name": "Ada",
-            },
-            {
-                "computer_name": "Laptop",
-                "is_default": false,
-                "deleted": true,
-                "sessions": 1,
-                "seconds": 60,
-                "cost_micro_usd": 1_000,
-            }
-        ]);
-        value["deployment_credit"] = json!({
-            "granted_micro_usd": 10_000_000,
-            "spent_micro_usd": 5_000_000,
-            "model_spent_micro_usd": 1_000_000,
-            "compute_spent_micro_usd": 4_000_000,
-            "remaining_micro_usd": 5_000_000,
-            "suspended": false,
-            "global_paused": false,
-            "low_credit": false,
-            "exhausted": false,
-        });
+        let base = serde_json::to_value(summary()).expect("a usage summary");
+        let mut value = base.as_object().cloned().expect("a usage object");
+        value.insert("scope".to_owned(), json!("space"));
+        value.insert(
+            "by_member".to_owned(),
+            json!([{
+                "user_id": "01900000-0000-7000-8000-000000000001",
+                "display_name": "Ada",
+                "role": "owner",
+                "month_spent_micro_usd": 5_000_000,
+                "period_spent_micro_usd": 5_000_000,
+                "space_cost_micro_usd": 0,
+                "deployment_cost_micro_usd": 1_000_000,
+                "compute_cost_micro_usd": 4_000_000,
+                "compute_seconds": 45_300,
+                "compute_sessions": 8,
+                "usage": {
+                    "uncached_input": 10,
+                    "cache_read": 20,
+                    "cache_write": 0,
+                    "output": 30,
+                    "reasoning": 0
+                },
+                "calls": 1,
+                "unpriced_calls": 0,
+                "mode": "custom",
+                "effective_limit_micro_usd": 20_000_000,
+                "exhausted": false
+            }]),
+        );
+        value.insert(
+            "by_computer".to_owned(),
+            json!([
+                {
+                    "computer_name": "Space Computer",
+                    "is_default": true,
+                    "deleted": false,
+                    "sessions": 8,
+                    "seconds": 45_300,
+                    "cost_micro_usd": 4_200_000,
+                    "owner_name": "Ada",
+                },
+                {
+                    "computer_name": "Laptop",
+                    "is_default": false,
+                    "deleted": true,
+                    "sessions": 1,
+                    "seconds": 60,
+                    "cost_micro_usd": 1_000,
+                }
+            ]),
+        );
+        value.insert(
+            "deployment_credit".to_owned(),
+            json!({
+                "granted_micro_usd": 10_000_000,
+                "spent_micro_usd": 5_000_000,
+                "model_spent_micro_usd": 1_000_000,
+                "compute_spent_micro_usd": 4_000_000,
+                "remaining_micro_usd": 5_000_000,
+                "suspended": false,
+                "global_paused": false,
+                "low_credit": false,
+                "exhausted": false,
+            }),
+        );
 
-        serde_json::from_value(value).expect("a Space usage summary")
+        serde_json::from_value(serde_json::Value::Object(value)).expect("a Space usage summary")
     }
 
     #[test]

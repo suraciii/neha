@@ -5,9 +5,8 @@ use clap::Subcommand;
 use neha::id::Id;
 use neha::record::SkillLibrary;
 use neha::surface::{CommandCall, SkillAdd, SkillAddScript};
-use serde_json::Value;
+use neha_space::commands::responses::{Skill, SkillAddResult, SkillRemoveResult};
 
-use super::{entity_id, id_of};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -45,7 +44,7 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
             } else {
                 SkillLibrary::Space
             };
-            let result = client::command(
+            let result: SkillAddResult = client::command_typed(
                 &credential,
                 CommandCall::SkillAdd(SkillAdd {
                     library,
@@ -57,31 +56,28 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
             .await?;
             println!(
                 "Added skill {} ({}) with {} script(s).",
-                id_of(&result, "skill")?,
-                result["name"].as_str().unwrap_or_default(),
-                result["scripts"].as_array().map_or(0, std::vec::Vec::len)
+                result.skill,
+                result.name,
+                result.scripts.len()
             );
             if let Some(bot) = bot {
                 println!(
                     "Give it to the Bot with: neha bot skill enable {} {}",
-                    bot,
-                    id_of(&result, "skill")?
+                    bot, result.skill
                 );
             }
         }
         SkillCommand::List { bot } => {
-            let list = client::command(&credential, CommandCall::SkillList { bot }).await?;
-            for row in skill_rows(&list)? {
+            let list: Vec<Skill> =
+                client::command_typed(&credential, CommandCall::SkillList { bot }).await?;
+            for row in skill_rows(&list) {
                 println!("{row}");
             }
         }
         SkillCommand::Remove { skill } => {
-            let result = client::command(&credential, CommandCall::SkillRemove { skill }).await?;
-            let shown = result
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("the skill");
-            println!("Removed skill {shown}.");
+            let result: SkillRemoveResult =
+                client::command_typed(&credential, CommandCall::SkillRemove { skill }).await?;
+            println!("Removed skill {}.", result.name);
         }
     }
 
@@ -397,40 +393,25 @@ fn read_within_limit(file: &mut std::fs::File, limit: u64) -> std::io::Result<Op
 }
 
 /// One row per skill: skill, library, name, and what it does.
-fn skill_rows(list: &Value) -> Result<Vec<String>> {
-    list.as_array()
-        .context("no skills in the answer")?
-        .iter()
-        .map(skill_row)
-        .collect()
+fn skill_rows(list: &[Skill]) -> Vec<String> {
+    list.iter().map(skill_row).collect()
 }
 
 /// Formats one skill as a single line.
-fn skill_row(skill: &Value) -> Result<String> {
-    let library = match skill.get("library").and_then(Value::as_str) {
-        Some("bot") => skill
-            .get("bot")
-            .and_then(Value::as_str)
+fn skill_row(skill: &Skill) -> String {
+    let library = match skill.library {
+        SkillLibrary::Bot => skill
+            .bot
             .map_or_else(|| "bot".to_owned(), |bot| format!("bot {bot}")),
-        _ => "space".to_owned(),
+        SkillLibrary::Space => "space".to_owned(),
     };
-    let scripts = skill
-        .get("scripts")
-        .and_then(Value::as_array)
-        .map_or(0, std::vec::Vec::len);
-    Ok(format!(
+    format!(
         "{}  {library}  {}  {} script(s)  {}",
-        entity_id(skill, &["id", "skill"])?,
-        skill
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-        scripts,
-        skill
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    ))
+        skill.id,
+        skill.name,
+        skill.scripts.len(),
+        skill.description
+    )
 }
 
 #[cfg(test)]

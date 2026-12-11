@@ -61,6 +61,17 @@ pub enum McpTransport {
     Stdio,
 }
 
+impl McpTransport {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StreamableHttp => "streamable-http",
+            Self::Stdio => "stdio",
+        }
+    }
+}
+
 /// A stdio MCP server's launch configuration, as the record holds it.
 ///
 /// The record keeps the package's symbolic form: `${PLUGIN_ROOT}` and

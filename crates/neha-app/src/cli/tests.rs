@@ -1,6 +1,160 @@
 use neha::id::Id;
+use neha::record::{ApprovalReason, Caution};
 use neha::time::Timestamp;
+use neha_space::commands::responses::{
+    ApprovalCard as CommandApprovalCard, ApprovalCardFull, ApprovalDecisionResult,
+    ApprovalDecisionStatus, ApprovalScopeDisplay, BotListEntry, QuestionDecideResult,
+    QuestionDecideStatus, Rule, RuleAddResult, RunShowResult, VaultSubmitResult,
+};
+use neha_space::state::{ChatListEntry, MessageView, QuestionView, ThreadSummary};
 use serde_json::{Value, json};
+
+/// Builds one typed fixture from a JSON literal that names the fields a test
+/// reads; the response types stay the one authoritative shape.
+fn fixture<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).expect("the fixture fits its response type")
+}
+
+/// Merges extra fields into one JSON fixture object.
+fn with(base: Value, extra: Value) -> Value {
+    match (base, extra) {
+        (Value::Object(mut base), Value::Object(extra)) => {
+            for (key, value) in extra {
+                let merged = match base.remove(&key) {
+                    Some(current) => with(current, value),
+                    None => value,
+                };
+                base.insert(key, merged);
+            }
+            Value::Object(base)
+        }
+        (_, extra) => extra,
+    }
+}
+
+/// One full approval card with the fields the CLI reads.
+fn full_approval(tool: &str, reason: ApprovalReason, extra: Value) -> ApprovalCardFull {
+    fixture(with(
+        json!({
+            "approval": Id::new(),
+            "run": Id::new(),
+            "bot": Id::new(),
+            "chat": Id::new(),
+            "action": Id::new(),
+            "step": 1,
+            "tool": tool,
+            "summary": "",
+            "reason": reason,
+        }),
+        extra,
+    ))
+}
+
+/// One command approval card for the row and detail printers.
+fn command_approval(tool: &str, reason: ApprovalReason, extra: Value) -> CommandApprovalCard {
+    CommandApprovalCard::Full(full_approval(tool, reason, extra))
+}
+
+/// One Question with the fields the CLI reads.
+fn question_fixture(extra: Value) -> QuestionView {
+    fixture(with(
+        json!({
+            "question": Id::new(),
+            "message": Id::new(),
+            "run": Id::new(),
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "step": 1,
+            "index": 0,
+            "call": "call",
+            "input": {"text": "Which environment?"},
+            "decision": null,
+            "answer": null,
+            "expired": false,
+            "closed": false,
+            "expires_at": null,
+            "seq": "1",
+        }),
+        extra,
+    ))
+}
+
+/// One Thread summary with the fields a row reads.
+fn thread_fixture(extra: Value) -> ThreadSummary {
+    fixture(with(
+        json!({
+            "thread": {
+                "id": Id::new(),
+                "chat": Id::new(),
+                "author": {"kind": "user", "id": Id::new()},
+                "preview": "",
+                "created": "2026-12-09T00:00:00Z",
+                "created_seq": "1",
+                "reply_count": 0,
+                "last_activity": "2026-12-09T00:00:00Z",
+                "last_activity_seq": "1",
+                "participants": [],
+            },
+            "status": "idle",
+        }),
+        extra,
+    ))
+}
+
+/// One Message with the fields a read row prints.
+fn message_fixture(seq: &str, author: &str, text: &str, extra: Value) -> MessageView {
+    fixture(with(
+        json!({
+            "id": Id::new(),
+            "chat": Id::new(),
+            "author": {"kind": author, "id": Id::new()},
+            "acting": null,
+            "text": text,
+            "file": null,
+            "at": "2026-12-09T00:00:00Z",
+            "seq": seq,
+            "run": null,
+        }),
+        extra,
+    ))
+}
+
+/// One rule with the fields a row reads.
+fn rule_fixture(extra: Value) -> Rule {
+    fixture(with(
+        json!({
+            "rule": Id::new(),
+            "bot": Id::new(),
+            "user": Id::new(),
+            "effect": "ask",
+            "tool": "shell",
+            "command_prefix": null,
+            "path_prefix": null,
+            "seq": "1",
+        }),
+        extra,
+    ))
+}
+
+/// One added-rule answer with the fields a report reads.
+fn rule_add_fixture(extra: Value) -> RuleAddResult {
+    fixture(with(
+        json!({
+            "rule": Id::new(),
+            "bot": Id::new(),
+            "user": Id::new(),
+            "effect": "ask",
+            "tool": "shell",
+            "command_prefix": null,
+            "path_prefix": null,
+            "skill": null,
+            "script": null,
+            "server": null,
+        }),
+        extra,
+    ))
+}
 
 use super::providers;
 
@@ -32,9 +186,10 @@ use super::approvals::{
 };
 
 use super::standing_work::{
-    StandingWorkCommand, standing_local_time, standing_skip_reason_text, standing_when_to_run,
+    StandingWorkCommand, standing_local_time, standing_skip_reason_text, standing_trigger_text,
 };
 use super::{CleanupStyle, bot::BotMcpCommand, bot::BotSkillCommand, cleanup_notice};
+use neha::record::StandingSkipReason;
 
 #[test]
 fn unified_login_and_join_parse_the_control_plane_flags() {
@@ -186,12 +341,12 @@ fn bot_delete_parses_and_requires_an_explicit_confirmation() {
 }
 
 /// A card for one tool; absent Space fields exercise the local fallbacks.
-fn approval_card(tool: &str, reason: &str) -> ApprovalCard {
+fn approval_card(tool: &str, reason: ApprovalReason) -> ApprovalCard {
     ApprovalCard {
         approval: Id::new(),
         tool: tool.to_owned(),
         summary: "printf approved > proof.txt".to_owned(),
-        reason: reason.to_owned(),
+        reason,
         review_reason: None,
         ambiguous: false,
         cautions: Vec::new(),
@@ -204,15 +359,16 @@ fn approval_card(tool: &str, reason: &str) -> ApprovalCard {
 
 #[test]
 fn a_read_card_names_its_reason_and_read_scope() {
-    let view = json!({
-        "approval": Id::new().to_string(),
-        "tool": "read_file",
-        "reason": "read_grant",
-        "summary": "read_file: /home/ada/notes.txt",
-        "lasting_scope": {"read_grant": {"folder": "/home/ada"}},
-        "arguments": {"path": "/home/ada/notes.txt"},
-    });
-    let card = ApprovalCard::from_view(&view).unwrap();
+    let view = full_approval(
+        "read_file",
+        ApprovalReason::ReadGrant,
+        json!({
+            "summary": "read_file: /home/ada/notes.txt",
+            "lasting_scope": {"read_grant": {"folder": "/home/ada"}},
+            "arguments": {"path": "/home/ada/notes.txt"},
+        }),
+    );
+    let card = ApprovalCard::from_view(&view);
     assert_eq!(
         card.lasting_scope,
         LastingScope::Named("reads under /home/ada".to_owned())
@@ -1137,15 +1293,15 @@ fn standing_work_triggers_read_as_human_sentences() {
             "Every month on day 31 at 17:45",
         ),
     ] {
-        let view = json!({"trigger": trigger, "time_zone": "UTC"});
-        assert_eq!(standing_when_to_run(&view).unwrap(), expected);
+        let trigger: neha::record::StandingTrigger =
+            serde_json::from_value(trigger).expect("a trigger fixture");
+        assert_eq!(standing_trigger_text(&trigger, "UTC").unwrap(), expected);
     }
-    let once = json!({
-        "trigger": {"kind": "schedule", "at": "2026-01-02T01:00:00Z"},
-        "time_zone": "Asia/Taipei",
-    });
+    let once: neha::record::StandingTrigger =
+        serde_json::from_value(json!({"kind": "schedule", "at": "2026-01-02T01:00:00Z"}))
+            .expect("a trigger fixture");
     assert_eq!(
-        standing_when_to_run(&once).unwrap(),
+        standing_trigger_text(&once, "Asia/Taipei").unwrap(),
         "Once at 2026-01-02 09:00:00 +08:00 (Asia/Taipei)"
     );
     assert_eq!(
@@ -1157,23 +1313,29 @@ fn standing_work_triggers_read_as_human_sentences() {
 #[test]
 fn standing_work_skip_reasons_are_human_readable() {
     for (reason, expected) in [
-        ("active", "the previous run is still active"),
-        ("paused", "the Standing Work is paused"),
-        ("stale", "the missed Firing is more than 24 hours old"),
         (
-            "throttled",
+            StandingSkipReason::Active,
+            "the previous run is still active",
+        ),
+        (StandingSkipReason::Paused, "the Standing Work is paused"),
+        (
+            StandingSkipReason::Stale,
+            "the missed Firing is more than 24 hours old",
+        ),
+        (
+            StandingSkipReason::Throttled,
             "the Space's concurrency or hourly limit is reached",
         ),
     ] {
-        assert_eq!(standing_skip_reason_text(reason).unwrap(), expected);
+        assert_eq!(standing_skip_reason_text(reason), expected);
     }
 }
 
 #[test]
 fn a_question_option_is_one_based_and_keeps_the_offered_text() {
-    let view = json!({
+    let view = question_fixture(json!({
         "input": {"text": "Which environment?", "options": ["Staging", "Production"]},
-    });
+    }));
     assert_eq!(
         question_answer(&view, Some(1), None).unwrap(),
         neha::record::QuestionDecision::Answered {
@@ -1210,7 +1372,7 @@ fn a_question_row_shows_options_and_rounded_expiry() {
     let expires = Timestamp::from_microseconds(now.as_microseconds() + 60_000_001).unwrap();
     assert_eq!(remaining_minutes(&expires.to_string(), now), Some(2));
     assert_eq!(remaining_minutes(&now.to_string(), now), Some(0));
-    let mut view = json!({
+    let mut view = question_fixture(json!({
         "question": question,
         "run": run,
         "bot": bot,
@@ -1220,8 +1382,10 @@ fn a_question_row_shows_options_and_rounded_expiry() {
             "options": ["Staging", "Production"],
         },
         "expires_at": expires,
-    });
-    let bots = json!([{"id": bot, "name": "Scout"}]);
+    }));
+    let bots: Vec<BotListEntry> = fixture(json!([
+        {"id": bot, "owner": Id::new(), "name": "Scout", "computer": Id::new(), "chat": Id::new()}
+    ]));
     let row = question_row(&view, &bots).unwrap();
     assert!(
         row.starts_with(&format!("{question}  {run}  Scout ({bot})")),
@@ -1229,15 +1393,18 @@ fn a_question_row_shows_options_and_rounded_expiry() {
     );
     assert!(row.contains("  1. Staging  2. Production"), "{row}");
     assert!(row.contains("expires in "), "{row}");
-    view["decision"] = json!({"kind": "answered", "text": "Staging"});
+    view.decision = Some(neha::record::QuestionDecision::Answered {
+        text: "Staging".to_owned(),
+        option: None,
+    });
     assert_eq!(question_state(&view), "answered");
-    view["decision"] = json!({"kind": "skipped"});
+    view.decision = Some(neha::record::QuestionDecision::Skipped);
     assert_eq!(question_state(&view), "skipped");
-    view["decision"] = Value::Null;
-    view["expired"] = json!(true);
+    view.decision = None;
+    view.expired = true;
     assert_eq!(question_state(&view), "expired");
-    view["expired"] = Value::Bool(false);
-    view["closed"] = json!(true);
+    view.expired = false;
+    view.closed = true;
     assert_eq!(question_state(&view), "closed");
     assert!(!pending_question_for(&view, user));
 }
@@ -1246,8 +1413,14 @@ fn a_question_row_shows_options_and_rounded_expiry() {
 fn an_expired_question_decision_is_an_error() {
     let question = Id::new();
     for skipped in [false, true] {
-        let error =
-            print_question_decision(&json!({"status": "expired"}), question, skipped).unwrap_err();
+        let answer = QuestionDecideResult {
+            question,
+            run: None,
+            user: Id::new(),
+            decision: None,
+            status: Some(QuestionDecideStatus::Expired),
+        };
+        let error = print_question_decision(&answer, question, skipped).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -1260,8 +1433,17 @@ fn an_expired_question_decision_is_an_error() {
 fn an_expired_approval_decision_is_an_error() {
     let approval = Id::new();
     for allow in [false, true] {
-        let error =
-            approval_decision_line(&json!({"status": "expired"}), allow, approval).unwrap_err();
+        let answer = ApprovalDecisionResult {
+            approval,
+            run: Id::new(),
+            user: Id::new(),
+            status: ApprovalDecisionStatus::Expired,
+            rules: None,
+            rule: None,
+            overridden: None,
+            grant: None,
+        };
+        let error = approval_decision_line(&answer, allow, approval).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -1272,7 +1454,13 @@ fn an_expired_approval_decision_is_an_error() {
 
 #[test]
 fn an_expired_credential_submission_is_an_error() {
-    let error = super::submitted_line(&json!({"status": "expired"}), Id::new()).unwrap_err();
+    let answer = VaultSubmitResult::Expired {
+        request: Id::new(),
+        run: Id::new(),
+        user: Id::new(),
+        status: neha_space::commands::responses::VaultExpiredStatus::Expired,
+    };
+    let error = super::submitted_line(&answer, Id::new()).unwrap_err();
     assert!(
         error
             .to_string()
@@ -1576,7 +1764,7 @@ fn a_rule_prefix_is_checked_against_its_tool() {
 
 #[test]
 fn a_card_hides_always_allow_until_a_rule_asked() {
-    let rule = approval_card("shell", "rule");
+    let rule = approval_card("shell", ApprovalReason::Rule);
     let rendered = rule.render();
     assert!(rendered.contains("Approval "), "{rendered}");
     assert!(rendered.contains("for shell"), "{rendered}");
@@ -1587,7 +1775,7 @@ fn a_card_hides_always_allow_until_a_rule_asked() {
     assert!(rendered.contains("reason: a rule you set"), "{rendered}");
     assert_eq!(rule.options(), "[a]llow / [A]lways allow / [d]eny / [q]uit");
 
-    let first_use = approval_card("shell", "first_use_local");
+    let first_use = approval_card("shell", ApprovalReason::FirstUseLocal);
     let rendered = first_use.render();
     assert!(
         rendered.contains("reason: first use of your Local Computer"),
@@ -1601,7 +1789,7 @@ fn a_card_hides_always_allow_until_a_rule_asked() {
 
 #[test]
 fn the_machine_owner_may_always_allow_their_bots_in_the_terminal() {
-    let mut card = approval_card("shell", "first_use_local");
+    let mut card = approval_card("shell", ApprovalReason::FirstUseLocal);
     card.lasting_scope =
         LastingScope::Named("every Bot of yours on this Local Computer".to_owned());
     assert_eq!(card.options(), "[a]llow / [A]lways allow / [d]eny / [q]uit");
@@ -1626,7 +1814,7 @@ fn a_group_card_never_offers_the_owner_first_use_answer() {
     let card = ApprovalCard {
         group: true,
         lasting_scope: LastingScope::Named("every Bot of yours on this Local Computer".to_owned()),
-        ..approval_card("shell", "first_use_local")
+        ..approval_card("shell", ApprovalReason::FirstUseLocal)
     };
     assert_eq!(card.always_scope(), None);
     assert_eq!(card.options(), "[a]llow / [d]eny / [q]uit");
@@ -1634,7 +1822,7 @@ fn a_group_card_never_offers_the_owner_first_use_answer() {
 
 #[test]
 fn a_local_computer_scope_reads_as_the_owner_answer() {
-    let scope = json!({"local_computer": {"computer": Id::new()}});
+    let scope: ApprovalScopeDisplay = fixture(json!({"local_computer": {"computer": Id::new()}}));
     assert_eq!(
         super::scope_text(&scope).unwrap(),
         "every Bot of yours on this Local Computer"
@@ -1645,7 +1833,7 @@ fn a_local_computer_scope_reads_as_the_owner_answer() {
 fn a_group_card_never_offers_a_lasting_allow() {
     let card = ApprovalCard {
         group: true,
-        ..approval_card("shell", "rule")
+        ..approval_card("shell", ApprovalReason::Rule)
     };
     assert_eq!(card.options(), "[a]llow / [d]eny / [q]uit");
     assert_eq!(card.answers(), "a, d");
@@ -1768,15 +1956,13 @@ fn a_group_read_parses_its_thread_and_limit() {
 #[test]
 fn group_read_rows_escape_control_characters() {
     let author = Id::new();
-    let entry = json!({
+    let entry = thread_fixture(json!({
         "thread": {
-            "id": Id::new(),
-            "created": "2026-12-09T00:00:00Z",
+            "author": {"kind": "user", "id": author},
             "preview": "deploy\u{7}now",
             "reply_count": 2,
-            "author": {"kind": "user", "id": author},
         }
-    });
+    }));
     let row = group_thread_row(&entry);
     assert!(
         !row.contains('\u{7}'),
@@ -1784,36 +1970,32 @@ fn group_read_rows_escape_control_characters() {
     );
     assert!(row.contains("\\u{0007}"), "{row}");
 
-    let answer = json!([
-        {"seq": "1", "author": {"kind": "user"}, "text": "a\u{7}b"},
-        {"seq": "2", "author": {"kind": "bot"}, "text": "ok", "file": "f\u{7}"},
-    ]);
-    let rows = group_read_rows(&answer).unwrap();
+    let answer = vec![
+        message_fixture("1", "user", "a\u{7}b", json!({})),
+        message_fixture("2", "bot", "ok", json!({"file": Id::new()})),
+    ];
+    let rows = group_read_rows(&answer);
     assert!(
         rows.iter().all(|row| !row.contains('\u{7}')),
         "every Message row is escaped: {rows:?}"
     );
     assert!(rows[0].contains("\\u{0007}"), "{:?}", rows[0]);
-    assert!(rows[2].contains("\\u{0007}"), "{:?}", rows[2]);
+    assert!(rows[2].starts_with("  file "), "{:?}", rows[2]);
 }
 
 #[test]
 fn group_read_rows_name_a_page_deliverable() {
     let page = Id::new();
-    let answer = json!([
-        {
-            "seq": "1",
-            "author": {"kind": "bot"},
-            "text": "",
-            "card": {"kind": "page", "input": {"page": page, "version": 3}},
-        },
-        {
-            "seq": "2",
-            "author": {"kind": "user"},
-            "text": "",
-        },
-    ]);
-    let rows = group_read_rows(&answer).unwrap();
+    let answer = vec![
+        message_fixture(
+            "1",
+            "bot",
+            "",
+            json!({"card": {"kind": "page", "input": {"page": page, "version": 3}}}),
+        ),
+        message_fixture("2", "user", "", json!({})),
+    ];
+    let rows = group_read_rows(&answer);
     assert_eq!(rows[0], "[1] Bot:");
     assert_eq!(
         rows[1],
@@ -2026,15 +2208,16 @@ fn group_canvas_commands_parse_their_group_file_and_revision() {
 #[test]
 fn a_card_words_every_recorded_range() {
     let card = |scope: serde_json::Value| {
-        let view = json!({
-            "approval": Id::new(),
-            "tool": "read_file",
-            "summary": "read_file: notes.txt",
-            "reason": "rule",
-            "lasting_scope": scope,
-            "arguments": {"path": "notes.txt"},
-        });
-        ApprovalCard::from_view(&view).unwrap()
+        let view = full_approval(
+            "read_file",
+            ApprovalReason::Rule,
+            json!({
+                "summary": "read_file: notes.txt",
+                "lasting_scope": scope,
+                "arguments": {"path": "notes.txt"},
+            }),
+        );
+        ApprovalCard::from_view(&view)
     };
 
     // The root is a range like the rest, and a record written before the
@@ -2078,24 +2261,25 @@ fn a_card_words_every_recorded_range() {
 
 #[test]
 fn a_card_reads_the_space_view_fields() {
-    let view = json!({
-        "approval": Id::new(),
-        "tool": "shell",
-        "summary": "printf hi",
-        "reason": "rule",
-        "ambiguous": true,
-        "cautions": ["not_undoable"],
-        "lasting_scope": {"shell": {"prefix": "printf"}},
-        "arguments": {"command": "printf hi"},
-    });
-    let card = ApprovalCard::from_view(&view).unwrap();
+    let view = full_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({
+            "summary": "printf hi",
+            "ambiguous": true,
+            "cautions": ["not_undoable"],
+            "lasting_scope": {"shell": {"prefix": "printf"}},
+            "arguments": {"command": "printf hi"},
+        }),
+    );
+    let card = ApprovalCard::from_view(&view);
     assert!(card.ambiguous);
-    assert_eq!(card.cautions, vec!["not_undoable".to_owned()]);
+    assert_eq!(card.cautions, vec![Caution::NotUndoable]);
     assert_eq!(
         card.lasting_scope,
         LastingScope::Named("shell commands starting with \"printf\"".to_owned())
     );
-    assert_eq!(card.arguments["command"], "printf hi");
+    assert_eq!(card.arguments.get("command"), Some(&json!("printf hi")));
     let rendered = card.render();
     assert!(
         rendered.contains("This action cannot be undone."),
@@ -2113,15 +2297,16 @@ fn a_card_reads_the_space_view_fields() {
 
 #[test]
 fn a_card_names_the_directory_the_run_works_in() {
-    let view = json!({
-        "approval": Id::new(),
-        "tool": "shell",
-        "summary": "printf hi",
-        "reason": "rule",
-        "cwd": "/work/logs",
-        "arguments": {"command": "printf hi"},
-    });
-    let card = ApprovalCard::from_view(&view).unwrap();
+    let view = full_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({
+            "summary": "printf hi",
+            "cwd": "/work/logs",
+            "arguments": {"command": "printf hi"},
+        }),
+    );
+    let card = ApprovalCard::from_view(&view);
     assert_eq!(card.cwd.as_deref(), Some("/work/logs"));
     let rendered = card.render();
     assert!(rendered.contains("\n  in /work/logs"), "{rendered}");
@@ -2136,19 +2321,19 @@ fn a_card_names_the_directory_the_run_works_in() {
     assert!(action < directory && directory < reason, "{rendered}");
 
     // A run that named no directory shows no line; an empty one is none.
-    let mut bare = json!({
-        "approval": Id::new(),
-        "tool": "shell",
-        "summary": "printf hi",
-        "reason": "rule",
-        "arguments": {"command": "printf hi"},
-    });
-    let rendered = ApprovalCard::from_view(&bare).unwrap().render();
+    let bare = full_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({"summary": "printf hi", "arguments": {"command": "printf hi"}}),
+    );
+    let rendered = ApprovalCard::from_view(&bare).render();
     assert!(!rendered.contains("\n  in "), "{rendered}");
-    bare.as_object_mut()
-        .unwrap()
-        .insert("cwd".to_owned(), json!(""));
-    let rendered = ApprovalCard::from_view(&bare).unwrap().render();
+    let empty = full_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({"summary": "printf hi", "cwd": "", "arguments": {"command": "printf hi"}}),
+    );
+    let rendered = ApprovalCard::from_view(&empty).render();
     assert!(!rendered.contains("\n  in "), "{rendered}");
 }
 
@@ -2156,19 +2341,19 @@ fn a_card_names_the_directory_the_run_works_in() {
 fn a_card_shows_the_cautions_the_space_names() {
     // The Space names the cautions; the tool alone cannot say what an
     // action changes or shares.
-    let mut card = approval_card("read_file", "rule");
-    card.cautions = vec!["not_undoable".to_owned()];
+    let mut card = approval_card("read_file", ApprovalReason::Rule);
+    card.cautions = vec![Caution::NotUndoable];
     let rendered = card.render();
     assert!(
         rendered.contains("This action cannot be undone."),
         "{rendered}"
     );
 
-    let mut card = approval_card("shell", "rule");
+    let mut card = approval_card("shell", ApprovalReason::Rule);
     card.cautions = vec![
-        "not_undoable".to_owned(),
-        "changes_security".to_owned(),
-        "shares_data".to_owned(),
+        Caution::NotUndoable,
+        Caution::ChangesSecurity,
+        Caution::SharesData,
     ];
     let rendered = card.render();
     assert!(
@@ -2192,7 +2377,7 @@ fn a_card_shows_the_cautions_the_space_names() {
 
     // A record written before the cautions list names none, and the card
     // then shows no caution.
-    let rendered = approval_card("shell", "rule").render();
+    let rendered = approval_card("shell", ApprovalReason::Rule).render();
     assert!(!rendered.contains("cannot be undone"), "{rendered}");
     assert!(!rendered.contains("security settings"), "{rendered}");
     assert!(!rendered.contains("outside this chat"), "{rendered}");
@@ -2202,7 +2387,7 @@ fn a_card_shows_the_cautions_the_space_names() {
 fn a_card_does_not_blame_a_rule_when_no_rule_can_judge() {
     // An ambiguous approval has no matching rule: the card must not say a
     // rule asked, while an ordinary rule approval still names the rule.
-    let mut card = approval_card("shell", "rule");
+    let mut card = approval_card("shell", ApprovalReason::Rule);
     card.ambiguous = true;
     let rendered = card.render();
     assert!(
@@ -2211,23 +2396,14 @@ fn a_card_does_not_blame_a_rule_when_no_rule_can_judge() {
     );
     assert!(!rendered.contains("a rule you set"), "{rendered}");
 
-    let card = approval_card("shell", "rule");
+    let card = approval_card("shell", ApprovalReason::Rule);
     let rendered = card.render();
     assert!(rendered.contains("reason: a rule you set"), "{rendered}");
     assert!(!rendered.contains("a form no rule can judge"), "{rendered}");
 
-    // Ambiguity also wins for a reason this build does not know.
-    let mut card = approval_card("shell", "future_reason");
-    card.ambiguous = true;
-    assert!(
-        card.render().contains("reason: a form no rule can judge"),
-        "{}",
-        card.render()
-    );
-
     // The first-use reason is unchanged even if the field says ambiguous.
     for ambiguous in [false, true] {
-        let mut card = approval_card("shell", "first_use_local");
+        let mut card = approval_card("shell", ApprovalReason::FirstUseLocal);
         card.ambiguous = ambiguous;
         let rendered = card.render();
         assert!(
@@ -2242,7 +2418,7 @@ fn a_card_does_not_blame_a_rule_when_no_rule_can_judge() {
 #[test]
 fn a_card_shows_what_always_allow_covers() {
     // The Space's scope wins.
-    let mut card = approval_card("shell", "rule");
+    let mut card = approval_card("shell", ApprovalReason::Rule);
     card.lasting_scope = LastingScope::Named("shell commands starting with \"git\"".to_owned());
     let rendered = card.render();
     assert!(
@@ -2251,7 +2427,7 @@ fn a_card_shows_what_always_allow_covers() {
     );
 
     // Without the field the scope is derived from the command's first word.
-    let card = approval_card("shell", "rule");
+    let card = approval_card("shell", ApprovalReason::Rule);
     let rendered = card.render();
     assert!(
         rendered.contains("Always allow covers: shell commands starting with \"printf\""),
@@ -2259,7 +2435,7 @@ fn a_card_shows_what_always_allow_covers() {
     );
 
     // File scopes name the parent directory, or the Workspace root.
-    let mut card = approval_card("read_file", "rule");
+    let mut card = approval_card("read_file", ApprovalReason::Rule);
     card.arguments = json!({"path": "logs/run.txt"});
     assert!(
         card.render()
@@ -2283,7 +2459,7 @@ fn a_card_shows_what_always_allow_covers() {
     );
     // An unknown tool without a scope cannot derive one, so no Always
     // allow is offered.
-    let mut card = approval_card("future_tool", "rule");
+    let mut card = approval_card("future_tool", ApprovalReason::Rule);
     card.arguments = serde_json::Value::Null;
     assert!(
         !card.render().contains("Always allow covers"),
@@ -2291,20 +2467,20 @@ fn a_card_shows_what_always_allow_covers() {
         card.render()
     );
     assert!(
-        !card.options().contains("Always allow"),
+        !card.options().contains("[A]lways allow"),
         "{}",
         card.options()
     );
 
     // First use has no Always allow, so it names no lasting scope.
-    let rendered = approval_card("shell", "first_use_local").render();
+    let rendered = approval_card("shell", ApprovalReason::FirstUseLocal).render();
     assert!(!rendered.contains("Always allow covers"), "{rendered}");
 }
 
 #[test]
 fn a_card_offers_always_only_with_a_lasting_scope() {
     // The Space named a scope: Always allow is offered with that reach.
-    let mut card = approval_card("shell", "rule");
+    let mut card = approval_card("shell", ApprovalReason::Rule);
     card.lasting_scope = LastingScope::Named("shell commands starting with \"git\"".to_owned());
     assert!(card.options().contains("[A]lways allow"), "{card:?}");
     assert!(
@@ -2316,10 +2492,10 @@ fn a_card_offers_always_only_with_a_lasting_scope() {
 
     // The Space said this action has no lasting scope (for example a path
     // the Space refused): no Always allow, and no scope line.
-    let mut card = approval_card("shell", "rule");
+    let mut card = approval_card("shell", ApprovalReason::Rule);
     card.lasting_scope = LastingScope::Unavailable;
     assert!(
-        !card.options().contains("Always allow"),
+        !card.options().contains("[A]lways allow"),
         "{}",
         card.options()
     );
@@ -2330,7 +2506,7 @@ fn a_card_offers_always_only_with_a_lasting_scope() {
     );
 
     // A missing field is derived when the action allows it.
-    let card = approval_card("shell", "rule");
+    let card = approval_card("shell", ApprovalReason::Rule);
     assert!(card.options().contains("[A]lways allow"), "{card:?}");
     assert!(
         card.render()
@@ -2340,10 +2516,10 @@ fn a_card_offers_always_only_with_a_lasting_scope() {
     );
 
     // A missing field that cannot be derived offers no Always allow.
-    let mut card = approval_card("shell", "rule");
+    let mut card = approval_card("shell", ApprovalReason::Rule);
     card.arguments = serde_json::Value::Null;
     assert!(
-        !card.options().contains("Always allow"),
+        !card.options().contains("[A]lways allow"),
         "{}",
         card.options()
     );
@@ -2353,23 +2529,51 @@ fn a_card_offers_always_only_with_a_lasting_scope() {
         card.render()
     );
 
-    // A view with an explicit null is unavailable, not missing.
-    let view = json!({
-        "approval": Id::new(),
-        "tool": "shell",
-        "summary": "printf hi",
-        "reason": "rule",
-        "ambiguous": false,
-        "cautions": ["not_undoable"],
-        "lasting_scope": null,
-        "arguments": {"command": "printf hi"},
-    });
-    let card = ApprovalCard::from_view(&view).unwrap();
-    assert_eq!(card.lasting_scope, LastingScope::Unavailable);
+    // The Space omits the field for a scope it cannot name; the CLI then
+    // derives one from the tool only when it can.
+    let view = full_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({
+            "summary": "printf hi",
+            "ambiguous": false,
+            "cautions": ["not_undoable"],
+            "arguments": {"command": "printf hi"},
+        }),
+    );
+    let card = ApprovalCard::from_view(&view);
+    assert_eq!(card.lasting_scope, LastingScope::Missing);
     assert!(
-        !card.options().contains("Always allow"),
+        card.options().contains("[A]lways allow"),
         "{}",
         card.options()
+    );
+
+    // An explicit null is the Space's answer, not a missing field: a non-owner
+    // first-use grant sends null because it can never become a lasting rule,
+    // and the CLI must not derive one from the tool and offer Always allow.
+    let view = full_approval(
+        "shell",
+        ApprovalReason::Grant,
+        json!({
+            "summary": "write /etc/hosts",
+            "ambiguous": false,
+            "cautions": ["not_undoable"],
+            "arguments": {"command": "printf hi"},
+            "lasting_scope": null,
+        }),
+    );
+    let card = ApprovalCard::from_view(&view);
+    assert_eq!(card.lasting_scope, LastingScope::Unavailable);
+    assert!(
+        !card.options().contains("[A]lways allow"),
+        "{}",
+        card.options()
+    );
+    assert!(
+        !card.render().contains("Always allow covers"),
+        "{}",
+        card.render()
     );
 }
 
@@ -2383,7 +2587,7 @@ fn a_card_escapes_control_characters_and_keeps_long_commands() {
         "a\\nb\\rc\\td\\u{001b}[31m\\\\e\\u{0007}f"
     );
 
-    let mut card = approval_card("shell", "rule");
+    let mut card = approval_card("shell", ApprovalReason::Rule);
     card.summary = "printf 'hi'\n\r\t\u{001b}[2J spoof".to_owned();
     let rendered = card.render();
     assert!(
@@ -2408,19 +2612,11 @@ fn a_card_escapes_control_characters_and_keeps_long_commands() {
 
 #[test]
 fn approval_show_names_the_directory_the_run_works_in() {
-    let mut approval = json!({
-        "approval": Id::new(),
-        "run": Id::new(),
-        "bot": Id::new(),
-        "action": Id::new(),
-        "chat": Id::new(),
-        "step": 1,
-        "index": 0,
-        "tool": "shell",
-        "reason": "rule",
-        "summary": "printf hi",
-        "arguments": {"command": "printf hi"},
-    });
+    let approval = command_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({"summary": "printf hi", "arguments": {"command": "printf hi"}}),
+    );
     // A view without the directory says nothing about one.
     let mut out = Vec::new();
     write_approval_details(&mut out, &approval).unwrap();
@@ -2428,10 +2624,15 @@ fn approval_show_names_the_directory_the_run_works_in() {
     assert!(!out.contains("cwd"), "{out}");
 
     // The Space's word is shown, escaped so a card cannot hide itself.
-    approval
-        .as_object_mut()
-        .unwrap()
-        .insert("cwd".to_owned(), json!("/work/logs\u{001b}[2J"));
+    let approval = command_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({
+            "summary": "printf hi",
+            "cwd": "/work/logs\u{001b}[2J",
+            "arguments": {"command": "printf hi"},
+        }),
+    );
     let mut out = Vec::new();
     write_approval_details(&mut out, &approval).unwrap();
     let out = String::from_utf8(out).unwrap();
@@ -2442,28 +2643,27 @@ fn approval_show_names_the_directory_the_run_works_in() {
 fn approval_show_prints_the_full_arguments() {
     let command = format!("printf '{}' > proof.txt", "a".repeat(400));
     let rule = Id::new();
-    let approval = json!({
-        "approval": Id::new(),
-        "run": Id::new(),
-        "bot": Id::new(),
-        "action": Id::new(),
-        "chat": Id::new(),
-        "step": 2,
-        "index": 3,
-        "tool": "shell",
-        "reason": "rule",
-        "rule": rule,
-        "ambiguous": false,
-        "summary": "printf long",
-        "arguments": {"command": command, "cwd": "logs"},
-    });
+    let full = full_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({
+            "step": 2,
+            "index": 3,
+            "rule": rule,
+            "ambiguous": false,
+            "summary": "printf long",
+            "arguments": {"command": command, "cwd": "logs"},
+        }),
+    );
+    let approval = CommandApprovalCard::Full(full.clone());
     let mut out = Vec::new();
     write_approval_details(&mut out, &approval).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("  index 3"), "{out}");
     assert!(out.contains(&format!("  rule {rule}")), "{out}");
     assert!(out.contains("  ambiguous false"), "{out}");
-    let expected = escape_text(&serde_json::to_string(&approval["arguments"]).unwrap());
+    let expected =
+        escape_text(&serde_json::to_string(full.arguments.as_ref().expect("arguments")).unwrap());
     assert!(out.contains(&format!("  arguments {expected}")), "{out}");
     assert!(out.contains(&"a".repeat(400)), "the whole command is shown");
 }
@@ -2472,20 +2672,15 @@ fn approval_show_prints_the_full_arguments() {
 fn approval_show_marks_an_ambiguous_approval() {
     // A rule that cannot judge the action names no single rule; the User
     // must see that before answering.
-    let mut approval = json!({
-        "approval": Id::new(),
-        "run": Id::new(),
-        "bot": Id::new(),
-        "action": Id::new(),
-        "chat": Id::new(),
-        "step": 1,
-        "index": 0,
-        "tool": "shell",
-        "reason": "rule",
-        "ambiguous": true,
-        "summary": "printf?",
-        "arguments": {"command": "printf? $(date)"},
-    });
+    let approval = command_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({
+            "ambiguous": true,
+            "summary": "printf?",
+            "arguments": {"command": "printf? $(date)"},
+        }),
+    );
     let mut out = Vec::new();
     write_approval_details(&mut out, &approval).unwrap();
     let out = String::from_utf8(out).unwrap();
@@ -2493,7 +2688,11 @@ fn approval_show_marks_an_ambiguous_approval() {
     assert!(!out.contains("  rule "), "{out}");
 
     // A view without the field is not called ambiguous.
-    approval.as_object_mut().unwrap().remove("ambiguous");
+    let approval = command_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({"summary": "printf?", "arguments": {"command": "printf?"}}),
+    );
     let mut out = Vec::new();
     write_approval_details(&mut out, &approval).unwrap();
     let out = String::from_utf8(out).unwrap();
@@ -2522,7 +2721,7 @@ fn a_decision_letter_maps_to_an_approval_answer() {
 
 #[test]
 fn a_card_reprompts_until_the_answer_is_offered() {
-    let card = approval_card("shell", "rule");
+    let card = approval_card("shell", ApprovalReason::Rule);
     let mut input = std::io::Cursor::new(b"x\nA\n");
     let mut output = Vec::new();
     let decision = read_decision(&card, &mut input, &mut output).unwrap();
@@ -2540,7 +2739,7 @@ fn a_card_reprompts_until_the_answer_is_offered() {
     );
 
     // Always allow is not a valid answer for the first use.
-    let first_use = approval_card("shell", "first_use_local");
+    let first_use = approval_card("shell", ApprovalReason::FirstUseLocal);
     let mut input = std::io::Cursor::new(b"A\nq\n");
     let mut output = Vec::new();
     assert_eq!(
@@ -2614,14 +2813,37 @@ fn a_waiting_run_names_the_command_to_answer_it() {
         takeover_advice(run),
         format!("run {run} is waiting for takeover; answer it in the web app")
     );
-    // A screen wait says how to give the screen back, naming the Bot when
-    // the view carries it.
+    // A screen wait says how to give the screen back, naming the Bot.
     let bot = Id::new();
+    let view: RunShowResult = fixture(json!({
+        "id": Id::new(),
+        "chat": Id::new(),
+        "bot": bot,
+        "acting": Id::new(),
+        "command": Id::new(),
+        "origin": "user",
+        "quiet": false,
+        "message": Id::new(),
+        "delivered": false,
+        "seq": "1",
+        "status": "waiting",
+        "reply": null,
+        "usage": null,
+        "usage_seq": "1",
+        "error": null,
+        "approval": null,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "once_grant": null,
+        "steps": [],
+        "actions": [],
+        "plan": [],
+    }));
     assert_eq!(
-        control_release_advice(&json!({ "bot": bot })),
+        control_release_advice(&view),
         format!("Give the screen back from a terminal with `neha computer control release {bot}`.")
     );
-    assert!(control_release_advice(&json!({})).contains("`neha computer control release <bot>`"));
 }
 
 #[test]
@@ -2631,19 +2853,21 @@ fn approval_and_rule_rows_show_the_pinned_columns() {
     let bot = Id::new();
     let action = Id::new();
     let chat = Id::new();
-    let view = json!({
-        "approval": approval,
-        "run": run,
-        "bot": bot,
-        "action": action,
-        "chat": chat,
-        "step": 2,
-        "tool": "shell",
-        "reason": "first_use_local",
-        "summary": "printf approved > proof.txt",
-    });
+    let view = command_approval(
+        "shell",
+        ApprovalReason::FirstUseLocal,
+        json!({
+            "approval": approval,
+            "run": run,
+            "bot": bot,
+            "action": action,
+            "chat": chat,
+            "step": 2,
+            "summary": "printf approved > proof.txt",
+        }),
+    );
     assert_eq!(
-        approval_row(&view).unwrap(),
+        approval_row(&view),
         format!("{approval}  {run}  {bot}  shell  first_use_local  printf approved > proof.txt")
     );
     let mut details = Vec::new();
@@ -2655,19 +2879,19 @@ fn approval_and_rule_rows_show_the_pinned_columns() {
 
     let rule = Id::new();
     let skill = Id::new();
-    let list = json!([{
+    let list = vec![rule_fixture(json!({
         "rule": rule,
         "bot": bot,
         "effect": "ask",
         "tool": "shell",
         "command_prefix": "git",
         "path_prefix": null,
-    }]);
+    }))];
     assert_eq!(
-        rule_rows(&list).unwrap(),
+        rule_rows(&list),
         vec![format!("{rule}  {bot}  ask  shell  command-prefix git")]
     );
-    let script_rule = json!([{
+    let script_rule = vec![rule_fixture(json!({
         "rule": rule,
         "bot": bot,
         "effect": "allow",
@@ -2675,14 +2899,14 @@ fn approval_and_rule_rows_show_the_pinned_columns() {
         "skill": skill,
         "skill_name": "weekly-report",
         "script": "collect.sh",
-    }]);
+    }))];
     assert_eq!(
-        rule_rows(&script_rule).unwrap(),
+        rule_rows(&script_rule),
         vec![format!(
             "{rule}  {bot}  allow  run_skill_script  skill weekly-report  script collect.sh"
         )]
     );
-    assert_eq!(rule_rows(&json!([])).unwrap(), Vec::<String>::new());
+    assert_eq!(rule_rows(&[]), Vec::<String>::new());
     assert_eq!(
         rule_add_line(
             rule,
@@ -2725,34 +2949,25 @@ fn approval_and_rule_rows_show_the_pinned_columns() {
 fn a_cleanup_warning_is_reported_escaped_on_one_line() {
     // A result with no cleanup, or a blank or non-text one, has nothing to
     // report.
-    let clean = json!({"plugin": Id::new()});
-    assert_eq!(cleanup_notice(&clean, CleanupStyle::Detail), None);
-    assert_eq!(cleanup_notice(&clean, CleanupStyle::Retry), None);
-    assert_eq!(
-        cleanup_notice(&json!({"cleanup": "  "}), CleanupStyle::Detail),
-        None
-    );
-    assert_eq!(
-        cleanup_notice(&json!({"cleanup": 7}), CleanupStyle::Retry),
-        None
-    );
+    assert_eq!(cleanup_notice(None, CleanupStyle::Detail), None);
+    assert_eq!(cleanup_notice(None, CleanupStyle::Retry), None);
+    assert_eq!(cleanup_notice(Some("  "), CleanupStyle::Detail), None);
 
     // The Space sanitizes the text; the CLI still escapes it, so a warning
     // stays one line and cannot rewrite the terminal.
     let warning = "incomplete: a package's files could not be deleted\n\u{1b}[31m";
-    let result = json!({"cleanup": warning});
     assert_eq!(
-        cleanup_notice(&result, CleanupStyle::Detail).unwrap(),
+        cleanup_notice(Some(warning), CleanupStyle::Detail).unwrap(),
         "  cleanup: incomplete: a package's files could not be deleted\\n\\u{001b}[31m"
     );
     assert_eq!(
-        cleanup_notice(&result, CleanupStyle::Retry).unwrap(),
+        cleanup_notice(Some(warning), CleanupStyle::Retry).unwrap(),
         "Cleanup incomplete: a package's files could not be deleted\\n\\u{001b}[31m. Run the command again to finish it."
     );
     // A warning that does not carry the Space's prefix is still a warning.
     assert_eq!(
         cleanup_notice(
-            &json!({"cleanup": "a package's files could not be deleted"}),
+            Some("a package's files could not be deleted"),
             CleanupStyle::Retry
         )
         .unwrap(),
@@ -2761,7 +2976,7 @@ fn a_cleanup_warning_is_reported_escaped_on_one_line() {
     // A retried removal that finished its cleanup says so, and does not ask
     // for another retry.
     assert_eq!(
-        cleanup_notice(&json!({"cleanup": "finished"}), CleanupStyle::Retry).unwrap(),
+        cleanup_notice(Some("finished"), CleanupStyle::Retry).unwrap(),
         "Cleanup finished."
     );
 }
@@ -2771,29 +2986,29 @@ fn a_server_rule_row_names_the_server_or_its_id() {
     let rule = Id::new();
     let bot = Id::new();
     let server = Id::new();
-    let named = json!([{
+    let named = vec![rule_fixture(json!({
         "rule": rule,
         "bot": bot,
         "effect": "ask",
         "tool": "get_weather",
         "server": server,
         "server_name": "weather",
-    }]);
+    }))];
     assert_eq!(
-        rule_rows(&named).unwrap(),
+        rule_rows(&named),
         vec![format!("{rule}  {bot}  ask  get_weather  server weather")]
     );
     // The Space may hold no name for the server; its id is the fallback.
-    let unnamed = json!([{
+    let unnamed = vec![rule_fixture(json!({
         "rule": rule,
         "bot": bot,
         "effect": "allow",
         "tool": "get_weather",
         "server": server,
         "server_name": null,
-    }]);
+    }))];
     assert_eq!(
-        rule_rows(&unnamed).unwrap(),
+        rule_rows(&unnamed),
         vec![format!(
             "{rule}  {bot}  allow  get_weather  server {server}"
         )]
@@ -2804,40 +3019,18 @@ fn a_server_rule_row_names_the_server_or_its_id() {
 fn chat_read_marks_the_compacted_span_and_never_shows_a_summary() {
     let chat = Id::new();
     let file = Id::new();
-    let messages = json!([
-        {
-            "id": Id::new(),
-            "chat": chat,
-            "seq": "1",
-            "author": {"kind": "user"},
-            "text": "the first note",
-            "file": null,
-            "compacted": false,
-        },
-        {
-            "id": Id::new(),
-            "chat": chat,
-            "seq": "2",
-            "author": {"kind": "bot"},
-            "text": "the second note",
-            "file": file,
-            "compacted": true,
-            // A summary is not a Message; a fixture that carries one must
-            // not make the CLI print it.
-            "summary": "an earlier summary standing in for the span",
-        },
-        {
-            "id": Id::new(),
-            "chat": chat,
-            "seq": "3",
-            "author": {"kind": "user"},
-            "text": "a later note",
-            "file": null,
-            "compacted": false,
-        },
-    ]);
+    let messages = vec![
+        message_fixture("1", "user", "the first note", json!({"chat": chat})),
+        message_fixture(
+            "2",
+            "bot",
+            "the second note",
+            json!({"chat": chat, "file": file, "compacted": true}),
+        ),
+        message_fixture("3", "user", "a later note", json!({"chat": chat})),
+    ];
 
-    let rows = chat_read_rows(&messages).unwrap();
+    let rows = chat_read_rows(&messages);
     assert_eq!(
         rows,
         vec![
@@ -2859,13 +3052,23 @@ fn chat_read_marks_the_compacted_span_and_never_shows_a_summary() {
 fn chat_list_marks_only_a_chat_whose_bot_is_no_longer_usable() {
     let chat = Id::new();
     let bot = Id::new();
-    let mut row = json!({"id": chat, "bot": bot});
-    assert_eq!(chat_list_row(&row).unwrap(), format!("{chat}  Bot {bot}"));
-    row["bot_usable"] = json!(true);
-    assert_eq!(chat_list_row(&row).unwrap(), format!("{chat}  Bot {bot}"));
-    row["bot_usable"] = json!(false);
+    let mut row: ChatListEntry = fixture(json!({
+        "id": chat,
+        "owner": Id::new(),
+        "bot": bot,
+        "status": "idle",
+        "active_run": null,
+        "plan": null,
+        "bot_name": "Scout",
+        "bot_picture": null,
+        "bot_usable": true
+    }));
+    assert_eq!(chat_list_row(&row), format!("{chat}  Bot {bot}"));
+    row.bot_usable = true;
+    assert_eq!(chat_list_row(&row), format!("{chat}  Bot {bot}"));
+    row.bot_usable = false;
     assert_eq!(
-        chat_list_row(&row).unwrap(),
+        chat_list_row(&row),
         format!("{chat}  Bot {bot}  no longer available")
     );
 }
@@ -2875,11 +3078,11 @@ fn a_rule_add_reports_the_normalized_prefixes() {
     let rule = Id::new();
     let bot = Id::new();
     // The Space stored "logs" after normalizing the typed "./logs/".
-    let result = json!({
+    let result = rule_add_fixture(json!({
         "rule": rule,
         "command_prefix": null,
         "path_prefix": "logs",
-    });
+    }));
     assert_eq!(
         rule_add_report(
             &result,
@@ -2891,17 +3094,16 @@ fn a_rule_add_reports_the_normalized_prefixes() {
             None,
             None,
             None
-        )
-        .unwrap(),
+        ),
         format!("Added rule {rule} for Bot {bot}: ask write_file (path-prefix \"logs\")")
     );
 
     // The same for shell commands: print what the Space kept.
-    let result = json!({
+    let result = rule_add_fixture(json!({
         "rule": rule,
         "command_prefix": "git",
         "path_prefix": null,
-    });
+    }));
     assert_eq!(
         rule_add_report(
             &result,
@@ -2913,19 +3115,18 @@ fn a_rule_add_reports_the_normalized_prefixes() {
             None,
             None,
             None
-        )
-        .unwrap(),
+        ),
         format!("Added rule {rule} for Bot {bot}: allow shell (command-prefix \"git\")")
     );
 
     // A server's tool rule names the server, so two servers that offer the
     // same tool are not reported as the same rule.
     let server = Id::new();
-    let result = json!({
+    let result = rule_add_fixture(json!({
         "rule": rule,
         "server": server,
         "server_name": "weather",
-    });
+    }));
     assert_eq!(
         rule_add_report(
             &result,
@@ -2937,13 +3138,12 @@ fn a_rule_add_reports_the_normalized_prefixes() {
             None,
             None,
             Some("weather")
-        )
-        .unwrap(),
+        ),
         format!("Added rule {rule} for Bot {bot}: ask get_weather (server \"weather\")")
     );
 
     // A Space answer without the fields falls back to what was typed.
-    let result = json!({"rule": rule});
+    let result = rule_add_fixture(json!({"rule": rule}));
     assert_eq!(
         rule_add_report(
             &result,
@@ -2955,8 +3155,7 @@ fn a_rule_add_reports_the_normalized_prefixes() {
             None,
             None,
             None
-        )
-        .unwrap(),
+        ),
         format!("Added rule {rule} for Bot {bot}: ask shell (command-prefix \"git\")")
     );
 }
@@ -3175,7 +3374,7 @@ fn supervisor_parses_standalone_bind_and_volume_settings() {
 
 #[test]
 fn a_review_card_names_auto_review_and_its_reason() {
-    let mut card = approval_card("mcp__docs__create_issue", "review");
+    let mut card = approval_card("mcp__docs__create_issue", ApprovalReason::Review);
     card.review_reason = Some("the request asked outside\u{001b}[2J the project".to_owned());
 
     let rendered = card.render();
@@ -3195,20 +3394,15 @@ fn a_review_card_names_auto_review_and_its_reason() {
 
 #[test]
 fn approval_show_prints_the_review_reason() {
-    let approval = json!({
-        "approval": Id::new(),
-        "run": Id::new(),
-        "bot": Id::new(),
-        "action": Id::new(),
-        "chat": Id::new(),
-        "step": 1,
-        "index": 0,
-        "tool": "mcp__docs__create_issue",
-        "reason": "review",
-        "review_reason": "the request asked outside\u{001b}[2J the project",
-        "summary": "create issue",
-        "arguments": {"title": "the report"},
-    });
+    let approval = command_approval(
+        "mcp__docs__create_issue",
+        ApprovalReason::Review,
+        json!({
+            "review_reason": "the request asked outside\u{001b}[2J the project",
+            "summary": "create issue",
+            "arguments": {"title": "the report"},
+        }),
+    );
     let mut out = Vec::new();
     write_approval_details(&mut out, &approval).unwrap();
     let out = String::from_utf8(out).unwrap();
@@ -3224,13 +3418,20 @@ fn approval_show_prints_the_review_reason() {
 
 #[test]
 fn approval_show_prints_a_group_review_reason_before_its_early_return() {
-    let approval = json!({
+    let approval = CommandApprovalCard::Audience(fixture(json!({
         "approval": Id::new(),
         "conversation": Id::new(),
+        "bot": Id::new(),
+        "computer": Id::new(),
+        "action": Id::new(),
+        "tool": "shell",
+        "reason": "review",
+        "cautions": [],
         "waiting_on": Id::new(),
         "can_answer": true,
+        "summary": "",
         "review_reason": "the request asked outside the group",
-    });
+    })));
     let mut out = Vec::new();
     write_approval_details(&mut out, &approval).unwrap();
     let out = String::from_utf8(out).unwrap();
@@ -3239,4 +3440,63 @@ fn approval_show_prints_a_group_review_reason_before_its_early_return() {
         "{out}"
     );
     assert!(out.contains("  conversation "), "{out}");
+}
+
+#[test]
+fn diagnostics_json_keeps_the_run_fields_the_text_view_does_not_print() {
+    let run = Id::new();
+    let bot = Id::new();
+    let report: crate::client::DiagnosticsReport = fixture(json!({
+        "report": "neha-diagnostics/1",
+        "notice": "This report comes from this machine.",
+        "build": {
+            "version": "2026.12.1",
+            "schema_version": 40,
+            "protocol_version": 28,
+            "os": "linux",
+            "arch": "x86_64",
+        },
+        "runtime": {
+            "uptime_seconds": 1,
+            "address": "public",
+            "storage": "local",
+            "workers": false,
+            "catalog_refresh_hours": 24,
+        },
+        "counts": {
+            "accounts": 1,
+            "bots": 1,
+            "chats": 1,
+            "computers": {"offline": 0, "online": 0},
+            "runs": {"queued": 0, "running": 0, "waiting": 0},
+            "approvals_pending": 0,
+        },
+        "recent_runs": [{
+            "run": run,
+            "bot": bot,
+            "status": "succeeded",
+            "queued_seq": "1",
+            "started_seq": "2",
+            "usage": {
+                "uncached_input": 3,
+                "cache_read": 4,
+                "cache_write": 5,
+                "output": 6,
+                "reasoning": 7,
+            },
+        }],
+        "configuration": {
+            "log": "info",
+            "log_format": "json",
+            "metrics_enabled": false,
+        },
+    }));
+
+    // `neha diagnostics --json` re-serializes the typed report; the run's
+    // start cursor and usage must survive even though the text view omits them.
+    let value = serde_json::to_value(&report).expect("the report serializes");
+    assert_eq!(value["recent_runs"][0]["run"], json!(run));
+    assert_eq!(value["recent_runs"][0]["started_seq"], json!("2"));
+    assert_eq!(value["recent_runs"][0]["usage"]["uncached_input"], json!(3));
+    assert_eq!(value["recent_runs"][0]["usage"]["reasoning"], json!(7));
 }

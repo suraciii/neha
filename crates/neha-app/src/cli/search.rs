@@ -1,12 +1,12 @@
 //! The `neha search` command.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use clap::Args;
 use neha::id::Id;
-use neha::surface::{CommandCall, Search};
-use serde_json::Value;
+use neha::record::Author;
+use neha::surface::{CommandCall, Search, SearchKind, SearchResult, SearchResults};
 
-use super::{id_of, text_of, visible_text};
+use super::visible_text;
 use crate::client::{self, Credential};
 
 #[derive(Args)]
@@ -48,7 +48,7 @@ pub(super) async fn run(command: SearchCommand) -> Result<()> {
         older,
     } = command;
     let credential = Credential::load()?;
-    let result = client::command(
+    let result: SearchResults = client::command_typed(
         &credential,
         CommandCall::Search(Search {
             query,
@@ -61,24 +61,17 @@ pub(super) async fn run(command: SearchCommand) -> Result<()> {
         }),
     )
     .await?;
-    let groups = result["groups"]
-        .as_array()
-        .context("no search groups in the answer")?;
-    if groups.is_empty() {
+    if result.groups.is_empty() {
         println!("No matches.");
         return Ok(());
     }
     let mut more = false;
-    for group in groups {
-        let kind = text_of(group, "kind")?;
-        println!("{}", search_heading(kind)?);
-        let rows = group["results"]
-            .as_array()
-            .context("no results in a search group")?;
-        for row in rows {
-            println!("{}", search_row(kind, row)?);
+    for group in &result.groups {
+        println!("{}", search_heading(group.kind));
+        for row in &group.results {
+            println!("{}", search_row(group.kind, row));
         }
-        if group["more"].as_bool().unwrap_or(false) {
+        if group.more {
             more = true;
         }
     }
@@ -101,49 +94,44 @@ fn parse_time(value: &str) -> Result<neha::time::Timestamp> {
 }
 
 /// The heading one kind's matches print under.
-fn search_heading(kind: &str) -> Result<&'static str> {
+fn search_heading(kind: SearchKind) -> &'static str {
     match kind {
-        "message" => Ok("Messages"),
-        "file" => Ok("Files"),
-        "bot" => Ok("Bots"),
-        "group" => Ok("Groups"),
-        "canvas" => Ok("Canvas"),
-        other => bail!("the Space named an unknown result kind {other:?}"),
+        SearchKind::Message => "Messages",
+        SearchKind::File => "Files",
+        SearchKind::Bot => "Bots",
+        SearchKind::Group => "Groups",
+        SearchKind::Canvas => "Canvas",
     }
 }
 
 /// One search result as `neha search` prints it: where it is, who wrote it,
 /// when the record holds it, and the words that matched.
-fn search_row(kind: &str, row: &Value) -> Result<String> {
-    let id = id_of(row, "id")?;
-    let snippet = row["snippet"]
-        .as_str()
-        .map(visible_text)
-        .unwrap_or_default();
-    let at = row["at"].as_str().unwrap_or("-");
-    let place = row["place"].as_str().unwrap_or("-");
-    let author = match row["author"].as_object() {
-        Some(author) => format!(
-            "{} {}",
-            author["kind"].as_str().unwrap_or("?"),
-            author["id"].as_str().unwrap_or("?")
-        ),
+fn search_row(kind: SearchKind, row: &SearchResult) -> String {
+    let id = row.id;
+    let snippet = row.snippet.as_deref().map(visible_text).unwrap_or_default();
+    let at = row.at.map(|at| at.to_string()).unwrap_or("-".to_owned());
+    let place = row
+        .place
+        .map(|place| place.to_string())
+        .unwrap_or("-".to_owned());
+    let author = match row.author {
+        Some(Author::User(id)) => format!("user {id}"),
+        Some(Author::Bot(id)) => format!("bot {id}"),
         None => "-".to_owned(),
     };
-    let title = row["title"].as_str().map(visible_text).unwrap_or_default();
+    let title = row.title.as_deref().map(visible_text).unwrap_or_default();
     let line = match kind {
-        "message" => format!("  [{at}] {author} in Chat {place}: {snippet}"),
-        "file" => format!("  {title} (File {id})  {author} in Chat {place}  [{at}]"),
-        "bot" => format!("  {title} (Bot {id})  Chat {place}  created {at}"),
-        "group" => format!("  {title} (Group {id})  created {at}"),
-        "canvas" => format!("  {title} (Group {place})  {snippet}  [{at}]"),
-        other => bail!("the Space named an unknown result kind {other:?}"),
+        SearchKind::Message => format!("  [{at}] {author} in Chat {place}: {snippet}"),
+        SearchKind::File => format!("  {title} (File {id})  {author} in Chat {place}  [{at}]"),
+        SearchKind::Bot => format!("  {title} (Bot {id})  Chat {place}  created {at}"),
+        SearchKind::Group => format!("  {title} (Group {id})  created {at}"),
+        SearchKind::Canvas => format!("  {title} (Group {place})  {snippet}  [{at}]"),
     };
-    if kind == "file" && !snippet.is_empty() {
-        return Ok(format!("{line}  {snippet}"));
+    if kind == SearchKind::File && !snippet.is_empty() {
+        return format!("{line}  {snippet}");
     }
 
-    Ok(line)
+    line
 }
 
 #[cfg(test)]

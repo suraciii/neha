@@ -1,12 +1,16 @@
 //! The `neha task` and `neha board` command families.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::CommandCall;
-use serde_json::Value;
+use neha_space::commands::responses::{
+    BoardResult, GroupBoardSetResult, TaskCreateResult, TaskPromoteResult, TaskStateResult,
+    TaskUpdateResult,
+};
+use neha_space::state::{BoardView, TaskView};
 
-use super::{escape_text, id_of};
+use super::escape_text;
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -113,7 +117,7 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             needs,
         } => {
             let assignee = resolve_one_bot(&credential, bot.as_deref()).await?;
-            let result = client::command(
+            let result: TaskCreateResult = client::command_typed(
                 &credential,
                 CommandCall::TaskCreate {
                     group,
@@ -124,10 +128,10 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 },
             )
             .await?;
-            show_task(&credential, id_of(&result, "task")?).await?;
+            show_task(&credential, result.task).await?;
         }
         TaskCommand::Promote { message } => {
-            let result = client::command(
+            let result: TaskPromoteResult = client::command_typed(
                 &credential,
                 CommandCall::TaskPromote {
                     message,
@@ -137,26 +141,32 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 },
             )
             .await?;
-            show_task(&credential, id_of(&result, "task")?).await?;
+            let task = match result {
+                TaskPromoteResult::Created(created) => created.task,
+                TaskPromoteResult::Existing(existing) => existing.task,
+            };
+            show_task(&credential, task).await?;
         }
         TaskCommand::List { group, board } => {
-            let result =
-                client::command(&credential, CommandCall::TaskList { group, board }).await?;
-            let tasks = result.as_array().context("no Tasks in the answer")?;
-            for task in tasks {
+            let result: Vec<TaskView> =
+                client::command_typed(&credential, CommandCall::TaskList { group, board }).await?;
+            for task in &result {
                 print_row(task)?;
             }
         }
         TaskCommand::Show { task } => {
-            let result = client::command(&credential, CommandCall::TaskShow { task }).await?;
+            let result: TaskView =
+                client::command_typed(&credential, CommandCall::TaskShow { task }).await?;
             print_task(&result)?;
         }
         TaskCommand::Cancel { task } => {
-            client::command(&credential, CommandCall::TaskCancel { task }).await?;
+            let _: TaskStateResult =
+                client::command_typed(&credential, CommandCall::TaskCancel { task }).await?;
             show_task(&credential, task).await?;
         }
         TaskCommand::Reopen { task } => {
-            client::command(&credential, CommandCall::TaskReopen { task }).await?;
+            let _: TaskStateResult =
+                client::command_typed(&credential, CommandCall::TaskReopen { task }).await?;
             show_task(&credential, task).await?;
         }
         TaskCommand::Update {
@@ -192,7 +202,7 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             } else {
                 Some(needs)
             };
-            client::command(
+            let _: TaskUpdateResult = client::command_typed(
                 &credential,
                 CommandCall::TaskUpdate {
                     task,
@@ -210,7 +220,8 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
 }
 
 async fn show_task(credential: &Credential, task: Id) -> Result<()> {
-    let result = client::command(credential, CommandCall::TaskShow { task }).await?;
+    let result: TaskView =
+        client::command_typed(credential, CommandCall::TaskShow { task }).await?;
     print_task(&result)
 }
 
@@ -232,7 +243,7 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
     match command {
         BoardCommand::Create { name, bots, tags } => {
             let claimants = resolve_bots(&credential, &bots).await?;
-            let result = client::command(
+            let result: BoardResult = client::command_typed(
                 &credential,
                 CommandCall::BoardCreate {
                     name,
@@ -241,32 +252,28 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
                 },
             )
             .await?;
-            println!("Created Board {}.", id_of(&result, "board")?);
+            println!("Created Board {}.", result.board);
         }
         BoardCommand::List => {
-            let result = client::command(&credential, CommandCall::BoardList).await?;
-            for board in result.as_array().context("no Boards in the answer")? {
+            let result: Vec<BoardView> =
+                client::command_typed(&credential, CommandCall::BoardList).await?;
+            for board in &result {
                 println!(
                     "{}  {}  {} claimant(s)",
-                    id_of(board, "board")?,
-                    escape_text(board.get("name").and_then(Value::as_str).unwrap_or("")),
-                    board
-                        .get("claimants")
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len)
+                    board.board,
+                    escape_text(&board.name),
+                    board.claimants.len()
                 );
             }
         }
         BoardCommand::Show { board } => {
-            let result = client::command(&credential, CommandCall::BoardShow { board }).await?;
+            let result: BoardView =
+                client::command_typed(&credential, CommandCall::BoardShow { board }).await?;
             println!(
                 "{}  {}  {} claimant(s)",
-                id_of(&result, "board")?,
-                escape_text(result.get("name").and_then(Value::as_str).unwrap_or("")),
-                result
-                    .get("claimants")
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len)
+                result.board,
+                escape_text(&result.name),
+                result.claimants.len()
             );
         }
         BoardCommand::Update {
@@ -297,7 +304,7 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             } else {
                 Some(tags)
             };
-            client::command(
+            let _: BoardResult = client::command_typed(
                 &credential,
                 CommandCall::BoardUpdate {
                     board,
@@ -310,11 +317,12 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             println!("Updated Board {board}.");
         }
         BoardCommand::Delete { board } => {
-            client::command(&credential, CommandCall::BoardDelete { board }).await?;
+            let _: BoardResult =
+                client::command_typed(&credential, CommandCall::BoardDelete { board }).await?;
             println!("Deleted Board {board}.");
         }
         BoardCommand::Attach { group, board } => {
-            client::command(
+            let _: GroupBoardSetResult = client::command_typed(
                 &credential,
                 CommandCall::GroupBoardSet {
                     group,
@@ -325,7 +333,7 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             println!("Attached Board {board} to Group {group}.");
         }
         BoardCommand::Detach { group } => {
-            client::command(
+            let _: GroupBoardSetResult = client::command_typed(
                 &credential,
                 CommandCall::GroupBoardSet { group, board: None },
             )
@@ -336,23 +344,17 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
     Ok(())
 }
 
-fn print_task(task: &Value) -> Result<()> {
-    let id = id_of(task, "task")?;
-    let state = task
-        .get("state")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    println!("{id}  {state}");
+fn print_task(task: &TaskView) -> Result<()> {
+    println!("{}  {}", task.task, task.state.as_str());
     Ok(())
 }
 
-fn print_row(task: &Value) -> Result<()> {
-    let id = id_of(task, "task")?;
-    let state = task
-        .get("state")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let owner = task.get("owner").and_then(Value::as_str).unwrap_or("");
-    println!("{id}  {state}  owner {owner}");
+fn print_row(task: &TaskView) -> Result<()> {
+    println!(
+        "{}  {}  owner {}",
+        task.task,
+        task.state.as_str(),
+        task.owner
+    );
     Ok(())
 }

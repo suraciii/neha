@@ -5,11 +5,18 @@ use std::io::Write;
 use anyhow::{Context as _, Result, bail};
 use clap::{ArgGroup, Subcommand};
 use neha::id::Id;
-use neha::surface::{CommandCall, RunItemDetail, RunItemTarget, RunList, RunTrace, TraceDirection};
-use serde_json::{Value, json};
+use neha::record::RunStatus;
+use neha::surface::{
+    ActionDetail, CommandCall, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,
+    RunListItem, RunListResult, RunTrace, RunTraceResult, TraceAction, TraceDirection,
+    TraceReasoning, TraceStep,
+};
+use neha::usage::Usage;
+use neha_space::commands::responses::{RunShowResult, RunStopResult};
+use serde_json::json;
 
 use super::standing_work::standing_local_time;
-use super::{id_of, text_of, visible_text};
+use super::visible_text;
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -25,7 +32,7 @@ pub(super) enum RunCommand {
         #[arg(long, value_name = "BOT")]
         bot: Option<Id>,
         /// Only this Chat's Runs.
-        #[arg(long)]
+        #[arg(long, value_name = "CHAT")]
         chat: Option<Id>,
         /// Only this Group's Runs.
         #[arg(long)]
@@ -76,7 +83,7 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
             limit,
             json,
         } => {
-            let result = client::command(
+            let result: RunListResult = client::command_typed(
                 &credential,
                 CommandCall::RunList(RunList {
                     bot,
@@ -88,7 +95,10 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
             )
             .await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::to_value(&result)?)?
+                );
             } else {
                 write_list(&mut std::io::stdout().lock(), &result)?;
             }
@@ -102,15 +112,29 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
         } => {
             let result = collect_trace(run, step, raw, true, reasoning || json, |command| {
                 let credential = credential.clone();
-                async move { client::command(&credential, command).await }
+                async move {
+                    match command {
+                        CommandCall::RunTrace(_) => {
+                            client::command_typed::<RunTraceResult>(&credential, command)
+                                .await
+                                .map(TraceAnswer::Trace)
+                        }
+                        CommandCall::RunItemDetail(_) => {
+                            client::command_typed::<RunItemDetailResult>(&credential, command)
+                                .await
+                                .map(TraceAnswer::Detail)
+                        }
+                        other => bail!("the trace asked for an unexpected command: {other:?}"),
+                    }
+                }
             })
             .await?;
             let stdout = std::io::stdout();
             if json {
                 let answer = json!({
-                    "run": result["run"],
-                    "steps": result["steps"],
-                    "subagents": result["subagents"],
+                    "run": result.run,
+                    "steps": result.steps,
+                    "subagents": result.subagents,
                 });
                 println!("{}", serde_json::to_string_pretty(&answer)?);
             } else {
@@ -118,15 +142,13 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
             }
         }
         RunCommand::Stop { run } => {
-            let result = client::command(&credential, CommandCall::RunStop { run }).await?;
-            println!(
-                "Stopped run {} ({}).",
-                id_of(&result, "run")?,
-                text_of(&result, "status")?
-            );
+            let result: RunStopResult =
+                client::command_typed(&credential, CommandCall::RunStop { run }).await?;
+            println!("Stopped run {} ({}).", result.run, result.status.as_str());
         }
         RunCommand::Plan { run } => {
-            let result = client::command(&credential, CommandCall::RunShow { run }).await?;
+            let result: RunShowResult =
+                client::command_typed(&credential, CommandCall::RunShow { run }).await?;
             let stdout = std::io::stdout();
             write_plan(&mut stdout.lock(), &result)?;
         }
@@ -136,26 +158,30 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
 }
 
 /// Prints one run's plan the way `run plan` reports it.
-fn write_plan(out: &mut impl Write, result: &Value) -> Result<()> {
-    let run = id_of(result, "id")?;
-    let entries = result["plan"].as_array().cloned().unwrap_or_default();
-    if entries.is_empty() {
+fn write_plan(out: &mut impl Write, result: &RunShowResult) -> Result<()> {
+    let run = result.id;
+    if result.plan.is_empty() {
         writeln!(out, "Plan for run {run}: no plan")?;
         return Ok(());
     }
-    let done = entries
+    let done = result
+        .plan
         .iter()
-        .filter(|entry| entry["state"].as_str() == Some("done"))
+        .filter(|entry| entry.state == neha::record::PlanState::Done)
         .count();
-    writeln!(out, "Plan for run {run}: {done} of {} done", entries.len())?;
-    for entry in &entries {
+    writeln!(
+        out,
+        "Plan for run {run}: {done} of {} done",
+        result.plan.len()
+    )?;
+    for entry in &result.plan {
         // A title is the Bot's own text: escaping its breaks and controls
         // keeps one entry on one line and the terminal's state out of it.
         writeln!(
             out,
             "  [{}] {}",
-            entry["state"].as_str().unwrap_or("?"),
-            visible_text(entry["title"].as_str().unwrap_or(""))
+            entry.state.as_str(),
+            visible_text(&entry.title)
         )?;
     }
 
@@ -163,31 +189,31 @@ fn write_plan(out: &mut impl Write, result: &Value) -> Result<()> {
 }
 
 /// Prints one Run per line, newest first.
-fn write_list(out: &mut impl Write, result: &Value) -> Result<()> {
-    let runs = result["runs"].as_array().context("no Runs in the answer")?;
-    if runs.is_empty() {
+fn write_list(out: &mut impl Write, result: &RunListResult) -> Result<()> {
+    if result.runs.is_empty() {
         writeln!(out, "No runs.")?;
         return Ok(());
     }
-    for run in runs {
-        let started = run["started_at"]
-            .as_str()
-            .map(|instant| standing_local_time(instant, "UTC"))
+    for run in &result.runs {
+        let started = run
+            .started_at
+            .map(|instant| standing_local_time(&instant.to_string(), "UTC"))
             .transpose()?
             .unwrap_or_default();
-        let duration = duration_text(run["duration_ms"].as_u64());
-        let calls = run["action_count"].as_u64().unwrap_or_default();
-        let tokens = run["total_tokens"].as_u64().unwrap_or_default();
-        let error = run["error"]
-            .as_str()
+        let duration = duration_text(run.duration_ms);
+        let calls = run.action_count;
+        let tokens = run.total_tokens;
+        let error = run
+            .error
+            .as_deref()
             .filter(|error| !error.is_empty())
             .map(|error| format!(" — {}", visible_text(error)))
             .unwrap_or_default();
         let mut line = format!(
             "{}  {}  {}",
-            id_of(run, "run")?,
-            text_of(run, "status")?,
-            text_of(run, "origin")?,
+            run.run,
+            run.status.as_str(),
+            run.origin.as_str()
         );
         if !started.is_empty() {
             line.push_str("  ");
@@ -204,6 +230,26 @@ fn write_list(out: &mut impl Write, result: &Value) -> Result<()> {
     Ok(())
 }
 
+/// One page of a Run trace, or one full item's details.
+enum TraceAnswer {
+    /// One trace page.
+    Trace(neha::surface::RunTraceResult),
+    /// One full action or step reasoning body.
+    Detail(RunItemDetailResult),
+}
+
+/// A Run's joined trace, as `run show` reads it.
+#[derive(Debug)]
+struct Trace {
+    run: RunListItem,
+    position: Option<u32>,
+    approval: Option<Id>,
+    question: Option<Id>,
+    cwd: Option<String>,
+    steps: Vec<TraceStep>,
+    subagents: Vec<RunListItem>,
+}
+
 /// Reads and joins a Run's trace, loading full action text when requested.
 async fn collect_trace<F, Fut>(
     run: Id,
@@ -212,21 +258,16 @@ async fn collect_trace<F, Fut>(
     load_details: bool,
     load_reasoning: bool,
     mut command: F,
-) -> Result<Value>
+) -> Result<Trace>
 where
     F: FnMut(CommandCall) -> Fut,
-    Fut: std::future::Future<Output = Result<Value>>,
+    Fut: std::future::Future<Output = Result<TraceAnswer>>,
 {
     let mut cursor = None;
     let mut action_cursor = None;
     let mut asked = None;
-    let mut header = None;
-    let mut position = Value::Null;
-    let mut approval = Value::Null;
-    let mut question = Value::Null;
-    let mut cwd = Value::Null;
-    let mut steps: Vec<Value> = Vec::new();
-    let mut subagents = Vec::new();
+    let mut trace: Option<Trace> = None;
+    let mut steps: Vec<TraceStep> = Vec::new();
     loop {
         let page = command(CommandCall::RunTrace(RunTrace {
             run,
@@ -237,60 +278,36 @@ where
             include_internal,
         }))
         .await?;
-        let page_steps = page["steps"]
-            .as_array()
-            .context("no Steps in the trace answer")?;
-        if header.is_none() {
-            header = Some(page["run"].clone());
-            position = page["position"].clone();
-            approval = page["approval"].clone();
-            question = page["question"].clone();
-            cwd = page["cwd"].clone();
-            subagents = page["subagents"].as_array().cloned().unwrap_or_default();
+        let TraceAnswer::Trace(page) = page else {
+            bail!("the Space answered a trace page with item details");
+        };
+        if trace.is_none() {
+            trace = Some(Trace {
+                run: page.run,
+                position: page.position,
+                approval: page.approval,
+                question: page.question,
+                cwd: page.cwd,
+                steps: Vec::new(),
+                subagents: page.subagents,
+            });
         }
-        for page_step in page_steps {
-            let number = page_step["step"].as_u64();
-            if let Some(last) = steps
-                .last_mut()
-                .filter(|last| last["step"].as_u64() == number)
-            {
-                let actions = last["actions"]
-                    .as_array_mut()
-                    .context("a trace Step has no actions")?;
-                actions.extend(
-                    page_step["actions"]
-                        .as_array()
-                        .context("a trace Step has no actions")?
-                        .iter()
-                        .cloned(),
-                );
+        for page_step in page.steps {
+            if let Some(last) = steps.last_mut().filter(|last| last.step == page_step.step) {
+                last.actions.extend(page_step.actions);
                 // Every call of the Step is now merged, so the page-level
                 // omission count no longer describes it.
-                last["omitted_actions"] = Value::from(0_u64);
+                last.omitted_actions = 0;
             } else {
-                steps.push(page_step.clone());
+                steps.push(page_step);
             }
         }
-        let has_later = page["has_later"]
-            .as_bool()
-            .context("the trace answer has no has_later flag")?;
-        let last = page_steps
-            .last()
-            .and_then(|step| step["step"].as_u64())
-            .and_then(|step| u32::try_from(step).ok());
-        let next_actions = page
-            .get("next_action_cursor")
-            .and_then(Value::as_u64)
-            .map(|index| u32::try_from(index).context("the action cursor overflows"))
-            .transpose()?;
-        let found = wanted_step.is_some_and(|wanted| {
-            page_steps
-                .iter()
-                .any(|step| step["step"].as_u64() == Some(u64::from(wanted)))
-        });
+        let last = steps.last().map(|step| step.step);
+        let next_actions = page.next_action_cursor;
+        let found = wanted_step.is_some_and(|wanted| steps.iter().any(|step| step.step == wanted));
         let wanted_incomplete =
             wanted_step.is_some_and(|wanted| last == Some(wanted) && next_actions.is_some());
-        if (found && !wanted_incomplete) || (next_actions.is_none() && !has_later) {
+        if (found && !wanted_incomplete) || (next_actions.is_none() && !page.has_later) {
             break;
         }
         let next = match next_actions {
@@ -317,88 +334,81 @@ where
     if let Some(wanted) = wanted_step {
         let position = steps
             .iter()
-            .position(|step| step["step"].as_u64() == Some(u64::from(wanted)))
+            .position(|step| step.step == wanted)
             .with_context(|| format!("Run {run} has no step {wanted}."))?;
         steps = vec![steps.remove(position)];
     }
 
     if load_details {
         for step in &mut steps {
-            let actions = step["actions"]
-                .as_array_mut()
-                .context("a trace Step has no actions")?;
-            for action in actions {
-                if action["arguments"]["inlined"].as_bool() == Some(true)
-                    && action["output"]["inlined"].as_bool() == Some(true)
-                {
+            let mut merged = Vec::with_capacity(step.actions.len());
+            for action in std::mem::take(&mut step.actions) {
+                if action.arguments.inlined && action.output.inlined {
+                    merged.push(action);
                     continue;
                 }
-                let action_id = id_of(action, "action")?;
-                let detail = command(CommandCall::RunItemDetail(RunItemDetail {
+                let action_id = action.action;
+                let answer = command(CommandCall::RunItemDetail(RunItemDetail {
                     run,
                     target: RunItemTarget::Action { action: action_id },
                 }))
                 .await?;
-                let detail = &detail["action"];
-                if id_of(detail, "action")? != action_id {
+                let TraceAnswer::Detail(detail) = answer else {
+                    bail!("the Space answered an item detail with a trace page");
+                };
+                let detail = detail
+                    .action
+                    .context("the Space returned no action detail")?;
+                if detail.action != action_id {
                     bail!("the Space returned a detail for another action");
                 }
-                let arguments_text = serde_json::to_string(&detail["arguments"])
-                    .context("the action arguments are not JSON")?;
-                let output = text_of(detail, "output")?.to_owned();
-                let arguments = action["arguments"]
-                    .as_object_mut()
-                    .context("an action has no arguments field")?;
-                arguments.insert("text".to_owned(), Value::String(arguments_text));
-                arguments.insert("inlined".to_owned(), Value::Bool(true));
-                let output_field = action["output"]
-                    .as_object_mut()
-                    .context("an action has no output field")?;
-                output_field.insert("text".to_owned(), Value::String(output));
-                output_field.insert("inlined".to_owned(), Value::Bool(true));
+                merged.push(merge_action(action, &detail)?);
             }
+            step.actions = merged;
         }
     }
 
     if load_reasoning {
         for step in &mut steps {
-            let reasoning = &step["reasoning"];
-            if reasoning["provided"].as_bool() != Some(true)
-                || reasoning["inlined"].as_bool() == Some(true)
-            {
+            let Some(reasoning) = step.reasoning.as_mut() else {
+                continue;
+            };
+            if !reasoning.provided || reasoning.inlined {
                 continue;
             }
-            let number = step["step"]
-                .as_u64()
-                .and_then(|step| u32::try_from(step).ok())
-                .context("a trace Step has no number")?;
-            let detail = command(CommandCall::RunItemDetail(RunItemDetail {
+            let number = step.step;
+            let answer = command(CommandCall::RunItemDetail(RunItemDetail {
                 run,
                 target: RunItemTarget::Step { step: number },
             }))
             .await?;
-            let detail = &detail["reasoning"];
-            if detail["provided"].as_bool() == Some(true)
-                && let Some(text) = detail["text"].as_str()
+            let TraceAnswer::Detail(detail) = answer else {
+                bail!("the Space answered an item detail with a trace page");
+            };
+            if let Some(body) = detail.reasoning
+                && body.provided
+                && let Some(text) = body.text
             {
-                let reasoning = step["reasoning"]
-                    .as_object_mut()
-                    .context("a Step has no reasoning field")?;
-                reasoning.insert("text".to_owned(), Value::String(text.to_owned()));
-                reasoning.insert("inlined".to_owned(), Value::Bool(true));
+                reasoning.text = Some(text);
+                reasoning.inlined = true;
             }
         }
     }
 
-    Ok(json!({
-        "run": header.context("the trace answer has no Run")?,
-        "position": position,
-        "approval": approval,
-        "question": question,
-        "cwd": cwd,
-        "steps": steps,
-        "subagents": subagents,
-    }))
+    let mut trace = trace.context("the trace answer has no Run")?;
+    trace.steps = steps;
+    Ok(trace)
+}
+
+/// Fills one action's page fields with its full stored input and output.
+fn merge_action(mut action: TraceAction, detail: &ActionDetail) -> Result<TraceAction> {
+    action.arguments.text = Some(
+        serde_json::to_string(&detail.arguments).context("the action arguments are not JSON")?,
+    );
+    action.arguments.inlined = true;
+    action.output.text = Some(detail.output.clone());
+    action.output.inlined = true;
+    Ok(action)
 }
 
 /// Formats a duration in the compact units a Run list or header uses.
@@ -414,121 +424,113 @@ fn duration_text(milliseconds: Option<u64>) -> String {
 }
 
 /// Returns the tokens one Step's usage counts.
-fn usage_total(usage: &Value) -> u64 {
-    ["uncached_input", "cache_read", "cache_write", "output"]
-        .into_iter()
-        .fold(0_u64, |total, field| {
-            total.saturating_add(usage[field].as_u64().unwrap_or_default())
-        })
+fn usage_total(usage: &Usage) -> u64 {
+    [
+        usage.uncached_input,
+        usage.cache_read,
+        usage.cache_write,
+        usage.output,
+    ]
+    .into_iter()
+    .fold(0_u64, u64::saturating_add)
 }
 
 /// Prints one Run's human-readable trace.
-fn write_trace(out: &mut impl Write, result: &Value, raw: bool, reasoning: bool) -> Result<()> {
-    let run = &result["run"];
-    let run_id = id_of(run, "run")?;
-    let status = text_of(run, "status")?;
-    writeln!(out, "Run {run_id}: {status}")?;
-    if status == "queued"
-        && let Some(position) = result["position"].as_u64()
+fn write_trace(out: &mut impl Write, trace: &Trace, raw: bool, reasoning: bool) -> Result<()> {
+    let run = &trace.run;
+    let run_id = run.run;
+    let status = run.status;
+    writeln!(out, "Run {run_id}: {}", status.as_str())?;
+    if status == RunStatus::Queued
+        && let Some(position) = trace.position
     {
         writeln!(out, "  position {position}")?;
     }
-    if status == "waiting" {
-        if let Some(approval) = result["approval"].as_str() {
+    if status == RunStatus::Waiting {
+        if let Some(approval) = trace.approval {
             writeln!(out, "  approval {approval}")?;
         }
-        if let Some(question) = result["question"].as_str() {
+        if let Some(question) = trace.question {
             writeln!(out, "  question {question}")?;
         }
     }
-    if let Some(reply) = run["reply"].as_str() {
+    if let Some(reply) = run.reply {
         writeln!(out, "  reply {reply}")?;
     }
-    if let Some(cwd) = result["cwd"].as_str() {
+    if let Some(cwd) = trace.cwd.as_deref() {
         writeln!(out, "  cwd {}", visible_text(cwd))?;
     }
-    let duration = duration_text(run["duration_ms"].as_u64());
-    let tokens = run["total_tokens"].as_u64().unwrap_or_default();
+    let duration = duration_text(run.duration_ms);
+    let tokens = run.total_tokens;
     if duration.is_empty() {
         writeln!(out, "  {tokens} tokens")?;
     } else {
         writeln!(out, "  {duration}  ·  {tokens} tokens")?;
     }
 
-    let steps = result["steps"]
-        .as_array()
-        .context("no Steps in the trace answer")?;
-    for step in steps {
-        let number = step["step"]
-            .as_u64()
-            .context("a trace Step has no number")?;
-        let total = if step["usage"].is_object() {
-            usage_total(&step["usage"])
-        } else {
-            0
-        };
+    for step in &trace.steps {
+        let number = step.step;
+        let total = step.usage.as_ref().map_or(0, usage_total);
         writeln!(out, "  step {number}: {total} tokens")?;
-        if let Some(entry) = step
-            .get("reasoning")
-            .filter(|reasoning| reasoning.is_object())
-        {
-            if entry["provided"].as_bool() == Some(true) {
-                let text = step["reasoning"]["text"].as_str();
-                let preview = step["reasoning"]["preview"].as_str();
-                let text = if reasoning {
-                    text.or(preview)
-                } else {
-                    preview.or(text)
-                };
-                let mut lines = text.unwrap_or_default().lines();
-                if let Some(first) = lines.next() {
-                    writeln!(out, "  reasoning {}", visible_text(first))?;
-                }
-                if reasoning {
-                    for line in lines {
-                        writeln!(out, "            {}", visible_text(line))?;
-                    }
-                }
-            } else {
-                writeln!(out, "  reasoning: not provided by the Provider")?;
-            }
-            let omitted = entry["omitted_bytes"].as_u64().unwrap_or_default();
-            if omitted > 0 {
-                writeln!(out, "  reasoning: {omitted} bytes omitted")?;
-            }
+        if let Some(entry) = step.reasoning.as_ref() {
+            write_reasoning(out, entry, reasoning)?;
         }
-        let actions = step["actions"]
-            .as_array()
-            .context("a trace Step has no actions")?;
-        for action in actions {
-            let tool = visible_text(text_of(action, "tool")?);
-            let status = text_of(action, "status")?;
-            let summary = visible_text(text_of(action, "summary")?);
+        for action in &step.actions {
+            let tool = visible_text(&action.tool);
+            let status = action.status.as_str();
+            let summary = visible_text(&action.summary);
             writeln!(out, "    {tool} ({status})  {summary}")?;
             if raw {
                 write_raw_action(out, action)?;
             } else {
                 write_action_preview(out, action)?;
             }
-            if let Some(error) = action["error"].as_str().filter(|error| !error.is_empty()) {
+            if let Some(error) = action.error.as_deref().filter(|error| !error.is_empty()) {
                 writeln!(out, "      error {}", visible_text(error))?;
             }
-            if let Some(image) = action["image"].as_str() {
+            if let Some(image) = action.image.as_deref() {
                 writeln!(out, "      image {}", visible_text(image))?;
             }
         }
     }
-    if let Some(error) = run["error"].as_str().filter(|error| !error.is_empty()) {
+    if let Some(error) = run.error.as_deref().filter(|error| !error.is_empty()) {
         writeln!(out, "  error {}", visible_text(error))?;
     }
 
     Ok(())
 }
 
+/// Prints one Step's reasoning, choosing the preview or the full text.
+fn write_reasoning(out: &mut impl Write, entry: &TraceReasoning, reasoning: bool) -> Result<()> {
+    if entry.provided {
+        let text = if reasoning {
+            entry.text.as_deref().or(entry.preview.as_deref())
+        } else {
+            entry.preview.as_deref().or(entry.text.as_deref())
+        };
+        let mut lines = text.unwrap_or_default().lines();
+        if let Some(first) = lines.next() {
+            writeln!(out, "  reasoning {}", visible_text(first))?;
+        }
+        if reasoning {
+            for line in lines {
+                writeln!(out, "            {}", visible_text(line))?;
+            }
+        }
+    } else {
+        writeln!(out, "  reasoning: not provided by the Provider")?;
+    }
+    if entry.omitted_bytes > 0 {
+        writeln!(out, "  reasoning: {} bytes omitted", entry.omitted_bytes)?;
+    }
+
+    Ok(())
+}
+
 /// Prints the first argument line and a short, escaped output preview.
-fn write_action_preview(out: &mut impl Write, action: &Value) -> Result<()> {
-    let arguments = action["arguments"]["text"].as_str().unwrap_or_default();
-    let output = action["output"]["text"].as_str().unwrap_or_default();
+fn write_action_preview(out: &mut impl Write, action: &TraceAction) -> Result<()> {
+    let arguments = action.arguments.text.as_deref().unwrap_or_default();
+    let output = action.output.text.as_deref().unwrap_or_default();
     if let Some(first) = arguments.lines().next() {
         writeln!(out, "      arguments {}", visible_text(first))?;
     }
@@ -544,19 +546,23 @@ fn write_action_preview(out: &mut impl Write, action: &Value) -> Result<()> {
 }
 
 /// Prints one action's complete stored input and output without formatting.
-fn write_raw_action(out: &mut impl Write, action: &Value) -> Result<()> {
-    let text = action["arguments"]["text"]
-        .as_str()
+fn write_raw_action(out: &mut impl Write, action: &TraceAction) -> Result<()> {
+    let text = action
+        .arguments
+        .text
+        .as_deref()
         .context("the raw action arguments were not loaded")?;
-    let arguments: Value =
+    let arguments: serde_json::Value =
         serde_json::from_str(text).context("the raw action arguments are not JSON")?;
     writeln!(
         out,
         "      arguments {}",
         serde_json::to_string(&arguments)?
     )?;
-    let output = action["output"]["text"]
-        .as_str()
+    let output = action
+        .output
+        .text
+        .as_deref()
         .context("the raw action output was not loaded")?;
     if !output.is_empty() {
         writeln!(out, "      output")?;
@@ -573,11 +579,20 @@ fn write_raw_action(out: &mut impl Write, action: &Value) -> Result<()> {
 mod tests {
     use clap::Parser as _;
     use neha::id::Id;
-    use neha::surface::{CommandCall, RunItemDetail, RunItemTarget, TraceDirection};
-    use serde_json::{Value, json};
+    use neha::record::{ActionStatus, PlanState, RunOrigin, RunStatus};
+    use neha::surface::{
+        ActionDetail, CommandCall, RunItemDetail, RunItemDetailResult, RunItemTarget, RunListItem,
+        RunListResult, RunTraceResult, TraceAction, TraceDirection, TraceReasoning, TraceStep,
+        TraceText,
+    };
+    use neha::usage::Usage;
+    use neha_space::commands::responses::{RunShowResult, RunStopResult, RunStopStatus};
 
     use super::super::{Cli, Top};
-    use super::{RunCommand, collect_trace, duration_text, write_list, write_plan, write_trace};
+    use super::{
+        RunCommand, Trace, TraceAnswer, collect_trace, duration_text, write_list, write_plan,
+        write_trace,
+    };
 
     /// Parses a CLI command line.
     fn parse(args: &[&str]) -> Top {
@@ -586,23 +601,108 @@ mod tests {
             .command
     }
 
-    /// One run as `run plan` reports it.
-    fn run_view(status: &str) -> Value {
-        json!({
-            "id": Id::new(),
-            "chat": Id::new(),
-            "bot": Id::new(),
-            "acting": Id::new(),
-            "command": Id::new(),
-            "message": Id::new(),
-            "status": status,
-            "reply": null,
-            "error": null,
-            "usage": null,
-            "steps": [],
-            "actions": [],
-            "plan": [],
-        })
+    /// One Run as a list or trace header reports it.
+    fn run_item(status: RunStatus) -> RunListItem {
+        RunListItem {
+            run: Id::new(),
+            chat: Id::new(),
+            bot: Id::new(),
+            message: Id::new(),
+            reply: None,
+            title: None,
+            origin: RunOrigin::User,
+            status,
+            started_at: None,
+            finished_at: None,
+            duration_ms: None,
+            model: None,
+            thinking: None,
+            action_count: 1,
+            has_reasoning: false,
+            has_details: false,
+            total_tokens: 0,
+            cost_micro_usd: None,
+            unpriced_calls: None,
+            provider_scope: None,
+            error: None,
+        }
+    }
+
+    /// One trace page.
+    fn page(run: RunListItem, steps: Vec<TraceStep>) -> RunTraceResult {
+        RunTraceResult {
+            run,
+            position: None,
+            approval: None,
+            question: None,
+            cwd: None,
+            steps,
+            has_earlier: false,
+            has_later: false,
+            next_action_cursor: None,
+            subagents: Vec::new(),
+        }
+    }
+
+    /// One Step of a trace.
+    fn step(number: u32, actions: Vec<TraceAction>) -> TraceStep {
+        TraceStep {
+            step: number,
+            omitted_actions: 0,
+            usage: None,
+            reasoning: None,
+            actions,
+        }
+    }
+
+    /// One traced action with fields a page carries.
+    fn action(action: Id, tool: &str, status: ActionStatus, summary: &str) -> TraceAction {
+        TraceAction {
+            action,
+            tool: tool.to_owned(),
+            server: None,
+            status,
+            summary: summary.to_owned(),
+            arguments: TraceText {
+                text: None,
+                inlined: false,
+                bytes: 0,
+            },
+            output: TraceText {
+                text: None,
+                inlined: false,
+                bytes: 0,
+            },
+            error: None,
+            exit_code: None,
+            truncated: false,
+            omitted_bytes: 0,
+            image: None,
+        }
+    }
+
+    /// One joined trace for `write_trace`.
+    fn joined(run: RunListItem, steps: Vec<TraceStep>) -> Trace {
+        Trace {
+            run,
+            position: None,
+            approval: None,
+            question: None,
+            cwd: None,
+            steps,
+            subagents: Vec::new(),
+        }
+    }
+
+    /// One usage total.
+    fn usage(uncached_input: u64, cache_read: u64, cache_write: u64, output: u64) -> Usage {
+        Usage {
+            uncached_input,
+            cache_read,
+            cache_write,
+            output,
+            reasoning: 0,
+        }
     }
 
     #[test]
@@ -731,42 +831,27 @@ mod tests {
         }
     }
 
-    /// One Run summary as `run_list` and `run_trace` report it.
-    fn run_summary(status: &str, duration_ms: Option<u64>, total_tokens: u64) -> Value {
-        json!({
-            "run": Id::new(),
-            "chat": Id::new(),
-            "bot": Id::new(),
-            "message": Id::new(),
-            "origin": "user",
-            "status": status,
-            "duration_ms": duration_ms,
-            "action_count": 1,
-            "total_tokens": total_tokens,
-            "error": null,
-        })
-    }
-
     #[test]
     fn run_list_prints_one_escaped_row_and_the_empty_state() {
-        let run = Id::new();
-        let result = json!({"runs": [{
-            "run": run,
-            "status": "failed",
-            "origin": "board_task",
-            "started_at": "2026-12-07T08:09:10Z",
-            "duration_ms": 1_234,
-            "action_count": 2,
-            "total_tokens": 12,
-            "error": "bad\n\u{1b}[31m",
-        }]});
+        let mut run = run_item(RunStatus::Failed);
+        run.origin = RunOrigin::BoardTask;
+        run.started_at = Some("2026-12-07T08:09:10Z".parse().expect("a time"));
+        run.duration_ms = Some(1_234);
+        run.action_count = 2;
+        run.total_tokens = 12;
+        run.error = Some("bad\n\u{1b}[31m".to_owned());
+        let run_id = run.run;
+        let result = RunListResult {
+            runs: vec![run],
+            next_cursor: None,
+        };
         let mut shown = Vec::new();
         write_list(&mut shown, &result).unwrap();
         let shown = String::from_utf8(shown).unwrap();
         assert_eq!(
             shown,
             format!(
-                "{run}  failed  board_task  2026-12-07 08:09:10 +00:00 (UTC)  \
+                "{run_id}  failed  board_task  2026-12-07 08:09:10 +00:00 (UTC)  \
                  1.2s  2 calls  12 tokens — bad\\n\\u{{1b}}[31m\n"
             )
         );
@@ -774,57 +859,60 @@ mod tests {
         assert_eq!(duration_text(None), "");
 
         let mut shown = Vec::new();
-        write_list(&mut shown, &json!({"runs": []})).unwrap();
+        write_list(
+            &mut shown,
+            &RunListResult {
+                runs: Vec::new(),
+                next_cursor: None,
+            },
+        )
+        .unwrap();
         assert_eq!(String::from_utf8(shown).unwrap(), "No runs.\n");
     }
 
     #[test]
     fn run_trace_prints_steps_actions_and_the_reasoning_placeholder() {
-        let run = Id::new();
-        let mut summary = run_summary("failed", Some(340), 30);
-        summary["run"] = json!(run);
-        summary["error"] = json!("run failed\nnow");
+        let mut header = run_item(RunStatus::Failed);
+        header.duration_ms = Some(340);
+        header.total_tokens = 30;
+        header.error = Some("run failed\nnow".to_owned());
+        let run = header.run;
+
+        let mut arguments = TraceText {
+            text: Some("{\"command\":\"printf bad\"}\nsecond argument line".to_owned()),
+            inlined: true,
+            bytes: 50,
+        };
         let output = (1..=10)
             .map(|line| format!("output {line}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let trace = json!({
-            "run": summary,
-            "cwd": "/tmp/work",
-            "steps": [
-                {
-                    "step": 1,
-                    "usage": {
-                        "uncached_input": 10,
-                        "cache_read": 20,
-                        "cache_write": 30,
-                        "output": 40,
-                        "reasoning": 5,
-                    },
-                    "reasoning": {"provided": false},
-                    "actions": [{
-                        "action": Id::new(),
-                        "tool": "shell",
-                        "status": "failed",
-                        "summary": "printf bad",
-                        "arguments": {
-                            "text": "{\"command\":\"printf bad\"}\nsecond argument line",
-                            "inlined": true,
-                            "bytes": 50,
-                        },
-                        "output": {"text": output, "inlined": true, "bytes": 99},
-                        "error": null,
-                    }],
-                },
-                {
-                    "step": 2,
-                    "usage": {"output": 1, "reasoning": 0},
-                    "reasoning": null,
-                    "actions": [],
-                },
-            ],
-            "subagents": [],
+        let mut shell = action(Id::new(), "shell", ActionStatus::Failed, "printf bad");
+        std::mem::swap(&mut shell.arguments, &mut arguments);
+        shell.output = TraceText {
+            text: Some(output),
+            inlined: true,
+            bytes: 99,
+        };
+        let mut first = step(1, vec![shell]);
+        first.usage = Some(usage(10, 20, 30, 40)).map(|mut usage| {
+            usage.reasoning = 5;
+            usage
         });
+        first.reasoning = Some(TraceReasoning {
+            provided: false,
+            redacted: false,
+            preview: None,
+            text: None,
+            inlined: false,
+            bytes: 0,
+            omitted_bytes: 0,
+        });
+        let mut second = step(2, Vec::new());
+        second.usage = Some(usage(0, 0, 0, 1));
+        let mut trace = joined(header, vec![first, second]);
+        trace.cwd = Some("/tmp/work".to_owned());
+
         let mut shown = Vec::new();
         write_trace(&mut shown, &trace, false, false).unwrap();
         let shown = String::from_utf8(shown).unwrap();
@@ -860,46 +948,44 @@ mod tests {
 
     #[tokio::test]
     async fn a_reasoning_trace_loads_the_step_body_and_prints_it() {
-        let run = Id::new();
-        let header = run_summary("succeeded", Some(23), 240);
-        let trace = json!({
-            "run": header,
-            "steps": [{
-                "step": 1,
-                "omitted_actions": 0,
-                "usage": {"uncached_input": 10, "cache_read": 0, "cache_write": 0, "output": 5, "reasoning": 5},
-                "reasoning": {
-                    "provided": true,
-                    "redacted": false,
-                    "preview": "The user asks for proof.",
-                    "inlined": false,
-                    "bytes": 2400,
-                    "omitted_bytes": 0,
-                },
-                "actions": [],
-            }],
-            "has_earlier": false,
-            "has_later": false,
+        let run = run_item(RunStatus::Succeeded);
+        let run_id = run.run;
+        let mut page = page(run, Vec::new());
+        let mut first = step(1, Vec::new());
+        first.usage = Some(usage(10, 0, 0, 5)).map(|mut usage| {
+            usage.reasoning = 5;
+            usage
         });
-        let detail = json!({
-            "run": run,
-            "reasoning": {
-                "step": 1,
-                "provided": true,
-                "redacted": false,
-                "text": "The user asks for proof.\nI will run one command.",
-                "omitted_bytes": 0,
-            },
+        first.reasoning = Some(TraceReasoning {
+            provided: true,
+            redacted: false,
+            preview: Some("The user asks for proof.".to_owned()),
+            text: None,
+            inlined: false,
+            bytes: 2400,
+            omitted_bytes: 0,
         });
+        page.steps = vec![first];
+        let detail = RunItemDetailResult {
+            run: run_id,
+            reasoning: Some(neha::surface::StepReasoningDetail {
+                step: 1,
+                provided: true,
+                redacted: false,
+                text: Some("The user asks for proof.\nI will run one command.".to_owned()),
+                omitted_bytes: 0,
+            }),
+            action: None,
+        };
         let mut calls = Vec::new();
-        let trace = collect_trace(run, None, false, false, true, |command| {
+        let trace = collect_trace(run_id, None, false, false, true, |command| {
             calls.push(command.clone());
             let answer = match command {
-                CommandCall::RunTrace(_) => Ok(trace.clone()),
+                CommandCall::RunTrace(_) => Ok(TraceAnswer::Trace(page.clone())),
                 CommandCall::RunItemDetail(RunItemDetail {
                     target: RunItemTarget::Step { step: 1 },
                     ..
-                }) => Ok(detail.clone()),
+                }) => Ok(TraceAnswer::Detail(detail.clone())),
                 other => panic!("unexpected command: {other:?}"),
             };
             async move { answer }
@@ -911,8 +997,11 @@ mod tests {
             [CommandCall::RunTrace(_), CommandCall::RunItemDetail(_)]
         ));
         assert_eq!(
-            trace["steps"][0]["reasoning"]["text"],
-            "The user asks for proof.\nI will run one command."
+            trace.steps[0]
+                .reasoning
+                .as_ref()
+                .and_then(|r| r.text.as_deref()),
+            Some("The user asks for proof.\nI will run one command.")
         );
         let mut shown = Vec::new();
         write_trace(&mut shown, &trace, false, true).unwrap();
@@ -929,41 +1018,31 @@ mod tests {
 
     #[test]
     fn reasoning_defaults_to_preview_and_reports_omitted_bytes() {
-        let trace = json!({
-            "run": run_summary("succeeded", None, 4),
-            "cwd": null,
-            "steps": [{
-                "step": 1,
-                "usage": {"output": 1, "reasoning": 0},
-                "reasoning": {
-                    "provided": true,
-                    "redacted": true,
-                    "preview": "Short preview",
-                    "text": "Full first line\nsecond line",
-                    "inlined": true,
-                    "bytes": 4_000,
-                    "omitted_bytes": 128,
-                },
-                "actions": [],
-            }, {
-                "step": 2,
-                "usage": {"output": 1, "reasoning": 0},
-                "reasoning": {
-                    "provided": false,
-                    "redacted": true,
-                    "inlined": false,
-                    "bytes": 0,
-                    "omitted_bytes": 0,
-                },
-                "actions": [],
-            }, {
-                "step": 3,
-                "usage": {"output": 1, "reasoning": 0},
-                "reasoning": null,
-                "actions": [],
-            }],
-            "subagents": [],
+        let mut first = step(1, Vec::new());
+        first.usage = Some(usage(0, 0, 0, 1));
+        first.reasoning = Some(TraceReasoning {
+            provided: true,
+            redacted: true,
+            preview: Some("Short preview".to_owned()),
+            text: Some("Full first line\nsecond line".to_owned()),
+            inlined: true,
+            bytes: 4_000,
+            omitted_bytes: 128,
         });
+        let mut second = step(2, Vec::new());
+        second.usage = Some(usage(0, 0, 0, 1));
+        second.reasoning = Some(TraceReasoning {
+            provided: false,
+            redacted: true,
+            preview: None,
+            text: None,
+            inlined: false,
+            bytes: 0,
+            omitted_bytes: 0,
+        });
+        let mut third = step(3, Vec::new());
+        third.usage = Some(usage(0, 0, 0, 1));
+        let trace = joined(run_item(RunStatus::Succeeded), vec![first, second, third]);
 
         let mut shown = Vec::new();
         write_trace(&mut shown, &trace, false, false).unwrap();
@@ -999,45 +1078,36 @@ mod tests {
         let approval = Id::new();
         let question = Id::new();
         let reply = Id::new();
-        let cases = [
-            (
-                run_summary("queued", None, 0),
-                json!({"position": 2, "approval": null, "question": null}),
-                "  position 2\n".to_owned(),
-            ),
-            (
-                run_summary("waiting", None, 0),
-                json!({"position": null, "approval": approval, "question": question}),
-                format!("  approval {approval}\n  question {question}\n"),
-            ),
-        ];
-        for (run, waiting, expected) in cases {
-            let trace = json!({
-                "run": run,
-                "position": waiting["position"],
-                "approval": waiting["approval"],
-                "question": waiting["question"],
-                "cwd": null,
-                "steps": [],
-                "subagents": [],
-            });
-            let mut shown = Vec::new();
-            write_trace(&mut shown, &trace, false, false).unwrap();
-            let shown = String::from_utf8(shown).unwrap();
-            assert!(shown.contains(&expected), "{shown}");
-        }
+        let mut queued = joined(run_item(RunStatus::Queued), Vec::new());
+        queued.position = Some(2);
+        let mut shown = Vec::new();
+        write_trace(&mut shown, &queued, false, false).unwrap();
+        assert!(String::from_utf8(shown).unwrap().contains("  position 2\n"));
 
-        let mut run = run_summary("succeeded", Some(340), 4);
-        run["reply"] = json!(reply);
-        let trace = json!({
-            "run": run,
-            "position": 9,
-            "approval": approval,
-            "question": question,
-            "cwd": "/tmp/work",
-            "steps": [],
-            "subagents": [],
-        });
+        let mut waiting = joined(run_item(RunStatus::Waiting), Vec::new());
+        waiting.approval = Some(approval);
+        waiting.question = Some(question);
+        let mut shown = Vec::new();
+        write_trace(&mut shown, &waiting, false, false).unwrap();
+        let shown = String::from_utf8(shown).unwrap();
+        assert!(
+            shown.contains(&format!("  approval {approval}\n")),
+            "{shown}"
+        );
+        assert!(
+            shown.contains(&format!("  question {question}\n")),
+            "{shown}"
+        );
+
+        let mut header = run_item(RunStatus::Succeeded);
+        header.duration_ms = Some(340);
+        header.total_tokens = 4;
+        header.reply = Some(reply);
+        let mut trace = joined(header, Vec::new());
+        trace.position = Some(9);
+        trace.approval = Some(approval);
+        trace.question = Some(question);
+        trace.cwd = Some("/tmp/work".to_owned());
         let mut shown = Vec::new();
         write_trace(&mut shown, &trace, false, false).unwrap();
         let shown = String::from_utf8(shown).unwrap();
@@ -1054,29 +1124,27 @@ mod tests {
             .map(|line| format!("line {line}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let trace = json!({
-            "run": run_summary("succeeded", Some(1_000), 4),
-            "cwd": null,
-            "steps": [{
-                "step": 1,
-                "usage": null,
-                "reasoning": null,
-                "actions": [{
-                    "action": Id::new(),
-                    "tool": "remember",
-                    "status": "succeeded",
-                    "summary": "Keep\nthe note",
-                    "arguments": {
-                        "text": "{\"text\":\"hello\"}",
-                        "inlined": true,
-                        "bytes": 17,
-                    },
-                    "output": {"text": output, "inlined": true, "bytes": 99},
-                    "error": null,
-                }],
-            }],
-            "subagents": [],
-        });
+        let mut remember = action(
+            Id::new(),
+            "remember",
+            ActionStatus::Succeeded,
+            "Keep\nthe note",
+        );
+        remember.arguments = TraceText {
+            text: Some("{\"text\":\"hello\"}".to_owned()),
+            inlined: true,
+            bytes: 17,
+        };
+        remember.output = TraceText {
+            text: Some(output),
+            inlined: true,
+            bytes: 99,
+        };
+        let mut header = run_item(RunStatus::Succeeded);
+        header.duration_ms = Some(1_000);
+        header.total_tokens = 4;
+        let trace = joined(header, vec![step(1, vec![remember])]);
+
         let mut shown = Vec::new();
         write_trace(&mut shown, &trace, true, true).unwrap();
         let shown = String::from_utf8(shown).unwrap();
@@ -1095,61 +1163,52 @@ mod tests {
 
     #[tokio::test]
     async fn trace_collection_merges_pages_and_loads_action_details() {
-        let run = Id::new();
-        let action = Id::new();
-        let subagent = Id::new();
+        let run = run_item(RunStatus::Waiting);
+        let run_id = run.run;
+        let action_id = Id::new();
+        let subagent = run_item(RunStatus::Running);
+        let subagent_id = subagent.run;
         let approval = Id::new();
         let question = Id::new();
-        let header = run_summary("waiting", None, 0);
-        let first = json!({
-            "run": header,
-            "position": null,
-            "approval": approval,
-            "question": question,
-            "cwd": "/tmp/work",
-            "steps": [{"step": 1, "usage": null, "reasoning": null, "actions": []}],
-            "has_later": true,
-            "subagents": [{"run": subagent}],
-        });
-        let second = json!({
-            "run": header,
-            "cwd": "/tmp/work",
-            "steps": [{
-                "step": 2,
-                "usage": null,
-                "reasoning": null,
-                "actions": [{
-                    "action": action,
-                    "tool": "shell",
-                    "status": "succeeded",
-                    "summary": "pwd",
-                    "arguments": {"text": null, "inlined": false, "bytes": 17},
-                    "output": {"text": null, "inlined": false, "bytes": 5},
-                    "error": null,
-                }],
-            }],
-            "has_later": false,
-            "subagents": [],
-        });
-        let detail = json!({
-            "run": run,
-            "action": {
-                "action": action,
-                "tool": "shell",
-                "arguments": {"command": "pwd"},
-                "output": "/tmp\n",
-            },
-        });
+        let mut first = page(run.clone(), vec![step(1, Vec::new())]);
+        first.approval = Some(approval);
+        first.question = Some(question);
+        first.cwd = Some("/tmp/work".to_owned());
+        first.has_later = true;
+        first.subagents = vec![subagent];
+        let mut traced = action(action_id, "shell", ActionStatus::Succeeded, "pwd");
+        traced.arguments.bytes = 17;
+        traced.output.bytes = 5;
+        let second = page(run, vec![step(2, vec![traced])]);
+        let detail = RunItemDetailResult {
+            run: run_id,
+            reasoning: None,
+            action: Some(ActionDetail {
+                action: action_id,
+                tool: "shell".to_owned(),
+                arguments: serde_json::json!({"command": "pwd"}),
+                output: "/tmp\n".to_owned(),
+                error: None,
+                exit_code: None,
+                truncated: false,
+                omitted_bytes: 0,
+                image: None,
+            }),
+        };
         let mut calls = Vec::new();
-        let trace = collect_trace(run, None, true, true, false, |command| {
+        let trace = collect_trace(run_id, None, true, true, false, |command| {
             calls.push(command.clone());
-            let answer = match command {
-                CommandCall::RunTrace(trace) if trace.step_cursor.is_none() => Ok(first.clone()),
-                CommandCall::RunTrace(trace) if trace.step_cursor == Some(2) => Ok(second.clone()),
+            let answer = match &command {
+                CommandCall::RunTrace(trace) if trace.step_cursor.is_none() => {
+                    Ok(TraceAnswer::Trace(first.clone()))
+                }
+                CommandCall::RunTrace(trace) if trace.step_cursor == Some(2) => {
+                    Ok(TraceAnswer::Trace(second.clone()))
+                }
                 CommandCall::RunItemDetail(RunItemDetail {
                     target: RunItemTarget::Action { action: asked },
                     ..
-                }) if asked == action => Ok(detail.clone()),
+                }) if *asked == action_id => Ok(TraceAnswer::Detail(detail.clone())),
                 other => panic!("unexpected command: {other:?}"),
             };
             async move { answer }
@@ -1160,7 +1219,7 @@ mod tests {
         assert_eq!(calls.len(), 3, "{calls:?}");
         match &calls[0] {
             CommandCall::RunTrace(trace) => {
-                assert_eq!(trace.run, run);
+                assert_eq!(trace.run, run_id);
                 assert_eq!(trace.step_cursor, None);
                 assert_eq!(trace.direction, Some(TraceDirection::Forward));
                 assert_eq!(trace.limit, Some(30));
@@ -1177,74 +1236,56 @@ mod tests {
             CommandCall::RunItemDetail(RunItemDetail {
                 target: RunItemTarget::Action { action: asked },
                 ..
-            }) if asked == action
+            }) if asked == action_id
         ));
-        assert_eq!(trace["cwd"], "/tmp/work");
-        assert_eq!(trace["approval"], approval.to_string());
-        assert_eq!(trace["question"], question.to_string());
-        assert_eq!(trace["steps"].as_array().unwrap().len(), 2);
-        assert_eq!(trace["subagents"][0]["run"], subagent.to_string());
-        let action = &trace["steps"][1]["actions"][0];
-        assert_eq!(action["arguments"]["text"], "{\"command\":\"pwd\"}");
-        assert_eq!(action["arguments"]["inlined"], true);
-        assert_eq!(action["output"]["text"], "/tmp\n");
-        assert_eq!(action["output"]["inlined"], true);
+        assert_eq!(trace.cwd.as_deref(), Some("/tmp/work"));
+        assert_eq!(trace.approval, Some(approval));
+        assert_eq!(trace.question, Some(question));
+        assert_eq!(trace.steps.len(), 2);
+        assert_eq!(trace.subagents.len(), 1);
+        assert_eq!(trace.subagents[0].run, subagent_id);
+        let action = &trace.steps[1].actions[0];
+        assert_eq!(
+            action.arguments.text.as_deref(),
+            Some("{\"command\":\"pwd\"}")
+        );
+        assert!(action.arguments.inlined);
+        assert_eq!(action.output.text.as_deref(), Some("/tmp\n"));
+        assert!(action.output.inlined);
     }
 
     #[tokio::test]
     async fn trace_collection_continues_a_steps_actions_across_pages() {
-        let run = Id::new();
+        let run_id = Id::new();
         let first_action = Id::new();
         let second_action = Id::new();
-        let header = run_summary("succeeded", None, 0);
-        let first = json!({
-            "run": header,
-            "steps": [{
-                "step": 1,
-                "omitted_actions": 50,
-                "usage": null,
-                "reasoning": null,
-                "actions": [{
-                    "action": first_action,
-                    "tool": "shell",
-                    "status": "succeeded",
-                    "summary": "true",
-                    "arguments": {"text": "{}", "inlined": true, "bytes": 2},
-                    "output": {"text": "ok", "inlined": true, "bytes": 2},
-                    "error": null,
-                }],
-            }],
-            "has_later": true,
-            "next_action_cursor": 1,
-            "subagents": [],
-        });
-        let second = json!({
-            "run": header,
-            "steps": [{
-                "step": 1,
-                "omitted_actions": 200,
-                "usage": null,
-                "reasoning": null,
-                "actions": [{
-                    "action": second_action,
-                    "tool": "shell",
-                    "status": "succeeded",
-                    "summary": "false",
-                    "arguments": {"text": "{}", "inlined": true, "bytes": 2},
-                    "output": {"text": "ok", "inlined": true, "bytes": 2},
-                    "error": null,
-                }],
-            }],
-            "has_later": false,
-            "subagents": [],
-        });
+        let mut first = page(run_item(RunStatus::Succeeded), Vec::new());
+        first.steps = vec![step(1, Vec::new())];
+        first.steps[0].actions = vec![action(
+            first_action,
+            "shell",
+            ActionStatus::Succeeded,
+            "true",
+        )];
+        first.has_later = true;
+        first.next_action_cursor = Some(1);
+        let mut second = page(run_item(RunStatus::Succeeded), Vec::new());
+        second.steps = vec![step(1, Vec::new())];
+        second.steps[0].actions = vec![action(
+            second_action,
+            "shell",
+            ActionStatus::Succeeded,
+            "false",
+        )];
         let mut calls = Vec::new();
-        let trace = collect_trace(run, None, false, false, false, |command| {
+        let trace = collect_trace(run_id, None, false, false, false, |command| {
             calls.push(command.clone());
-            let answer = match command {
-                CommandCall::RunTrace(trace) if trace.action_cursor.is_none() => Ok(first.clone()),
+            let answer = match &command {
+                CommandCall::RunTrace(trace) if trace.action_cursor.is_none() => {
+                    Ok(TraceAnswer::Trace(first.clone()))
+                }
                 CommandCall::RunTrace(trace) if trace.action_cursor == Some(1) => {
-                    Ok(second.clone())
+                    Ok(TraceAnswer::Trace(second.clone()))
                 }
                 other => panic!("unexpected command: {other:?}"),
             };
@@ -1259,23 +1300,20 @@ mod tests {
             CommandCall::RunTrace(trace)
                 if trace.step_cursor == Some(1) && trace.action_cursor == Some(1)
         ));
-        let steps = trace["steps"].as_array().unwrap();
-        assert_eq!(steps.len(), 1, "{trace}");
-        assert_eq!(steps[0]["actions"].as_array().unwrap().len(), 2, "{trace}");
-        assert_eq!(steps[0]["omitted_actions"], json!(0), "{trace}");
+        assert_eq!(trace.steps.len(), 1);
+        assert_eq!(trace.steps[0].actions.len(), 2);
+        assert_eq!(trace.steps[0].omitted_actions, 0);
 
         // `--step` continues the same Step across its action pages.
         let mut calls = Vec::new();
-        let second_page = second.clone();
-        let first_page = first.clone();
-        let trace = collect_trace(run, Some(1), false, false, false, |command| {
+        let trace = collect_trace(run_id, Some(1), false, false, false, |command| {
             calls.push(command.clone());
-            let answer = match command {
+            let answer = match &command {
                 CommandCall::RunTrace(trace) if trace.action_cursor.is_none() => {
-                    Ok(first_page.clone())
+                    Ok(TraceAnswer::Trace(first.clone()))
                 }
                 CommandCall::RunTrace(trace) if trace.action_cursor == Some(1) => {
-                    Ok(second_page.clone())
+                    Ok(TraceAnswer::Trace(second.clone()))
                 }
                 other => panic!("unexpected command: {other:?}"),
             };
@@ -1284,32 +1322,28 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(calls.len(), 2, "{calls:?}");
-        let steps = trace["steps"].as_array().unwrap();
-        assert_eq!(steps.len(), 1, "{trace}");
-        assert_eq!(steps[0]["actions"].as_array().unwrap().len(), 2, "{trace}");
+        assert_eq!(trace.steps.len(), 1);
+        assert_eq!(trace.steps[0].actions.len(), 2);
     }
 
     #[tokio::test]
     async fn trace_collection_stops_at_the_requested_step_and_reports_a_missing_one() {
-        let run = Id::new();
-        let header = run_summary("running", None, 0);
-        let first = json!({
-            "run": header,
-            "steps": [{"step": 1, "usage": null, "reasoning": null, "actions": []}],
-            "has_later": true,
-        });
-        let second = json!({
-            "run": header,
-            "steps": [{"step": 2, "usage": null, "reasoning": null, "actions": []}],
-            "has_later": true,
-        });
+        let run_id = Id::new();
+        let mut first = page(run_item(RunStatus::Running), vec![step(1, Vec::new())]);
+        first.has_later = true;
+        let mut second = page(run_item(RunStatus::Running), vec![step(2, Vec::new())]);
+        second.has_later = true;
         let mut calls = 0;
-        let trace = collect_trace(run, Some(2), false, false, false, |command| {
+        let trace = collect_trace(run_id, Some(2), false, false, false, |command| {
             calls += 1;
             assert!(!matches!(command, CommandCall::RunItemDetail(_)));
-            let answer = match command {
-                CommandCall::RunTrace(trace) if trace.step_cursor.is_none() => Ok(first.clone()),
-                CommandCall::RunTrace(trace) if trace.step_cursor == Some(2) => Ok(second.clone()),
+            let answer = match &command {
+                CommandCall::RunTrace(trace) if trace.step_cursor.is_none() => {
+                    Ok(TraceAnswer::Trace(first.clone()))
+                }
+                CommandCall::RunTrace(trace) if trace.step_cursor == Some(2) => {
+                    Ok(TraceAnswer::Trace(second.clone()))
+                }
                 other => panic!("unexpected command: {other:?}"),
             };
             async move { answer }
@@ -1317,33 +1351,41 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(calls, 2, "the trace stops when it finds the Step");
-        assert_eq!(trace["steps"].as_array().unwrap().len(), 1);
-        assert_eq!(trace["steps"][0]["step"], 2);
+        assert_eq!(trace.steps.len(), 1);
+        assert_eq!(trace.steps[0].step, 2);
 
-        let mut last = first.clone();
-        last["has_later"] = json!(false);
-        let error = collect_trace(run, Some(9), false, false, false, |command| {
-            assert!(matches!(command, CommandCall::RunTrace(_)));
+        let mut last = page(run_item(RunStatus::Running), vec![step(1, Vec::new())]);
+        last.has_later = false;
+        let error = collect_trace(run_id, Some(9), false, false, false, |_command| {
             let last = last.clone();
-            async move { Ok(last) }
+            async move { Ok(TraceAnswer::Trace(last)) }
         })
         .await
         .unwrap_err();
-        assert_eq!(error.to_string(), format!("Run {run} has no step 9."));
+        assert_eq!(error.to_string(), format!("Run {run_id} has no step 9."));
     }
 
     #[test]
     fn a_run_plan_prints_each_line_and_its_done_count() {
-        let mut view = run_view("succeeded");
-        view["plan"] = json!([
-            {"title": "Read the receipts", "state": "done"},
-            {"title": "Buy the pass", "state": "doing"},
-            {"title": "Email finance", "state": "pending"},
-        ]);
+        let run = Id::new();
+        let plan = vec![
+            neha::record::PlanEntry {
+                title: "Read the receipts".to_owned(),
+                state: PlanState::Done,
+            },
+            neha::record::PlanEntry {
+                title: "Buy the pass".to_owned(),
+                state: PlanState::Doing,
+            },
+            neha::record::PlanEntry {
+                title: "Email finance".to_owned(),
+                state: PlanState::Pending,
+            },
+        ];
+        let view = run_show(run, plan);
         let mut shown = Vec::new();
         write_plan(&mut shown, &view).unwrap();
         let shown = String::from_utf8(shown).unwrap();
-        let run = view["id"].as_str().unwrap();
         assert!(
             shown.starts_with(&format!("Plan for run {run}: 1 of 3 done\n")),
             "{shown}"
@@ -1352,7 +1394,7 @@ mod tests {
         assert!(shown.contains("  [doing] Buy the pass"), "{shown}");
         assert!(shown.contains("  [pending] Email finance"), "{shown}");
 
-        let empty = run_view("succeeded");
+        let empty = run_show(Id::new(), Vec::new());
         let mut shown = Vec::new();
         write_plan(&mut shown, &empty).unwrap();
         let shown = String::from_utf8(shown).unwrap();
@@ -1361,10 +1403,13 @@ mod tests {
 
     #[test]
     fn a_run_plan_title_prints_on_one_line() {
-        let mut view = run_view("succeeded");
-        view["plan"] = json!([
-            {"title": "a\nforged \u{1b}[31mred", "state": "doing"},
-        ]);
+        let view = run_show(
+            Id::new(),
+            vec![neha::record::PlanEntry {
+                title: "a\nforged \u{1b}[31mred".to_owned(),
+                state: PlanState::Doing,
+            }],
+        );
         let mut shown = Vec::new();
         write_plan(&mut shown, &view).unwrap();
         let shown = String::from_utf8(shown).unwrap();
@@ -1389,11 +1434,52 @@ mod tests {
     #[test]
     fn the_run_stop_command_parses() {
         let id = Id::new();
+        let _ = RunStopResult {
+            run: id,
+            status: RunStopStatus::Cancelled,
+        };
         match parse(&["run", "stop", id.to_string().as_str()]) {
             Top::Run {
                 command: RunCommand::Stop { run },
             } => assert_eq!(run, id),
             _ => panic!("run stop did not parse"),
+        }
+    }
+
+    /// One `run_show` answer with the given plan.
+    fn run_show(run: Id, plan: Vec<neha::record::PlanEntry>) -> RunShowResult {
+        RunShowResult {
+            id: run,
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            command: Id::new(),
+            origin: RunOrigin::User,
+            quiet: false,
+            message: Id::new(),
+            thread_id: None,
+            subagent: None,
+            subagent_title: None,
+            input: None,
+            result: None,
+            delivered: false,
+            seq: neha::seq::Seq::ZERO,
+            status: RunStatus::Succeeded,
+            reply: None,
+            usage: None,
+            usage_seq: neha::seq::Seq::ZERO,
+            error: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            once_grant: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan,
+            waiting: None,
+            position: None,
+            truncated: None,
         }
     }
 }

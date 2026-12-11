@@ -7,11 +7,16 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::CommandCall;
-use serde_json::Value;
+use neha_space::commands::responses::UserRoleResult;
+use neha_space::hosting::{
+    AuthenticatorSetup, DeploymentConfig, DeviceApprovalResponse, SessionView,
+};
+use neha_space::server::{SpaceDirectoryInvitation, SpaceDirectoryMember};
+use neha_space::state::UserView;
 
 use crate::client::{self, Credential};
 use crate::computer as computer_runtime;
-use crate::host::{self, HostConfig, HostCredential, SpaceMember};
+use crate::host::{self, HostCredential};
 
 #[derive(Subcommand)]
 pub(super) enum UserCommand {
@@ -397,7 +402,7 @@ pub(super) async fn join(link: &str, name: Option<&str>, email: Option<&str>) ->
 
 async fn accept_space_with_credential(
     credential: HostCredential,
-    config: &HostConfig,
+    config: &DeploymentConfig,
     token: &str,
     name: Option<&str>,
     space_address: &str,
@@ -481,7 +486,7 @@ pub(super) async fn login(
 /// Fetches the directory, preserves a still-valid selection, and saves once.
 async fn finish_sign_in(
     mut credential: HostCredential,
-    config: &HostConfig,
+    config: &DeploymentConfig,
     preferred: Option<&str>,
     opened_url: Option<String>,
 ) -> Result<()> {
@@ -498,23 +503,24 @@ async fn finish_sign_in(
             .or_else(|| {
                 spaces
                     .iter()
-                    .find(|space| space.address == preferred)
-                    .and_then(|space| credential.space(&space.id))
+                    .find(|space| space.space.address == preferred)
+                    .and_then(|space| credential.space(&space.space.id.to_string()))
             })
             .map(|space| space.id.clone());
     } else if credential.space_id.is_none() {
         let active: Vec<_> = spaces
             .iter()
-            .filter(|space| space.status == "active")
+            .filter(|space| space.space.status == "active")
             .collect();
         if let Some(default) = config
             .default_space_id
+            .map(|id| id.to_string())
             .as_deref()
             .and_then(|id| credential.space(id))
         {
             credential.space_id = Some(default.id.clone());
         } else if let [space] = active.as_slice() {
-            credential.space_id = Some(space.id.clone());
+            credential.space_id = Some(space.space.id.to_string());
         }
     }
     credential.save()?;
@@ -528,9 +534,20 @@ async fn finish_sign_in(
             let url = reqwest::Url::parse(&url).context("the invitation handoff is not a URL")?;
             let origin =
                 crate::computer::normalized_any_space_url(&url.origin().ascii_serialization())?;
-            host::space_from_handoff(&credential, &space_to_host(&space), &origin).await
+            host::space_from_handoff(
+                &credential,
+                space.id.parse().context("the saved Space id is invalid")?,
+                &space.address,
+                &origin,
+            )
+            .await
         } else {
-            host::space_credential(&credential, &space_to_host(&space)).await
+            host::space_credential(
+                &credential,
+                space.id.parse().context("the saved Space id is invalid")?,
+                &space.address,
+            )
+            .await
         };
         match opened {
             Ok(selected) => {
@@ -555,20 +572,7 @@ async fn finish_sign_in(
     Ok(())
 }
 
-fn space_to_host(space: &host::SavedSpace) -> host::HostSpace {
-    host::HostSpace {
-        id: space.id.clone(),
-        address: space.address.clone(),
-        name: space.name.clone(),
-        owner_account_id: String::new(),
-        status: "active".to_owned(),
-        role: space.role.clone(),
-        url: Some(space.url.clone()),
-    }
-}
-
-/// Signs in from a terminal that has no password prompt, through a code.
-async fn login_with_device_code(server: &str, config: &HostConfig) -> Result<()> {
+async fn login_with_device_code(server: &str, config: &DeploymentConfig) -> Result<()> {
     let token = client::random_secret();
     let poll_secret = client::random_secret();
     let started = client::start_device_login(
@@ -779,14 +783,13 @@ async fn resolve_user(credential: &Credential, user: &str, by_id: bool) -> Resul
     let named = members
         .iter()
         .find(|member| member.display_name.eq_ignore_ascii_case(user));
-    let identified = user.parse::<Id>().ok().and_then(|id| {
-        members
-            .iter()
-            .find(|member| member.local_user_id == id.to_string())
-    });
+    let identified = user
+        .parse::<Id>()
+        .ok()
+        .and_then(|id| members.iter().find(|member| member.local_user_id == id));
     let sign_in_identified = members
         .iter()
-        .find(|member| member.identifier().eq_ignore_ascii_case(user));
+        .find(|member| member_identifier(member).eq_ignore_ascii_case(user));
     if by_id {
         let id = user
             .parse::<Id>()
@@ -802,27 +805,25 @@ async fn resolve_user(credential: &Credential, user: &str, by_id: bool) -> Resul
                 "{user} is both a display name and another User's identifier; pass --id to name the identifier"
             )
         }
-        (Some(member), _) | (None, Some(member)) => member
-            .local_user_id
-            .parse()
-            .context("the Space returned an invalid User identifier"),
+        (Some(member), _) | (None, Some(member)) => Ok(member.local_user_id),
         (None, None) => bail!("no User is named {user}"),
     }
 }
 
+/// Returns the email or username a Space Member signs in with.
+fn member_identifier(member: &SpaceDirectoryMember) -> &str {
+    member
+        .email
+        .as_deref()
+        .or(member.username.as_deref())
+        .unwrap_or_default()
+}
+
 /// Prints the User list a Command surface answer carries.
-fn print_users(result: &Value) -> Result<()> {
-    let users = result
-        .as_array()
-        .with_context(|| "the answer carries no User list")?;
+fn print_users(users: &[UserView]) {
     for user in users {
-        println!(
-            "{:<7} {}",
-            user["role"].as_str().unwrap_or("member"),
-            user["display_name"].as_str().unwrap_or("-")
-        );
+        println!("{:<7} {}", user.role.as_str(), user.display_name);
     }
-    Ok(())
 }
 
 pub(super) async fn user(command: UserCommand) -> Result<()> {
@@ -842,16 +843,17 @@ pub(super) async fn user(command: UserCommand) -> Result<()> {
         UserCommand::Role { user, role, id } => {
             let role = parse_role(&role)?;
             let user = resolve_user(&credential, &user, id).await?;
-            let result =
-                client::command(&credential, CommandCall::UserSetRole { user, role }).await?;
+            let result: UserRoleResult =
+                client::command_typed(&credential, CommandCall::UserSetRole { user, role }).await?;
             println!("Changed the role. The Space's Users now are:");
-            print_users(&result["users"])?;
+            print_users(&result.users);
         }
         UserCommand::Transfer { user, id } => {
             let user = resolve_user(&credential, &user, id).await?;
-            let result = client::command(&credential, CommandCall::UserTransfer { user }).await?;
+            let result: UserRoleResult =
+                client::command_typed(&credential, CommandCall::UserTransfer { user }).await?;
             println!("Transferred the Space. The Space's Users now are:");
-            print_users(&result["users"])?;
+            print_users(&result.users);
         }
         UserCommand::Remove { user, id, yes } => {
             if !yes && !std::io::stdin().is_terminal() {
@@ -863,12 +865,12 @@ pub(super) async fn user(command: UserCommand) -> Result<()> {
             let local_id = resolve_user(&credential, &user, id).await?;
             let member = members
                 .iter()
-                .find(|member| member.local_user_id == local_id.to_string())
+                .find(|member| member.local_user_id == local_id)
                 .context("the User is no longer in this Space")?;
             if member.is_owner {
                 bail!("the Space Owner cannot be removed");
             }
-            let impact = host::space_remove_impact(&credential, &member.local_user_id)
+            let impact = host::space_remove_impact(&credential, &member.local_user_id.to_string())
                 .await
                 .ok();
             {
@@ -886,11 +888,11 @@ pub(super) async fn user(command: UserCommand) -> Result<()> {
                 }
             }
             let cleanup_pending =
-                host::space_remove_member(&credential, &member.local_user_id).await?;
+                host::space_remove_member(&credential, &member.local_user_id.to_string()).await?;
             println!(
                 "Removed {} ({}) from the Space.",
                 crate::cli::escape_text(&member.display_name),
-                crate::cli::escape_text(member.identifier())
+                crate::cli::escape_text(member_identifier(member))
             );
             println!(
                 "Their access and sessions in this Space have ended; their Account and other Spaces are unchanged."
@@ -913,7 +915,7 @@ pub(super) async fn user(command: UserCommand) -> Result<()> {
 }
 
 fn confirm_member_remove(
-    member: &SpaceMember,
+    member: &SpaceDirectoryMember,
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<()> {
@@ -921,7 +923,7 @@ fn confirm_member_remove(
         output,
         "Remove {} ({}) from the Space?",
         crate::cli::escape_text(&member.display_name),
-        crate::cli::escape_text(member.identifier())
+        crate::cli::escape_text(member_identifier(member))
     )?;
     writeln!(
         output,
@@ -939,10 +941,10 @@ fn confirm_member_remove(
     }
     let answer = answer.strip_suffix('\n').unwrap_or(&answer);
     let answer = answer.strip_suffix('\r').unwrap_or(answer);
-    if answer != member.identifier() {
+    if answer != member_identifier(member) {
         bail!(
             "User removal is not confirmed: type the exact identifier {}",
-            crate::cli::escape_text(member.identifier())
+            crate::cli::escape_text(member_identifier(member))
         );
     }
     Ok(())
@@ -951,7 +953,7 @@ fn confirm_member_remove(
 pub(super) async fn session(command: SessionCommand) -> Result<()> {
     let credential = HostCredential::load()?;
     match command {
-        SessionCommand::List => print_sessions(&host::sessions(&credential).await?)?,
+        SessionCommand::List => print_sessions(&host::sessions(&credential).await?),
         SessionCommand::Revoke { session } => {
             let session = session
                 .trim()
@@ -1004,14 +1006,14 @@ pub(super) async fn email(command: EmailCommand) -> Result<()> {
     if credential.account.email_verified {
         println!(
             "{} is already verified; no email verification is needed.",
-            credential.account.identifier()
+            host::identifier(&credential.account)
         );
         return Ok(());
     }
     host::request_email_verification(&credential).await?;
     println!(
         "Sent a verification code to {}.",
-        credential.account.identifier()
+        host::identifier(&credential.account)
     );
     std::io::stdout()
         .flush()
@@ -1024,7 +1026,7 @@ pub(super) async fn email(command: EmailCommand) -> Result<()> {
     )?;
     credential.account = host::verify_email(&credential, &code).await?;
     credential.save()?;
-    println!("Verified {}.", credential.account.identifier());
+    println!("Verified {}.", host::identifier(&credential.account));
     Ok(())
 }
 
@@ -1090,7 +1092,7 @@ fn read_secret_input(
     rpassword::prompt_password(prompt).with_context(|| format!("cannot read the {purpose} input"))
 }
 
-fn read_identifier(config: &HostConfig) -> Result<String> {
+fn read_identifier(config: &DeploymentConfig) -> Result<String> {
     let (label, variable, purpose, missing) = if config.require_email {
         ("Email", "NEHA_EMAIL", "email address", "an email address")
     } else {
@@ -1111,33 +1113,26 @@ fn read_password() -> Result<String> {
     Ok(password)
 }
 
-fn print_sessions(result: &Value) -> Result<()> {
-    let sessions = result
-        .as_array()
-        .with_context(|| "the answer carries no session list")?;
+fn print_sessions(sessions: &[SessionView]) {
     if sessions.is_empty() {
         println!("No clients are signed in.");
-        return Ok(());
+        return;
     }
     for session in sessions {
-        let kind = session["kind"].as_str().unwrap_or("unknown");
-        let name = session["name"].as_str().unwrap_or("");
-        let label = if name.is_empty() {
-            kind.to_owned()
+        let label = if session.name.is_empty() {
+            session.kind.clone()
         } else {
-            format!("{kind} ({name})")
+            format!("{} ({})", session.kind, session.name)
         };
-        let current = session["current"].as_bool().unwrap_or(false);
         println!(
             "{}{}  {}  signed in {}  last seen {}",
-            if current { "* " } else { "  " },
-            session["id"].as_str().unwrap_or("-"),
+            if session.current { "* " } else { "  " },
+            session.id,
             label,
-            instant(session["createdAt"].as_i64()),
-            instant(session["lastSeen"].as_i64())
+            instant(Some(session.created_at)),
+            instant(Some(session.last_seen))
         );
     }
-    Ok(())
 }
 
 fn instant(microseconds: Option<i64>) -> String {
@@ -1184,7 +1179,8 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
             }
         }
         InvitationCommand::List => {
-            let invitations = host::space_invitations(&credential).await?;
+            let invitations: Vec<SpaceDirectoryInvitation> =
+                host::space_invitations(&credential).await?;
             if invitations.is_empty() {
                 println!("No invitations yet.");
             } else {
@@ -1226,9 +1222,9 @@ pub(super) async fn authenticator(command: AuthenticatorCommand) -> Result<()> {
     let credential = HostCredential::load()?;
     match command {
         AuthenticatorCommand::Setup => {
-            let started = host::start_authenticator(&credential).await?;
-            println!("Authenticator: {}", started["uri"].as_str().unwrap_or("-"));
-            println!("Key: {}", started["secret"].as_str().unwrap_or("-"));
+            let started: AuthenticatorSetup = host::start_authenticator(&credential).await?;
+            println!("Authenticator: {}", started.uri);
+            println!("Key: {}", started.secret);
             println!("Scan the code or type the key into your Authenticator app, then run:");
             println!("  neha authenticator confirm <code>");
             println!("The key is shown only once.");
@@ -1270,11 +1266,11 @@ pub(super) async fn device_command(command: DeviceCommand) -> Result<()> {
     println!(
         "Only approve a terminal you just started. Its session lasts until it signs out; closing the terminal does not end it."
     );
-    let result = host::approve_device(&credential, &code).await?;
-    let account = result["account"]["display_name"]
-        .as_str()
-        .unwrap_or(&credential.account.display_name);
-    println!("Approved a sign-in for {} on {}.", account, credential.url);
+    let result: DeviceApprovalResponse = host::approve_device(&credential, &code).await?;
+    println!(
+        "Approved a sign-in for {} on {}.",
+        result.account.display_name, credential.url
+    );
     Ok(())
 }
 
