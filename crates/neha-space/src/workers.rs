@@ -5404,9 +5404,12 @@ mod tests {
             Duration::from_secs(1),
         );
         let mut client = SupervisorClient::new(&config).unwrap();
+        // The gate holds only the reset POST. Leave enough budget for the
+        // preceding status GET on a loaded CI runner while still timing out
+        // the POST that never answers.
         client.client = Arc::new(
             reqwest::Client::builder()
-                .timeout(Duration::from_millis(25))
+                .timeout(Duration::from_millis(250))
                 .build()
                 .unwrap(),
         );
