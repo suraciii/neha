@@ -739,11 +739,11 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
         .await
         .unwrap();
     crate::hosting::with_control_plane_mut(&mut fixture.hosting, |cp| {
-        cp.config.mailer = Some(Mailer {
-            url: "http://127.0.0.1:1".to_owned(),
-            token: None,
-            from: "no-reply@neha.test".to_owned(),
-        });
+        cp.config.mailer = Some(Mailer::http(
+            "http://127.0.0.1:1",
+            None,
+            "no-reply@neha.test",
+        ));
     });
     fixture
         .hosting

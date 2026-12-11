@@ -109,6 +109,33 @@ export default function AccountSection(props: {
   const [verifyError, setVerifyError] = createSignal<string | null>(null);
   const [verifyBusy, setVerifyBusy] = createSignal(false);
   const verifyCooldown = createResendCooldown(60);
+  // The Account's address can move to a new one. The request is the same
+  // exchange as verification: a code to the new address, unless the deployment
+  // has no mailer, in which case the address changes at once.
+  const [emailChangeOpen, setEmailChangeOpen] = createSignal(false);
+  const [newEmail, setNewEmail] = createSignal("");
+  const [emailPassword, setEmailPassword] = createSignal("");
+  const [emailTotp, setEmailTotp] = createSignal("");
+  const [emailCode, setEmailCode] = createSignal("");
+  const [emailCodeSent, setEmailCodeSent] = createSignal(false);
+  const [emailError, setEmailError] = createSignal<string | null>(null);
+  const [emailNote, setEmailNote] = createSignal<string | null>(null);
+  const [emailBusy, setEmailBusy] = createSignal(false);
+  const emailCooldown = createResendCooldown(60);
+  // A Hosted Deployment names its Accounts by email, so this is where the
+  // address changes. A Local Deployment has no address, and a subdomain Space
+  // leaves Account security to the Deployment root.
+  const canChangeEmail = () =>
+    inline() &&
+    props.deployment?.require_email === true &&
+    props.deployment?.mode !== "local" &&
+    (hostIdentity()?.email ?? "") !== "";
+  const emailRequestReady = () =>
+    !emailBusy() &&
+    newEmail().trim() !== "" &&
+    (!needsCurrentPassword() || emailPassword() !== "") &&
+    (!hostIdentity()?.has_authenticator || emailTotp().length === 6);
+  const emailConfirmReady = () => !emailBusy() && emailCode().length === 6;
 
   async function refreshHostIdentity(): Promise<void> {
     try {
@@ -153,6 +180,125 @@ export default function AccountSection(props: {
       setVerifyError(t("host.verify.failed"));
     } finally {
       setVerifyBusy(false);
+    }
+  }
+
+  // The refusal copy a failed email change carries, named the way the Account
+  // page already names these failures.
+  function emailChangeError(reason: unknown): string {
+    const failure = reason as { status?: number; code?: string } | null;
+    if (failure?.code === "invalid_email") return t("settings.account.email.invalid");
+    if (failure?.code === "invalid_current_password") return t("error.currentPassword");
+    if (failure?.code === "email_taken") return t("settings.account.email.taken");
+    if (failure?.code === "invalid_email_code") return t("host.verify.failed");
+    if (failure?.code === "invalid_argument") return t("settings.account.email.same");
+    if (failure?.status === 503) return t("settings.account.email.unavailable");
+    if (failure?.status === 429) return t("error.rate");
+    return t("settings.account.email.failed");
+  }
+
+  function openEmailChange() {
+    setEmailError(null);
+    setEmailNote(null);
+    setEmailChangeOpen(true);
+  }
+
+  // The request body carries only the credentials this Account has: the current
+  // password when one exists, and the Authenticator code when it is on.
+  function emailChangeBody(): { email: string; password?: string; totp?: string } {
+    const body: { email: string; password?: string; totp?: string } = {
+      email: newEmail().trim(),
+    };
+    if (needsCurrentPassword()) body.password = emailPassword();
+    if (hostIdentity()?.has_authenticator) body.totp = emailTotp();
+    return body;
+  }
+
+  // A changed address replaces the identity this section shows and then the
+  // page re-reads it, so every other surface sees the new address too. The
+  // confirm endpoint may answer only that ending the other Sessions is still in
+  // flight; the re-read is what the caller reports either way.
+  async function settleEmailChange(account: HostAccount | null): Promise<void> {
+    if (account) {
+      setHostIdentity((current) =>
+        current
+          ? { ...current, ...account }
+          : { ...account, has_authenticator: false, has_password: false },
+      );
+    }
+    setEmailChangeOpen(false);
+    setEmailCodeSent(false);
+    setNewEmail("");
+    setEmailPassword("");
+    setEmailTotp("");
+    setEmailCode("");
+    setEmailError(null);
+    emailCooldown.reset();
+    setEmailNote(t("settings.account.email.done"));
+    await refreshHostIdentity();
+  }
+
+  async function requestEmailChange(): Promise<void> {
+    if (emailBusy()) return;
+    setEmailError(null);
+    setEmailNote(null);
+    const email = newEmail().trim();
+    if (email === "") {
+      setEmailError(t("settings.account.email.invalid"));
+      return;
+    }
+    if (email.toLowerCase() === (hostIdentity()?.email ?? "").toLowerCase()) {
+      setEmailError(t("settings.account.email.same"));
+      return;
+    }
+    setEmailBusy(true);
+    try {
+      const result = await api.requestEmailChange(emailChangeBody());
+      if (result.account) {
+        await settleEmailChange(result.account);
+      } else {
+        setEmailCodeSent(true);
+        setEmailCode("");
+        emailCooldown.start();
+      }
+    } catch (reason) {
+      setEmailError(emailChangeError(reason));
+    } finally {
+      setEmailBusy(false);
+    }
+  }
+
+  // Asking again keeps the address and the credentials the first request
+  // proved; only the six-digit code is replaced.
+  async function resendEmailCode(): Promise<void> {
+    if (emailBusy() || emailCooldown.active()) return;
+    setEmailError(null);
+    setEmailBusy(true);
+    try {
+      const result = await api.requestEmailChange(emailChangeBody());
+      if (result.account) await settleEmailChange(result.account);
+      else emailCooldown.start();
+    } catch (reason) {
+      setEmailError(emailChangeError(reason));
+    } finally {
+      setEmailBusy(false);
+    }
+  }
+
+  async function confirmEmailChange(): Promise<void> {
+    if (!emailConfirmReady()) return;
+    setEmailError(null);
+    setEmailBusy(true);
+    try {
+      const changed = await api.confirmEmailChange({
+        email: newEmail().trim(),
+        code: emailCode(),
+      });
+      await settleEmailChange("notification" in changed ? null : changed);
+    } catch (reason) {
+      setEmailError(emailChangeError(reason));
+    } finally {
+      setEmailBusy(false);
     }
   }
   createEffect(
@@ -427,6 +573,142 @@ export default function AccountSection(props: {
               </p>
             </Show>
           </div>
+        </Show>
+
+        <Show when={canChangeEmail()}>
+          <form
+            class="panel__form settings-account__block"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (emailCodeSent()) void confirmEmailChange();
+              else void requestEmailChange();
+            }}
+          >
+            <h3 class="panel__subtitle">{t("settings.account.email.title")}</h3>
+            <p class="panel__note">{t("settings.account.email.hint")}</p>
+            <p class="panel__note">{hostIdentity()?.email}</p>
+            <Show when={emailNote()}>
+              <p class="panel__note" role="status">
+                {emailNote()}
+              </p>
+            </Show>
+            <Show when={!emailChangeOpen()}>
+              <div class="panel__foot panel__foot--end">
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={emailBusy()}
+                  onClick={openEmailChange}
+                >
+                  {t("settings.account.email.action")}
+                </button>
+              </div>
+            </Show>
+            <Show when={emailChangeOpen()}>
+              <label class="field">
+                <span class="field__label">{t("settings.account.email.new")}</span>
+                <input
+                  class="input"
+                  name="new_email"
+                  type="email"
+                  autocomplete="email"
+                  value={newEmail()}
+                  onInput={(event) => {
+                    setNewEmail(event.currentTarget.value);
+                    setEmailError(null);
+                    // The code was sent to the address the User just left
+                    // behind, so an edited address starts the request again.
+                    if (emailCodeSent()) {
+                      setEmailCodeSent(false);
+                      setEmailCode("");
+                    }
+                    emailCooldown.reset();
+                  }}
+                />
+              </label>
+              <Show when={needsCurrentPassword()}>
+                <label class="field">
+                  <span class="field__label">{t("settings.account.password.current")}</span>
+                  <input
+                    class="input"
+                    name="email_password"
+                    type="password"
+                    autocomplete="current-password"
+                    value={emailPassword()}
+                    onInput={(event) => setEmailPassword(event.currentTarget.value)}
+                  />
+                </label>
+              </Show>
+              <Show when={hostIdentity()?.has_authenticator}>
+                <label class="field">
+                  <span class="field__label">{t("settings.account.email.authenticator")}</span>
+                  <input
+                    class="input"
+                    name="email_totp"
+                    inputmode="numeric"
+                    autocomplete="one-time-code"
+                    pattern="[0-9]{6}"
+                    maxlength={6}
+                    value={emailTotp()}
+                    onInput={(event) =>
+                      setEmailTotp(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                  />
+                </label>
+              </Show>
+              <Show when={emailError()}>
+                <p class="form__error" role="alert">
+                  {emailError()}
+                </p>
+              </Show>
+              <Show when={emailCodeSent()}>
+                <p class="panel__note" role="status">
+                  {t("settings.account.email.code_hint")}
+                </p>
+                <label class="field">
+                  <span class="field__label">{t("settings.account.email.code")}</span>
+                  <input
+                    class="input"
+                    name="email_code"
+                    inputmode="numeric"
+                    autocomplete="one-time-code"
+                    pattern="[0-9]{6}"
+                    maxlength={6}
+                    value={emailCode()}
+                    onInput={(event) =>
+                      setEmailCode(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                  />
+                </label>
+                <div class="panel__foot panel__foot--end">
+                  <button class="btn btn--primary" type="submit" disabled={!emailConfirmReady()}>
+                    {emailBusy() ? t("common.working") : t("settings.account.email.confirm")}
+                  </button>
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    disabled={emailBusy() || emailCooldown.active()}
+                    onClick={() => void resendEmailCode()}
+                  >
+                    {emailCooldown.active()
+                      ? `${t("settings.account.email.send")} (${emailCooldown.remaining()}s)`
+                      : t("settings.account.email.send")}
+                  </button>
+                </div>
+              </Show>
+              <Show when={!emailCodeSent()}>
+                <div class="panel__foot panel__foot--end">
+                  <button class="btn btn--primary" type="submit" disabled={!emailRequestReady()}>
+                    {emailBusy()
+                      ? t("common.working")
+                      : props.deployment?.email_delivery
+                        ? t("settings.account.email.send")
+                        : t("settings.account.email.action")}
+                  </button>
+                </div>
+              </Show>
+            </Show>
+          </form>
         </Show>
 
         <Show when={inline()}>

@@ -68,6 +68,15 @@ pub(crate) fn pairwise_subject(key: &[u8; 32], space: Id, account: Id) -> String
     URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
 }
 
+/// Binds one Email code to the Account whose address it may change.
+///
+/// Kept here, rather than beside each backend's invitation purpose, so the
+/// Control Plane that issues the code and both stores that spend it share one
+/// authoritative spelling.
+pub(crate) fn email_change_code_purpose(account: Id) -> String {
+    format!("email-change:{account}")
+}
+
 /// The file the deployment database lives in.
 pub const DATABASE_FILE: &str = "host.db";
 
@@ -1048,6 +1057,27 @@ pub trait HostBackend: Send + Sync {
         expected_old_hash: &'a str,
         new_password_hash: &'a str,
     ) -> BoxFuture<'a, Result<Option<SessionRevocation>, HostError>>;
+    /// Replaces one Account's email without an Email code and ends every other
+    /// Session of it. `verified` marks the new address as proven; an unverified
+    /// Account on a deployment without email delivery keeps its flag.
+    fn change_email<'a>(
+        &'a self,
+        account: Id,
+        caller: Id,
+        email: &'a str,
+        verified: bool,
+    ) -> BoxFuture<'a, Result<Option<(HostAccount, SessionRevocation)>, HostError>>;
+    /// Spends one `email-change:<account>` Email code and replaces the email in
+    /// the same transaction. `None` means the code, the Session, or the row no
+    /// longer matched, so nothing changed.
+    fn change_email_with_code<'a>(
+        &'a self,
+        account: Id,
+        caller: Id,
+        email: &'a str,
+        code: &'a str,
+        verified: bool,
+    ) -> BoxFuture<'a, Result<Option<(HostAccount, SessionRevocation)>, HostError>>;
     fn spaces_for_account(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>>;
     fn leave_space(
         &self,

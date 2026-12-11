@@ -3060,28 +3060,38 @@ impl DeploymentRuntime {
             ));
         }
         if let Some(mailer) = &mut config.mailer {
-            let url = reqwest::Url::parse(mailer.url.trim()).map_err(|error| {
-                HostingError::Message(format!("the email gateway URL: {error}"))
-            })?;
-            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-                return Err(HostingError::Message(
-                    "the email gateway URL must be an http or https URL".to_owned(),
-                ));
+            if let MailTransport::Http { url, token } = &mut mailer.transport {
+                let parsed = reqwest::Url::parse(url.trim()).map_err(|error| {
+                    HostingError::Message(format!("the email gateway URL: {error}"))
+                })?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                    return Err(HostingError::Message(
+                        "the email gateway URL must be an http or https URL".to_owned(),
+                    ));
+                }
+                *url = parsed.to_string();
+                if let Some(token) = token {
+                    *token = token.trim().to_owned();
+                }
             }
-            mailer.url = url.to_string();
             mailer.from = mailer.from.trim().to_owned();
-            if mailer.from.is_empty()
-                || mailer
-                    .from
-                    .chars()
-                    .any(|character| matches!(character, '\r' | '\n'))
-            {
+            // The HTTP gateway takes the From value as it is; SMTP needs one
+            // parseable mailbox, so an unusable value is refused before the
+            // listener serves anything.
+            let from_is_valid = match &mailer.transport {
+                MailTransport::Http { .. } => {
+                    !mailer.from.is_empty()
+                        && !mailer
+                            .from
+                            .chars()
+                            .any(|character| matches!(character, '\r' | '\n'))
+                }
+                MailTransport::Smtp(_) => mail::smtp_from(&mailer.from).is_ok(),
+            };
+            if !from_is_valid {
                 return Err(HostingError::Message(
                     "the email From address is not valid".to_owned(),
                 ));
-            }
-            if let Some(token) = &mut mailer.token {
-                *token = token.trim().to_owned();
             }
         }
         config.origin = origin.origin().ascii_serialization();

@@ -21,8 +21,9 @@ use super::{
     DATABASE_FILE, DELETED_SPACE_RETENTION, Handoff, HostAccount, HostBackend, HostBackendInternal,
     HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
     HostSpaceInvitationSummary, HostSpaceMember, HostStore, OfflineRecovery, SCHEMA_VERSION,
-    SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_email,
-    normalize_invitation_label, normalize_username, pairwise_subject, space_invitation_token,
+    SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, email_change_code_purpose,
+    normalize_email, normalize_invitation_label, normalize_username, pairwise_subject,
+    space_invitation_token,
 };
 
 /// The SQLite Hosting backend.
@@ -2042,6 +2043,145 @@ impl SqliteHostStore {
             }
             Err(error) => {
                 let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Replaces one Account's email and ends every other Session of it.
+    ///
+    /// `verified` marks the new address as proven; an unverified Account on a
+    /// deployment without email delivery keeps its flag.
+    pub async fn change_email(
+        &self,
+        account: Id,
+        caller: Id,
+        email: &str,
+        verified: bool,
+    ) -> Result<Option<(HostAccount, SessionRevocation)>, HostError> {
+        self.replace_email_and_revoke(account, caller, email, None, verified)
+            .await
+    }
+
+    /// Spends one `email-change:<account>` Email code and replaces the email in
+    /// the same transaction. `None` means the code, the Session, or the row no
+    /// longer matched, so nothing changed.
+    pub async fn change_email_with_code(
+        &self,
+        account: Id,
+        caller: Id,
+        email: &str,
+        code: &str,
+        verified: bool,
+    ) -> Result<Option<(HostAccount, SessionRevocation)>, HostError> {
+        self.replace_email_and_revoke(account, caller, email, Some(code), verified)
+            .await
+    }
+
+    /// Replaces one Account's email and ends every Session except the caller in
+    /// one write transaction, spending `code` first when the change needs proof.
+    async fn replace_email_and_revoke(
+        &self,
+        account: Id,
+        caller: Id,
+        email: &str,
+        code: Option<&str>,
+        verified: bool,
+    ) -> Result<Option<(HostAccount, SessionRevocation)>, HostError> {
+        let email = normalize_email(email)?;
+        let now = Timestamp::now().as_microseconds();
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let result = async {
+            let (idle, aged) = liveness_cutoffs(now);
+            let caller_live: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM sessions s JOIN accounts a ON a.id = s.account_id \
+                 WHERE s.id = ? AND s.account_id = ? AND a.status = 'active' \
+                 AND s.last_seen > ? AND s.created_at > ?",
+            )
+            .bind(caller.to_string())
+            .bind(account.to_string())
+            .bind(idle)
+            .bind(aged)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if caller_live.is_none() {
+                return Err(HostError::Invalid(
+                    "the session is no longer active".to_owned(),
+                ));
+            }
+            if let Some(code) = code {
+                let purpose = email_change_code_purpose(account);
+                if !verify_code_tx(&mut transaction, &purpose, &email, code, now).await? {
+                    return Ok(None);
+                }
+            }
+            let changed = sqlx::query(
+                "UPDATE accounts SET email = ?, \
+                 email_verified = CASE WHEN ? THEN 1 ELSE email_verified END \
+                 WHERE id = ?",
+            )
+            .bind(&email)
+            .bind(verified)
+            .bind(account.to_string())
+            .execute(&mut *transaction)
+            .await;
+            match changed {
+                Ok(changed) if changed.rows_affected() == 1 => {}
+                Ok(_) => return Ok(None),
+                Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                    return Err(HostError::EmailTaken);
+                }
+                Err(error) => return Err(error.into()),
+            }
+            let row = sqlx::query(accounts_query("WHERE id = ?"))
+                .bind(account.to_string())
+                .fetch_one(&mut *transaction)
+                .await?;
+            let updated = HostAccount::from_row(&row)?;
+            let removed: Vec<String> = sqlx::query_scalar(
+                "DELETE FROM sessions WHERE account_id = ? AND id <> ? RETURNING id",
+            )
+            .bind(account.to_string())
+            .bind(caller.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let sessions = removed
+                .into_iter()
+                .map(|id| {
+                    id.parse()
+                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "DELETE FROM space_sessions \
+                 WHERE account_id = ? AND host_session_id <> ? \
+                 RETURNING space_id, host_session_id",
+            )
+            .bind(account.to_string())
+            .bind(caller.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let credentials = parse_revocation_credentials(rows)?;
+            Ok(Some((
+                updated,
+                SessionRevocation {
+                    account_id: account,
+                    sessions,
+                    credentials,
+                },
+            )))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                transaction.commit().await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
                 Err(error)
             }
         }
@@ -5723,6 +5863,25 @@ impl HostBackend for SqliteHostStore {
             expected_old_hash,
             new_password_hash,
         ))
+    }
+    fn change_email<'a>(
+        &'a self,
+        account: Id,
+        caller: Id,
+        email: &'a str,
+        verified: bool,
+    ) -> BoxFuture<'a, Result<Option<(HostAccount, SessionRevocation)>, HostError>> {
+        Box::pin(self.change_email(account, caller, email, verified))
+    }
+    fn change_email_with_code<'a>(
+        &'a self,
+        account: Id,
+        caller: Id,
+        email: &'a str,
+        code: &'a str,
+        verified: bool,
+    ) -> BoxFuture<'a, Result<Option<(HostAccount, SessionRevocation)>, HostError>> {
+        Box::pin(self.change_email_with_code(account, caller, email, code, verified))
     }
     fn spaces_for_account(&self, account: Id) -> BoxFuture<'_, Result<Vec<HostSpace>, HostError>> {
         Box::pin(self.spaces_for_account(account))

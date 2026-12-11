@@ -376,6 +376,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
+  // Asks for the Account's email to change. A deployment with email delivery
+  // answers `{sent: true}` and a code goes to the new address; a deployment
+  // without it answers the updated Account, because there is no code to send.
+  requestEmailChange: (body: { email: string; password?: string; totp?: string }) =>
+    apiRequest<{ sent?: boolean; account?: HostAccount }>("/api/host/email/change/request", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  // Spends the code sent to the new address. The Space may answer 202 with
+  // `{notification: "pending"}` when ending the other Sessions is still in
+  // flight, so callers refresh the identity instead of reading the body.
+  confirmEmailChange: (body: { email: string; code: string }) =>
+    apiRequest<HostAccount | { notification: "pending" }>("/api/host/email/change/confirm", {
+      method: "POST",
+      body: JSON.stringify({ email: body.email, code: body.code }),
+    }),
   spaceInvitationLookup: (token: string) =>
     apiRequest<SpaceInvitationLookup>("/api/host/space-invitations/lookup", {
       method: "POST",

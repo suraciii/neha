@@ -1,5 +1,6 @@
-//! Account email: the one gateway client, the delivery path with diagnostics,
-//! and the localized text and HTML templates every Account message uses.
+//! Account email: the HTTP gateway client and native SMTP transport, the
+//! delivery path with diagnostics, and the localized text and HTML templates
+//! every Account message uses.
 //!
 //! Everything that can fail records the same `hosting.email.failed` event shape
 //! from [`log_failure`], and no diagnostic may carry a full recipient address, a
@@ -7,7 +8,14 @@
 
 use std::time::Duration;
 
+use lettre::message::{Mailbox, MultiPart, SinglePart};
+use lettre::transport::smtp::Error as SmtpError;
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Tls, TlsParameters};
+use lettre::{AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor};
 use serde_json::json;
+
+use super::{MailTransport, SmtpScheme, SmtpUrl};
 
 /// How long one send waits for the gateway.
 const MAIL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -106,7 +114,7 @@ impl std::fmt::Display for MailTestError {
 
 impl std::error::Error for MailTestError {}
 
-/// Posts one rendered message and retries a transient failure once.
+/// Delivers one rendered message and retries a transient failure once.
 ///
 /// A transport failure or a 5xx answer is retried once after a short delay; a
 /// 3xx or 4xx answer is terminal. The caller owns logging, so the same failure
@@ -117,35 +125,16 @@ pub(crate) async fn deliver(
     to: &str,
     message: &MailMessage,
 ) -> Result<(), MailFailure> {
-    let payload = json!({
-        "from": mailer.from,
-        "to": to,
-        "subject": message.subject,
-        "text": message.text,
-        "html": message.html,
-    });
     let mut attempt = 0;
     loop {
-        let mut request = http.post(&mailer.url).json(&payload);
-        if let Some(token) = mailer.token.as_deref().filter(|token| !token.is_empty()) {
-            request = request.bearer_auth(token);
-        }
-        let failure = match request.send().await {
-            Ok(response) if response.status().is_success() => return Ok(()),
-            Ok(response) => {
-                let status = response.status().as_u16();
-                let summary = provider_summary(response).await;
-                let detail = if summary.is_empty() {
-                    format!("mail gateway returned HTTP {status}")
-                } else {
-                    format!("mail gateway returned HTTP {status}: {summary}")
-                };
-                MailFailure::Status {
-                    status,
-                    detail: truncate_detail(&detail),
-                }
+        let failure = match &mailer.transport {
+            MailTransport::Http { url, token } => {
+                deliver_http(http, url, token.as_deref(), &mailer.from, to, message).await
             }
-            Err(error) => MailFailure::Transport(clean_detail(&error.without_url().to_string())),
+            MailTransport::Smtp(relay) => deliver_smtp(relay, &mailer.from, to, message).await,
+        };
+        let Some(failure) = failure else {
+            return Ok(());
         };
         if attempt > 0 || !failure.is_transient() {
             return Err(failure);
@@ -155,10 +144,179 @@ pub(crate) async fn deliver(
     }
 }
 
+/// Posts one rendered message to the JSON gateway.
+async fn deliver_http(
+    http: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    from: &str,
+    to: &str,
+    message: &MailMessage,
+) -> Option<MailFailure> {
+    let payload = json!({
+        "from": from,
+        "to": to,
+        "subject": message.subject,
+        "text": message.text,
+        "html": message.html,
+    });
+    let mut request = http.post(url).json(&payload);
+    if let Some(token) = token.filter(|token| !token.is_empty()) {
+        request = request.bearer_auth(token);
+    }
+    match request.send().await {
+        Ok(response) if response.status().is_success() => None,
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let summary = provider_summary(response).await;
+            let detail = if summary.is_empty() {
+                format!("mail gateway returned HTTP {status}")
+            } else {
+                format!("mail gateway returned HTTP {status}: {summary}")
+            };
+            Some(MailFailure::Status {
+                status,
+                detail: truncate_detail(&detail),
+            })
+        }
+        Err(error) => Some(MailFailure::Transport(clean_detail(
+            &error.without_url().to_string(),
+        ))),
+    }
+}
+
+/// Sends one rendered message through the parsed relay.
+///
+/// A relay reply keeps the gateway's shape: a 5xx answer is retried once, a 4xx
+/// answer is terminal under the deployment's retry rule, and a connection,
+/// DNS, or TLS error is a transport failure. Building the transport and the
+/// message first keeps a configuration error out of the wire conversation.
+async fn deliver_smtp(
+    relay: &SmtpUrl,
+    from: &str,
+    to: &str,
+    message: &MailMessage,
+) -> Option<MailFailure> {
+    let envelope = match smtp_message(from, to, message) {
+        Ok(envelope) => envelope,
+        Err(detail) => return Some(MailFailure::Transport(detail)),
+    };
+    let transport = match smtp_transport(relay) {
+        Ok(transport) => transport,
+        Err(detail) => return Some(MailFailure::Transport(detail)),
+    };
+    let result = transport.send(envelope).await;
+    // One delivery owns its transport: close the pooled connection so the relay
+    // reads a completed conversation instead of a dropped socket.
+    transport.shutdown().await;
+    match result {
+        Ok(_) => None,
+        Err(error) => Some(smtp_failure(&error)),
+    }
+}
+
+/// Parses one configured From value the way the SMTP transport needs it.
+///
+/// The HTTP gateway accepts the raw string; SMTP needs one mailbox, so a
+/// display name, an address, and no CR/LF character are required.
+pub(crate) fn smtp_from(from: &str) -> Result<Mailbox, String> {
+    let from = from.trim();
+    if from.is_empty()
+        || from
+            .chars()
+            .any(|character| matches!(character, '\r' | '\n'))
+    {
+        return Err("the email From address is not valid".to_owned());
+    }
+    from.parse::<Mailbox>()
+        .map_err(|_| "the email From address is not valid".to_owned())
+}
+
+/// Renders the same subject and text and HTML parts the JSON gateway receives
+/// as one alternative MIME message with a generated Message-ID.
+fn smtp_message(from: &str, to: &str, message: &MailMessage) -> Result<Message, String> {
+    let from = smtp_from(from)?;
+    let to: Mailbox = to
+        .parse()
+        .map_err(|_| "the email recipient is not valid".to_owned())?;
+    let body = MultiPart::alternative()
+        .singlepart(SinglePart::plain(message.text.clone()))
+        .singlepart(SinglePart::html(message.html.clone()));
+    // lettre adds `Date`; the generated `Message-ID` names `localhost` because
+    // the `hostname` feature is off, which relays accept as informational.
+    Message::builder()
+        .from(from)
+        .to(to)
+        .subject(message.subject.clone())
+        .message_id(None)
+        .multipart(body)
+        .map_err(|_| "the email message is not valid".to_owned())
+}
+
+/// Builds the relay client for one delivery.
+fn smtp_transport(relay: &SmtpUrl) -> Result<AsyncSmtpTransport<Tokio1Executor>, String> {
+    let builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&relay.host)
+        .port(relay.port)
+        .timeout(Some(MAIL_TIMEOUT));
+    let builder = match relay.scheme {
+        SmtpScheme::ImplicitTls => builder.tls(Tls::Wrapper(smtp_tls_parameters(&relay.host)?)),
+        // Required, never opportunistic: a relay that cannot upgrade must fail
+        // before it sees any credential or message.
+        SmtpScheme::StartTls => builder.tls(Tls::Required(smtp_tls_parameters(&relay.host)?)),
+        SmtpScheme::Plaintext => builder.tls(Tls::None),
+    };
+    let builder = match (&relay.username, &relay.password) {
+        (Some(username), Some(password)) => {
+            builder.credentials(Credentials::new(username.clone(), password.clone()))
+        }
+        _ => builder,
+    };
+    Ok(builder.build())
+}
+
+/// Validates the relay host against the webpki roots the transport trusts.
+fn smtp_tls_parameters(host: &str) -> Result<TlsParameters, String> {
+    TlsParameters::new(host.to_owned()).map_err(|_| "the SMTP TLS setup is not valid".to_owned())
+}
+
+/// Maps one lettre failure onto the gateway's `MailFailure` shape.
+///
+/// Only the relay's reply code and a scrubbed one-line message survive: the
+/// server's text may echo the recipient or the message, and neither may reach
+/// a log line or an Operator's answer.
+fn smtp_failure(error: &SmtpError) -> MailFailure {
+    let Some(code) = error.status() else {
+        return MailFailure::Transport(smtp_detail(error));
+    };
+    let status = u16::from(code);
+    let summary = smtp_detail(error);
+    let detail = if summary.is_empty() {
+        format!("mail relay returned SMTP {status}")
+    } else {
+        format!("mail relay returned SMTP {status}: {summary}")
+    };
+    MailFailure::Status {
+        status,
+        detail: truncate_detail(&detail),
+    }
+}
+
+/// The relay's own one-line text, with no other part of the conversation.
+fn smtp_detail(error: &SmtpError) -> String {
+    let message = std::error::Error::source(error)
+        .map(std::string::ToString::to_string)
+        .unwrap_or_default();
+    if message.is_empty() {
+        return clean_detail(&error.to_string());
+    }
+    clean_detail(&message)
+}
+
 /// Records one failed delivery in the one shape every purpose shares.
 ///
 /// `code` and `token` are the request's own secrets: a gateway that echoes the
-/// rejected request must not put them into a log line.
+/// rejected request must not put them into a log line. For SMTP, `token` is the
+/// relay password (`Mailer::secret`).
 pub(crate) fn log_failure(
     purpose: MailPurpose,
     to: &str,

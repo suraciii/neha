@@ -569,7 +569,7 @@ impl ControlPlane {
             .ok_or_else(|| HostingError::Message(EMAIL_UNCONFIGURED.to_owned()))?;
         let message = mail::code_message(purpose, locale, &self.config.domain, code);
         if let Err(failure) = mail::deliver(&self.mail_http, mailer, to, &message).await {
-            mail::log_failure(purpose, to, Some(code), mailer.token.as_deref(), &failure);
+            mail::log_failure(purpose, to, Some(code), mailer.secret(), &failure);
             return Err(HostingError::Message(
                 "the email could not be sent".to_owned(),
             ));
@@ -596,21 +596,10 @@ impl ControlPlane {
         match mail::deliver(&self.mail_http, mailer, &email, &message).await {
             Ok(()) => Ok(()),
             Err(failure) => {
-                mail::log_failure(
-                    MailPurpose::Test,
-                    &email,
-                    None,
-                    mailer.token.as_deref(),
-                    &failure,
-                );
+                mail::log_failure(MailPurpose::Test, &email, None, mailer.secret(), &failure);
                 Err(mail::MailTestError::Gateway {
                     status: failure.status(),
-                    detail: mail::redact_secrets(
-                        failure.detail(),
-                        &email,
-                        None,
-                        mailer.token.as_deref(),
-                    ),
+                    detail: mail::redact_secrets(failure.detail(), &email, None, mailer.secret()),
                 })
             }
         }

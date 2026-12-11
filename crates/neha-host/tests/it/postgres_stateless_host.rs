@@ -276,11 +276,7 @@ impl MailServer {
     }
 
     fn mailer(&self) -> Mailer {
-        Mailer {
-            url: format!("{}/send", self.base),
-            token: None,
-            from: "neha@example.com".to_owned(),
-        }
+        Mailer::http(format!("{}/send", self.base), None, "neha@example.com")
     }
 
     fn last_code(&self) -> String {
