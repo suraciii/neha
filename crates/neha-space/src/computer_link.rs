@@ -197,6 +197,11 @@ type Pending = oneshot::Sender<Answer>;
 pub struct ComputerLink {
     /// The Computer this channel serves.
     pub computer: Id,
+    /// The channel version this Computer negotiated in its Hello.
+    ///
+    /// A run uses it to refuse an action that needs a credential the
+    /// Computer's protocol cannot deliver, before the Vault use is recorded.
+    version: u32,
     /// Screen observations belong to this connection. A replaced channel can
     /// only update its own observations.
     screen: Mutex<ScreenDeclaration>,
@@ -284,13 +289,19 @@ impl PictureBytes {
 
 impl ComputerLink {
     /// Builds a link over a frame writer.
-    fn new(computer: Id, frames: mpsc::Sender<HostFrame>, mut screen: ScreenDeclaration) -> Self {
+    fn new(
+        computer: Id,
+        version: u32,
+        frames: mpsc::Sender<HostFrame>,
+        mut screen: ScreenDeclaration,
+    ) -> Self {
         screen.restrict_control(screen.requires_macos_permissions());
         let (closer, _) = watch::channel(false);
         let (writer_stopped, _) = watch::channel(false);
 
         Self {
             computer,
+            version,
             screen: Mutex::new(screen),
             local_viewers: AtomicU32::new(0),
             frames,
@@ -304,6 +315,12 @@ impl ComputerLink {
 
     pub(crate) fn declared_screen(&self) -> Option<bool> {
         self.screen.lock().expect("computer screen lock").available
+    }
+
+    /// Returns the channel version this Computer negotiated in its Hello.
+    #[must_use]
+    pub fn channel_version(&self) -> u32 {
+        self.version
     }
 
     pub(crate) fn supports_local_viewing(&self) -> bool {
@@ -929,6 +946,14 @@ impl ComputerLinks {
             .cloned()
     }
 
+    /// Returns the channel version a live Computer negotiated, when it is up.
+    ///
+    /// A Computer with no live channel has no negotiated version.
+    #[must_use]
+    pub fn channel_version(&self, computer: Id) -> Option<u32> {
+        self.link(computer).map(|link| link.channel_version())
+    }
+
     /// Returns the access capabilities the Computer last declared.
     #[must_use]
     pub fn access_capabilities(&self, computer: Id) -> Option<AccessCapabilities> {
@@ -999,6 +1024,10 @@ impl ComputerLinks {
     }
 
     /// Registers a Computer's new channel and the origin it reaches.
+    ///
+    /// The link records this Space's current channel version. A test or a
+    /// lower-level caller that negotiates an older version uses
+    /// [`connect_with_version`](Self::connect_with_version) instead.
     pub fn connect_with_origin(
         &self,
         computer: Id,
@@ -1007,6 +1036,34 @@ impl ComputerLinks {
         origin: Option<String>,
         read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
         screen: ScreenDeclaration,
+    ) -> Arc<ComputerLink> {
+        self.connect_with_version(
+            computer,
+            frames,
+            access,
+            origin,
+            read_isolation,
+            screen,
+            neha_computer::channel::CHANNEL_VERSION,
+        )
+    }
+
+    /// Registers a Computer's new channel, the origin it reaches, and the
+    /// channel version its Hello negotiated.
+    ///
+    /// The negotiated version decides which frames and fields the writer may
+    /// send, and lets a run refuse an action whose Vault file credential the
+    /// Computer cannot receive.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_with_version(
+        &self,
+        computer: Id,
+        frames: mpsc::Sender<HostFrame>,
+        access: AccessCapabilities,
+        origin: Option<String>,
+        read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
+        screen: ScreenDeclaration,
+        version: u32,
     ) -> Arc<ComputerLink> {
         self.access
             .lock()
@@ -1040,7 +1097,7 @@ impl ComputerLinks {
                     .remove(&computer);
             }
         }
-        let link = Arc::new(ComputerLink::new(computer, frames, screen));
+        let link = Arc::new(ComputerLink::new(computer, version, frames, screen));
         let replaced = self
             .links
             .lock()
@@ -1174,7 +1231,9 @@ mod tests {
     use neha_computer::{Action, ActionStatus, ToolOutput};
     use tokio::sync::mpsc;
 
-    use super::{Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, OFFLINE, answer};
+    use super::{
+        Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, OFFLINE, ScreenDeclaration, answer,
+    };
 
     fn connected() -> (
         ComputerLinks,
@@ -1188,6 +1247,48 @@ mod tests {
         let link = links.connect(computer, frames, super::AccessCapabilities::SUPPORTED);
 
         (links, computer, link, outgoing)
+    }
+
+    #[test]
+    fn a_link_records_the_channel_version_it_negotiated() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        assert_eq!(
+            links.channel_version(computer),
+            None,
+            "a Computer with no channel negotiates no version"
+        );
+
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let current = links.connect(computer, frames, super::AccessCapabilities::SUPPORTED);
+        assert_eq!(
+            current.channel_version(),
+            neha_computer::channel::CHANNEL_VERSION
+        );
+        assert_eq!(
+            links.channel_version(computer),
+            Some(neha_computer::channel::CHANNEL_VERSION)
+        );
+
+        // A previous-version Computer keeps the version its Hello negotiated.
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let older = links.connect_with_version(
+            computer,
+            frames,
+            super::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            neha_computer::channel::CANCEL_VERSION,
+        );
+        assert_eq!(
+            older.channel_version(),
+            neha_computer::channel::CANCEL_VERSION
+        );
+        assert_eq!(
+            links.channel_version(computer),
+            Some(neha_computer::channel::CANCEL_VERSION)
+        );
     }
 
     #[test]

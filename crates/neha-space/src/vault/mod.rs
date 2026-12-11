@@ -546,7 +546,8 @@ pub(super) async fn read_selected_vault_value_bounded(
 /// still arrive, and the action runs. The unreadable entries are named so a
 /// strict caller can refuse value-free; no value or failure text is returned. An
 /// entry the User removed or a Bot may no longer use is unavailable, not
-/// unreadable.
+/// unreadable, and an entry whose schema cannot derive distinct delivery names
+/// is left out too rather than failing the entries that can arrive.
 pub(super) async fn secret_environment(
     store: &Store,
     state: crate::state::StateRef<'_>,
@@ -569,8 +570,20 @@ pub(super) async fn secret_environment(
         // A name the Vault accepted derives its variables: the name's
         // alphabet and the reserved-name rule were checked before the entry
         // was saved.
-        let variables = entry_variables(&name, schema.as_ref())
-            .map_err(|error| format!("the Vault entry \"{name}\" cannot be delivered: {error}"))?;
+        let Ok(variables) = entry_variables(&name, schema.as_ref()) else {
+            // A record written before the rule could hold an entry whose
+            // schema declares two fields under one delivery name. That entry
+            // cannot be delivered, but it must not stop the entries that can:
+            // leave it out and keep the rest, values and scrubber alike.
+            tracing::warn!(
+                target: "neha::vault",
+                event = "vault.fail",
+                entry = %selected.entry,
+                name = %name,
+                "cannot derive a Vault entry's delivery variables; leaving it out of the delivery"
+            );
+            continue;
+        };
         match read_selected_vault_value(
             store,
             state,

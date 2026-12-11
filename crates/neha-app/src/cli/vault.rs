@@ -46,7 +46,8 @@ pub(super) enum VaultCommand {
     ///
     /// The single value comes from `NEHA_VAULT_VALUE` or a prompt that hides
     /// the input at a terminal; a structured entry's secret fields come from
-    /// `--secret-file` or hidden prompts. Neither is ever an argument.
+    /// `--secret-file` or hidden prompts. An optional secret field is cleared
+    /// with `--clear-secret`. A secret value is never an argument.
     Replace(VaultReplaceArgs),
     /// Remove one of your Vault entries.
     Remove {
@@ -97,6 +98,9 @@ pub(super) struct VaultSetArgs {
     /// Offer the entry to every Bot.
     #[arg(long = "all-bots", conflicts_with = "bot")]
     all_bots: bool,
+    /// Offer the entry to no Bot.
+    #[arg(long = "no-bots", conflicts_with_all = ["all_bots", "bot"])]
+    no_bots: bool,
     /// Offer the entry to this Bot, repeatable; replaces the recorded list.
     #[arg(long = "bot", value_name = "BOT")]
     bot: Vec<Id>,
@@ -116,9 +120,15 @@ pub(super) struct VaultEditArgs {
     /// Change one non-secret field, as KEY=VALUE; repeatable.
     #[arg(long = "field", value_name = "KEY=VALUE")]
     field: Vec<String>,
+    /// Clear one optional non-secret field, as KEY; repeatable.
+    #[arg(long = "clear-field", value_name = "KEY")]
+    clear_field: Vec<String>,
     /// Offer the entry to every Bot.
     #[arg(long = "all-bots", conflicts_with = "bot")]
     all_bots: bool,
+    /// Offer the entry to no Bot.
+    #[arg(long = "no-bots", conflicts_with_all = ["all_bots", "bot"])]
+    no_bots: bool,
     /// Offer the entry to this Bot, repeatable; replaces the recorded list.
     #[arg(long = "bot", value_name = "BOT")]
     bot: Vec<Id>,
@@ -133,6 +143,10 @@ pub(super) struct VaultReplaceArgs {
     /// content is never printed. A single-value entry names `value`.
     #[arg(long = "secret-file", value_name = "KEY=PATH")]
     secret_file: Vec<String>,
+    /// Clear one optional secret field, as KEY; repeatable. An entry keeps at
+    /// least one secret value.
+    #[arg(long = "clear-secret", value_name = "KEY")]
+    clear_secret: Vec<String>,
 }
 
 /// The parameters of `neha vault submit`.
@@ -278,9 +292,11 @@ fn vault_set_name(names: &[String]) -> Result<(String, VaultKind)> {
 }
 
 /// The Bots a set or edit names, or `None` to keep the recorded list.
-fn vault_bots(all_bots: bool, bots: Vec<Id>) -> Option<VaultBots> {
+fn vault_bots(all_bots: bool, no_bots: bool, bots: Vec<Id>) -> Option<VaultBots> {
     if all_bots {
         Some(VaultBots::All)
+    } else if no_bots {
+        Some(VaultBots::Chosen(Vec::new()))
     } else if bots.is_empty() {
         None
     } else {
@@ -303,7 +319,7 @@ fn vault_set(args: VaultSetArgs, interactive: bool) -> Result<(String, VaultSet)
     };
     let (name, kind) = vault_set_name(&args.names)?;
     let schema = vault_schema(template, args.schema_file.as_deref())?;
-    let bots = vault_bots(args.all_bots, args.bot);
+    let bots = vault_bots(args.all_bots, args.no_bots, args.bot);
     let field_pairs = parse_pairs(&args.field, "--field")?;
     let secret_pairs = parse_pairs(&args.secret_file, "--secret-file")?;
 
@@ -330,7 +346,10 @@ fn vault_set(args: VaultSetArgs, interactive: bool) -> Result<(String, VaultSet)
         ));
     }
 
-    let mut public = public_values(&schema, &field_pairs)?;
+    let mut public = schema_defaults(&schema);
+    for (key, value) in public_values(&schema, &field_pairs)? {
+        public.insert(key, value);
+    }
     let mut secret_texts = secret_values(&schema, &secret_pairs)?;
     fill_missing_public(&schema, &mut public, interactive)?;
     fill_missing_secrets(&schema, &mut secret_texts, interactive)?;
@@ -425,6 +444,56 @@ fn public_values(
     Ok(values)
 }
 
+/// The non-secret values a schema's fields start from.
+///
+/// A default is a value the entry stores, not only text a form shows, so a
+/// save and a submit materialize every default the command did not override.
+fn schema_defaults(schema: &VaultSchema) -> BTreeMap<String, serde_json::Value> {
+    schema
+        .fields
+        .iter()
+        .filter(|field| !field.secret)
+        .filter_map(|field| {
+            field
+                .default
+                .clone()
+                .map(|value| (field.key.clone(), value))
+        })
+        .collect()
+}
+
+/// Builds the public-value patch one edit sends.
+///
+/// A `--field` sets a value and a `--clear-field` removes an optional one;
+/// clearing a required or a secret field is refused before anything is sent.
+fn public_patch(
+    schema: &VaultSchema,
+    pairs: &[(String, String)],
+    clear: &[String],
+) -> Result<BTreeMap<String, serde_json::Value>> {
+    let mut values = public_values(schema, pairs)?;
+    let mut cleared = std::collections::BTreeSet::new();
+    for key in clear {
+        let field = schema.field(key).ok_or_else(|| {
+            anyhow!("the Vault schema has no field {key:?}; its fields are named by its template")
+        })?;
+        if field.secret {
+            bail!("the Vault field {key:?} is secret; clear it with --clear-secret");
+        }
+        if schema.required.contains(key) {
+            bail!("the Vault field {key:?} is required, so it cannot be cleared");
+        }
+        if !cleared.insert(key.as_str()) {
+            bail!("the Vault field {key:?} is cleared once");
+        }
+        if values.contains_key(key) {
+            bail!("the Vault field {key:?} is named by both --field and --clear-field");
+        }
+        values.insert(key.clone(), serde_json::Value::Null);
+    }
+    Ok(values)
+}
+
 /// Converts one `--field` text into the JSON value its field's type names.
 fn public_value(key: &str, field: &VaultFieldSpec, text: &str) -> Result<serde_json::Value> {
     Ok(match field.field_type {
@@ -463,22 +532,60 @@ fn secret_values(
         if !field.secret {
             bail!("the Vault field {key:?} is not secret; give it with --field {key}=<value>");
         }
-        let text = secret_file_text(path)?;
-        // A single-line secret written with a trailing newline (as `echo`
-        // does) is stored without it; a multiline secret keeps every byte.
-        let text = if field.is_file() {
-            text
-        } else {
-            text.trim_end_matches(['\r', '\n']).to_owned()
-        };
-        if text.is_empty() {
-            bail!("the secret file for {key:?} holds no value");
-        }
+        let text = read_secret_file(key, field, path)?;
         if values.insert(key.clone(), text).is_some() {
             bail!("the Vault field {key:?} is named once");
         }
     }
     Ok(values)
+}
+
+/// Adds the secret fields one replacement clears to the values its files name.
+///
+/// An empty value clears an optional secret; the Space refuses a replacement
+/// that would leave the entry without one.
+fn clear_secret_values(
+    schema: &VaultSchema,
+    values: &mut BTreeMap<String, String>,
+    clear: &[String],
+) -> Result<()> {
+    let mut cleared = std::collections::BTreeSet::new();
+    for key in clear {
+        let field = schema.field(key).ok_or_else(|| {
+            anyhow!("the Vault schema has no field {key:?}; its fields are named by its template")
+        })?;
+        if !field.secret {
+            bail!("the Vault field {key:?} is not secret; clear it with --clear-field");
+        }
+        if schema.required.contains(key) {
+            bail!("the Vault field {key:?} is required, so it cannot be cleared");
+        }
+        if !cleared.insert(key.as_str()) {
+            bail!("the Vault field {key:?} is cleared once");
+        }
+        if values.contains_key(key) {
+            bail!("the Vault field {key:?} is named by both --secret-file and --clear-secret");
+        }
+        values.insert(key.clone(), String::new());
+    }
+    Ok(())
+}
+
+/// Reads one secret field from a file, without ever printing its content.
+///
+/// A single-line secret written with a trailing newline (as `echo` does) is
+/// stored without it; a multiline secret keeps every byte.
+fn read_secret_file(key: &str, field: &VaultFieldSpec, path: &str) -> Result<String> {
+    let text = secret_file_text(path)?;
+    let text = if field.is_file() {
+        text
+    } else {
+        text.trim_end_matches(['\r', '\n']).to_owned()
+    };
+    if text.is_empty() {
+        bail!("the secret file for {key:?} holds no value");
+    }
+    Ok(text)
 }
 
 /// Reads one secret file as UTF-8 text, without ever printing its content.
@@ -534,9 +641,10 @@ fn fill_missing_public(
 /// Fills the secret fields no `--secret-file` named.
 ///
 /// A single-value secret also accepts `NEHA_VAULT_VALUE`, the environment
-/// source a script has always used. A terminal asks for each remaining secret
-/// with hidden input; without one, the command refuses and names the file
-/// option instead of reading nothing.
+/// source a script has always used. A terminal asks for each remaining secret:
+/// a single-line secret hides the input, and a multiline one asks for a file
+/// path because it is delivered to an action as a file. Without a terminal,
+/// the command refuses and names the file option instead of reading nothing.
 fn fill_missing_secrets(
     schema: &VaultSchema,
     values: &mut BTreeMap<String, String>,
@@ -554,16 +662,17 @@ fn fill_missing_secrets(
                 continue;
             }
             let required = schema.required.iter().any(|required| required == key);
-            let prompt = format!(
-                "{} ({key}{}): ",
-                field.title,
-                if required {
-                    ", required"
-                } else {
-                    ", leave it empty to skip"
-                }
-            );
-            if let Some(value) = prompt_vault_value(&prompt)? {
+            let hint = if required {
+                ", required"
+            } else {
+                ", leave it empty to skip"
+            };
+            let prompt = if field.is_file() {
+                format!("File path for {} ({key}{hint}): ", field.title)
+            } else {
+                format!("{} ({key}{hint}): ", field.title)
+            };
+            if let Some(value) = prompt_secret(field, &prompt)? {
                 values.insert(key.to_owned(), value);
             }
         }
@@ -595,13 +704,30 @@ fn fill_missing_secrets(
 
 /// Asks for one non-secret field at a terminal.
 fn prompt_public_value(key: &str, field: &VaultFieldSpec) -> Result<Option<String>> {
+    prompt_line(&format!("{} ({key}): ", field.title))
+}
+
+/// Asks for one secret field at a terminal.
+///
+/// A multiline secret is delivered to an action as a file, so the User names
+/// the file that holds it instead of pasting it into a single-line hidden
+/// prompt that would keep only its first line. Every other secret is hidden.
+fn prompt_secret(field: &VaultFieldSpec, prompt: &str) -> Result<Option<String>> {
+    if !field.is_file() {
+        return prompt_vault_value(prompt);
+    }
+    let Some(path) = prompt_line(prompt)? else {
+        return Ok(None);
+    };
+
+    read_secret_file(&field.key, field, &path).map(Some)
+}
+
+/// Writes one prompt and reads one line from the terminal.
+fn prompt_line(prompt: &str) -> Result<Option<String>> {
     use std::io::Write as _;
 
-    let hint = match &field.default {
-        Some(default) => format!(" [{}]", public_value_text(default)),
-        None => String::new(),
-    };
-    print!("{} ({key}){hint}: ", field.title);
+    print!("{prompt}");
     std::io::stdout()
         .flush()
         .context("cannot write the Vault prompt")?;
@@ -624,18 +750,22 @@ fn vault_edit(
     hint: Option<String>,
     values: Option<BTreeMap<String, serde_json::Value>>,
     all_bots: bool,
+    no_bots: bool,
     bot: Vec<Id>,
 ) -> Result<VaultUpdate> {
-    if label.is_none() && hint.is_none() && values.is_none() && !all_bots && bot.is_empty() {
-        bail!("a Vault edit changes --label, --hint, --field, --all-bots, or --bot");
+    if label.is_none()
+        && hint.is_none()
+        && values.is_none()
+        && !all_bots
+        && !no_bots
+        && bot.is_empty()
+    {
+        bail!(
+            "a Vault edit changes --label, --hint, --field, --clear-field, --all-bots, \
+             --no-bots, or --bot"
+        );
     }
-    let bots = if all_bots {
-        Some(VaultBots::All)
-    } else if bot.is_empty() {
-        None
-    } else {
-        Some(VaultBots::Chosen(bot))
-    };
+    let bots = vault_bots(all_bots, no_bots, bot);
 
     Ok(VaultUpdate {
         entry,
@@ -653,7 +783,7 @@ fn vault_edit(
 /// writer is refused instead of overwriting the newer list.
 async fn vault_update(credential: &Credential, args: VaultEditArgs) -> Result<VaultUpdate> {
     let entry = vault_entry_view(credential, args.entry).await?;
-    let values = if args.field.is_empty() {
+    let values = if args.field.is_empty() && args.clear_field.is_empty() {
         None
     } else {
         let schema = entry_schema(&entry).with_context(|| {
@@ -662,7 +792,11 @@ async fn vault_update(credential: &Credential, args: VaultEditArgs) -> Result<Va
                 args.entry
             )
         })?;
-        let values = public_values(&schema, &parse_pairs(&args.field, "--field")?)?;
+        let values = public_patch(
+            &schema,
+            &parse_pairs(&args.field, "--field")?,
+            &args.clear_field,
+        )?;
         schema
             .check_public_patch(&values)
             .map_err(|error| anyhow!("{error}"))?;
@@ -675,6 +809,7 @@ async fn vault_update(credential: &Credential, args: VaultEditArgs) -> Result<Va
         args.hint,
         values,
         args.all_bots,
+        args.no_bots,
         args.bot,
     )?;
     update.expected_bots = Some(entry.bots.clone());
@@ -709,6 +844,7 @@ async fn vault_replace(credential: &Credential, args: VaultReplaceArgs) -> Resul
     let label = visible_text(&entry.label);
     let name = visible_text(&entry.name);
     let pairs = parse_pairs(&args.secret_file, "--secret-file")?;
+    let clear = args.clear_secret;
     let schema = entry_schema(&entry);
     let interactive = interactive_input();
     // Only a record written before templates existed holds the legacy single
@@ -716,6 +852,12 @@ async fn vault_replace(credential: &Credential, args: VaultReplaceArgs) -> Resul
     let legacy = entry.template.is_none() && entry.schema.is_none();
 
     if legacy {
+        if !clear.is_empty() {
+            bail!(
+                "Vault entry {} holds a single value; it has no secret field to clear",
+                args.entry
+            );
+        }
         let value = if pairs.is_empty() {
             // Name the entry in the prompt: a value is written once, and the
             // User checks which entry receives it before typing it.
@@ -742,7 +884,15 @@ async fn vault_replace(credential: &Credential, args: VaultReplaceArgs) -> Resul
     }
 
     let schema = schema.expect("a structured entry names its schema");
+    if schema.is_single_value() && !clear.is_empty() {
+        bail!(
+            "Vault entry {} holds a single value; replace it with `--secret-file value=<path>` \
+             or NEHA_VAULT_VALUE",
+            args.entry
+        );
+    }
     let mut secret_texts = secret_values(&schema, &pairs)?;
+    clear_secret_values(&schema, &mut secret_texts, &clear)?;
     if schema.is_single_value() {
         // The one secret keeps the environment source a script has always
         // used; a hidden prompt fills it at a terminal.
@@ -752,8 +902,15 @@ async fn vault_replace(credential: &Credential, args: VaultReplaceArgs) -> Resul
             if secret_texts.contains_key(key) {
                 continue;
             }
-            let prompt = format!("New {} ({key}; leave it empty to keep it): ", field.title);
-            if let Some(value) = prompt_vault_value(&prompt)? {
+            let prompt = if field.is_file() {
+                format!(
+                    "New file path for {} ({key}; leave it empty to keep it): ",
+                    field.title
+                )
+            } else {
+                format!("New {} ({key}; leave it empty to keep it): ", field.title)
+            };
+            if let Some(value) = prompt_secret(field, &prompt)? {
                 secret_texts.insert(key.to_owned(), value);
             }
         }
@@ -854,10 +1011,7 @@ async fn vault_submit(credential: &Credential, args: VaultSubmitArgs) -> Result<
         );
     };
 
-    let mut values = card.defaults().cloned().unwrap_or_default();
-    for (key, value) in public_values(&schema, &field_pairs)? {
-        values.insert(key, value);
-    }
+    let mut values = submit_values(&schema, card.defaults(), &field_pairs)?;
     let interactive = interactive_input();
     fill_missing_public(&schema, &mut values, interactive)?;
     let mut secret_texts = secret_values(&schema, &secret_pairs)?;
@@ -880,6 +1034,27 @@ async fn vault_submit(credential: &Credential, args: VaultSubmitArgs) -> Result<
         grant: None,
         ephemeral: args.ephemeral,
     }))
+}
+
+/// The public values one answer starts from.
+///
+/// The card shows its own defaults over the schema's, and an explicit
+/// `--field` over both, so the answer carries exactly what the User saw.
+fn submit_values(
+    schema: &VaultSchema,
+    card_defaults: Option<&BTreeMap<String, serde_json::Value>>,
+    pairs: &[(String, String)],
+) -> Result<BTreeMap<String, serde_json::Value>> {
+    let mut values = schema_defaults(schema);
+    if let Some(defaults) = card_defaults {
+        for (key, value) in defaults {
+            values.insert(key.clone(), value.clone());
+        }
+    }
+    for (key, value) in public_values(schema, pairs)? {
+        values.insert(key, value);
+    }
+    Ok(values)
 }
 
 /// The one value a legacy credential request takes.
@@ -1019,6 +1194,7 @@ fn vault_last_used_label(last_used: Option<&VaultUse>) -> String {
 fn vault_bots_label(bots: &VaultBots) -> String {
     match bots {
         VaultBots::All => "bots all".to_owned(),
+        VaultBots::Chosen(bots) if bots.is_empty() => "bots none".to_owned(),
         VaultBots::Chosen(bots) => format!(
             "bots {}",
             bots.iter()
@@ -1104,9 +1280,11 @@ mod tests {
 
     use super::super::{Cli, Top};
     use super::{
-        VaultCommand, VaultSetArgs, accept_vault_kind, parse_pairs, parse_vault_kind,
-        parse_vault_template, public_value, public_values, vault_edit, vault_entry_row,
-        vault_request_row, vault_schema, vault_set, vault_submit_value,
+        VaultCommand, VaultSetArgs, accept_vault_kind, clear_secret_values, parse_pairs,
+        parse_vault_kind, parse_vault_template, public_patch, public_value, public_values,
+        read_secret_file, schema_defaults, secret_values, submit_values, vault_bots,
+        vault_bots_label, vault_edit, vault_entry_row, vault_request_row, vault_schema, vault_set,
+        vault_submit_value,
     };
     use neha::surface::VaultUpdate;
     use neha::vault::{VaultBots, VaultKind};
@@ -1300,6 +1478,8 @@ mod tests {
             "Deploy key v2",
             "--field",
             "host=10.0.1.6",
+            "--clear-field",
+            "port",
         ]) {
             Top::Vault {
                 command:
@@ -1308,7 +1488,9 @@ mod tests {
                         label,
                         hint,
                         field,
+                        clear_field,
                         all_bots,
+                        no_bots,
                         bot,
                     }),
             } => {
@@ -1316,18 +1498,31 @@ mod tests {
                 assert_eq!(label.as_deref(), Some("Deploy key v2"));
                 assert!(hint.is_none(), "an unnamed hint stays");
                 assert_eq!(field, ["host=10.0.1.6"]);
+                assert_eq!(clear_field, ["port"]);
                 assert!(!all_bots, "the Bots are not named");
+                assert!(!no_bots, "the Bots are not named");
                 assert!(bot.is_empty(), "the Bots are not named");
             }
             _ => panic!("vault edit did not parse its contract shape"),
         }
-        match parse(&["vault", "replace", &entry.to_string()]) {
+        match parse(&[
+            "vault",
+            "replace",
+            &entry.to_string(),
+            "--clear-secret",
+            "passphrase",
+        ]) {
             Top::Vault {
                 command:
                     VaultCommand::Replace(super::VaultReplaceArgs {
-                        entry: replaced, ..
+                        entry: replaced,
+                        clear_secret,
+                        ..
                     }),
-            } => assert_eq!(replaced, entry),
+            } => {
+                assert_eq!(replaced, entry);
+                assert_eq!(clear_secret, ["passphrase"]);
+            }
             _ => panic!("vault replace did not parse"),
         }
         match parse(&["vault", "remove", &entry.to_string()]) {
@@ -1364,6 +1559,83 @@ mod tests {
             .is_err(),
             "--all-bots and --bot contradict each other"
         );
+        // `--no-bots` names the empty list, so it contradicts both.
+        for arguments in [
+            vec![
+                "neha",
+                "vault",
+                "set",
+                "site-api-key",
+                "--label",
+                "Deploy key",
+                "--hint",
+                "Use it",
+                "--no-bots",
+                "--all-bots",
+            ],
+            vec![
+                "neha",
+                "vault",
+                "set",
+                "site-api-key",
+                "--label",
+                "Deploy key",
+                "--hint",
+                "Use it",
+                "--no-bots",
+                "--bot",
+                &bot.to_string(),
+            ],
+            vec![
+                "neha",
+                "vault",
+                "edit",
+                &entry.to_string(),
+                "--no-bots",
+                "--all-bots",
+            ],
+            vec![
+                "neha",
+                "vault",
+                "edit",
+                &entry.to_string(),
+                "--no-bots",
+                "--bot",
+                &bot.to_string(),
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(arguments).is_err(),
+                "--no-bots contradicts --all-bots and --bot"
+            );
+        }
+        match parse(&[
+            "vault",
+            "set",
+            "site-api-key",
+            "--label",
+            "Deploy key",
+            "--hint",
+            "Use it",
+            "--no-bots",
+        ]) {
+            Top::Vault {
+                command: VaultCommand::Set(VaultSetArgs { no_bots, bot, .. }),
+            } => {
+                assert!(no_bots, "--no-bots parses");
+                assert!(bot.is_empty(), "no Bot is named");
+            }
+            _ => panic!("vault set did not parse --no-bots"),
+        }
+        match parse(&["vault", "edit", &entry.to_string(), "--no-bots"]) {
+            Top::Vault {
+                command: VaultCommand::Edit(super::VaultEditArgs { no_bots, bot, .. }),
+            } => {
+                assert!(no_bots, "--no-bots parses");
+                assert!(bot.is_empty(), "no Bot is named");
+            }
+            _ => panic!("vault edit did not parse --no-bots"),
+        }
         // Every edit names the entry.
         assert!(Cli::try_parse_from(["neha", "vault", "edit"]).is_err());
 
@@ -1503,6 +1775,7 @@ mod tests {
                 secret_file: vec![format!("private_key={key}")],
                 schema_file: None,
                 all_bots: false,
+                no_bots: false,
                 bot: vec![bot],
             },
             false,
@@ -1538,6 +1811,249 @@ mod tests {
         assert!(
             !shown.contains("body"),
             "the output never carries the secret"
+        );
+    }
+
+    #[test]
+    fn a_structured_set_materializes_schema_defaults() {
+        assert_eq!(
+            schema_defaults(&VaultSchema::ssh()),
+            BTreeMap::from([("port".to_owned(), serde_json::json!(22))])
+        );
+        assert!(schema_defaults(&VaultSchema::login()).is_empty());
+
+        let directory = tempfile::tempdir().unwrap();
+        let key = write(
+            &directory,
+            "id_ed25519",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nbody\n-----END OPENSSH PRIVATE KEY-----\n",
+        );
+        let (_, set) = vault_set(
+            VaultSetArgs {
+                names: vec!["prod-bastion".to_owned()],
+                label: "Production bastion".to_owned(),
+                hint: "Reach the production host".to_owned(),
+                template: Some(VaultTemplate::Ssh),
+                field: vec!["host=10.0.1.5".to_owned(), "username=ubuntu".to_owned()],
+                secret_file: vec![format!("private_key={key}")],
+                schema_file: None,
+                all_bots: false,
+                no_bots: false,
+                bot: Vec::new(),
+            },
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(
+            set.values.as_ref().unwrap(),
+            &BTreeMap::from([
+                ("host".to_owned(), serde_json::json!("10.0.1.5")),
+                ("port".to_owned(), serde_json::json!(22)),
+                ("username".to_owned(), serde_json::json!("ubuntu")),
+            ]),
+            "the SSH template's default port is stored"
+        );
+    }
+
+    #[test]
+    fn a_public_patch_sets_and_clears_optional_fields() {
+        let schema = VaultSchema::ssh();
+
+        // A clear is a null value the Space removes.
+        let patch = public_patch(&schema, &[], &["port".to_owned()]).unwrap();
+        assert_eq!(
+            patch,
+            BTreeMap::from([("port".to_owned(), serde_json::Value::Null)])
+        );
+        schema.check_public_patch(&patch).unwrap();
+
+        // Different keys combine a set and a clear.
+        let pairs = [("host".to_owned(), "10.0.1.6".to_owned())];
+        let patch = public_patch(&schema, &pairs, &["port".to_owned()]).unwrap();
+        assert_eq!(
+            patch,
+            BTreeMap::from([
+                ("host".to_owned(), serde_json::json!("10.0.1.6")),
+                ("port".to_owned(), serde_json::Value::Null),
+            ])
+        );
+
+        // An unknown, a secret, and a required field are refused by name.
+        for (clear, expected) in [
+            ("nope", "no field"),
+            ("private_key", "secret"),
+            ("host", "required"),
+        ] {
+            let refused = public_patch(&schema, &[], &[clear.to_owned()])
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains(expected), "{clear}: {refused}");
+        }
+
+        // One key is never both set and cleared, and is cleared once.
+        let pairs = [("port".to_owned(), "2222".to_owned())];
+        let refused = public_patch(&schema, &pairs, &["port".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("--field") && refused.contains("--clear-field"),
+            "{refused}"
+        );
+        let refused = public_patch(&schema, &[], &["port".to_owned(), "port".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("once"), "{refused}");
+    }
+
+    #[test]
+    fn a_secret_patch_sets_and_clears_optional_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let passphrase = write(&directory, "passphrase", "new-passphrase\n");
+        let schema = VaultSchema::ssh();
+
+        // A replacement combines the fields it sets and the ones it clears.
+        let pairs = [("passphrase".to_owned(), passphrase)];
+        let mut values = secret_values(&schema, &pairs).unwrap();
+        clear_secret_values(&schema, &mut values, &["private_key".to_owned()]).unwrap();
+        assert_eq!(
+            values,
+            BTreeMap::from([
+                ("passphrase".to_owned(), "new-passphrase".to_owned()),
+                ("private_key".to_owned(), String::new()),
+            ]),
+            "a clear is an empty secret"
+        );
+
+        // An unknown, a non-secret, and a required field are refused by name.
+        let mut values = BTreeMap::new();
+        let refused = clear_secret_values(&schema, &mut values, &["nope".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("no field"), "{refused}");
+        let refused = clear_secret_values(&schema, &mut values, &["host".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("not secret"), "{refused}");
+        let required = VaultSchema::new(
+            vec![VaultFieldSpec::secret_text("token", "Token")],
+            vec!["token".to_owned()],
+        );
+        let refused = clear_secret_values(&required, &mut values, &["token".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("required"), "{refused}");
+
+        // One key is never both set and cleared, and is cleared once.
+        let pairs = [("passphrase".to_owned(), write(&directory, "again", "x\n"))];
+        let mut values = secret_values(&schema, &pairs).unwrap();
+        let refused = clear_secret_values(&schema, &mut values, &["passphrase".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("--secret-file") && refused.contains("--clear-secret"),
+            "{refused}"
+        );
+        let mut values = BTreeMap::new();
+        let refused = clear_secret_values(
+            &schema,
+            &mut values,
+            &["private_key".to_owned(), "private_key".to_owned()],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("once"), "{refused}");
+    }
+
+    #[test]
+    fn a_multiline_secret_reads_its_file_byte_for_byte() {
+        let directory = tempfile::tempdir().unwrap();
+        let body = "-----BEGIN OPENSSH PRIVATE KEY-----\nline\n-----END OPENSSH PRIVATE KEY-----\n";
+        let path = write(&directory, "key", body);
+        let key = VaultFieldSpec::multiline_secret("private_key", "Private key");
+        assert!(key.is_file(), "a multiline secret is delivered as a file");
+        assert_eq!(
+            read_secret_file("private_key", &key, &path).unwrap(),
+            body,
+            "every byte of a multiline secret is kept"
+        );
+
+        // A single-line secret loses the trailing newline a file usually
+        // carries.
+        let password = VaultFieldSpec::secret_text("password", "Password");
+        let path = write(&directory, "password", "hunter2\n");
+        assert_eq!(
+            read_secret_file("password", &password, &path).unwrap(),
+            "hunter2"
+        );
+
+        // A file that holds no value is refused rather than read as empty.
+        let empty = write(&directory, "empty", "");
+        let refused = read_secret_file("private_key", &key, &empty)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("no value"), "{refused}");
+    }
+
+    #[test]
+    fn a_submit_merges_schema_card_and_command_values() {
+        let schema = VaultSchema::ssh();
+
+        // The schema's default fills a field the card leaves out.
+        let values = submit_values(&schema, None, &[]).unwrap();
+        assert_eq!(
+            values,
+            BTreeMap::from([("port".to_owned(), serde_json::json!(22))])
+        );
+
+        // The card's default wins over the schema's, for its own key.
+        let card = BTreeMap::from([
+            ("host".to_owned(), serde_json::json!("10.0.1.5")),
+            ("port".to_owned(), serde_json::json!(2200)),
+        ]);
+        let values = submit_values(&schema, Some(&card), &[]).unwrap();
+        assert_eq!(
+            values,
+            BTreeMap::from([
+                ("host".to_owned(), serde_json::json!("10.0.1.5")),
+                ("port".to_owned(), serde_json::json!(2200)),
+            ])
+        );
+
+        // An explicit --field wins over both.
+        let pairs = [("port".to_owned(), "2222".to_owned())];
+        let values = submit_values(&schema, Some(&card), &pairs).unwrap();
+        assert_eq!(
+            values,
+            BTreeMap::from([
+                ("host".to_owned(), serde_json::json!("10.0.1.5")),
+                ("port".to_owned(), serde_json::json!(2222)),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_bots_a_command_names_include_none() {
+        let bot = Id::new();
+        assert_eq!(vault_bots(true, false, Vec::new()), Some(VaultBots::All));
+        assert_eq!(
+            vault_bots(false, true, Vec::new()),
+            Some(VaultBots::Chosen(Vec::new()))
+        );
+        assert_eq!(vault_bots(false, false, Vec::new()), None);
+        assert_eq!(
+            vault_bots(false, false, vec![bot]),
+            Some(VaultBots::Chosen(vec![bot]))
+        );
+
+        assert_eq!(vault_bots_label(&VaultBots::All), "bots all");
+        assert_eq!(
+            vault_bots_label(&VaultBots::Chosen(Vec::new())),
+            "bots none"
+        );
+        assert_eq!(
+            vault_bots_label(&VaultBots::Chosen(vec![bot])),
+            format!("bots {bot}")
         );
     }
 
@@ -1587,6 +2103,7 @@ mod tests {
                 secret_file: Vec::new(),
                 schema_file: None,
                 all_bots: true,
+                no_bots: false,
                 bot: Vec::new(),
             },
             false,
@@ -1638,13 +2155,15 @@ mod tests {
         let bot = Id::new();
 
         // An edit that names no change is refused before anything is sent.
-        let refused = vault_edit(entry, None, None, None, false, Vec::new())
+        let refused = vault_edit(entry, None, None, None, false, false, Vec::new())
             .unwrap_err()
             .to_string();
         assert!(refused.contains("--label"), "{refused}");
         assert!(refused.contains("--hint"), "{refused}");
         assert!(refused.contains("--field"), "{refused}");
+        assert!(refused.contains("--clear-field"), "{refused}");
         assert!(refused.contains("--all-bots"), "{refused}");
+        assert!(refused.contains("--no-bots"), "{refused}");
         assert!(refused.contains("--bot"), "{refused}");
 
         // Only the named fields change; an unnamed Bots list stays absent.
@@ -1653,6 +2172,7 @@ mod tests {
             Some("Deploy key v2".to_owned()),
             None,
             None,
+            false,
             false,
             Vec::new(),
         )
@@ -1670,15 +2190,25 @@ mod tests {
         );
 
         // Public values change only when the edit names them.
-        let public =
-            vault_edit(entry, None, None, Some(BTreeMap::new()), false, Vec::new()).unwrap();
+        let public = vault_edit(
+            entry,
+            None,
+            None,
+            Some(BTreeMap::new()),
+            false,
+            false,
+            Vec::new(),
+        )
+        .unwrap();
         assert_eq!(public.values, Some(BTreeMap::new()));
 
         // The Bots change only when the edit names them.
-        let every = vault_edit(entry, None, None, None, true, Vec::new()).unwrap();
+        let every = vault_edit(entry, None, None, None, true, false, Vec::new()).unwrap();
         assert_eq!(every.bots, Some(VaultBots::All));
-        let chosen = vault_edit(entry, None, None, None, false, vec![bot]).unwrap();
+        let chosen = vault_edit(entry, None, None, None, false, false, vec![bot]).unwrap();
         assert_eq!(chosen.bots, Some(VaultBots::Chosen(vec![bot])));
+        let nobody = vault_edit(entry, None, None, None, false, true, Vec::new()).unwrap();
+        assert_eq!(nobody.bots, Some(VaultBots::Chosen(Vec::new())));
     }
 
     /// One Vault entry with every field a row reads.

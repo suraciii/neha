@@ -17,7 +17,7 @@ import type {
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
-import { vaultValueText } from "./display";
+import { vaultValueText } from "@/shared/lib/vault";
 
 /** What the shell's shared Vault read is doing. */
 export type VaultReadStatus = "idle" | "loading" | "ready" | "error";

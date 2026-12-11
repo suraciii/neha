@@ -191,7 +191,7 @@ $NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-id>
 
 The Space creates that directory when the Bot first works there. A Space restart keeps the root and the directories, and no command is needed. A process-local Hosted Computer is not an independent image: the system directories are the machine's and read-only, so a system package cannot be installed.
 
-A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext`, `python3` with Pillow and openpyxl, and `uv`. The Workspace is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
+A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext`, `python3` with Pillow and openpyxl, and `uv`. The Workspace is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
 
 `neha computer reset <computer-id>` clears every Bot's directory in the Computer's Workspace: every file and folder inside the root is deleted, and the Workspace root stays. Only the Computer's owner can reset it, and only a Hosted Computer is reset.
 
@@ -556,7 +556,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - Moving a Bot does not carry its files: the old Computer keeps its Workspace, and the new one gives the Bot a directory of its own. Saving and restoring a Workspace are not available.
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes on its first Computer tool and stops from its idle setting; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.
-- A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
+- A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
 - A Hosted Computer runs its sandbox actions without asking unless an Ask rule names one; [Approvals](approvals.md) covers the gate for an action it runs.
 - An independent reviewer of approvals is not available.
 - The screen and process streams are not shown or carried by this channel yet.

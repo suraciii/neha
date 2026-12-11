@@ -762,6 +762,41 @@ async fn the_file_scope_projection_is_fresh_expanded_and_marker_resetting() {
     );
 }
 
+/// A database whose marker claims the current manifest still cannot certify a
+/// File-scope table this build has to create: the new manifest promises the
+/// table, so the expansion drops the marker and the next open rebuilds.
+#[tokio::test]
+async fn the_current_manifest_marker_cannot_certify_a_missing_file_scope_table() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES \
+         ('projection_seq', '1'), ('hot_state_manifest_version', '16'), \
+         ('max_authority_kind_version', '36') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE proj_file_scopes")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "proj_file_scopes").await);
+    let markers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        markers, 0,
+        "a manifest that promised the table cannot sign its absence"
+    );
+}
+
 #[tokio::test]
 async fn the_message_cursor_projection_is_fresh_expanded_and_marker_resetting() {
     let mut connection = connection().await;

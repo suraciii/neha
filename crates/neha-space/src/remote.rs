@@ -347,6 +347,17 @@ impl RemoteConnector {
     }
 }
 
+/// Whether an Action receives the run's Vault environment and file
+/// credentials.
+///
+/// Only a shell and a skill script run a command that can read them. A File or
+/// screen action has no shell to name them in, so its frame carries none and
+/// its action records no Vault use.
+#[must_use]
+pub fn action_accepts_vault_delivery(action: &Action) -> bool {
+    matches!(action, Action::Shell { .. } | Action::RunScript { .. })
+}
+
 /// A runtime whose work runs on a real Computer.
 pub struct RemoteRuntime {
     /// The first live channel this runtime bound, with its Run demand.
@@ -451,6 +462,16 @@ impl RemoteRuntime {
             })
             .await?;
         Ok(Arc::clone(link))
+    }
+
+    /// Returns the channel version the link this runtime sends over
+    /// negotiated.
+    ///
+    /// A run checks it before delivering a Vault file credential: a Computer
+    /// speaking an older version cannot receive one.
+    #[must_use]
+    pub fn channel_version(&self) -> Option<u32> {
+        self.link.get().map(|(link, _)| link.channel_version())
     }
 
     /// Sets the directory this run's actions work in.
@@ -588,12 +609,33 @@ impl RemoteRuntime {
                 Ok(link) => link,
                 Err(reason) => return ActionResult::failed(reason),
             };
-            let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();
-            let secret_files = self
-                .secret_files
-                .lock()
-                .map(|files| files.clone())
-                .unwrap_or_default();
+            // Only a shell and a skill script run a command that can read the
+            // Vault's values: a File or screen action would carry a secret it
+            // can never use.
+            let (env, secret_files) = if action_accepts_vault_delivery(&action) {
+                (
+                    self.env.lock().map(|env| env.clone()).unwrap_or_default(),
+                    self.secret_files
+                        .lock()
+                        .map(|files| files.clone())
+                        .unwrap_or_default(),
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            // A lazy bind learns the channel version only now. Refuse file
+            // credentials an older channel would silently drop instead of
+            // recording a Vault use that never reached the Computer.
+            if !secret_files.is_empty()
+                && action_accepts_vault_delivery(&action)
+                && link.channel_version() < neha_computer::channel::SECRET_FILES_VERSION
+            {
+                return ActionResult::failed(format!(
+                    "this Computer speaks channel version {}, which cannot receive the Vault file credential(s) this action needs; update the Computer to version {} and reconnect it, then try again",
+                    link.channel_version(),
+                    neha_computer::channel::SECRET_FILES_VERSION
+                ));
+            }
             let answer = tokio::time::timeout(
                 self.timeout,
                 link.act_screen(

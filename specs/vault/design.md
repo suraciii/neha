@@ -56,7 +56,7 @@ Only the `secret` kind can be created by a Bot's request. An entry's name is 1 t
 
 A single-value entry, including one written before schemas existed, derives its variable by upper-casing its name and mapping `-` to `_`. A schema-shaped entry derives `<NAME>_<FIELD>` for each secret property and appends `_FILE` for a `multiline` property. Every derived name is checked against the reserved list.
 
-A single-line secret value is 1 to 16 KiB with no control character. A `multiline` secret value is 1 to 64 KiB; it MAY keep line breaks and tabs and holds no NUL. One entry's secret values total at most 128 KiB.
+A single-line secret value is 1 to 16 KiB with no control character. A `multiline` secret value is 1 to 64 KiB; it keeps line breaks and tabs and holds no other control character. One entry's secret values total at most 128 KiB.
 
 A non-secret string value is at most 512 bytes and holds no control character. A non-secret value of another type is checked against its JSON type. A User holds at most 1000 entries.
 
@@ -72,9 +72,9 @@ A secret value reaches a Bot's actions when the Acting User owns the entry and t
 
 A persistent Credential grant adds its Bot to that list. A one-Run grant admits the Bot to the asking Run alone and leaves the entry's Bots unchanged. A one-off credential is usable by its Run alone.
 
-The Space puts a single-value entry in each action's environment under the variable its name derives. A schema-shaped entry puts each secret property in its own variable: a single-line value in the variable, and a `multiline` value in a file whose path the variable names.
+The Space puts a single-value entry in the environment of each shell and skill-script action under the variable its name derives. A schema-shaped entry puts each secret property in its own variable: a single-line value in the variable, and a `multiline` value in a file whose path the variable names.
 
-The file lives in the action's sandbox with mode `0600` and is removed when the action ends. Delivery covers shell, file, and skill-script actions on a Local Computer and a Hosted Computer.
+The file lives in the action's sandbox with mode `0600` and is removed when the action ends. Delivery covers shell and skill-script actions on a Local Computer and a Hosted Computer. The file tools receive no Vault value.
 
 Entries reach an action in their recorded order, and a later variable replaces an earlier one of the same name. A change of the Bots reaches the next action through the record, and `list_credentials` answers a changed hint. A replaced value is the one the next action carries; the old value is no longer delivered.
 
