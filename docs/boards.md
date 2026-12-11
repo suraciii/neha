@@ -65,8 +65,10 @@ A canceled Task stays canceled. A read-only Group member can read Task Cards and
 
 Assigning a ready Task addresses the chosen Bot in the Task's Thread through the existing command. The Board schedules only built-in claimant Bots, and an assigned Task runs only on its assignee. Writing a Message does not claim a Task.
 
+A Task's Bot may spawn Subagents to work in parallel. While any of them still runs or awaits delivery, the Task stays `Claimed` and keeps its bound Run; the last delivered result settles the Task. Stopping or canceling the Task stops its active Subagents too.
+
 ## Blocked work
 
-A claimed Task becomes `Blocked` when its Run waits for a person through a Question or Approval. The same Run stays bound while it waits. A User with Group `Post` or `Manage` can answer; a read-only member can read the request but cannot answer it.
+A claimed Task becomes `Blocked` when its Run waits for a person through a Question or Approval, or when a Subagent that Run spawned posts an Approval. The same Run stays bound while it waits, and a Subagent's Approval never becomes the Task's bound Run. A User with Group `Post` or `Manage` can answer; a read-only member can read the request but cannot answer it.
 
 An answer or Allow resumes the bound Run. A Deny rejects that one action and the Run continues, so the Task keeps its binding. Stop clears the binding and returns the Task to `Ready`; Cancel ends the bound Run and cancels the Task.

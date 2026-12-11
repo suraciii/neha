@@ -681,5 +681,4 @@ A Handoff from one Bot to another carries the authority of the User the first Bo
 - The Model does not ask for an approval on its own; only a built-in trigger or a lasting Ask rule asks.
 - Cancelling an approval is not yet available.
 - An independent reviewer of approvals is not yet specified.
-- Board Task Subagents (and deferring Board Task settlement until Subagents finish) are not yet implemented; Board Task Runs currently omit Subagent tools.
 - Board management and cross-Board routing tools, Board context tools (`board_read`, `board_search`), multi-document Canvas selectors, and `board` Memory scope are not yet implemented.
