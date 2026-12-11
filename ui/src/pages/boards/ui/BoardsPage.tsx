@@ -14,6 +14,7 @@ import { canManageGroup, taskTags } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { plainPreview } from "@/shared/lib/format";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import TaskList from "@/shared/ui/TaskList";
@@ -54,8 +55,23 @@ function BoardFormSheet(props: {
   const [error, setError] = createSignal<string | null>(null);
   let input: HTMLInputElement | undefined;
   let panel: HTMLElement | undefined;
-  onSettled(() => input?.focus());
   const releaseFocus = holdFocusIn({ panel: () => panel, fallback: () => input });
+  onSettled(() => {
+    input?.focus();
+    let releaseLayer = () => {};
+    const shortcutLayer = {
+      id: "board-form",
+      close: () => {
+        if (busy()) {
+          releaseLayer = openShortcutLayer(shortcutLayer);
+          return;
+        }
+        props.onClose();
+      },
+    };
+    releaseLayer = openShortcutLayer(shortcutLayer);
+    return () => releaseLayer();
+  });
   onCleanup(() => {
     releaseFocus();
     props.returnFocusTo()?.focus();
@@ -93,7 +109,12 @@ function BoardFormSheet(props: {
   }
 
   return (
-    <div class="dialog-layer">
+    <div
+      class="dialog-layer"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget && !busy()) props.onClose();
+      }}
+    >
       <section
         class="dialog board-form"
         ref={panel}
@@ -101,7 +122,10 @@ function BoardFormSheet(props: {
         aria-modal="true"
         aria-label={props.board ? t("boards.edit") : t("boards.new")}
         onKeyDown={(event) => {
-          if (event.key === "Escape" && !busy()) props.onClose();
+          if (event.key === "Escape" && !event.defaultPrevented && !busy()) {
+            event.preventDefault();
+            props.onClose();
+          }
         }}
       >
         <header class="dialog__head">

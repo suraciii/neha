@@ -100,8 +100,12 @@ test("the trusted bridges map each method to its own channel", async () => {
     [CHANNELS.updaterInstall, { confirmed: true }],
   );
   page.exposed.nehaSpaces.onChanged(() => {});
+  page.exposed.nehaSpaces.onLayout(() => {});
   page.exposed.nehaUpdater.onChanged(() => {});
-  assert.deepEqual([...page.listeners.keys()], [CHANNELS.spacesChanged, CHANNELS.updaterChanged]);
+  assert.deepEqual(
+    [...page.listeners.keys()],
+    [CHANNELS.spacesChanged, CHANNELS.spacesLayout, CHANNELS.updaterChanged],
+  );
 });
 
 test("the Space bridge maps each method to its own channel", async () => {

@@ -186,8 +186,17 @@ export default function SpaceList(props: SpaceListProps) {
               </span>
               <span class="spacelist__text">
                 <span class="spacelist__name">{nameOf(entry)}</span>
-                <Show when={entry.host !== nameOf(entry)}>
-                  <span class="spacelist__host">{entry.host}</span>
+                <Show
+                  when={entry.kind === "local"}
+                  fallback={
+                    <Show when={entry.host !== nameOf(entry)}>
+                      <span class="spacelist__host">{entry.host}</span>
+                    </Show>
+                  }
+                >
+                  <span class="spacelist__host spacelist__host--local">
+                    {t("spaces.local.subtitle")}
+                  </span>
                 </Show>
               </span>
               <Show when={!entry.online || entry.waiting > 0}>

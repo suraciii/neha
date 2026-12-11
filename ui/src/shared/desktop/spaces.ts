@@ -40,6 +40,13 @@ export interface LocalChoices {
   isolatedComputers: boolean;
 }
 
+export interface SpacesPanelLayout {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 // The list a trusted page reads and changes. It is the picker's whole surface,
 // and the launcher's way to add a Space on first run.
 export interface SpacesBridge {
@@ -59,6 +66,9 @@ export interface SpacesBridge {
   // Calls back when a Space's waiting count changes, so an open picker reads
   // the list again instead of showing what it saw when it opened.
   onChanged(callback: () => void): () => void;
+  // Calls back when the shell repositions the floating panel inside its
+  // full-window transparent overlay (for example on window resize).
+  onLayout?(callback: (layout: SpacesPanelLayout) => void): () => void;
 }
 
 // The trusted page's half of the shell: start a Space here, or connect one by
@@ -108,7 +118,7 @@ export interface NotificationTarget {
 }
 
 export interface SpacePageBridge {
-  openSpaces(rect: SpaceRect): void;
+  openSpaces(rect: SpaceRect, locale?: string): void;
   getSpaceLabel(): Promise<string>;
   // The paired Computer on this machine for this Space and candidate, if any.
   localComputerId?(candidateId?: string): Promise<string | null>;
