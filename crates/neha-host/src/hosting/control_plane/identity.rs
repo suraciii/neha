@@ -1559,16 +1559,6 @@ impl ControlPlane {
 fn email_change_store_error(error: HostError) -> HostingError {
     match error {
         HostError::EmailTaken => HostingError::EmailTaken,
-        // Two holders claiming one address can deadlock or fail a
-        // serializable write before the unique index reports the conflict.
-        // The caller sees the same conflict either way, and the transaction
-        // rolled back its spend.
-        HostError::Database(sqlx::Error::Database(database))
-            if database.code().as_deref() == Some("40P01")
-                || database.code().as_deref() == Some("40001") =>
-        {
-            HostingError::EmailTaken
-        }
         other => other.into(),
     }
 }
