@@ -57,6 +57,8 @@ export default function AccountSection(props: {
   shown: boolean;
   hideTitle?: boolean;
   onNote: (note: Parameters<typeof t>[0] | null) => void;
+  /** Reports the Account after it moves to a new email address. */
+  onEmailChanged?: (account: HostAccount) => void;
   state: ReturnType<typeof createAccountSectionState>;
   account: Account;
   identity?: string | null;
@@ -236,6 +238,8 @@ export default function AccountSection(props: {
     emailCooldown.reset();
     setEmailNote(t("settings.account.email.done"));
     await refreshHostIdentity();
+    const updated = hostIdentity();
+    if (updated) props.onEmailChanged?.(updated);
   }
 
   async function requestEmailChange(): Promise<void> {

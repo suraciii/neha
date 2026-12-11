@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { AccountSection, createAccountSectionState } from "@/shared/account";
-import { ApiError, api, type DeploymentConfig, type HostMe } from "@/shared/api";
+import { ApiError, api, type DeploymentConfig, type HostAccount, type HostMe } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 
 const deployment: DeploymentConfig = {
@@ -38,11 +38,15 @@ const identity: HostMe = {
   has_password: false,
 };
 
-function renderSection(overrides: Partial<DeploymentConfig> = {}) {
+function renderSection(
+  overrides: Partial<DeploymentConfig> = {},
+  extra: { onEmailChanged?: (account: HostAccount) => void } = {},
+) {
   return render(() => (
     <AccountSection
       shown
       hideTitle
+      {...extra}
       state={createAccountSectionState()}
       account={{ id: "account-1", display_name: "Ada", is_admin: false, role: "member" }}
       identity="ada@example.test"
@@ -195,7 +199,8 @@ describe("AccountSection email change", () => {
       Object.assign(current, { email, email_verified: true });
       return current;
     });
-    const view = renderSection();
+    const changed = vi.fn();
+    const view = renderSection({}, { onEmailChanged: changed });
     const panel = await openEmailChange(view);
 
     flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Send code" })));
@@ -209,6 +214,9 @@ describe("AccountSection email change", () => {
     await waitFor(() => expect(me).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(view.container.textContent).toContain("new@example.test"));
     expect(view.getByText("Email changed.")).toBeTruthy();
+    // The page above the shared section reads this to refresh its own header.
+    await waitFor(() => expect(changed).toHaveBeenCalled());
+    expect(changed.mock.calls[0]?.[0]).toMatchObject({ email: "new@example.test" });
   });
 
   it("names an email another Account already uses", async () => {
