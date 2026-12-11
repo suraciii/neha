@@ -15,7 +15,7 @@ use axum::routing::get;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::id::Id;
 use neha_gateway::rendezvous;
-use neha_space::test_support::postgres as pg_test;
+use neha_host::test_support::postgres as pg_test;
 use sqlx::Connection as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::WebSocketStream;

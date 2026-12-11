@@ -10,12 +10,11 @@ use neha::cluster::GATEWAY_SIGNATURE_HEADER;
 use neha::id::Id;
 use neha::time::Timestamp;
 
-use super::control::Owner;
 use super::seam::{self, SpaceControl};
 use super::*;
-use neha_space::server::{
-    DelegatedIdentity, DelegatedSignIn, ServerError, SessionAuthority, SpaceServer,
-};
+#[cfg(any(test, feature = "test-support"))]
+use neha_space::server::SpaceServer;
+use neha_space::server::{DelegatedIdentity, DelegatedSignIn, ServerError, SessionAuthority};
 
 /// How a stopping deployment releases the Spaces it still holds.
 #[derive(Clone, Copy, Debug)]
@@ -251,18 +250,6 @@ async fn pause_before_recovery(id: Id) {
     }
 }
 
-/// Cancels a Hosted Space's tracked background tasks when a projection fault
-/// closes it; the unload path then joins them.
-fn install_fatal_task_canceller(
-    server: &Arc<SpaceServer>,
-    tasks: &neha_space::space_tasks::SpaceTasks,
-) {
-    server.store.add_fatal_handler({
-        let tasks = tasks.clone();
-        Arc::new(move || tasks.abort_all())
-    });
-}
-
 impl DeploymentRuntime {
     /// Runs one cross-process singleton maintenance round and reports whether
     /// this Pod acquired the maintenance lock and ran it.
@@ -373,7 +360,9 @@ impl DeploymentRuntime {
                 // publishing it after shutdown snapshotted the serving map.
                 if let Some(error) = self.stopped_opening() {
                     drop(spaces);
-                    Self::abort_drained_server(self, &runtime.server, &runtime.tasks, id).await;
+                    if runtime.abort_for_drain().await {
+                        self.fire_handoff_wake(id);
+                    }
                     if !single_default {
                         let _ = self.cp.store.forget_space(id).await;
                         if !existed {
@@ -384,7 +373,7 @@ impl DeploymentRuntime {
                 }
                 if let Err(error) = self.cp.store.activate_space(id).await {
                     drop(spaces);
-                    Self::abort_runtime(&runtime).await;
+                    runtime.abort().await;
                     if !single_default {
                         let _ = self.cp.store.forget_space(id).await;
                         if !existed {
@@ -551,6 +540,9 @@ impl DeploymentRuntime {
         let _lifecycle = lifecycle.lock().await;
         let _space = self.cp.space_change_lock(id).await?;
 
+        // Revoke channel bindings before the row disappears; a failure keeps
+        // the Space and can be retried.
+        self.disable_space_channels(id).await?;
         let deleted = self
             .cp
             .store
@@ -561,17 +553,6 @@ impl DeploymentRuntime {
                 Timestamp::now().as_microseconds(),
             )
             .await?;
-        // A deleted Space keeps no channel credentials: ending the connections
-        // here also keeps a later restore from resuming an old bot token.
-        if let Err(error) = self.disable_space_channels(id).await {
-            tracing::warn!(
-                target: "neha::channel",
-                event = "channel.manager.space_disable_failed",
-                space = %id,
-                error = %error,
-                "a deleted Space's channel connections could not be disabled"
-            );
-        }
         #[cfg(not(feature = "postgres"))]
         let target = control::Owner::Local { epoch: 0 };
         #[cfg(feature = "postgres")]
@@ -884,41 +865,18 @@ impl DeploymentRuntime {
                 })
                 .await
         {
-            // Refuse new work and wait for every accepted socket handler to
-            // finish before settling: a handler that is still in `on_connected`
-            // would otherwise open a session the flush can never see. The
-            // meter is flushed afterwards, while the store is still open.
-            // `begin_drain` is intentionally skipped here: it also marks the
-            // shared Pod draining, which stopping one Space must not do.
-            if let Some(meter) = runtime.server.compute_meter() {
-                meter.stop_accepting();
-            }
-            runtime.server.close();
-            runtime.server.runs.shutdown().await;
-            runtime.tasks.shutdown().await;
-            runtime.server.wait_for_accepted_sockets().await;
-            if let Some(meter) = runtime.server.compute_meter() {
-                meter.flush_all().await;
-            }
-            let _ = Self::park_workers(runtime).await;
-            let _ = runtime.server.store.checkpoint().await;
+            // `UnloadMode::Stop { passivate: false }` refuses new work, waits for
+            // accepted socket handlers, settles billing, parks Hosted Workers,
+            // and checkpoints without marking the shared Pod draining.
+            let _ = runtime
+                .unload(neha_space::UnloadMode::Stop { passivate: false })
+                .await;
         }
         let runtime = self.spaces.lock().await.remove(&id);
         if let Some(runtime) = runtime {
-            // Same graceful settlement as the opening path: a stop or delete
-            // must not drop the final slices of its live Worker sessions.
-            if let Some(meter) = runtime.server.compute_meter() {
-                meter.stop_accepting();
-            }
-            runtime.server.close();
-            runtime.server.runs.shutdown().await;
-            runtime.tasks.shutdown().await;
-            runtime.server.wait_for_accepted_sockets().await;
-            if let Some(meter) = runtime.server.compute_meter() {
-                meter.flush_all().await;
-            }
-            let _ = Self::park_workers(&runtime).await;
-            let _ = runtime.server.store.checkpoint().await;
+            let _ = runtime
+                .unload(neha_space::UnloadMode::Stop { passivate: false })
+                .await;
         }
     }
 
@@ -1235,10 +1193,9 @@ impl DeploymentRuntime {
             delegated.database = Some(neha_space::postgres::Database::Postgres(pools));
             delegated.space_id_override = Some(space.id);
         }
-        let server = SpaceServer::open_delegated(options).await?;
-        let server = Arc::new(server);
+        let opening = neha_space::OpeningSpace::open(options).await?;
         if self.cp.proxy.deployment() == neha_space::config::DeploymentMode::Local {
-            server.links.set_public_host(Some(public_host));
+            opening.set_local_host(public_host);
         }
         let bot_url = if self.cp.proxy.deployment() == neha_space::config::DeploymentMode::Local {
             let mut url = reqwest::Url::parse(&public_url)
@@ -1249,49 +1206,25 @@ impl DeploymentRuntime {
         } else {
             public_url.clone()
         };
-        server
-            .runtime
-            .lock()
-            .map_err(|_| {
-                HostingError::Message("the Space runtime state is unavailable".to_owned())
-            })?
-            .url = Some(bot_url);
-        let tasks = neha_space::space_tasks::SpaceTasks::new();
-        // A fatal projection fault must cancel this Space's background tasks at
-        // once; the unload path then waits for them before it releases the
-        // lease and the home.
-        install_fatal_task_canceller(&server, &tasks);
+        opening
+            .set_bot_url(bot_url)
+            .map_err(|message| HostingError::Message(message.to_owned()))?;
         // A drain or fence that began while the Space was opening must abort
         // before any billing, recovery, or Run work below starts on a runtime
         // the unload would never hand off.
         if let Some(error) = self.stopped_opening() {
             if self.pod_is_draining() {
-                Self::abort_drained_server(self, &server, &tasks, space.id).await;
+                if opening.abort_for_drain().await {
+                    self.fire_handoff_wake(space.id);
+                }
             } else {
-                Self::abort_server(&server, &tasks).await;
+                opening.abort().await;
             }
             return Err(error);
         }
-        if let Some(delegated) = delegated_models.clone()
-            && let Ok(parsed_space_id) = server.space_id.parse::<Id>()
-        {
-            let store = server.store.record().clone();
-            tasks.spawn(async move {
-                neha_space::billing::reconcile_unsynced_deployment_usage(
-                    &store,
-                    &delegated,
-                    parsed_space_id,
-                )
-                .await;
-            });
-        }
-        if let Some(meter) = server.compute_meter() {
-            let meter = Arc::clone(meter);
-            tasks.spawn(async move {
-                meter.reconcile_unsynced().await;
-            });
-        }
+        opening.start_billing_reconciliation(delegated_models);
         let opened = async {
+            let server = opening.server();
             let owner = self
                 .cp
                 .store
@@ -1306,17 +1239,17 @@ impl DeploymentRuntime {
                 .await?;
             // The Record may be ahead of the host cache after an ownership
             // transfer committed while this Space was closed.
-            self.repair_local_identity_roles(&server).await?;
-            self.sync_directory(space, &server).await?;
+            self.repair_local_identity_roles(server).await?;
+            self.sync_directory(space, server).await?;
             if ticket_path.is_some() {
                 server
                     .issue_local_ticket(ticket_path.clone(), &public_url)
                     .await?;
             }
-            self.refresh_invitations_on_open(space.id, &server).await;
+            self.refresh_invitations_on_open(space.id, server).await;
             // Take the cursor before recovery: a Run this recovery fails must be
             // seen by the push follower too.
-            let cursor = server.store.last_seq().await?;
+            let cursor = opening.last_seq().await?;
             // Run work starts below. Re-check the drain before recovery,
             // background tasks, or Run pumps start. This deliberately does not
             // take the serving map: an open runs inside its OnceCell, and a
@@ -1329,18 +1262,12 @@ impl DeploymentRuntime {
             }
             #[cfg(test)]
             record_open_step(space.id, "recovery");
-            tasks.track(server.catalog.clone().spawn_background());
-            server.recover_interrupted_runs().await?;
+            opening.recover_runs().await?;
             // A drain that began during recovery must not let the spawns and
             // pump wake below start work either.
             if let Some(error) = self.stopped_opening() {
                 return Err(error);
             }
-            tasks.track(neha_space::push::spawn(Arc::clone(&server), cursor));
-            tasks.track(neha_space::channel::outbound::spawn(
-                Arc::clone(&server),
-                cursor,
-            ));
             // A scan the shutdown catches must not enqueue or wake work on
             // this still-unpublished runtime; the gate reads the live
             // deployment state instead of a value sampled before the awaits.
@@ -1350,24 +1277,10 @@ impl DeploymentRuntime {
                     .upgrade()
                     .is_some_and(|hosting| hosting.pod_is_draining())
             });
-            tasks.track(
-                neha_space::bot::expiry::spawn_with_halt(
-                    Arc::clone(&server.plane),
-                    server.run_deps(),
-                    server.subscribe_stopping(),
-                    Some(Arc::clone(&halt)),
-                )
+            opening
+                .start_background_tasks(cursor, halt)
                 .await
-                .map_err(HostingError::Task)?,
-            );
-            tasks.track(
-                neha_space::bot::automation::spawn_with_halt(Arc::clone(&server), Some(halt))
-                    .await
-                    .map_err(HostingError::Task)?,
-            );
-            if let Some(runtime) = server.worker_runtime.clone() {
-                tasks.track(neha_space::workers::spawn(Arc::clone(&server), runtime));
-            }
+                .map_err(HostingError::Task)?;
             // Platform startup above awaits. A shutdown or fence that began
             // there must refuse this runtime before the queue wake can start a
             // Run or Model attempt on a Space this Pod is no longer opening.
@@ -1378,25 +1291,21 @@ impl DeploymentRuntime {
             }
             #[cfg(test)]
             record_open_step(space.id, "wake");
-            server.runs.wake_all_deps(&server.run_deps());
             Ok::<(), HostingError>(())
         }
         .await;
         if let Err(error) = opened {
             if self.pod_is_draining() {
-                Self::abort_drained_server(self, &server, &tasks, space.id).await;
+                if opening.abort_for_drain().await {
+                    self.fire_handoff_wake(space.id);
+                }
             } else {
-                Self::abort_server(&server, &tasks).await;
+                opening.abort().await;
             }
             return Err(error);
         }
 
-        let router = server.router();
-        Ok(Arc::new(SpaceRuntime {
-            server,
-            router,
-            tasks,
-        }))
+        Ok(Arc::new(opening.finish()))
     }
 
     /// Returns the running Space for one address and finishes any Member
@@ -1558,14 +1467,15 @@ impl DeploymentRuntime {
                 {
                     drop(spaces);
                     self.opening.lock().await.remove(&space.id);
-                    Self::abort_runtime(runtime).await;
+                    runtime.abort().await;
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }
                 if self.pod_is_draining() {
                     drop(spaces);
                     self.opening.lock().await.remove(&space.id);
-                    Self::abort_drained_server(self, &runtime.server, &runtime.tasks, space.id)
-                        .await;
+                    if runtime.abort_for_drain().await {
+                        self.fire_handoff_wake(space.id);
+                    }
                     return Err(StatusCode::MISDIRECTED_REQUEST);
                 }
                 let current = self
@@ -1579,7 +1489,7 @@ impl DeploymentRuntime {
                 }) {
                     drop(spaces);
                     self.opening.lock().await.remove(&space.id);
-                    Self::abort_runtime(runtime).await;
+                    runtime.abort().await;
                     return Err(StatusCode::NOT_FOUND);
                 }
                 spaces.insert(space.id, Arc::clone(runtime));
@@ -1591,8 +1501,9 @@ impl DeploymentRuntime {
                     spaces.remove(&space.id);
                     drop(spaces);
                     self.opening.lock().await.remove(&space.id);
-                    Self::abort_drained_server(self, &runtime.server, &runtime.tasks, space.id)
-                        .await;
+                    if runtime.abort_for_drain().await {
+                        self.fire_handoff_wake(space.id);
+                    }
                     return Err(StatusCode::MISDIRECTED_REQUEST);
                 }
                 Ok(Arc::clone(runtime))
@@ -1683,7 +1594,7 @@ impl DeploymentRuntime {
             let spaces = self.spaces.lock().await.keys().copied().collect::<Vec<_>>();
             for id in &spaces {
                 if let Some(runtime) = self.spaces.lock().await.get(id) {
-                    runtime.server.close();
+                    runtime.close();
                 }
             }
             for id in spaces {
@@ -1705,9 +1616,7 @@ impl DeploymentRuntime {
             .lock()
             .await
             .iter()
-            .filter(|(_, runtime)| {
-                runtime.server.is_closed() || runtime.server.ownership.assert_live().is_err()
-            })
+            .filter(|(_, runtime)| runtime.is_closed_or_lost_ownership())
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
         for id in closed {
@@ -1736,7 +1645,7 @@ impl DeploymentRuntime {
                 .lock()
                 .await
                 .iter()
-                .filter(|(_, runtime)| runtime.server.passivation_due(idle_window))
+                .filter(|(_, runtime)| runtime.passivation_due(idle_window))
                 .map(|(id, _)| *id)
                 .collect::<Vec<_>>();
             for id in idle {
@@ -1799,121 +1708,23 @@ impl DeploymentRuntime {
             return Ok(());
         };
         let drain = drain.filter(|_| release);
-        if let Some(request) = drain {
-            // A drain never closes the runtime first: `close()` stops the Run
-            // queue and would abort exactly the attempts the drain is waiting
-            // for. Mark the Space draining and let its active pumps reach their
-            // next safe point; a timeout falls through to the abort below.
-            runtime.server.begin_pod_drain();
-            runtime.server.runs.begin_drain();
-            if !runtime.server.runs.wait_for_drain(request.budget).await {
-                tracing::warn!(
-                    target: "neha::cluster",
-                    event = "cluster.drain_safe_point_timeout",
-                    space = %id,
-                    "the Space did not reach a safe point; aborting its active work"
-                );
-            }
-            if let Some(meter) = runtime.server.compute_meter() {
-                // No session may open after the flush below; a handler still in
-                // `on_connected` is refused instead of opening an unbilled one.
-                meter.stop_accepting();
-            }
-            runtime.server.runs.shutdown().await;
-            // Stop the background Workers manager before their Workers: a live
-            // reconciler can restart an always_on Worker between stops.
-            runtime.tasks.shutdown().await;
-            if !request.handoff {
-                // A Standalone stop has no successor Owner: external Hosted
-                // Workers, especially always_on ones, would otherwise outlive
-                // this process. Stop them after the safe point and before the
-                // final billing flush and checkpoint.
-                #[cfg(test)]
-                record_drain_step(id, "manager_stopped");
-                #[cfg(test)]
-                record_drain_step(id, "parked_workers");
-                let _ = Self::stop_hosted_workers(&runtime).await;
-            }
-            // Billing appends ride the store, so they settle before its gate
-            // closes for the checkpoint.
-            if let Some(meter) = runtime.server.compute_meter() {
-                meter.flush_all().await;
-            }
-            // Refuse the writes that could otherwise land between the safe
-            // point and the checkpoint; the checkpoint drains again.
-            runtime.server.store.drain().await;
-        } else {
-            // Sessions are process-local: settle every open slice while the
-            // store is still open, or a rolling upgrade loses up to one slice
-            // per Worker. Refuse new work and let the accepted computer-socket
-            // handlers end before settling, so a handshake still in
-            // `on_connected` cannot open a session after the flush and leave it
-            // unbilled.
-            if let Some(meter) = runtime.server.compute_meter() {
-                meter.stop_accepting();
-            }
-            runtime.server.close();
-            runtime.server.runs.shutdown().await;
-            runtime.tasks.shutdown().await;
-            runtime.server.wait_for_accepted_sockets().await;
-            if let Some(meter) = runtime.server.compute_meter() {
-                meter.flush_all().await;
-            }
-        }
-        // `checkpoint_for_drain` writes the due-now wakeup and releases the
-        // writer lease in one transaction: a crash leaves both or neither, so
-        // no second lease release is needed and a new Pod never waits out the
-        // lease expiry with the wakeup already published.
-        let mut wake_after_handoff = false;
-        let checkpoint_result = if release {
-            if drain.is_some() {
-                match runtime.server.store.checkpoint_for_drain().await {
-                    Ok(unfinished) => {
-                        wake_after_handoff = unfinished;
-                        Ok(())
-                    }
-                    Err(error) => {
-                        // The projection-verifying checkpoint did not commit,
-                        // so the durable handoff is incomplete. The Space still
-                        // goes away: settle the due-now wakeup and the lease
-                        // release in one transaction, and wake the next owner
-                        // either way. The error stays visible to the caller.
-                        tracing::error!(
-                            target: "neha::cluster",
-                            event = "cluster.drain_checkpoint_failed",
-                            space = %id,
-                            error = %error,
-                            "the drain checkpoint failed; settling its wakeup and lease release"
-                        );
-                        if let Err(settle_error) = runtime.server.store.settle_handoff().await {
-                            tracing::error!(
-                                target: "neha::cluster",
-                                event = "cluster.drain_settle_failed",
-                                space = %id,
-                                error = %settle_error,
-                                "the handoff wakeup and lease release did not commit; the new owner may wait for the lease expiry"
-                            );
-                        }
-                        // A failed settle still gets the fire-and-forget wake:
-                        // a held lease delays the new owner, but recovery must
-                        // never be silent about this handoff.
-                        wake_after_handoff = true;
-                        Err(error)
-                    }
-                }
-            } else {
-                let _ = Self::park_workers(&runtime).await;
-                if prepare_passivation {
-                    runtime.server.store.prepare_passivation().await
-                } else {
-                    runtime.server.store.checkpoint().await
-                }
-            }
-        } else {
-            Ok(())
+        let mode = match (release, drain) {
+            (false, _) => neha_space::UnloadMode::Fenced,
+            (true, Some(request)) => neha_space::UnloadMode::Drain {
+                budget: request.budget,
+                handoff: request.handoff,
+            },
+            (true, None) => neha_space::UnloadMode::Stop {
+                passivate: prepare_passivation,
+            },
         };
+        let outcome = runtime.unload(mode).await;
         #[cfg(test)]
         if drain.is_some() {
+            if outcome.parked_workers {
+                record_drain_step(id, "manager_stopped");
+                record_drain_step(id, "parked_workers");
+            }
             record_drain_step(id, "checkpoint");
         }
         self.spaces.lock().await.remove(&id);
@@ -1925,15 +1736,15 @@ impl DeploymentRuntime {
             // The last thing a drain does to its clients: `pod_draining()` is
             // still true, so every socket handler answers a standard 1012 and
             // the client reconnects silently to the new or restarted Space.
-            runtime.server.close();
+            runtime.close();
             #[cfg(test)]
             record_drain_step(id, "closed");
         }
-        if wake_after_handoff {
+        if outcome.wake_after_handoff {
             self.fire_handoff_wake(id);
         }
         drop(runtime);
-        checkpoint_result?;
+        outcome.checkpoint_result?;
         Ok(())
     }
 
@@ -2073,7 +1884,7 @@ impl DeploymentRuntime {
                 ))
             }
         })?;
-        runtime.server.wake();
+        runtime.wake();
         Ok(())
     }
 
@@ -2098,7 +1909,7 @@ impl DeploymentRuntime {
                 HostingError::Unavailable(format!("the Space could not be opened ({status})"))
             }
         })?;
-        runtime.server.wake();
+        runtime.wake();
         #[cfg(any(test, feature = "test-support"))]
         pause_unfreeze_cleanup(id).await;
         if let Err(error) = self.cleanup_pending_members(id, &runtime).await {
@@ -2227,96 +2038,6 @@ impl DeploymentRuntime {
         }
     }
 
-    /// Stops every Hosted Computer worker before a Space stops serving.
-    async fn park_workers(runtime: &SpaceRuntime) -> Result<(), HostingError> {
-        runtime.server.close();
-        Self::stop_hosted_workers(runtime).await
-    }
-
-    /// Stops this Space's Hosted Computer workers without closing the runtime.
-    async fn stop_hosted_workers(runtime: &SpaceRuntime) -> Result<(), HostingError> {
-        let computers: Vec<Id> = runtime
-            .server
-            .state
-            .read()
-            .map(|state| {
-                state
-                    .computers
-                    .values()
-                    .filter(|computer| computer.kind == "hosted")
-                    .map(|computer| computer.id)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let Some(workers) = runtime.server.worker_runtime.clone() else {
-            return Ok(());
-        };
-        for computer in computers {
-            // A reconcile task may still be finishing a Supervisor call for
-            // this Computer.
-            let _lifecycle = workers.lock_lifecycle(computer).await;
-            workers.stop(computer).await.map_err(|error| {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    computer = %computer,
-                    error = %error,
-                    "a Hosted Computer worker did not stop for a stopping Space"
-                );
-                HostingError::Unavailable("a Hosted Computer worker could not stop".to_owned())
-            })?;
-        }
-        Ok(())
-    }
-
-    /// Closes a partially activated Space and releases its lease.
-    async fn abort_server(server: &Arc<SpaceServer>, tasks: &neha_space::space_tasks::SpaceTasks) {
-        server.close();
-        server.runs.shutdown().await;
-        tasks.shutdown().await;
-        let _ = server.store.checkpoint().await;
-    }
-
-    /// Closes a Space whose open a drain refused, checkpointing for a handoff.
-    ///
-    /// A plain abort checkpoint leaves unfinished work on its normal schedule.
-    /// The drain checkpoint records the due-now wakeup the next Owner needs,
-    /// and the fire-and-forget wake asks the Gateway to claim the Space.
-    async fn abort_drained_server(
-        self: &Arc<Self>,
-        server: &Arc<SpaceServer>,
-        tasks: &neha_space::space_tasks::SpaceTasks,
-        id: Id,
-    ) {
-        server.begin_pod_drain();
-        server.close();
-        server.runs.shutdown().await;
-        tasks.shutdown().await;
-        let unfinished = match server.store.checkpoint_for_drain().await {
-            Ok(unfinished) => unfinished,
-            Err(error) => {
-                tracing::error!(
-                    target: "neha::cluster",
-                    event = "cluster.drain_checkpoint_failed",
-                    space = %id,
-                    error = %error,
-                    "the refused open could not checkpoint; settling its wakeup and lease release"
-                );
-                let _ = server.store.settle_handoff().await;
-                // Wake the next owner even when the settle failed: recovery
-                // must never be silent about a refused handoff.
-                true
-            }
-        };
-        if unfinished {
-            self.fire_handoff_wake(id);
-        }
-    }
-
-    /// Closes a fully constructed runtime that failed a later activation step.
-    pub(super) async fn abort_runtime(runtime: &SpaceRuntime) {
-        Self::abort_server(&runtime.server, &runtime.tasks).await;
-    }
-
     /// Disables or restores one Space for an Operator.
     pub async fn set_space_disabled(
         self: &Arc<Self>,
@@ -2354,6 +2075,9 @@ impl DeploymentRuntime {
             let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
             let was_active = space.status == "active";
             if was_active {
+                self.disable_space_channels(id).await?;
+            }
+            if was_active {
                 {
                     let _spaces = self.spaces.lock().await;
                     if !self.cp.store.set_space_status(id, "disabled").await? {
@@ -2362,17 +2086,6 @@ impl DeploymentRuntime {
                 }
             }
             space.status = "disabled".to_owned();
-            // A disabled Space keeps no channel credentials: the token rows
-            // must not survive a later re-enable or restore.
-            if let Err(error) = self.disable_space_channels(id).await {
-                tracing::warn!(
-                    target: "neha::channel",
-                    event = "channel.manager.space_disable_failed",
-                    space = %id,
-                    error = %error,
-                    "a disabled Space's channel connections could not be disabled"
-                );
-            }
             if self.cp.proxy.deployment().is_cluster() {
                 if let Err(error) = self
                     .deliver_control_to(
@@ -2458,7 +2171,7 @@ impl DeploymentRuntime {
     }
 
     /// Completes a failed unfreeze as a durable, retryable Freeze.
-    async fn compensate_failed_unfreeze(self: &Arc<Self>, id: Id) {
+    async fn compensate_failed_unfreeze(&self, id: Id) {
         if let Err(error) = self.cp.store.set_space_status(id, "disabled").await {
             tracing::warn!(
                 target: "neha::hosting",
@@ -2466,17 +2179,6 @@ impl DeploymentRuntime {
                 space = %id,
                 error = %error,
                 "the Space could not be marked disabled after a failed unfreeze"
-            );
-        }
-        // The rollback is a Freeze, so it ends the Space's channel
-        // credentials like any other disable.
-        if let Err(error) = self.disable_space_channels(id).await {
-            tracing::warn!(
-                target: "neha::channel",
-                event = "channel.manager.space_disable_failed",
-                space = %id,
-                error = %error,
-                "a rolled-back Space's channel connections could not be disabled"
             );
         }
         #[cfg(not(feature = "postgres"))]
@@ -2545,7 +2247,7 @@ impl DeploymentRuntime {
             match self.open_space(&space).await {
                 Ok(runtime) => {
                     if let Err(error) = self.cp.store.activate_space(space.id).await {
-                        Self::abort_runtime(&runtime).await;
+                        runtime.abort().await;
                         return Err(error.into());
                     }
                     self.spaces.lock().await.insert(space.id, runtime);
@@ -2725,24 +2427,7 @@ fn validate_cluster_single_origin_origin(
     Ok(())
 }
 
-pub(crate) struct SpaceRuntime {
-    pub(crate) server: Arc<SpaceServer>,
-    pub(crate) router: Router,
-    pub(crate) tasks: neha_space::space_tasks::SpaceTasks,
-}
-
-impl SpaceRuntime {
-    fn router(&self) -> Router {
-        self.router.clone()
-    }
-}
-
-impl Drop for SpaceRuntime {
-    fn drop(&mut self) {
-        self.server.close();
-        self.tasks.abort_all();
-    }
-}
+pub(crate) type SpaceRuntime = neha_space::HostedSpace;
 
 impl RunningHosting {
     /// Returns the one-time setup URL for an uninitialized SingleOrigin deployment.
@@ -3239,7 +2924,7 @@ impl DeploymentRuntime {
             Self::check_deployment_storage(&storage).await?;
         }
         #[cfg(feature = "postgres")]
-        let database = neha_space::postgres::startup_database_with_resources(
+        let database = crate::postgres::startup_database_with_resources(
             deployment,
             Some(&storage),
             role != Role::Host,
@@ -3786,7 +3471,7 @@ impl DeploymentRuntime {
             .map(|spaces| {
                 spaces
                     .iter()
-                    .filter(|(_, runtime)| runtime.server.ownership.assert_live().is_ok())
+                    .filter(|(_, runtime)| runtime.server.is_live_owner())
                     .map(|(id, runtime)| (*id, runtime.server.roster_seq()))
                     .collect()
             })
@@ -3938,9 +3623,11 @@ impl DeploymentRuntime {
                 "the Space directory sync failed; retry the command".to_owned(),
             ));
         }
-        server.ownership.assert_live().map_err(|_| {
-            HostingError::Unavailable("this process no longer owns this Space".to_owned())
-        })?;
+        if !server.is_live_owner() {
+            return Err(HostingError::Unavailable(
+                "this process no longer owns this Space".to_owned(),
+            ));
+        }
         let current_roster_seq = server.roster_seq();
         if transfer_lock.is_none()
             && current_roster_seq > Seq::ZERO
@@ -3954,9 +3641,11 @@ impl DeploymentRuntime {
         // A slow older snapshot must not overwrite a newer role or Owner.
         let serial = self.directory_sync_lock(space.id).await;
         let _serial = serial.lock().await;
-        server.ownership.assert_live().map_err(|_| {
-            HostingError::Unavailable("this process no longer owns this Space".to_owned())
-        })?;
+        if !server.is_live_owner() {
+            return Err(HostingError::Unavailable(
+                "this process no longer owns this Space".to_owned(),
+            ));
+        }
         let has_transfer_lock = transfer_lock.is_some();
         let directory_lock = match transfer_lock {
             Some(lock) => {
@@ -3973,18 +3662,9 @@ impl DeploymentRuntime {
             .space(space.id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
-        let (roles, roster_seq) = {
-            let state = server
-                .state
-                .read()
-                .map_err(|_| HostingError::Message("the Space state is unavailable".to_owned()))?;
-            let roles = state
-                .users
-                .values()
-                .map(|user| (user.id, user.role))
-                .collect::<Vec<_>>();
-            (roles, state.roster_seq.unwrap_or(Seq::ZERO))
-        };
+        let (roles, roster_seq) = server
+            .roster_snapshot()
+            .map_err(|message| HostingError::Message(message.to_owned()))?;
         if !has_transfer_lock
             && roster_seq > Seq::ZERO
             && fresh_space
@@ -4089,7 +3769,7 @@ impl DeploymentRuntime {
             }
             if let Some(runtime) = open_runtimes.get(&space.id) {
                 let current_roster_seq = runtime.server.roster_seq();
-                if runtime.server.ownership.assert_live().is_ok()
+                if runtime.server.is_live_owner()
                     && current_roster_seq > Seq::ZERO
                     && space
                         .directory_synced_seq
@@ -4285,49 +3965,6 @@ impl DeploymentRuntime {
                     Ok(()) => StatusCode::NO_CONTENT.into_response(),
                     Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,
                     Err(HostingError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
-                    Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                };
-            }
-            // A channel poller delivers to the Space Owner at this route: the
-            // Gateway already signed and addressed the request, and the
-            // owning Pod decides between opening the Space and moving it.
-            if request.method() == axum::http::Method::POST
-                && let Some(id) = request
-                    .uri()
-                    .path()
-                    .strip_prefix("/internal/spaces/")
-                    .and_then(|path| path.strip_suffix("/channel-inbound"))
-            {
-                let Ok(id) = id.parse::<Id>() else {
-                    return StatusCode::BAD_REQUEST.into_response();
-                };
-                let bytes = match axum::body::to_bytes(request.into_body(), 256 * 1024).await {
-                    Ok(bytes) => bytes,
-                    Err(_) => return StatusCode::BAD_REQUEST.into_response(),
-                };
-                let Ok(inbound) =
-                    serde_json::from_slice::<neha_space::channel::ChannelInbound>(&bytes)
-                else {
-                    return StatusCode::BAD_REQUEST.into_response();
-                };
-                // Only the Space's Owner accepts a forwarded message; a Pod
-                // that lost ownership answers 421 so the sender can retry at
-                // the new Owner instead of forwarding in a loop.
-                #[cfg(feature = "postgres")]
-                if hosting.cp.cluster_pool.is_some() {
-                    match hosting.owner(id).await {
-                        Ok(Owner::Local { .. } | Owner::Cold { .. }) => {}
-                        Ok(Owner::Remote { .. }) => {
-                            return hosting.owner_moved_response(id).await;
-                        }
-                        Ok(Owner::Unavailable) | Err(_) => {
-                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                        }
-                    }
-                }
-                return match hosting.route_channel_inbound(id, inbound).await {
-                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
-                    Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,
                     Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
             }
@@ -4620,13 +4257,14 @@ impl DeploymentRuntime {
                 // that began during the open must not publish this runtime.
                 if let Some(error) = self.stopped_opening() {
                     drop(spaces);
-                    Self::abort_drained_server(self, &runtime.server, &runtime.tasks, space.id)
-                        .await;
+                    if runtime.abort_for_drain().await {
+                        self.fire_handoff_wake(space.id);
+                    }
                     return Err(error);
                 }
                 if let Err(error) = self.cp.store.activate_space(space.id).await {
                     drop(spaces);
-                    Self::abort_runtime(&runtime).await;
+                    runtime.abort().await;
                     return Err(error.into());
                 }
                 spaces.insert(space.id, runtime);
@@ -5771,8 +5409,9 @@ mod tests {
     #[tokio::test]
     async fn a_stop_during_the_expiry_startup_scan_enqueues_nothing() {
         let (directory, hosting, space) = deployment_with_space("expiry-gate").await;
-        neha_space::bot::expiry::force_startup_expiry_for_test(space.id, Id::new());
-        let (reached, release) = neha_space::bot::expiry::pause_startup_enqueue_for_test(space.id);
+        neha_space::test_support::expiry::force_startup_expiry_for_test(space.id, Id::new());
+        let (reached, release) =
+            neha_space::test_support::expiry::pause_startup_enqueue_for_test(space.id);
         let opener = {
             let hosting = Arc::clone(&hosting);
             tokio::spawn(async move { hosting.open_runtime("expiry-gate").await })
@@ -5790,7 +5429,7 @@ mod tests {
             .expect("the open task");
         assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
         assert!(
-            neha_space::bot::expiry::startup_enqueues_for_test(space.id).is_empty(),
+            neha_space::test_support::expiry::startup_enqueues_for_test(space.id).is_empty(),
             "a stopping open enqueues no Bot"
         );
         assert!(!hosting.spaces.lock().await.contains_key(&space.id));
@@ -5802,8 +5441,9 @@ mod tests {
     #[tokio::test]
     async fn a_stop_during_the_automation_startup_scan_wakes_nothing() {
         let (directory, hosting, space) = deployment_with_space("automation-gate").await;
-        neha_space::bot::automation::force_startup_wake_for_test(space.id, Id::new());
-        let (reached, release) = neha_space::bot::automation::pause_startup_wake_for_test(space.id);
+        neha_space::test_support::automation::force_startup_wake_for_test(space.id, Id::new());
+        let (reached, release) =
+            neha_space::test_support::automation::pause_startup_wake_for_test(space.id);
         let opener = {
             let hosting = Arc::clone(&hosting);
             tokio::spawn(async move { hosting.open_runtime("automation-gate").await })
@@ -5821,7 +5461,7 @@ mod tests {
             .expect("the open task");
         assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
         assert!(
-            neha_space::bot::automation::startup_wakes_for_test(space.id).is_empty(),
+            neha_space::test_support::automation::startup_wakes_for_test(space.id).is_empty(),
             "a stopping open wakes no Standing Work"
         );
         assert!(!hosting.spaces.lock().await.contains_key(&space.id));
@@ -5833,9 +5473,9 @@ mod tests {
     #[tokio::test]
     async fn a_stop_interleaved_with_the_expiry_watcher_enqueues_nothing() {
         let (directory, hosting, space) = deployment_with_space("expiry-watcher-gate").await;
-        neha_space::bot::expiry::force_watcher_enqueue_for_test(space.id, Id::new());
+        neha_space::test_support::expiry::force_watcher_enqueue_for_test(space.id, Id::new());
         let (watcher_reached, watcher_release) =
-            neha_space::bot::expiry::pause_watcher_enqueue_for_test(space.id);
+            neha_space::test_support::expiry::pause_watcher_enqueue_for_test(space.id);
         let (publish_reached, publish_release) = pause_before_publish_for_test(space.id);
         let opener = {
             let hosting = Arc::clone(&hosting);
@@ -5858,7 +5498,7 @@ mod tests {
             .expect("the open task");
         assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
         assert!(
-            neha_space::bot::expiry::watcher_enqueues_for_test(space.id).is_empty(),
+            neha_space::test_support::expiry::watcher_enqueues_for_test(space.id).is_empty(),
             "a stopping open's watcher enqueues no Bot"
         );
         assert!(!hosting.spaces.lock().await.contains_key(&space.id));
@@ -6088,8 +5728,12 @@ mod tests {
         );
         assert!(!hosting.spaces.lock().await.contains_key(&space.id));
         // A WS handler decides 1012 from exactly these two facts.
-        assert!(runtime.server.pod_draining());
-        assert!(runtime.server.is_closed());
+        assert!(neha_space::server::test_support::pod_draining_for_test(
+            &runtime.server
+        ));
+        assert!(neha_space::server::test_support::is_closed_for_test(
+            &runtime.server
+        ));
         gateway.abort();
         drop(directory);
     }
@@ -6131,7 +5775,7 @@ mod tests {
             .expect("the Space opens");
         // The checkpoint fails, so the unload must settle the handoff instead
         // of pretending the Space is safely handed off.
-        runtime.server.store.fail_next_checkpoint_for_test();
+        neha_space::server::test_support::fail_next_checkpoint_for_test(&runtime.server);
         let result = hosting
             .unload_runtime(
                 space.id,
@@ -6159,7 +5803,9 @@ mod tests {
             "the failure path still removes, closes, and wakes"
         );
         assert!(!hosting.spaces.lock().await.contains_key(&space.id));
-        assert!(runtime.server.is_closed());
+        assert!(neha_space::server::test_support::is_closed_for_test(
+            &runtime.server
+        ));
         gateway.abort();
         drop(directory);
     }
@@ -6228,14 +5874,14 @@ mod tests {
             },
             store,
         );
-        let (pool, _schema) = neha_space::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
         for passivate in [false, true] {
             let space = Id::new();
             let control = neha_space::postgres::control_pool_from(&pool)
                 .await
                 .unwrap();
             let server = Arc::new(
-                SpaceServer::open_postgres_for_test(
+                neha_space::server::test_support::open_postgres(
                     Home::open(directory.path().join(space.to_string())).unwrap(),
                     (*pool).clone(),
                     control,
@@ -6245,16 +5891,14 @@ mod tests {
                 .unwrap(),
             );
             crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
-                runtime.cluster_node = Some(server.cluster_node().unwrap());
+                runtime.cluster_node =
+                    Some(neha_space::server::test_support::cluster_node_for_test(&server).unwrap());
             });
-            hosting.spaces.lock().await.insert(
-                space,
-                Arc::new(SpaceRuntime {
-                    server,
-                    router: Router::new(),
-                    tasks: neha_space::space_tasks::SpaceTasks::new(),
-                }),
-            );
+            hosting
+                .spaces
+                .lock()
+                .await
+                .insert(space, Arc::new(SpaceRuntime::from_server_for_test(server)));
             if passivate {
                 hosting
                     .unload_runtime(space, true, true, None)
@@ -6298,7 +5942,7 @@ mod tests {
             },
             store,
         );
-        let (pool, _schema) = neha_space::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
         let control = neha_space::postgres::control_pool_from(&pool)
             .await
             .unwrap();
@@ -6351,7 +5995,7 @@ mod tests {
             .await
             .unwrap();
         Arc::new(
-            SpaceServer::open_postgres_for_test(
+            neha_space::server::test_support::open_postgres(
                 Home::open(root).unwrap(),
                 (*pool).clone(),
                 control,
@@ -6385,7 +6029,7 @@ mod tests {
             },
             store,
         );
-        let (pool, _schema) = neha_space::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
         Some((directory, hosting, pool))
     }
 
@@ -6412,33 +6056,30 @@ mod tests {
             open_postgres_runtime(directory.path().join("healthy"), Arc::clone(&pool), healthy)
                 .await;
         crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
-            runtime.cluster_node = failed_server.cluster_node();
+            runtime.cluster_node =
+                neha_space::server::test_support::cluster_node_for_test(&failed_server);
         });
         let healthy_before = neha_space::postgres::cluster::lease_for_test(&pool, healthy)
             .await
             .unwrap()
             .unwrap();
-        let failed_tasks = neha_space::space_tasks::SpaceTasks::new();
-        install_fatal_task_canceller(&failed_server, &failed_tasks);
-        failed_tasks.spawn(std::future::pending());
-        hosting.spaces.lock().await.insert(
-            failed,
-            Arc::new(SpaceRuntime {
-                server: Arc::clone(&failed_server),
-                router: Router::new(),
-                tasks: failed_tasks.clone(),
-            }),
-        );
+        let failed_runtime = Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(
+            &failed_server,
+        )));
+        failed_runtime.spawn_background_for_test(std::future::pending());
+        hosting
+            .spaces
+            .lock()
+            .await
+            .insert(failed, Arc::clone(&failed_runtime));
         hosting.spaces.lock().await.insert(
             healthy,
-            Arc::new(SpaceRuntime {
-                server: Arc::clone(&healthy_server),
-                router: Router::new(),
-                tasks: neha_space::space_tasks::SpaceTasks::new(),
-            }),
+            Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(
+                &healthy_server,
+            ))),
         );
 
-        failed_server.store.fail_after_apply_for_test();
+        neha_space::server::test_support::fail_after_apply_for_test(&failed_server);
         let error = neha_space::server::test_support::append_for_test(
             &failed_server,
             AppendRequest::new(
@@ -6450,9 +6091,11 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(error, StoreError::FatalProjection(_)));
-        assert!(failed_server.is_closed());
+        assert!(neha_space::server::test_support::is_closed_for_test(
+            &failed_server
+        ));
         tokio::time::timeout(Duration::from_secs(1), async {
-            while failed_tasks.running_for_test() != 0 {
+            while failed_runtime.background_tasks_running_for_test() != 0 {
                 tokio::task::yield_now().await;
             }
         })
@@ -6498,15 +6141,12 @@ mod tests {
             open_postgres_runtime(directory.path().join("old-owner"), Arc::clone(&pool), space)
                 .await;
         crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
-            runtime.cluster_node = old_server.cluster_node();
+            runtime.cluster_node =
+                neha_space::server::test_support::cluster_node_for_test(&old_server);
         });
         hosting.spaces.lock().await.insert(
             space,
-            Arc::new(SpaceRuntime {
-                server: Arc::clone(&old_server),
-                router: Router::new(),
-                tasks: neha_space::space_tasks::SpaceTasks::new(),
-            }),
+            Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(&old_server))),
         );
 
         let bumped = neha_space::postgres::cluster::bump_fencing_token(&pool, space)
@@ -6544,8 +6184,12 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(error, StoreError::AlreadyOwned));
-        assert!(old_server.ownership.assert_live().is_err());
-        assert!(!old_server.cluster_node().unwrap().is_fenced());
+        assert!(!old_server.is_live_owner());
+        assert!(
+            !neha_space::server::test_support::cluster_node_for_test(&old_server)
+                .unwrap()
+                .is_fenced()
+        );
 
         hosting.cluster_round(false).await.unwrap();
 

@@ -91,7 +91,7 @@ pub(crate) fn email_otp_code_purpose(account: Id) -> String {
 pub const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-pub use neha_space::schema::HOST_SCHEMA_VERSION as SCHEMA_VERSION;
+pub use crate::HOST_SCHEMA_VERSION as SCHEMA_VERSION;
 
 /// The Host tables whose rows can authenticate a Client or Worker.
 ///
@@ -164,6 +164,11 @@ pub async fn invalidate_restored_host_credentials(root: &Path) -> Result<(), Hos
     connection.close().await?;
     Ok(())
 }
+
+/// A Host Session expires after thirty days without activity.
+pub(crate) const SESSION_IDLE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+/// A Host Session expires after one hundred eighty days regardless of activity.
+pub(crate) const SESSION_AGE_TTL_SECS: i64 = 180 * 24 * 60 * 60;
 
 /// How long a logically deleted Space remains restorable on disk.
 pub const DELETED_SPACE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -1857,7 +1862,9 @@ impl HostStore {
 
     fn validate_display_name(display_name: &str) -> Result<(), HostError> {
         let display_name = display_name.trim();
-        if display_name.is_empty() || display_name.chars().count() > 64 {
+        if display_name.is_empty()
+            || display_name.chars().count() > neha_space::identity::MAX_DISPLAY_NAME_CHARS
+        {
             return Err(HostError::InvalidDisplayName);
         }
         Ok(())

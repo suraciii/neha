@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
 
-use neha_space::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
+use super::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 
 use super::{
     DATABASE_FILE, DELETED_SPACE_RETENTION, EmailChange, Handoff, HostAccount, HostBackend,
@@ -4913,7 +4913,7 @@ async fn ensure_directory_index_schema(connection: &mut SqliteConnection) -> Res
 ///
 /// The DDL drift test compares this with the PostgreSQL Host baseline without
 /// duplicating either catalog.
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 pub(crate) type HostIndexSnapshot = (
     String,
     String,
@@ -4923,7 +4923,7 @@ pub(crate) type HostIndexSnapshot = (
     bool,
 );
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 pub(crate) struct HostSchemaSnapshot {
     /// Table name to `(column, declared type, NOT NULL, primary-key ordinal)`.
     pub tables: std::collections::BTreeMap<String, Vec<(String, String, bool, i64)>>,
@@ -4934,7 +4934,7 @@ pub(crate) struct HostSchemaSnapshot {
 }
 
 /// Opens a temporary Host database and returns its migrated SQLite shape.
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 pub(crate) async fn schema_snapshot(root: &std::path::Path) -> HostSchemaSnapshot {
     let store = SqliteHostStore::open(root)
         .await

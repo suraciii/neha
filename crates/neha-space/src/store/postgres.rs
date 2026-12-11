@@ -84,8 +84,7 @@ const PG_SEARCH_CHAT_CHUNK: usize = PG_MAX_BIND_PARAMETERS - PG_SEARCH_FIXED_PAR
 /// Record writes take `write_lock` before the Space semaphore. Identity writes
 /// and cold-Space purge use the semaphore independently and never wait for this
 /// lock, so they do not invert that order.
-#[doc(hidden)]
-pub struct PostgresStore {
+pub(crate) struct PostgresStore {
     pool: PgPool,
     space_id: Id,
     space_scope: String,
@@ -197,8 +196,7 @@ impl ReadBackend for PostgresStore {
 impl PostgresStore {
     /// Opens a Space and takes its PostgreSQL lease.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub async fn open(pool: PgPool, space_id: Id) -> Result<Self, StoreError> {
+    pub(crate) async fn open(pool: PgPool, space_id: Id) -> Result<Self, StoreError> {
         let control_pool = crate::postgres::control_pool_from(&pool)
             .await
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
@@ -1562,7 +1560,7 @@ impl PostgresStore {
     }
 
     /// Reads markers and required DTO rows from one repeatable-read snapshot.
-    pub async fn projection_metadata(&self) -> Result<ProjectionMetadata, StoreError> {
+    pub(crate) async fn projection_metadata(&self) -> Result<ProjectionMetadata, StoreError> {
         let mut transaction = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *transaction)
@@ -2641,8 +2639,7 @@ pub(crate) async fn read_projection(pool: &PgPool, space_id: Id) -> Result<State
 }
 
 /// Removes every persistent row for one cold Space.
-#[doc(hidden)]
-pub async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError> {
+pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError> {
     let _permit = space_semaphore(space_id)
         .clone()
         .acquire_owned()
@@ -2712,8 +2709,7 @@ pub async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError> {
     Ok(())
 }
 
-#[doc(hidden)]
-pub fn purge_tables() -> impl Iterator<Item = &'static str> {
+pub(crate) fn purge_tables() -> impl Iterator<Item = &'static str> {
     // The fencing tombstone is written before the purge and must survive it.
     SPACE_TABLES
         .iter()
@@ -6133,8 +6129,7 @@ pub(crate) async fn read_events_from(
 
 /// Reads every physical record row, retaining unknown presentation kinds as
 /// `None` so rebuild can validate sequence continuity before skipping them.
-#[doc(hidden)]
-pub async fn read_raw_events_from(
+pub(crate) async fn read_raw_events_from(
     connection: &mut PgConnection,
     space_id: Id,
     cursor: Seq,
@@ -6163,8 +6158,7 @@ pub async fn read_raw_events_from(
 /// Rebuilds the target read models inside the offline migration's single
 /// transaction. The normal entity/projection writers and CommitPlan pipeline
 /// are the only source of cache rows; no source cache is copied.
-#[doc(hidden)]
-pub async fn rebuild_projections_in_transaction(
+pub(crate) async fn rebuild_projections_in_transaction(
     transaction: &mut PgConnection,
     space_id: Id,
 ) -> Result<(), StoreError> {
@@ -8831,8 +8825,7 @@ mod tests {
                END IF; \
              END $neha$;\n\
              GRANT USAGE ON SCHEMA {schema} TO neha_gateway, neha_migrate_reader;\n\
-             GRANT SELECT ON {schema}.cluster_nodes, {schema}.host_spaces, \
-                {schema}.space_leases TO neha_gateway;\n\
+             GRANT SELECT ON {schema}.cluster_nodes, {schema}.space_leases TO neha_gateway;\n\
              GRANT SELECT ON {schema}.space_cursors, {schema}.space_leases, \
                 {schema}.space_master_keys, {schema}.space_next_wakeups \
                 TO neha_migrate_reader;"
@@ -9527,31 +9520,6 @@ mod tests {
         .unwrap();
         let reopened = PostgresStore::open((*pool).clone(), space).await.unwrap();
         reopened.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_newer_host_baseline_refuses_the_read_only_gate() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL host-version test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        crate::postgres::pg_query("UPDATE host_schema SET version = ?")
-            .bind(99_999)
-            .execute(&*pool)
-            .await
-            .unwrap();
-        assert!(matches!(
-            crate::postgres::verify_schema_versions(&pool).await,
-            Err(crate::postgres::PostgresError::Schema(
-                crate::schema::SchemaError::TooNew { found: 99_999, .. }
-            ))
-        ));
-        crate::postgres::pg_query("UPDATE host_schema SET version = ?")
-            .bind(crate::schema::HOST_SCHEMA_VERSION)
-            .execute(&*pool)
-            .await
-            .unwrap();
     }
 
     #[tokio::test]

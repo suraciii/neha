@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgConnection, PgPool, Row};
 
-use neha_space::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
+use super::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 use neha_space::postgres::{pg_query, pg_query_as, pg_query_scalar};
 
 use super::{
@@ -155,7 +155,7 @@ impl PostgresHostStore {
         pool: PgPool,
         control_pool: PgPool,
     ) -> Result<Self, HostError> {
-        neha_space::postgres::verify_schema_versions(&pool)
+        crate::postgres::verify_schema_versions(&pool)
             .await
             .map_err(|error| HostError::Invalid(error.to_string()))?;
         let directory_lock_pool = PgPoolOptions::new()

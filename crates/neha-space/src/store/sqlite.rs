@@ -329,8 +329,7 @@ enum WriteRequest {
     },
 }
 
-#[doc(hidden)]
-pub struct SqliteStore {
+pub(crate) struct SqliteStore {
     writer: mpsc::Sender<WriteRequest>,
     reader: SqlitePool,
     writer_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1290,8 +1289,7 @@ impl SqliteStore {
 
     /// Reads the cursor and trust markers first, loading required DTOs only
     /// when the marker is usable. Bad markers take the cheap rebuild path.
-    #[doc(hidden)]
-    pub async fn read_projection_metadata(
+    pub(crate) async fn read_projection_metadata(
         connection: &mut SqliteConnection,
     ) -> Result<ProjectionMetadata, StoreError> {
         let last_text: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
@@ -1950,7 +1948,6 @@ async fn initialize_space_scope(
     Ok(scope)
 }
 
-#[cfg(any(test, feature = "test-support"))]
 async fn write_replace_secret(
     connection: &mut SqliteConnection,
     name: String,
@@ -6529,8 +6526,7 @@ pub(crate) async fn read_events_from(
 
 /// Reads every physical record row, retaining unknown presentation kinds as
 /// `None` so rebuild can validate sequence continuity before skipping them.
-#[doc(hidden)]
-pub async fn read_raw_events_from(
+pub(crate) async fn read_raw_events_from(
     connection: &mut SqliteConnection,
     cursor: Seq,
     limit: usize,

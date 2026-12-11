@@ -2735,7 +2735,6 @@ dependencies = [
  "neha",
  "neha-channel",
  "neha-computer",
- "neha-gateway",
  "neha-loop",
  "neha-mcp",
  "neha-space-api",

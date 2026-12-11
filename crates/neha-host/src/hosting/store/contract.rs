@@ -69,7 +69,7 @@ impl ContractFixture for PostgresFixture {
             std::env::var("NEHA_TEST_DATABASE_SHARED_SCHEMA").is_ok_and(|value| value == "1");
         let (pool, _schema) = if shared {
             let _open_lock = PG_CONTRACT_LOCK.lock().await;
-            let (pool, _schema) = neha_space::postgres::test_pool_shared(&url).await.unwrap();
+            let (pool, _schema) = crate::postgres::test_pool_shared(&url).await.unwrap();
             for table in [
                 "host_accounts",
                 "host_sessions",
@@ -90,7 +90,7 @@ impl ContractFixture for PostgresFixture {
             }
             (pool, _schema)
         } else {
-            neha_space::postgres::test_pool(&url).await.unwrap()
+            crate::postgres::test_pool(&url).await.unwrap()
         };
         let directory = tempdir().unwrap();
         let host_backend: Arc<dyn HostBackendInternal> = Arc::new(

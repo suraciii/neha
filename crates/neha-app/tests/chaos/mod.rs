@@ -22,7 +22,7 @@ use neha::time::Timestamp;
 /// Cluster polling, and a margin for activation and scheduler jitter on a
 /// shared CI runner (the first hosted run measured 15.6 s and 16.1 s).
 const RTO_GATE: Duration = Duration::from_secs(18);
-use neha_space::test_support::postgres as pg_test;
+use neha_host::test_support::postgres as pg_test;
 use reqwest::Url;
 use serde_json::json;
 use sqlx::Connection as _;

@@ -169,8 +169,7 @@ pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp>
 /// migration has no live scanner, so an already-stale queued Standing Run must
 /// become due immediately instead of disappearing from the wakeup table.
 #[cfg(any(feature = "postgres", test))]
-#[doc(hidden)]
-pub fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option<Timestamp> {
+pub(crate) fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option<Timestamp> {
     let mut next = next_wakeup_at(state, now);
     let mut overdue = false;
     for run in state.runs.values() {

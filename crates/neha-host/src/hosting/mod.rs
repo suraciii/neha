@@ -56,7 +56,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Duration;
 use tower::ServiceExt as _;
 
-use neha_space::auth_state::{self, AuthStateBackend};
+use crate::auth_state::{self, AuthStateBackend};
 use neha_space::blobs::Blobs;
 use neha_space::config::{AddressMode, DeploymentPolicy, Storage};
 use neha_space::home::Home;
@@ -832,6 +832,9 @@ pub enum HostingError {
     /// Identity helpers failed.
     #[error("{0}")]
     Identity(#[from] neha_space::identity::IdentityError),
+    /// Password hashing failed.
+    #[error("{0}")]
+    PasswordHash(#[from] crate::password::PasswordHashError),
     /// A file operation failed.
     #[error("{0}")]
     Io(#[from] std::io::Error),

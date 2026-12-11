@@ -23,7 +23,7 @@ async fn a_handoff_takes_the_source_gate_after_admitting_the_target() {
     let source_token = group_bot_token(&fixture, source, source_run);
 
     // Hold the source gate: the handoff must wait for it, not skip it.
-    let source_gate = fixture.running.test_fields().runs.gate(source).await;
+    let source_gate = fixture.running.test_fields().gate_bot(source).await;
     let url = fixture.running.url();
     let group = fixture.group;
     let command = Id::new();
@@ -54,11 +54,7 @@ async fn a_handoff_takes_the_source_gate_after_admitting_the_target() {
     // Admit must precede gate: the target is admitted while the source gate
     // blocks the handoff.
     assert!(
-        fixture
-            .running
-            .test_fields()
-            .runs
-            .admit_held_for_test(target),
+        fixture.running.test_fields().admit_held_for_test(target),
         "the handoff admits the target before it waits on a gate"
     );
 

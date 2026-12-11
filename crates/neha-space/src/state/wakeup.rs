@@ -26,8 +26,7 @@ const MAX_ORPHAN_QUIET_OCCURRENCES: usize = 256;
 
 /// Non-Hot Standing Work scheduling history paired with Hot [`State`].
 #[derive(Clone, Debug, Default, PartialEq)]
-#[doc(hidden)]
-pub struct WakeupState {
+pub(crate) struct WakeupState {
     occurrences: HashMap<Id, OccurrenceLog>,
     /// Quiet Runs may be recorded before their Standing Work in legacy logs.
     /// Keep only the small identity needed to backfill or cascade them.
@@ -115,8 +114,7 @@ struct OrphanQuiet {
 
 impl WakeupState {
     /// Builds the cache from a fully replayed projection.
-    #[doc(hidden)]
-    pub fn from_state(state: &State) -> Result<Self, String> {
+    pub(crate) fn from_state(state: &State) -> Result<Self, String> {
         Self::from_state_with_hydration(state, None)
     }
 

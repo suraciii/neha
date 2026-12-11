@@ -1204,7 +1204,7 @@ fn read_identifier(config: &DeploymentConfig) -> Result<String> {
 
 fn read_password() -> Result<String> {
     let password = read_secret("Password: ", "NEHA_PASSWORD")?;
-    if password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+    if password.len() < neha_host::MIN_PASSWORD_BYTES {
         bail!("a password is at least 8 characters");
     }
     Ok(password)

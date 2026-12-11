@@ -976,7 +976,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
     };
     crate::hosting::test_support::fail_next_directory_sync_for_test(space_id);
     let failed = match neha_space::commands::execute(
-        &server.command_context(),
+        &neha_space::server::test_support::command_context(&server),
         &owner_local,
         &session,
         command_id,
@@ -1101,7 +1101,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         .await
         .expect("reopen the default Space");
     neha_space::commands::execute(
-        &runtime.server.command_context(),
+        &neha_space::server::test_support::command_context(&runtime.server),
         &owner_local,
         &session,
         command_id,
@@ -1194,7 +1194,7 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
     let transferring = Arc::clone(&server);
     let transfer = tokio::spawn(async move {
         neha_space::commands::execute(
-            &transferring.command_context(),
+            &neha_space::server::test_support::command_context(&transferring),
             &owner_local,
             &session,
             command_id,
@@ -1274,9 +1274,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
         eprintln!("skipping PostgreSQL directory ordering test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = neha_space::postgres::test_pool(&database_url)
-        .await
-        .unwrap();
+    let (pool, _schema) = crate::postgres::test_pool(&database_url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -1397,7 +1395,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
     let transferring = Arc::clone(&server);
     let mut transfer = tokio::spawn(async move {
         neha_space::commands::execute(
-            &transferring.command_context(),
+            &neha_space::server::test_support::command_context(&transferring),
             &owner_local,
             &session,
             Id::new(),
@@ -1474,9 +1472,7 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
         );
         return;
     };
-    let (pool, _schema) = neha_space::postgres::test_pool(&database_url)
-        .await
-        .unwrap();
+    let (pool, _schema) = crate::postgres::test_pool(&database_url).await.unwrap();
     let pool = Arc::new(
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(2)
@@ -1591,9 +1587,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
         eprintln!("skipping PostgreSQL Host recovery test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = neha_space::postgres::test_pool(&database_url)
-        .await
-        .unwrap();
+    let (pool, _schema) = crate::postgres::test_pool(&database_url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -1710,9 +1704,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
         );
         return;
     };
-    let (pool, _schema) = neha_space::postgres::test_pool(&database_url)
-        .await
-        .unwrap();
+    let (pool, _schema) = crate::postgres::test_pool(&database_url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -1866,9 +1858,7 @@ async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
         );
         return;
     };
-    let (pool, _schema) = neha_space::postgres::test_pool(&database_url)
-        .await
-        .unwrap();
+    let (pool, _schema) = crate::postgres::test_pool(&database_url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();

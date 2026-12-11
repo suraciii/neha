@@ -173,15 +173,6 @@ impl RunQueue {
     pub fn enqueue(&self, server: &Arc<SpaceServer>, bot: Id) {
         self.enqueue_deps(&server.run_deps(), bot);
     }
-
-    /// Wakes every Bot that has a run waiting in the record.
-    ///
-    /// A start after a stop and a Computer connecting or leaving need it: the
-    /// pumps then work the record in its own order, so no wake-up has to be
-    /// remembered.
-    pub fn wake_all(&self, server: &Arc<SpaceServer>) {
-        self.wake_all_deps(&server.run_deps());
-    }
 }
 
 /// Returns the `host[:port]` authority of one public origin.
@@ -408,8 +399,7 @@ impl SpaceServer {
     }
 
     /// Opens a delegated Space under the Hosting process's Pod membership.
-    #[doc(hidden)]
-    pub async fn open_delegated(options: SpaceOptions) -> Result<Self, ServerError> {
+    pub(crate) async fn open_delegated(options: SpaceOptions) -> Result<Self, ServerError> {
         let server = Self::open_with(options).await?;
         let authority = server
             .public_url
@@ -884,8 +874,7 @@ impl SpaceServer {
     }
 
     /// Returns whether the Space has stopped accepting work.
-    #[doc(hidden)]
-    pub fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
 
@@ -898,33 +887,28 @@ impl SpaceServer {
     /// and every Run stays `Running` in the record for the new owner to
     /// resume. The marker is never cleared, so it remains readable while the
     /// Space unloads.
-    #[doc(hidden)]
-    pub fn begin_pod_drain(&self) {
+    pub(crate) fn begin_pod_drain(&self) {
         self.runs.begin_drain();
     }
 
     /// Returns whether this Pod began draining the Space.
-    #[doc(hidden)]
-    pub fn pod_draining(&self) -> bool {
+    pub(crate) fn pod_draining(&self) -> bool {
         self.runs.draining()
     }
 
     /// Returns the Hosted Compute meter, when this Space bills worker run time.
-    #[doc(hidden)]
-    pub fn compute_meter(&self) -> Option<&Arc<crate::compute_meter::ComputeMeter>> {
+    pub(crate) fn compute_meter(&self) -> Option<&Arc<crate::compute_meter::ComputeMeter>> {
         self.plane.compute_meter.as_ref()
     }
 
     /// Subscribes to the synchronous fatal/normal-close signal.
-    #[doc(hidden)]
-    pub fn subscribe_stopping(&self) -> broadcast::Receiver<()> {
+    pub(crate) fn subscribe_stopping(&self) -> broadcast::Receiver<()> {
         self.stopping.subscribe()
     }
 
     /// Returns the shared Pod membership for PostgreSQL Spaces.
     #[cfg(feature = "postgres")]
-    #[doc(hidden)]
-    pub fn cluster_node(&self) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
+    pub(crate) fn cluster_node(&self) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
         self.store.cluster_node()
     }
 
@@ -950,8 +934,7 @@ impl SpaceServer {
 
     /// Returns whether all four passivity conditions held for the idle window.
     #[cfg(feature = "postgres")]
-    #[doc(hidden)]
-    pub fn passivation_due(&self, idle_window: Duration) -> bool {
+    pub(crate) fn passivation_due(&self, idle_window: Duration) -> bool {
         let busy_runs = self
             .state
             .read()
@@ -990,14 +973,12 @@ impl SpaceServer {
     }
 
     /// Starts due background work after a cold Space is activated.
-    #[doc(hidden)]
-    pub fn wake(&self) {
+    pub(crate) fn wake(&self) {
         self.runs.wake_all_deps(&self.run_deps());
     }
 
     /// Returns the narrow capabilities a Run pump owns.
-    #[doc(hidden)]
-    pub fn run_deps(&self) -> RunDeps {
+    pub(crate) fn run_deps(&self) -> RunDeps {
         RunDeps {
             plane: Arc::clone(&self.plane),
             _home_lock: Arc::clone(&self._home_lock),
@@ -1017,8 +998,7 @@ impl SpaceServer {
 
     /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
     #[cfg(all(feature = "postgres", feature = "test-support"))]
-    #[doc(hidden)]
-    pub async fn open_postgres_for_test(
+    pub(crate) async fn open_postgres_for_test(
         home: Home,
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
@@ -1105,8 +1085,7 @@ impl SpaceServer {
     }
 
     /// Recovers Runs interrupted before this start.
-    #[doc(hidden)]
-    pub async fn recover_interrupted_runs(&self) -> Result<(), crate::store::StoreError> {
+    pub(crate) async fn recover_interrupted_runs(&self) -> Result<(), crate::store::StoreError> {
         recover_interrupted(&self.store, &self.state).await
     }
 
@@ -1119,8 +1098,7 @@ impl SpaceServer {
     /// the task, so a handler the runtime has not polled yet is still counted.
     /// A handler stuck past the bound is reported and the stop continues: it
     /// must never hang, and the OS releases the lock at process exit anyway.
-    #[doc(hidden)]
-    pub async fn wait_for_accepted_sockets(&self) {
+    pub(crate) async fn wait_for_accepted_sockets(&self) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while self.live_sockets.load(Ordering::SeqCst) > 0 && tokio::time::Instant::now() < deadline
         {
@@ -1141,8 +1119,7 @@ impl SpaceServer {
     ///
     /// Accepted sockets are told to end: their handlers hold a server handle,
     /// and the home lock lives as long as the last one.
-    #[doc(hidden)]
-    pub fn close(&self) {
+    pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.runs.stop();
         self.fanout.clear();

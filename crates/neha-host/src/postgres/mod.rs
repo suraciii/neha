@@ -1,0 +1,194 @@
+//! Host PostgreSQL schema initialization, version admission, and rollout commands.
+//!
+//! `neha-space` owns only the Space baseline (`neha_schema` and Space tables).
+//! This module layers the Control Plane schema (`host_schema` and Host tables)
+//! on top in the same owner transaction, so Space and Host initialize, upgrade,
+//! expand, and contract atomically while keeping Host schema changes decoupled
+//! from `neha-space`.
+
+pub mod migrate_schema;
+pub(crate) mod schema;
+
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Arc;
+
+use neha_space::config::{DeploymentMode, Storage};
+use neha_space::postgres::{Database, PostgresError, database_from_env_with_init};
+use sqlx::postgres::PgPool;
+
+pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
+#[cfg(test)]
+pub(crate) use schema::{HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES};
+pub(crate) use schema::{host_v11_schema_present, host_v12_schema_present};
+pub use schema::{initialize, initialize_connection};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use neha_space::postgres::{control_pool_from, test_admin_pool, test_database_url};
+
+/// Returns the Host schema version this build claims to understand, tracking
+/// any test override applied to [`neha_space::schema::build_schema_version`].
+#[must_use]
+pub fn host_build_schema_version() -> i64 {
+    let space = neha_space::schema::build_schema_version();
+    (crate::HOST_SCHEMA_VERSION - (neha_space::schema::SCHEMA_VERSION - space)).max(1)
+}
+
+/// Starts the PostgreSQL database after validating one Hosting request plane.
+pub async fn startup_database_with_resources(
+    deployment: DeploymentMode,
+    storage: Option<&Storage>,
+    space_resources: bool,
+) -> Result<Database, PostgresError> {
+    neha_space::config::validate_startup_config_with_resources(
+        deployment,
+        storage,
+        space_resources,
+    )
+    .map_err(|error| PostgresError::Config(error.to_string()))?;
+    let database = database_from_env_with_init(deployment, |owner| async move {
+        schema::initialize(&owner).await
+    })
+    .await?;
+    verify_schema_versions(match &database {
+        Database::Postgres(pools) => &pools.business,
+        Database::Sqlite => return Ok(database),
+    })
+    .await?;
+    Ok(database)
+}
+
+/// Reads both the Space and Host baseline versions without performing owner DDL.
+pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> {
+    neha_space::postgres::verify_schema_versions(pool).await?;
+    let mut connection = pool.acquire().await?;
+    let supported = host_build_schema_version();
+    let current = crate::HOST_SCHEMA_VERSION;
+    let found = neha_space::postgres::verify_version_table(
+        &mut connection,
+        "host_schema",
+        supported,
+        current,
+        schema::OLDEST_SUPPORTED_HOST_VERSION,
+    )
+    .await?;
+    if supported == current {
+        let v11_ready =
+            found != current - 2 || schema::host_v11_schema_present(&mut connection).await?;
+        if !v11_ready || !schema::host_v12_schema_present(&mut connection).await? {
+            return Err(PostgresError::Config(format!(
+                "host_schema schema version {found} has no Host schema 11/12 objects; run migrate-schema --expand before startup"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Creates an isolated Space + Host schema and runtime pool for tests.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    neha_space::postgres::test_pool_with(url, |connection| {
+        Box::pin(schema::initialize_connection(connection))
+    })
+    .await
+}
+
+/// Creates one shared Space + Host contract schema for transaction poolers that
+/// do not preserve per-client `options` startup parameters.
+#[cfg(test)]
+pub(crate) async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    neha_space::postgres::test_pool_shared_with(url, |connection| {
+        Box::pin(schema::initialize_connection(connection))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        initialize, test_admin_pool, test_database_url, test_pool, verify_schema_versions,
+    };
+
+    #[tokio::test]
+    async fn postgres_fresh_and_expanded_baselines_keep_their_version_matrix() {
+        let Some(url) = test_database_url() else {
+            eprintln!("skipping PostgreSQL version matrix test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (_runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let space: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        let host: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            space,
+            (
+                neha_space::schema::SCHEMA_VERSION,
+                neha_space::schema::SCHEMA_VERSION
+            )
+        );
+        assert_eq!(
+            host,
+            (crate::HOST_SCHEMA_VERSION, crate::HOST_SCHEMA_VERSION)
+        );
+
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(neha_space::schema::SCHEMA_VERSION - 1)
+            .execute(&admin)
+            .await
+            .unwrap();
+        initialize(&admin).await.unwrap();
+        let expanded: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        let host: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            expanded,
+            (
+                neha_space::schema::SCHEMA_VERSION - 1,
+                neha_space::schema::SCHEMA_VERSION - 1
+            )
+        );
+        assert_eq!(
+            host,
+            (crate::HOST_SCHEMA_VERSION, crate::HOST_SCHEMA_VERSION)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_newer_host_baseline_refuses_the_read_only_gate() {
+        let Some(url) = test_database_url() else {
+            eprintln!("skipping PostgreSQL host-version test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        neha_space::postgres::pg_query("UPDATE host_schema SET version = ?")
+            .bind(99_999)
+            .execute(&*pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            verify_schema_versions(&pool).await,
+            Err(neha_space::postgres::PostgresError::Schema(
+                neha_space::schema::SchemaError::TooNew { found: 99_999, .. }
+            ))
+        ));
+        neha_space::postgres::pg_query("UPDATE host_schema SET version = ?")
+            .bind(crate::HOST_SCHEMA_VERSION)
+            .execute(&*pool)
+            .await
+            .unwrap();
+    }
+}
