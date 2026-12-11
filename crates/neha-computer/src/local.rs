@@ -170,6 +170,12 @@ pub struct LocalRuntime {
     /// daemon reuses one runtime across runs, so its actions update this slot
     /// before they run instead of holding one token forever.
     env: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// File credentials a shell command reads as `VAR=<path>` entries.
+    ///
+    /// The Space replaces the whole list before each action, exactly like the
+    /// environment entries. A shell action writes each file into the sandbox
+    /// and removes it when the action ends.
+    secret_files: Arc<std::sync::Mutex<Vec<(String, String)>>>,
     /// The directory holding this build's `neha` binary. A Bot's shell finds
     /// the CLI by name, so the skill's commands run where a `neha` install
     /// is not on the fixed system PATH.
@@ -314,6 +320,7 @@ impl LocalRuntime {
             standing_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            secret_files: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
             picture: std::sync::Mutex::new(None),
         })
@@ -421,6 +428,7 @@ impl LocalRuntime {
             standing_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            secret_files: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
             picture: std::sync::Mutex::new(None),
         })
@@ -462,6 +470,7 @@ impl LocalRuntime {
             standing_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
+            secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
             picture: std::sync::Mutex::new(None),
         })
@@ -739,6 +748,7 @@ impl LocalRuntime {
             standing_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            secret_files: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
             picture: std::sync::Mutex::new(None),
         })
@@ -815,6 +825,7 @@ impl LocalRuntime {
             standing_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
+            secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
             picture: std::sync::Mutex::new(None),
         })
@@ -891,6 +902,23 @@ impl LocalRuntime {
         }
     }
 
+    /// Sets the file credentials every shell action of this run can read.
+    #[must_use]
+    pub fn with_secret_files(mut self, secret_files: Vec<(String, String)>) -> Self {
+        self.secret_files = Arc::new(std::sync::Mutex::new(secret_files));
+        self
+    }
+
+    /// Replaces the file credentials for the next action on this runtime.
+    ///
+    /// Like [`set_env`](Self::set_env), the whole list is replaced: a
+    /// credential the User removes stops arriving with the next action.
+    pub fn set_secret_files(&self, secret_files: Vec<(String, String)>) {
+        if let Ok(mut slot) = self.secret_files.lock() {
+            *slot = secret_files;
+        }
+    }
+
     /// Applies the owner's access choice and this run's directory.
     ///
     /// Returns a runtime over this machine and Bot folder with one request's
@@ -958,6 +986,11 @@ impl LocalRuntime {
             },
         };
         let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();
+        let secret_files = self
+            .secret_files
+            .lock()
+            .map(|files| files.clone())
+            .unwrap_or_default();
 
         Ok(Self {
             root: self.root.clone(),
@@ -980,6 +1013,7 @@ impl LocalRuntime {
             standing_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(env)),
+            secret_files: Arc::new(std::sync::Mutex::new(secret_files)),
             cli_dir: self.cli_dir.clone(),
             picture: std::sync::Mutex::new(None),
         })
@@ -1449,6 +1483,7 @@ pub mod test_support {
             standing_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            secret_files: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: None,
             picture: std::sync::Mutex::new(None),
         }

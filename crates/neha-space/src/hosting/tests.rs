@@ -1640,7 +1640,12 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 name: "resource-key".to_owned(),
                 label: "Resource key".to_owned(),
                 hint: "for the resource test".to_owned(),
-                value: "resource-secret".to_owned().into(),
+                value: Some("resource-secret".to_owned().into()),
+                template: None,
+                schema: None,
+                values: None,
+                secrets: None,
+                bots: None,
             }),
         )
         .await

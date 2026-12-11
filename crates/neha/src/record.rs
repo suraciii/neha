@@ -58,8 +58,8 @@ mod data {
         StandingWorkStopped, StandingWorkUpdate, parse_standing_time,
     };
     pub use vault::{
-        CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
-        VaultUpdated, VaultUsed,
+        CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
+        VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
     };
 }
 
@@ -81,8 +81,8 @@ pub use data::{
     StandingWeekday, StandingWeekly, StandingWorkAdded, StandingWorkAutoPaused,
     StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved, StandingWorkStopped,
     StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated, TaskState, TaskStateChanged,
-    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
-    VaultUpdated, VaultUsed, parse_standing_time,
+    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested,
+    VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -163,7 +163,8 @@ impl EventKind {
             | Self::VaultDeclined
             | Self::VaultRemoved
             | Self::VaultUsed
-            | Self::VaultUpdated => EventClass::Presentation,
+            | Self::VaultUpdated
+            | Self::VaultRequestGranted => EventClass::Presentation,
             // Expiry ends a wait without deciding authority: a reader that
             // does not know it keeps the old card and reads on.
             Self::ApprovalExpired | Self::CredentialExpired => EventClass::Presentation,
@@ -369,6 +370,11 @@ impl EventKind {
             // instead of reporting its payload corrupt.
             // Version 4 adds the Automation a Message came from.
             Self::MessageAdded => 4,
+            // Version 2 added the schema-shaped fields to the three Vault
+            // events: a template, a custom schema, non-secret values, a card's
+            // defaults, and the one-off run an entry belongs to. A reader that
+            // predates them refuses the event instead of decoding it wrong.
+            Self::VaultRequested | Self::VaultSaved | Self::VaultUpdated => 2,
             _ => KIND_VERSION,
         }
     }
@@ -399,6 +405,25 @@ impl EventKind {
             return Err(EventDataError::Data(
                 "a skill with references or assets requires version 2".to_owned(),
             ));
+        }
+        if matches!(
+            self,
+            Self::VaultRequested | Self::VaultSaved | Self::VaultUpdated
+        ) && version < 2
+        {
+            let added = match self {
+                Self::VaultRequested => ["template", "schema", "defaults"].as_slice(),
+                Self::VaultSaved => ["template", "schema", "values", "ephemeral_run"].as_slice(),
+                Self::VaultUpdated => ["values"].as_slice(),
+                _ => [].as_slice(),
+            };
+            if let Some(data) = data.as_object()
+                && let Some(key) = added.iter().find(|key| data.contains_key(**key))
+            {
+                return Err(EventDataError::Data(format!(
+                    "a Vault event with {key} requires version 2"
+                )));
+            }
         }
         if self == Self::MessageAdded {
             let message = data.as_object();
@@ -658,6 +683,12 @@ impl EventKind {
             Self::CredentialExpired => EventData::CredentialExpired(decode(data)?),
             Self::VaultRemoved => EventData::VaultRemoved(decode(data)?),
             Self::VaultUsed => EventData::VaultUsed(decode(data)?),
+            Self::VaultRequestGranted => {
+                let data: VaultRequestGranted = decode(data)?;
+                data.validate()?;
+
+                EventData::VaultRequestGranted(data)
+            }
             Self::VaultUpdated => {
                 let data: VaultUpdated = decode(data)?;
                 data.validate()?;
@@ -924,7 +955,7 @@ impl EventKind {
                 }
             }
             // Saving and declining are the acting User's answers.
-            Self::VaultSaved | Self::VaultDeclined => {
+            Self::VaultSaved | Self::VaultDeclined | Self::VaultRequestGranted => {
                 if !matches!(author, Author::User(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }

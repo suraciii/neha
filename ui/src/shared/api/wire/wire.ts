@@ -49,7 +49,14 @@ import type {
   TakeoverAnswer,
   TaskState,
   VaultBots,
+  VaultFieldFormat,
+  VaultFieldSpec,
+  VaultFieldType,
   VaultKind,
+  VaultRequestGranted,
+  VaultSchema,
+  VaultTemplate,
+  VaultVariable,
   ApprovalReason as WireApprovalReason,
 } from "@/generated/record";
 import type {
@@ -129,6 +136,9 @@ import type {
   TraceReasoning,
   TraceStep,
   TraceText,
+  VaultGrant,
+  VaultSet,
+  VaultSubmission,
   VaultUpdate,
   MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
@@ -285,8 +295,18 @@ export type {
   UsageSummaryResult,
   UserView as User,
   VaultBots,
+  VaultFieldFormat,
+  VaultFieldSpec,
+  VaultFieldType,
+  VaultGrant,
   VaultKind,
+  VaultRequestGranted,
+  VaultSchema,
+  VaultSet,
+  VaultSubmission,
+  VaultTemplate,
   VaultUpdate,
+  VaultVariable,
 };
 
 export type Provider = Omit<ProviderView, "scope" | "enabled"> & {

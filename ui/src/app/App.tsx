@@ -501,6 +501,7 @@ export default function App() {
     resetWorkspace,
     saveBotModel,
     saveCredential,
+    grantCredential,
     setManageBots,
     setPrimaryBot,
     screenOpen,
@@ -1421,6 +1422,7 @@ export default function App() {
                               taskEvents={taskEvents()}
                               threadRequest={threadRequest()}
                               chatView={chatView}
+                              vaultEntries={settingsState.vault}
                               panes={panes}
                               leavingChat={leavingChat}
                               chat={chatState}
@@ -1494,6 +1496,7 @@ export default function App() {
                               decideApproval={decideApproval}
                               decideQuestion={decideQuestion}
                               saveCredential={saveCredential}
+                              grantCredential={grantCredential}
                               declineCredential={declineCredential}
                               allowAllApprovals={allowAllApprovals}
                               decideTakeover={decideTakeover}

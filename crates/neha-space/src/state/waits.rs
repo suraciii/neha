@@ -178,8 +178,10 @@ pub(crate) enum WaitTransition<'a> {
     /// and resume (or revive a terminal Run), keeping the pending Vault answer
     /// populated until `VaultAnswered`.
     SaveVault(Id),
-    /// `neha.vault.declined`: clear the Credential wait and pending answer while
-    /// holding the declined half-state (`status` unchanged for same-tx failure).
+    /// `neha.vault.declined`: clear the Credential wait and pending answer and
+    /// resume the Run; the Bot's answer event follows on the next loop turn.
+    /// A record written before the graceful decline writes its
+    /// `RunFinished(Failed)` on top of the resumed Run.
     DeclineVault(Id),
     /// `neha.vault.answered`: clear a matching pending Vault answer without
     /// altering `status` or any overlapping active wait.
@@ -301,13 +303,11 @@ pub(crate) fn transition<W: WaitSlots>(
             slots.set_status(RunStatus::Running);
         }
         WaitTransition::DeclineVault(request) => {
-            // Declined half-state: clears the wait and pending-answer slot
-            // while leaving `status` unchanged (`Waiting` until the same-tx
-            // `RunFinished(Failed)`, or terminal on a late decline).
             if slots.active_wait() == Some(ActiveWait::VaultRequest(request)) {
                 slots.set_active_wait(None);
             }
             slots.clear_pending_vault_answer_by_request(request);
+            slots.set_status(RunStatus::Running);
         }
         WaitTransition::AnswerVault {
             request,
@@ -1314,6 +1314,11 @@ mod tests {
                 label: "K".to_owned(),
                 purpose: "p".to_owned(),
                 replace: None,
+                template: None,
+                schema: None,
+                defaults: None,
+                granted_entry: None,
+                granted_persistent: false,
                 saved: false,
                 declined: false,
                 expired: false,

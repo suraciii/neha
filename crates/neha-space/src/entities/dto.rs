@@ -15,7 +15,7 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha::vault::{VaultBots, VaultKind};
+use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -81,10 +81,6 @@ fn default_skill_library() -> SkillLibrary {
 
 fn default_vault_kind() -> VaultKind {
     VaultKind::Key
-}
-
-fn default_vault_bots() -> VaultBots {
-    VaultBots::Chosen(Vec::new())
 }
 
 fn default_memory_kind() -> MemoryKind {
@@ -408,17 +404,85 @@ copy_dto!(PluginDto, PluginView {
     seq: Seq = "seq_zero",
 } + ordinal: u32);
 
-copy_dto!(VaultEntryDto, VaultView {
-    entry: Id = "Default::default",
-    owner: Id = "Default::default",
-    kind: VaultKind = "default_vault_kind",
-    name: String = "String::new",
-    label: String = "String::new",
-    hint: String = "String::new",
-    bots: VaultBots = "default_vault_bots",
-    sealed: Option<Id> = "Default::default",
-    seq: Seq = "seq_zero",
-} + ordinal: u32);
+/// One Vault entry as `space_entities` holds it.
+///
+/// Its `bots` is optional so a payload that predates the field (or lost it)
+/// fails closed instead of widening the entry to every Bot: an absent list is
+/// refused, while an empty list is the User's deliberate "no Bot yet".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct VaultEntryDto {
+    #[serde(default)]
+    pub(crate) entry: Id,
+    #[serde(default)]
+    pub(crate) owner: Id,
+    #[serde(default = "default_vault_kind")]
+    pub(crate) kind: VaultKind,
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) label: String,
+    #[serde(default)]
+    pub(crate) hint: String,
+    #[serde(default)]
+    pub(crate) bots: Option<VaultBots>,
+    #[serde(default)]
+    pub(crate) template: Option<VaultTemplate>,
+    #[serde(default)]
+    pub(crate) schema: Option<Box<VaultSchema>>,
+    #[serde(default)]
+    pub(crate) values: Option<std::collections::BTreeMap<String, Value>>,
+    #[serde(default)]
+    pub(crate) ephemeral_run: Option<Id>,
+    #[serde(default)]
+    pub(crate) sealed: Option<Id>,
+    #[serde(default = "seq_zero")]
+    pub(crate) seq: Seq,
+    #[serde(default)]
+    pub(crate) ordinal: u32,
+}
+
+impl From<&VaultView> for VaultEntryDto {
+    fn from(source: &VaultView) -> Self {
+        Self {
+            entry: source.entry,
+            owner: source.owner,
+            kind: source.kind,
+            name: source.name.clone(),
+            label: source.label.clone(),
+            hint: source.hint.clone(),
+            bots: Some(source.bots.clone()),
+            template: source.template,
+            schema: source.schema.clone(),
+            values: source.values.clone(),
+            ephemeral_run: source.ephemeral_run,
+            sealed: source.sealed,
+            seq: source.seq,
+            ordinal: 0,
+        }
+    }
+}
+
+impl From<VaultEntryDto> for VaultView {
+    fn from(dto: VaultEntryDto) -> Self {
+        Self {
+            entry: dto.entry,
+            owner: dto.owner,
+            kind: dto.kind,
+            name: dto.name,
+            label: dto.label,
+            hint: dto.hint,
+            // A row without this field never reaches the view: validation
+            // refuses it before hydration.
+            bots: dto.bots.unwrap_or(VaultBots::Chosen(Vec::new())),
+            template: dto.template,
+            schema: dto.schema,
+            values: dto.values,
+            ephemeral_run: dto.ephemeral_run,
+            sealed: dto.sealed,
+            seq: dto.seq,
+        }
+    }
+}
 
 copy_dto!(MemoryDto, MemoryView {
     memory: Id = "Default::default",
@@ -830,6 +894,11 @@ copy_dto!(VaultRequestDto, VaultRequestView {
     label: String = "String::new",
     purpose: String = "String::new",
     replace: Option<Id> = "Default::default",
+    template: Option<VaultTemplate> = "Default::default",
+    schema: Option<Box<VaultSchema>> = "Default::default",
+    defaults: Option<std::collections::BTreeMap<String, Value>> = "Default::default",
+    granted_entry: Option<Id> = "Default::default",
+    granted_persistent: bool = "Default::default",
     saved: bool = "Default::default",
     declined: bool = "Default::default",
     expired: bool = "Default::default",
@@ -1365,10 +1434,11 @@ impl EntityPayload {
             message: message.to_owned(),
         };
         match self {
-            Self::VaultEntry(dto) => match &dto.bots {
-                VaultBots::All => Ok(()),
-                VaultBots::Chosen(bots)
-                    if !bots.is_empty()
+            Self::VaultEntry(dto) => match dto.bots.as_ref() {
+                None => Err(invalid("a Vault entry names the Bots it allows")),
+                Some(VaultBots::All) => Ok(()),
+                Some(VaultBots::Chosen(bots))
+                    if bots.len() <= 64
                         && bots
                             .iter()
                             .copied()
@@ -1378,8 +1448,8 @@ impl EntityPayload {
                 {
                     Ok(())
                 }
-                VaultBots::Chosen(_) => Err(invalid(
-                    "a Vault entry must allow all Bots or a nonempty unique Bot list",
+                Some(VaultBots::Chosen(_)) => Err(invalid(
+                    "a Vault entry must allow all Bots or a unique list of at most 64",
                 )),
             },
             Self::McpServer(dto) => validate_mcp_scope(self.kind(), dto.scope, dto.user, entity_id),

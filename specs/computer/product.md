@@ -279,7 +279,7 @@ A Bot also gets a credential in one of these ways.
 
 | Way | What happens |
 | --- | --- |
-| A `secret` Vault entry | The Space puts the value in each action's environment for a Bot that MAY use the entry, and the Bot's results are scrubbed of it |
+| A `secret` Vault entry | The Space puts each secret value in an action's environment for a Bot that MAY use the entry, or in a file named by its variable for a `multiline` value, and the Bot's results are scrubbed of it |
 | Take control | The User signs in by taking control of the Computer, and the session stays on that Computer |
 
 A credential never appears in a Chat or a Group.

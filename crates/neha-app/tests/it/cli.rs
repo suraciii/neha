@@ -1,5 +1,6 @@
 //! Exercises the built CLI against a real Space and a fake Provider.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -4088,7 +4089,10 @@ fn the_cli_edits_a_vault_entry() {
     let entry = first_word(&field(&saved, "Saved Vault entry "));
     assert_eq!(
         vault_row(&run(&home, &credential, &["vault", "list"]), &entry),
-        format!("{entry}  Deploy key  secret  Use it for deploys  bots all  never used")
+        format!(
+            "{entry}  Deploy key  secret  site-api-key  Use it for deploys  bots all  env \
+             SITE_API_KEY  never used"
+        )
     );
 
     // A label edit changes only the label.
@@ -4637,7 +4641,8 @@ async fn the_cli_shows_a_vault_entry_never_used_then_its_last_use() {
     assert_eq!(
         row,
         format!(
-            "{entry}  Deploy key  secret  Use it for deploys  bots all  last used {} by Scout",
+            "{entry}  Deploy key  secret  site-api-key  Use it for deploys  bots all  env \
+             SITE_API_KEY  last used {} by Scout",
             recorded.at
         ),
         "the row names the recorded instant and the Bot's current name"
@@ -4650,6 +4655,1005 @@ async fn the_cli_shows_a_vault_entry_never_used_then_its_last_use() {
 
     drop(server);
     provider_task.abort();
+}
+
+/// A Vault key body no command may print.
+const KEY_BODY: &str =
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-body\n-----END OPENSSH PRIVATE KEY-----\n";
+
+#[test]
+fn the_cli_saves_a_structured_vault_entry_with_files_fields_and_bots() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let bot = first_word(&field(&created, "Created Bot "));
+
+    // Without a terminal and without --secret-file, a structured entry is
+    // refused, and the refusal names the source it needs.
+    let refused = cli(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "set",
+            "prod-bastion",
+            "--label",
+            "Production bastion",
+            "--hint",
+            "Reach the production host",
+            "--template",
+            "ssh",
+            "--field",
+            "host=10.0.1.5",
+            "--field",
+            "username=ubuntu",
+        ],
+    );
+    assert!(
+        !refused.status.success(),
+        "a structured secret needs a source"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("--secret-file"), "{stderr}");
+
+    // The SSH template carries public fields from --field and its key from a
+    // file; the entry is offered to one Bot.
+    let key = directory.path().join("id_ed25519");
+    std::fs::write(&key, KEY_BODY).unwrap();
+    let key_argument = format!("private_key={}", key.display());
+    let saved = run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "set",
+            "prod-bastion",
+            "--label",
+            "Production bastion",
+            "--hint",
+            "Reach the production host",
+            "--template",
+            "ssh",
+            "--field",
+            "host=10.0.1.5",
+            "--field",
+            "port=2222",
+            "--field",
+            "username=ubuntu",
+            "--secret-file",
+            &key_argument,
+            "--bot",
+            &bot,
+        ],
+    );
+    let entry = first_word(&field(&saved, "Saved Vault entry "));
+    assert!(saved.contains("(prod-bastion, ssh)"), "{saved}");
+    assert!(
+        !saved.contains("secret-body"),
+        "the output never carries the secret: {saved}"
+    );
+
+    // The listing names the template, the name, the public values, the
+    // delivery variables, the Bots, and the state; never the key.
+    let listed = run(&home, &credential, &["vault", "list"]);
+    let row = vault_row(&listed, &entry);
+    for shown in [
+        "Production bastion",
+        "ssh",
+        "prod-bastion",
+        "host=10.0.1.5",
+        "port=2222",
+        "username=ubuntu",
+        "file_env PROD_BASTION_PRIVATE_KEY_FILE",
+        "env PROD_BASTION_PASSPHRASE",
+        &format!("bots {bot}"),
+        "never used",
+    ] {
+        assert!(row.contains(shown), "the row names {shown}: {row}");
+    }
+    assert!(!listed.contains("secret-body"), "{listed}");
+    assert!(
+        run(&home, &credential, &["vault", "requests"])
+            .trim()
+            .is_empty(),
+        "saving an entry answers no request"
+    );
+
+    // A public field changes on its own; a secret field never becomes a public
+    // one through --field.
+    let edited = run(
+        &home,
+        &credential,
+        &["vault", "edit", &entry, "--field", "port=2223"],
+    );
+    assert_eq!(
+        edited.trim(),
+        format!("Updated Vault entry {entry}."),
+        "{edited}"
+    );
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(row.contains("port=2223"), "{row}");
+    assert!(!row.contains("port=2222"), "{row}");
+    let refused = cli(
+        &home,
+        &credential,
+        &["vault", "edit", &entry, "--field", "private_key=x"],
+    );
+    assert!(!refused.status.success(), "a secret is no public field");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("secret"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    // A structured replacement names only the secret field it changes, and
+    // prints neither value.
+    let rotated = directory.path().join("id_ed25519_rotated");
+    std::fs::write(&rotated, KEY_BODY.replace("secret-body", "rotated-body")).unwrap();
+    let rotated_argument = format!("private_key={}", rotated.display());
+    let replaced = run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "replace",
+            &entry,
+            "--secret-file",
+            &rotated_argument,
+        ],
+    );
+    assert_eq!(
+        replaced.trim(),
+        format!("Replaced the value of Vault entry {entry}."),
+        "{replaced}"
+    );
+    assert!(
+        !replaced.contains("rotated-body") && !replaced.contains("secret-body"),
+        "the output never carries a secret: {replaced}"
+    );
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(row.contains("ssh"), "{row}");
+    assert!(!row.contains("needs attention"), "{row}");
+    let refused = cli(&home, &credential, &["vault", "replace", &entry]);
+    assert!(
+        !refused.status.success(),
+        "a structured replacement needs a source"
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("--secret-file"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    // A custom template reads its schema from a local JSON file.
+    let schema = directory.path().join("schema.json");
+    std::fs::write(
+        &schema,
+        r#"{
+            "type": "object",
+            "fields": [
+                {"key": "endpoint", "title": "Endpoint", "type": "string"},
+                {"key": "token", "title": "Token", "type": "string", "x-secret": true}
+            ],
+            "required": ["endpoint", "token"]
+        }"#,
+    )
+    .unwrap();
+    let token = directory.path().join("token");
+    std::fs::write(&token, "hook-token-6f1c\n").unwrap();
+    let token_argument = format!("token={}", token.display());
+    let saved = run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "set",
+            "webhook-endpoint",
+            "--label",
+            "Webhook",
+            "--hint",
+            "Post the report to it",
+            "--template",
+            "custom",
+            "--schema-file",
+            schema.to_str().unwrap(),
+            "--field",
+            "endpoint=https://example.test/hook",
+            "--secret-file",
+            &token_argument,
+        ],
+    );
+    let custom_entry = first_word(&field(&saved, "Saved Vault entry "));
+    assert!(saved.contains("(webhook-endpoint, custom)"), "{saved}");
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &custom_entry);
+    for shown in [
+        "custom",
+        "endpoint=https://example.test/hook",
+        "env WEBHOOK_ENDPOINT_TOKEN",
+    ] {
+        assert!(row.contains(shown), "the row names {shown}: {row}");
+    }
+    assert!(!row.contains("hook-token-6f1c"), "{row}");
+
+    drop(server);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_vault_credential_request_is_answered_by_granting_an_entry() {
+    let (base, script, provider_task) = scripted_provider().await;
+    script.call(
+        "request_credential",
+        serde_json::json!({
+            "label": "Deploy key",
+            "purpose": "Deploy the site",
+            "kind": "secret",
+            "name": "deploy-key",
+        }),
+    );
+    script.say("The deploy key is granted.");
+    script.call(
+        "request_credential",
+        serde_json::json!({
+            "label": "Release key",
+            "purpose": "Release the site",
+            "kind": "secret",
+            "name": "release-key",
+        }),
+    );
+    script.say("The release key is granted for this run.");
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let scout = first_word(&field(&created, "Created Bot "));
+    let chat = field(&created, "Chat:");
+    let created = run(&home, &credential, &["bot", "create", "Writer"]);
+    let writer = first_word(&field(&created, "Created Bot "));
+
+    // The entry is granted to Writer alone, so the grant's effect is visible.
+    let saved = run_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &[
+            "vault",
+            "set",
+            "secret",
+            "deploy-key",
+            "--label",
+            "Deploy key",
+            "--hint",
+            "Use it for deploys",
+            "--bot",
+            &writer,
+        ],
+    );
+    let entry = first_word(&field(&saved, "Saved Vault entry "));
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(row.contains(&format!("bots {writer}")), "{row}");
+    assert!(
+        !row.contains(&scout),
+        "Scout is not granted the entry: {row}"
+    );
+
+    // The Bot asks for the same name: the User answers with the entry they
+    // already hold, and the Run continues.
+    let sent = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "deploy the site"],
+    );
+    assert!(sent.contains("Deploy key"), "{sent}");
+    let (run_id, request) = waiting_credential(&sent);
+    let submitted = run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "submit",
+            &request,
+            "--grant-entry",
+            &entry,
+            "--persistent",
+        ],
+    );
+    assert!(
+        submitted.contains(&format!(
+            "Granted Vault entry {entry} for request {request}"
+        )),
+        "{submitted}"
+    );
+    assert!(
+        submitted.contains(&format!("run {run_id} continues")),
+        "{submitted}"
+    );
+    wait_for_run_status(&home, &credential, &run_id, "succeeded");
+    assert!(
+        run(&home, &credential, &["chat", "read", &chat]).contains("The deploy key is granted."),
+        "the Run continues after the grant"
+    );
+    assert!(
+        run(&home, &credential, &["vault", "requests"])
+            .trim()
+            .is_empty(),
+        "an answered request is gone"
+    );
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &entry);
+    assert!(
+        row.contains(&writer) && row.contains(&scout),
+        "a persistent grant adds Scout to the entry: {row}"
+    );
+
+    // A one-off grant answers the request without changing who may use the
+    // entry.
+    let saved = run_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &[
+            "vault",
+            "set",
+            "secret",
+            "release-key",
+            "--label",
+            "Release key",
+            "--hint",
+            "Use it for releases",
+            "--bot",
+            &writer,
+        ],
+    );
+    let release = first_word(&field(&saved, "Saved Vault entry "));
+    let sent = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "release the site"],
+    );
+    let (run_id, request) = waiting_credential(&sent);
+    let submitted = run(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "submit",
+            &request,
+            "--grant-entry",
+            &release,
+            "--ephemeral",
+        ],
+    );
+    assert!(
+        submitted.contains(&format!(
+            "Granted Vault entry {release} for request {request}"
+        )),
+        "{submitted}"
+    );
+    wait_for_run_status(&home, &credential, &run_id, "succeeded");
+    assert!(
+        run(&home, &credential, &["chat", "read", &chat])
+            .contains("The release key is granted for this run."),
+        "the Run continues after the one-off grant"
+    );
+    let row = vault_row(&run(&home, &credential, &["vault", "list"]), &release);
+    assert!(row.contains(&writer), "{row}");
+    assert!(
+        !row.contains(&scout),
+        "a one-off grant leaves the entry alone: {row}"
+    );
+
+    drop(server);
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_off_vault_credential_ends_with_its_run() {
+    let (base, script, provider_task) = scripted_provider().await;
+    script.call(
+        "request_credential",
+        serde_json::json!({
+            "label": "One-off key",
+            "purpose": "Sign the build once",
+            "kind": "secret",
+            "name": "one-off-key",
+        }),
+    );
+    script.say("The one-off key is gone.");
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let chat = field(&created, "Chat:");
+
+    let sent = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "sign the build"],
+    );
+    let (run_id, request) = waiting_credential(&sent);
+    let submitted = run_with_vault_value(
+        &home,
+        &credential,
+        VAULT_VALUE,
+        &["vault", "submit", &request, "--ephemeral"],
+    );
+    let entry = first_word(&field(&submitted, "Saved one-off Vault entry "));
+    assert!(!entry.is_empty(), "{submitted}");
+    assert!(
+        submitted.contains(&format!("it ends with run {run_id}")),
+        "{submitted}"
+    );
+    assert!(!submitted.contains(VAULT_VALUE), "{submitted}");
+    wait_for_run_status(&home, &credential, &run_id, "succeeded");
+    assert!(
+        run(&home, &credential, &["chat", "read", &chat]).contains("The one-off key is gone."),
+        "the Run continues with the one-off credential"
+    );
+    assert!(
+        run(&home, &credential, &["vault", "list"])
+            .trim()
+            .is_empty(),
+        "a one-off entry never joins the listed Vault"
+    );
+
+    drop(server);
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_declines_a_waiting_vault_credential_request_and_the_run_continues() {
+    let (base, script, provider_task) = scripted_provider().await;
+    script.call(
+        "request_credential",
+        serde_json::json!({
+            "label": "Deploy key",
+            "purpose": "Deploy the site",
+            "kind": "secret",
+            "name": "site-api-key",
+        }),
+    );
+    script.say("The user declined the deploy key.");
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    let created = run(&home, &credential, &["bot", "create", "Scout"]);
+    let chat = field(&created, "Chat:");
+
+    let sent = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "deploy the site"],
+    );
+    let (run_id, request) = waiting_credential(&sent);
+    let declined = run(&home, &credential, &["vault", "decline", &request]);
+    assert_eq!(
+        declined.trim(),
+        format!("Declined credential request {request}; run {run_id} continues without it."),
+        "{declined}"
+    );
+    wait_for_run_status(&home, &credential, &run_id, "succeeded");
+    assert!(
+        run(&home, &credential, &["chat", "read", &chat])
+            .contains("The user declined the deploy key."),
+        "a declined request leaves the Run running"
+    );
+    assert!(
+        run(&home, &credential, &["vault", "requests"])
+            .trim()
+            .is_empty(),
+        "a declined request is gone"
+    );
+    assert!(
+        run(&home, &credential, &["vault", "list"])
+            .trim()
+            .is_empty(),
+        "a declined request saves no entry"
+    );
+
+    drop(server);
+    provider_task.abort();
+}
+
+/// The `vault_list` answer one fake Space gives, holding one waiting request.
+///
+/// A request written before templates existed names neither a template nor a
+/// schema; a structured one names its template and the values its card starts
+/// with.
+fn fake_vault_list(
+    request: neha::id::Id,
+    run: neha::id::Id,
+    chat: neha::id::Id,
+    bot: neha::id::Id,
+    template: Option<&str>,
+    defaults: Option<serde_json::Value>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "entries": [],
+        "requests": [{
+            "request": request,
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Deploy key",
+            "purpose": "Deploy the site",
+            "replace": null,
+            "template": template,
+            "schema": null,
+            "defaults": defaults,
+            "granted_entry": null,
+            "saved": false,
+            "declined": false,
+            "expired": null,
+            "expires_at": null,
+            "seq": null,
+        }],
+    })
+}
+
+/// The `vault_submit` answer one fake Space gives.
+fn fake_vault_saved(
+    request: neha::id::Id,
+    entry: neha::id::Id,
+    run: neha::id::Id,
+) -> serde_json::Value {
+    serde_json::json!({
+        "request": request,
+        "entry": entry,
+        "run": run,
+        "user": neha::id::Id::new(),
+        "granted": false,
+        "ephemeral": false,
+    })
+}
+
+/// A legacy answer that is saved for good uses the old single-value command,
+/// so a Space from before schemas still understands it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_legacy_vault_submit_uses_its_old_command_and_consumes_a_secret_file() {
+    use neha::surface::CommandCall;
+
+    let request = neha::id::Id::new();
+    let entry = neha::id::Id::new();
+    let run = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::VaultList { .. } => Ok(fake_vault_list(request, run, chat, bot, None, None)),
+        CommandCall::VaultSubmit { .. } => Ok(fake_vault_saved(request, entry, run)),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let file = directory.path().join("value");
+    std::fs::write(&file, "file-secret-4f2c\n").unwrap();
+    let argument = format!("value={}", file.display());
+    let request_id = request.to_string();
+    let output = cli_with_vault_value(
+        &home,
+        &credential,
+        "environment-secret-9a11",
+        &["vault", "submit", &request_id, "--secret-file", &argument],
+    );
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(&format!("Saved Vault entry {entry} for request {request}")),
+        "{stdout}"
+    );
+
+    // The file's bytes are the answer: the environment's different value is
+    // never sent, and the scope-free old command is the one a permanent save
+    // uses.
+    let commands = commands.lock().unwrap();
+    let values = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::VaultSubmit { value, .. } => Some(value.as_str().to_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(values, ["file-secret-4f2c".to_owned()], "{commands:?}");
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, CommandCall::VaultSubmitScoped(..))),
+        "a permanent single-value save stays on the old command: {commands:?}"
+    );
+    drop(commands);
+    space.abort();
+}
+
+/// A one-off schema-shaped answer uses the scoped command, whose one-off
+/// marker an older Space refuses instead of ignoring.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_off_structured_vault_answer_uses_the_scoped_command() {
+    use neha::surface::CommandCall;
+
+    let request = neha::id::Id::new();
+    let entry = neha::id::Id::new();
+    let run = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::VaultList { .. } => Ok(fake_vault_list(
+            request,
+            run,
+            chat,
+            bot,
+            Some("ssh"),
+            Some(serde_json::json!({"host": "10.0.1.5", "username": "ubuntu"})),
+        )),
+        CommandCall::VaultSubmitScoped(..) => Ok(serde_json::json!({
+            "request": request,
+            "entry": entry,
+            "run": run,
+            "user": neha::id::Id::new(),
+            "granted": false,
+            "ephemeral": true,
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let key = directory.path().join("id_ed25519");
+    std::fs::write(
+        &key,
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-body\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    let argument = format!("private_key={}", key.display());
+    let request_id = request.to_string();
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "submit",
+            &request_id,
+            "--secret-file",
+            &argument,
+            "--ephemeral",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "Saved one-off Vault entry {entry} for request {request}"
+        )),
+        "{stdout}"
+    );
+
+    let commands = commands.lock().unwrap();
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, CommandCall::VaultSubmit { .. })),
+        "a one-off save never uses the old command: {commands:?}"
+    );
+    let scoped = commands
+        .iter()
+        .find_map(|command| match command {
+            CommandCall::VaultSubmitScoped(submission) => Some(submission),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the scoped command is sent: {commands:?}"));
+    assert!(scoped.ephemeral, "the one-off marker reaches the Space");
+    assert!(
+        scoped.value.is_none(),
+        "a schema-shaped answer names fields"
+    );
+    assert_eq!(
+        scoped.values,
+        Some(BTreeMap::from([
+            ("host".to_owned(), serde_json::json!("10.0.1.5")),
+            ("username".to_owned(), serde_json::json!("ubuntu")),
+        ])),
+        "the card's public defaults reach the Space"
+    );
+    assert_eq!(
+        scoped.secrets.as_ref().unwrap()["private_key"].as_str(),
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-body\n-----END OPENSSH PRIVATE KEY-----\n",
+        "the file's bytes are the secret field"
+    );
+    drop(commands);
+    space.abort();
+}
+
+/// A grant reuses an entry the User already holds, and its one-off flag keeps
+/// the grant to the Run without turning it into a one-off save.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vault_grant_uses_the_scoped_command_and_keeps_its_grant_scope() {
+    use neha::surface::CommandCall;
+
+    let request = neha::id::Id::new();
+    let entry = neha::id::Id::new();
+    let run = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::VaultList { .. } => Ok(fake_vault_list(request, run, chat, bot, None, None)),
+        CommandCall::VaultSubmitScoped(..) => Ok(serde_json::json!({
+            "request": request,
+            "entry": entry,
+            "run": run,
+            "user": neha::id::Id::new(),
+            "granted": true,
+            "ephemeral": false,
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let request_id = request.to_string();
+    let entry_id = entry.to_string();
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "submit",
+            &request_id,
+            "--grant-entry",
+            &entry_id,
+            "--ephemeral",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(&format!(
+            "Granted Vault entry {entry} for request {request}"
+        )),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let commands = commands.lock().unwrap();
+    let scoped = commands
+        .iter()
+        .find_map(|command| match command {
+            CommandCall::VaultSubmitScoped(submission) => Some(submission),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the scoped command is sent: {commands:?}"));
+    let grant = scoped.grant.expect("the grant names its entry");
+    assert_eq!(grant.entry, entry);
+    assert!(!grant.persistent, "a one-off grant lasts for the Run");
+    assert!(!scoped.ephemeral, "a grant saves no one-off entry");
+    assert!(scoped.value.is_none() && scoped.secrets.is_none());
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, CommandCall::VaultSubmit { .. })),
+        "a grant never uses the single-value command: {commands:?}"
+    );
+    drop(commands);
+    space.abort();
+}
+
+/// Contradictory options are refused before anything is sent, and a legacy
+/// request refuses a field it cannot take.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vault_answer_refuses_contradictory_options() {
+    use neha::surface::CommandCall;
+
+    let request = neha::id::Id::new();
+    let entry = neha::id::Id::new();
+    let run = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::VaultList { .. } => Ok(fake_vault_list(request, run, chat, bot, None, None)),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let file = directory.path().join("value");
+    std::fs::write(&file, "file-secret-4f2c\n").unwrap();
+    let request_id = request.to_string();
+    let entry_id = entry.to_string();
+    let file_argument = format!("value={}", file.display());
+    let key_argument = format!("private_key={}", file.display());
+
+    // A grant answers with an entry the User holds; a value would be ignored.
+    let refused = cli(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "submit",
+            &request_id,
+            "--grant-entry",
+            &entry_id,
+            "--secret-file",
+            &file_argument,
+        ],
+    );
+    assert!(!refused.status.success(), "a grant takes no value");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("takes no"), "{stderr}");
+
+    // A legacy request has no public field to fill.
+    let refused = cli(
+        &home,
+        &credential,
+        &["vault", "submit", &request_id, "--field", "host=x"],
+    );
+    assert!(!refused.status.success(), "a legacy request has no field");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("no public field"), "{stderr}");
+
+    // A legacy request names `value`, not a schema field.
+    let refused = cli(
+        &home,
+        &credential,
+        &[
+            "vault",
+            "submit",
+            &request_id,
+            "--secret-file",
+            &key_argument,
+        ],
+    );
+    assert!(!refused.status.success(), "a legacy request names value");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("value="), "{stderr}");
+
+    // A refused answer sends no submit command at all.
+    let commands = commands.lock().unwrap();
+    assert!(
+        commands
+            .iter()
+            .all(|command| matches!(command, CommandCall::VaultList { .. })),
+        "a refused answer sends only the listing: {commands:?}"
+    );
+    drop(commands);
+    space.abort();
+}
+
+/// An older Space refuses the scoped command outright, so a one-off or granted
+/// answer fails instead of saving the wrong thing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_space_refuses_a_scoped_vault_answer() {
+    use neha::surface::CommandCall;
+
+    let request = neha::id::Id::new();
+    let run = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::VaultList { .. } => Ok(fake_vault_list(request, run, chat, bot, None, None)),
+        // A Space from before schemas does not know the command.
+        CommandCall::VaultSubmitScoped(..) => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            "unknown command: vault_submit_scoped".to_owned(),
+        )),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let request_id = request.to_string();
+    let output = cli_with_vault_value(
+        &home,
+        &credential,
+        "environment-secret-9a11",
+        &["vault", "submit", &request_id, "--ephemeral"],
+    );
+    assert!(
+        !output.status.success(),
+        "an older Space refuses the one-off answer:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown command"), "{stderr}");
+    assert!(stderr.contains("vault_submit_scoped"), "{stderr}");
+
+    // The CLI sent the scoped command, so the refusal is explicit: it never
+    // fell back to a command the old Space would accept and misread.
+    let commands = commands.lock().unwrap();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, CommandCall::VaultSubmitScoped(..))),
+        "the one-off answer is scoped: {commands:?}"
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, CommandCall::VaultSubmit { .. })),
+        "no fallback to the single-value command: {commands:?}"
+    );
+    drop(commands);
+    space.abort();
 }
 
 // The screen's control paths on the terminal: releasing a screen a User holds,

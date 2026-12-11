@@ -192,6 +192,7 @@ interface Overrides {
   questions?: Record<string, QuestionView>;
   onDecideQuestion?: ChatViewProps["onDecideQuestion"];
   onSaveCredential?: ChatViewProps["onSaveCredential"];
+  onGrantCredential?: ChatViewProps["onGrantCredential"];
   onDeclineCredential?: ChatViewProps["onDeclineCredential"];
   onAllowAll?: ChatViewProps["onAllowAll"];
   error?: string | null;
@@ -232,6 +233,7 @@ function view(overrides: Overrides = {}) {
     decidingQuestion: null,
     answering: null,
     onSaveCredential: overrides.onSaveCredential ?? (() => undefined),
+    onGrantCredential: overrides.onGrantCredential ?? (() => undefined),
     onDeclineCredential: overrides.onDeclineCredential ?? (() => undefined),
     submitting: false,
     status: overrides.status ?? ("idle" as ChatStatus),
@@ -1111,6 +1113,41 @@ describe("ChatView", () => {
     expect(onDeclineCredential).not.toHaveBeenCalled();
   });
 
+  it("names the Bot that asked when a Group Card comes from another member", () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" } },
+        { member: { kind: "bot", id: "b1" } },
+        { member: { kind: "bot", id: "b2" } },
+      ],
+      status: "idle",
+      active_runs: [],
+    };
+    const quill = { ...bot, id: "b2", name: "Quill" } as Bot;
+    const request: VaultRequest = {
+      request: "v1",
+      run: "r2",
+      chat: "g1",
+      bot: "b2",
+      kind: "secret",
+      name: "deploy-key",
+      label: "Deploy key",
+      purpose: "Deploy the site.",
+      saved: false,
+      declined: false,
+    };
+    const screen = view({ group, bots: [bot, quill], credentials: [request] });
+
+    // The Chat's own Bot is Scout, but the Card belongs to Quill and says so.
+    const source = element(screen.container, "[data-request] .approval__source").textContent;
+    expect(source).toContain("Quill");
+    expect(source).toContain("needs a credential");
+  });
+
   it("keeps an answered card's outcome and shows an ended offer as expired", () => {
     const screen = view({
       approvals: [
@@ -1230,6 +1267,7 @@ describe("ChatView", () => {
           deciding={null}
           error={null}
           onSaveCredential={() => undefined}
+          onGrantCredential={() => undefined}
           onDeclineCredential={() => undefined}
           onDecide={() => undefined}
           onDecideQuestion={() => undefined}
@@ -1322,6 +1360,7 @@ describe("ChatView", () => {
         deciding={null}
         error={null}
         onSaveCredential={() => undefined}
+        onGrantCredential={() => undefined}
         onDeclineCredential={() => undefined}
         onDecide={() => undefined}
         onDecideQuestion={() => undefined}

@@ -89,7 +89,7 @@ use crate::server::ApiError;
 use crate::state::{RunStatus, RunView};
 
 use crate::commands::{
-    CommandContext, Outcome, append, existing, existing_outcome, json_error, store_error,
+    CommandContext, Outcome, existing, existing_outcome, json_error, store_error,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -236,7 +236,7 @@ pub(crate) async fn run_stop(
                 .as_ref()
                 .ok_or_else(|| ApiError::invalid_argument("the run is no longer active"))?;
             let (drafts, confirmation) = stop_end_events(context, active).await?;
-            let appended = append(
+            let appended = crate::commit::append(
                 context.store,
                 command_id,
                 fingerprint,

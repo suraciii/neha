@@ -19,7 +19,7 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha::vault::{VaultBots, VaultKind};
+use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use neha_loop::tools;
 use serde::{Deserialize, Serialize};
 
@@ -1713,6 +1713,19 @@ pub struct VaultView {
     pub hint: String,
     /// The Bots that may use it.
     pub bots: VaultBots,
+    /// The built-in shape the entry takes; absent for the single-value entry a
+    /// record written before schemas existed holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom entry declares; absent for a built-in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Box<VaultSchema>>,
+    /// The non-secret values the entry holds; absent for a single value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<BTreeMap<String, serde_json::Value>>,
+    /// The run the entry is limited to; absent for a persistent entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ephemeral_run: Option<Id>,
     /// The sealed generation that holds the value the record names, when the
     /// record names one; `None` is an entry written before generations existed,
     /// which has no imported SQLite value.
@@ -1755,6 +1768,18 @@ pub struct VaultRequestView {
     pub purpose: String,
     /// The entry this request replaces, when the name is taken.
     pub replace: Option<Id>,
+    /// The built-in shape the request's entry takes; absent for the
+    /// single-value entry a record written before schemas existed holds.
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom entry declares; absent for a built-in template.
+    pub schema: Option<Box<VaultSchema>>,
+    /// The non-secret values a form starts with; absent for none.
+    pub defaults: Option<BTreeMap<String, serde_json::Value>>,
+    /// The existing entry the User granted instead of saving a new value.
+    pub granted_entry: Option<Id>,
+    /// Whether that grant shares the entry with the Bot beyond the Run.
+    #[serde(default)]
+    pub granted_persistent: bool,
     /// Whether the User saved the entry the request asked for.
     pub saved: bool,
     /// Whether the User declined the request.
@@ -1776,7 +1801,20 @@ impl VaultRequestView {
     /// is never pending even when its run still waits for the Bot's answer.
     #[must_use]
     pub fn pending(&self) -> bool {
-        !self.saved && !self.declined && !self.expired
+        !self.saved
+            && !self.declined
+            && !self.expired
+            && self.granted_entry.is_none()
+            && !self.answered
+    }
+
+    /// Returns the schema the requested entry takes, if it is a structured one.
+    #[must_use]
+    pub fn entry_schema(&self) -> Option<VaultSchema> {
+        self.schema
+            .as_deref()
+            .cloned()
+            .or_else(|| self.template.and_then(VaultTemplate::schema))
     }
 }
 
@@ -2220,6 +2258,13 @@ pub struct State {
     /// The credential requests, by identifier. A decided request stays so its
     /// run's answer can refer to it; a removed entry's request keeps no entry.
     pub vault_requests: HashMap<Id, VaultRequestView>,
+    /// The (run, entry) pairs a one-off grant admitted while the run works.
+    ///
+    /// A persistent grant changes the entry's `bots` instead; this admits an
+    /// entry to one run without widening its sharing. `RunFinished` drops the
+    /// run's pairs.
+    #[serde(default)]
+    pub vault_run_grants: HashSet<(Id, Id)>,
     /// The Questions, by identifier. Decided and expired Questions stay so a
     /// client can read what became of their Cards.
     pub questions: HashMap<Id, QuestionView>,
@@ -2910,6 +2955,9 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::VaultRemoved(data) => vault::apply_removed(state, event, data)?,
             EventData::VaultUsed(data) => vault::apply_used(state, event, data)?,
             EventData::VaultUpdated(data) => vault::apply_updated(state, event, data)?,
+            EventData::VaultRequestGranted(data) => {
+                vault::apply_request_granted(state, event, data)?
+            }
             EventData::QuestionRequested(data) => questions::apply_requested(state, event, data)?,
             EventData::QuestionDecided(data) => questions::apply_decided(state, event, data)?,
             EventData::QuestionExpired(data) => questions::apply_expired(state, event, data)?,

@@ -4,7 +4,7 @@ import type { BoardView, ChatListEntry, ConversationView, GroupView, MessageView
 import type { FileSummary, MessageSendResult, PackageBrowseView, PackageView, PageLibraryView, PageView, RunItemDetailResult, RunListResult, RunTraceResult, SearchResults } from "./surface";
 import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from "./usage";
 import type { PathStyle } from "./folder";
-import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind } from "./record";
+import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
 import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
@@ -3422,6 +3422,26 @@ hint: string,
  */
 bots: VaultBots, 
 /**
+ * The built-in shape the entry takes; absent for a single value.
+ */
+template?: VaultTemplate | null, 
+/**
+ * The fields a custom entry declares; absent for a built-in template.
+ */
+schema?: VaultSchema | null, 
+/**
+ * The non-secret values the entry holds.
+ */
+values: Record<string, unknown>, 
+/**
+ * The environment variables the entry's secrets reach an action under.
+ */
+variables: Array<VaultVariable>, 
+/**
+ * The Run a one-off entry belongs to; absent for a persistent entry.
+ */
+ephemeral_run?: string | null, 
+/**
  * Whether the sealed value opens.
  */
 readable: boolean, 
@@ -3506,6 +3526,22 @@ purpose: string,
  */
 replace?: string | null, 
 /**
+ * The built-in shape the request starts from; absent for a single value.
+ */
+template?: VaultTemplate | null, 
+/**
+ * The fields a custom request declares; absent for a built-in template.
+ */
+schema?: VaultSchema | null, 
+/**
+ * The non-secret values the card starts with; absent for none.
+ */
+defaults?: Record<string, unknown> | null, 
+/**
+ * The entry the User granted instead of saving a new value.
+ */
+granted_entry?: string | null, 
+/**
  * Whether the User saved the entry.
  */
 saved: boolean, 
@@ -3546,6 +3582,14 @@ run: string,
  * The User who saved it.
  */
 user: string, 
+/**
+ * Whether the answer reused an entry the User already held.
+ */
+granted?: boolean, 
+/**
+ * Whether the saved entry lives only for the request's Run.
+ */
+ephemeral?: boolean, 
 /**
  * The expiry marker, absent when the value was saved.
  */
@@ -3734,6 +3778,7 @@ export type CommandResultMap = {
   vault_set: VaultEntryResult;
   vault_remove: VaultEntryResult;
   vault_submit: VaultSubmitResult;
+  vault_submit_scoped: VaultSubmitResult;
   vault_decline: VaultDeclineResult;
   vault_update: VaultEntryResult;
   vault_replace: VaultEntryResult;

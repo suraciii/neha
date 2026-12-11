@@ -5,19 +5,21 @@
 //! record and write an event that names only the sealed generation. Shared
 //! availability, listing, and delivery rules live in [`crate::vault`].
 
-use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind};
-use neha::surface::{VaultSet, VaultUpdate};
-use neha::vault::{
-    MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, check_bots, check_hint, check_kind_usable,
-    check_label, check_name, check_value, secret_variable,
-};
-use serde_json::json;
+use std::collections::BTreeMap;
 
-use crate::conversation::drafts::MessageDraft;
+use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind, VaultRequestGranted};
+use neha::surface::{VaultGrant, VaultSecret, VaultSet, VaultUpdate};
+use neha::vault::{
+    MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, VaultError, VaultSchema, VaultTemplate,
+    check_bots, check_hint, check_kind_usable, check_label, check_name, check_value,
+    encode_secret_values, entry_variables,
+};
+use serde_json::{Value, json};
+
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::state::RunStatus;
+use crate::state::{RunStatus, VaultView};
 use crate::store::VaultValueWrite;
 
 #[cfg(test)]
@@ -25,16 +27,181 @@ pub(super) use crate::vault::vault_entry_readable;
 pub(super) use crate::vault::{vault_list_json, vault_listing};
 
 use super::{
-    CommandContext, Outcome, append, append_with_vault, can_use_bot_or_not_found, known_usage,
-    recorded_outcome, replay_owned, store_error,
+    CommandContext, Outcome, append, append_with_vault, can_use_bot_or_not_found, recorded_outcome,
+    replay_owned, store_error,
 };
 
 /// Returns the refusal a Vault rule gives, in words a caller reads.
 ///
 /// The validation text is the Model's own tool error, so it never names a
 /// value: `check_value` refuses the shape, not the bytes.
-fn vault_refusal(error: neha::vault::VaultError) -> ApiError {
+fn vault_refusal(error: VaultError) -> ApiError {
     ApiError::invalid_argument(error.to_string())
+}
+
+/// The shape one Vault entry takes after its template and schema agree.
+#[derive(Clone)]
+struct EntryShape {
+    /// The template the event records; absent for the legacy single value.
+    template: Option<VaultTemplate>,
+    /// The custom schema the event records; absent for a built-in template.
+    schema: Option<VaultSchema>,
+    /// The schema that validates and encodes the entry's values.
+    resolved: Option<VaultSchema>,
+}
+
+impl EntryShape {
+    /// Returns the legacy single value every record written before schemas
+    /// holds.
+    fn legacy() -> Self {
+        Self {
+            template: None,
+            schema: None,
+            resolved: None,
+        }
+    }
+
+    /// Normalizes one template and schema pair.
+    ///
+    /// A custom template carries its schema; a built-in template is its own
+    /// schema and names none. A schema without a template is the custom one.
+    fn new(
+        template: Option<VaultTemplate>,
+        schema: Option<Box<VaultSchema>>,
+    ) -> Result<Self, ApiError> {
+        let schema = schema.map(|schema| *schema);
+        let (template, schema, resolved) = match (template, schema) {
+            (Some(VaultTemplate::Custom), Some(schema)) => (
+                Some(VaultTemplate::Custom),
+                Some(schema.clone()),
+                Some(schema),
+            ),
+            (Some(VaultTemplate::Custom), None) => {
+                return Err(ApiError::invalid_argument(
+                    "a custom Vault entry names the fields it declares",
+                ));
+            }
+            (Some(_), Some(_)) => {
+                return Err(ApiError::invalid_argument(
+                    "a built-in Vault template names its fields itself",
+                ));
+            }
+            (Some(template), None) => (Some(template), None, template.schema()),
+            (None, Some(schema)) => (
+                Some(VaultTemplate::Custom),
+                Some(schema.clone()),
+                Some(schema),
+            ),
+            (None, None) => return Ok(Self::legacy()),
+        };
+
+        Ok(Self {
+            template,
+            schema,
+            resolved,
+        })
+    }
+
+    /// Returns the shape a recorded entry or request names.
+    fn of_record(template: Option<VaultTemplate>, schema: Option<Box<VaultSchema>>) -> Self {
+        let resolved = schema
+            .as_deref()
+            .cloned()
+            .or_else(|| template.and_then(VaultTemplate::schema));
+        Self {
+            template,
+            schema: schema.map(|schema| *schema),
+            resolved,
+        }
+    }
+
+    /// Returns the schema that validates one entry of this shape.
+    fn schema(&self) -> Option<&VaultSchema> {
+        self.resolved.as_ref()
+    }
+
+    /// Returns whether the shape is the legacy single value.
+    fn is_legacy(&self) -> bool {
+        self.template.is_none() && self.schema.is_none()
+    }
+
+    /// Returns whether two shapes hold the same fields.
+    ///
+    /// The legacy single value and the built-in `secret` schema are the same
+    /// shape under two spellings; anything else must match exactly.
+    fn matches(&self, other: &Self) -> bool {
+        match (self.schema(), other.schema()) {
+            (None, None) => true,
+            (None, Some(schema)) | (Some(schema), None) => schema.is_single_value(),
+            (Some(left), Some(right)) => left == right,
+        }
+    }
+}
+
+/// Checks the metadata every Vault write carries.
+fn check_entry_metadata(
+    kind: neha::vault::VaultKind,
+    name: &str,
+    label: &str,
+    hint: &str,
+    bots: &VaultBots,
+) -> Result<(), ApiError> {
+    check_kind_usable(kind).map_err(vault_refusal)?;
+    check_name(name).map_err(vault_refusal)?;
+    check_label(label).map_err(vault_refusal)?;
+    check_hint(hint).map_err(vault_refusal)?;
+    check_bots(bots).map_err(vault_refusal)?;
+    Ok(())
+}
+
+/// Validates one structured write against its schema.
+fn check_structured(
+    name: &str,
+    shape: &EntryShape,
+    values: &BTreeMap<String, Value>,
+    secrets: &BTreeMap<String, String>,
+) -> Result<(), ApiError> {
+    let Some(schema) = shape.schema() else {
+        return Err(ApiError::invalid_argument(
+            "a custom Vault entry names the fields it declares",
+        ));
+    };
+    schema.check().map_err(vault_refusal)?;
+    entry_variables(name, Some(schema)).map_err(vault_refusal)?;
+    schema
+        .check_values(values, secrets)
+        .map_err(vault_refusal)?;
+    Ok(())
+}
+
+/// Collects the secret fields of one command, dropping the empty ones.
+fn secret_values(
+    secrets: Option<BTreeMap<String, neha::surface::VaultSecret>>,
+) -> BTreeMap<String, String> {
+    secrets
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, value)| !value.as_str().is_empty())
+        .map(|(field, value)| (field, value.into_inner()))
+        .collect()
+}
+
+/// Fills a value map's absent keys from a request's defaults.
+fn with_defaults(
+    mut values: BTreeMap<String, Value>,
+    defaults: Option<&BTreeMap<String, Value>>,
+) -> BTreeMap<String, Value> {
+    if let Some(defaults) = defaults {
+        for (key, value) in defaults {
+            values.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    values
+}
+
+/// Returns the shape one request names.
+fn request_shape(request: &crate::state::VaultRequestView) -> EntryShape {
+    EntryShape::of_record(request.template, request.schema.clone())
 }
 
 /// Saves one Vault entry for the caller.
@@ -59,16 +226,44 @@ pub(super) async fn vault_set(
         label,
         hint,
         value,
+        template,
+        schema,
+        values,
+        secrets,
+        bots,
     } = arguments;
-    let value = value.into_inner();
-    check_kind_usable(kind).map_err(vault_refusal)?;
-    check_name(&name).map_err(vault_refusal)?;
-    // A secret's name derives the variable its value arrives in; a name that
-    // would shadow a reserved variable can never be delivered.
-    secret_variable(&name).map_err(vault_refusal)?;
-    check_label(&label).map_err(vault_refusal)?;
-    check_hint(&hint).map_err(vault_refusal)?;
-    check_value(&value).map_err(vault_refusal)?;
+    let bots = bots.unwrap_or(VaultBots::All);
+    // The shape is the one the value arrives in: the legacy single string, or
+    // the schema the command names.
+    let shape = EntryShape::new(template, schema)?;
+    check_entry_metadata(kind, &name, &label, &hint, &bots)?;
+    let (plaintext, public_values) = if shape.is_legacy() {
+        let Some(value) = value else {
+            return Err(ApiError::invalid_argument("a Vault entry names its value"));
+        };
+        if secrets.is_some() || values.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a single-value Vault entry names no fields",
+            ));
+        }
+        let value = value.into_inner();
+        check_value(&value).map_err(vault_refusal)?;
+        entry_variables(&name, None).map_err(vault_refusal)?;
+        (value, BTreeMap::new())
+    } else {
+        if value.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a schema-shaped Vault entry names its secret fields, not one value",
+            ));
+        }
+        let values = values.unwrap_or_default();
+        let secrets = secret_values(secrets);
+        check_structured(&name, &shape, &values, &secrets)?;
+        (
+            encode_secret_values(shape.schema(), &secrets).map_err(vault_refusal)?,
+            values,
+        )
+    };
     {
         let state = context
             .state
@@ -89,25 +284,32 @@ pub(super) async fn vault_set(
     let sealed = Id::new();
     let ciphertext = context
         .secrets
-        .seal_vault_value(entry, account.id, sealed, value.as_str())
+        .seal_vault_value(entry, account.id, sealed, &plaintext)
         .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
-    let draft = EventDraft::new(
-        EventKind::VaultSaved,
-        Author::User(account.id),
-        json!({
-            "entry": entry,
-            "owner": account.id,
-            "kind": kind,
-            "name": name,
-            "label": label,
-            "hint": hint,
-            "bots": VaultBots::All,
-            "request": null,
-            "replaced": null,
-            "sealed": sealed,
-        }),
-    )
-    .acting(account.id);
+    let mut data = json!({
+        "entry": entry,
+        "owner": account.id,
+        "kind": kind,
+        "name": name,
+        "label": label,
+        "hint": hint,
+        "bots": bots,
+        "request": null,
+        "replaced": null,
+        "sealed": sealed,
+    });
+    let structured = !shape.is_legacy();
+    if structured {
+        let object = data.as_object_mut().expect("a Vault save is an object");
+        object.insert("template".to_owned(), json!(shape.template));
+        object.insert("schema".to_owned(), json!(shape.schema));
+        object.insert("values".to_owned(), json!(public_values));
+    }
+    let mut draft =
+        EventDraft::new(EventKind::VaultSaved, Author::User(account.id), data).acting(account.id);
+    if structured {
+        draft = draft.at_version(2);
+    }
     let result = json!({"entry": entry, "user": account.id});
     let appended = append_with_vault(
         context.store,
@@ -193,8 +395,8 @@ pub(super) async fn vault_remove(
 /// use it.
 ///
 /// The name and kind identify the entry to tools and its value is sealed in
-/// the Space's store, so an edit changes only the metadata the record keeps:
-/// the Model learns nothing new, and no value is read or written.
+/// the Space's store, so an edit changes only the metadata the record keeps and
+/// the non-secret values a Bot may read: no secret is read or written.
 pub(super) async fn vault_update(
     context: &CommandContext<'_>,
     account: &Account,
@@ -213,6 +415,7 @@ pub(super) async fn vault_update(
         label,
         hint,
         bots,
+        values,
     } = arguments;
     let view = {
         let state = context
@@ -225,14 +428,14 @@ pub(super) async fn vault_update(
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Vault entry"))?
     };
-    if label.is_none() && hint.is_none() && bots.is_none() {
+    if label.is_none() && hint.is_none() && bots.is_none() && values.is_none() {
         return Err(ApiError::invalid_argument(
-            "update a label, a hint, or the Bots",
+            "update a label, a hint, the values, or the Bots",
         ));
     }
-    let label = label.unwrap_or(view.label);
-    let hint = hint.unwrap_or(view.hint);
-    let bots = bots.unwrap_or(view.bots);
+    let label = label.unwrap_or(view.label.clone());
+    let hint = hint.unwrap_or(view.hint.clone());
+    let bots = bots.unwrap_or(view.bots.clone());
     check_label(&label).map_err(vault_refusal)?;
     check_hint(&hint).map_err(vault_refusal)?;
     check_bots(&bots).map_err(vault_refusal)?;
@@ -250,18 +453,41 @@ pub(super) async fn vault_update(
             )));
         }
     }
-    let draft = EventDraft::new(
-        EventKind::VaultUpdated,
-        Author::User(account.id),
-        json!({
-            "entry": view.entry,
-            "owner": account.id,
-            "label": label,
-            "hint": hint,
-            "bots": bots,
-            "value_replaced": false,
-        }),
-    );
+    // A structured entry publishes non-secret values; a legacy one has none.
+    let shape = EntryShape::of_record(view.template, view.schema.clone());
+    let data = json!({
+        "entry": view.entry,
+        "owner": account.id,
+        "label": label,
+        "hint": hint,
+        "bots": bots,
+        "value_replaced": false,
+    });
+    let mut draft = EventDraft::new(EventKind::VaultUpdated, Author::User(account.id), data);
+    if let Some(patch) = values {
+        let Some(schema) = shape.schema() else {
+            return Err(ApiError::invalid_argument(
+                "a single-value Vault entry has no fields to change",
+            ));
+        };
+        schema.check_public_patch(&patch).map_err(vault_refusal)?;
+        let current = view.values.clone().unwrap_or_default();
+        let full = schema.apply_public_patch(&current, &patch);
+        schema.check_public_save(&full).map_err(vault_refusal)?;
+        let data = serde_json::to_value(neha::record::VaultUpdated {
+            entry: view.entry,
+            owner: account.id,
+            label: label.clone(),
+            hint: hint.clone(),
+            bots: bots.clone(),
+            value_replaced: false,
+            sealed: None,
+            values: Some(full),
+        })
+        .map_err(super::json_error)?;
+        draft =
+            EventDraft::new(EventKind::VaultUpdated, Author::User(account.id), data).at_version(2);
+    }
     let result = json!({"entry": view.entry, "user": account.id});
     let appended = append(
         context.store,
@@ -284,17 +510,43 @@ pub(super) async fn vault_update(
     })
 }
 
+/// Opens one entry's current sealed value.
+///
+/// `None` means the value the record names cannot be opened: the row is
+/// missing or belongs to another generation. The caller never guesses at the
+/// bytes and never records them.
+async fn open_entry_value(
+    context: &CommandContext<'_>,
+    view: &VaultView,
+) -> Result<Option<String>, ApiError> {
+    let store = context.store.record();
+    let rows = store
+        .vault_values_for(&[view.entry])
+        .await
+        .map_err(store_error)?;
+    Ok(crate::vault::open_stored_vault_value(
+        context.secrets,
+        view.entry,
+        view.owner,
+        view.sealed,
+        &rows,
+    )
+    .ok())
+}
+
 /// Replaces one Vault entry's value with a new sealed generation.
 ///
-/// The row and the record event that names it commit together, so a reader sees
-/// either the old value and generation or the new pair, never a mixed pair.
+/// A structured entry names only the secret fields the User changed: the Space
+/// opens the stored payload, merges the patch, validates the result against the
+/// entry's schema, and seals it again. A legacy entry replaces its one value.
 pub(super) async fn vault_replace(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     entry: Id,
-    value: String,
+    value: Option<VaultSecret>,
+    secrets: Option<BTreeMap<String, VaultSecret>>,
 ) -> Result<Outcome, ApiError> {
     // The read, the write, and the append are one decision: a replacement must
     // not race a removal or another change into a record it cannot replay.
@@ -313,27 +565,87 @@ pub(super) async fn vault_replace(
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Vault entry"))?
     };
-    // The shape is checked, never the bytes; a refusal never names the value.
-    check_value(&value).map_err(vault_refusal)?;
+    let shape = EntryShape::of_record(view.template, view.schema.clone());
+    let (plaintext, values_changed) = if shape.is_legacy() {
+        if secrets.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a single-value Vault entry names its new value",
+            ));
+        }
+        let Some(value) = value else {
+            return Err(ApiError::invalid_argument(
+                "a Vault replacement names its new value",
+            ));
+        };
+        let value = value.into_inner();
+        check_value(&value).map_err(vault_refusal)?;
+        (value, None)
+    } else {
+        if value.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a schema-shaped Vault entry names its secret fields, not one value",
+            ));
+        }
+        let Some(schema) = shape.schema() else {
+            return Err(ApiError::internal("a Vault entry lost its schema"));
+        };
+        let patch = secrets.ok_or_else(|| {
+            ApiError::invalid_argument("a Vault replacement names the fields it changes")
+        })?;
+        // An empty field clears an optional secret, so the patch keeps its
+        // empty values instead of dropping them like a save does.
+        let patch: BTreeMap<String, String> = patch
+            .into_iter()
+            .map(|(field, value)| (field, value.into_inner()))
+            .collect();
+        // The stored payload holds the fields the User did not touch; a value
+        // that cannot be opened leaves only the submitted fields, so a repair
+        // must name every required secret.
+        let current = match open_entry_value(context, &view).await? {
+            Some(plaintext) => {
+                neha::vault::decode_secret_values(Some(schema), &plaintext).unwrap_or_default()
+            }
+            None => BTreeMap::new(),
+        };
+        let mut merged: BTreeMap<String, String> = current
+            .into_iter()
+            .filter(|(_, value)| !value.is_empty())
+            .collect();
+        for (field, value) in patch {
+            if value.is_empty() {
+                merged.remove(&field);
+            } else {
+                merged.insert(field, value);
+            }
+        }
+        let public = view.values.clone().unwrap_or_default();
+        check_structured(&view.name, &shape, &public, &merged)?;
+        let plaintext = encode_secret_values(Some(schema), &merged).map_err(vault_refusal)?;
+        (plaintext, Some(public))
+    };
     let sealed = Id::new();
     let ciphertext = context
         .secrets
-        .seal_vault_value(entry, account.id, sealed, &value)
+        .seal_vault_value(view.entry, account.id, sealed, &plaintext)
         .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
-    let draft = EventDraft::new(
-        EventKind::VaultUpdated,
-        Author::User(account.id),
-        json!({
-            "entry": entry,
-            "owner": account.id,
-            "label": view.label,
-            "hint": view.hint,
-            "bots": view.bots,
-            "value_replaced": true,
-            "sealed": sealed,
-        }),
-    );
-    let result = json!({"entry": entry, "user": account.id});
+    let mut data = json!({
+        "entry": view.entry,
+        "owner": account.id,
+        "label": view.label,
+        "hint": view.hint,
+        "bots": view.bots,
+        "value_replaced": true,
+        "sealed": sealed,
+    });
+    let structured = !shape.is_legacy();
+    if let Some(values) = values_changed {
+        data["values"] = json!(values);
+    }
+    let mut draft = EventDraft::new(EventKind::VaultUpdated, Author::User(account.id), data);
+    if structured {
+        draft = draft.at_version(2);
+    }
+    let result = json!({"entry": view.entry, "user": account.id});
     let appended = append_with_vault(
         context.store,
         command_id,
@@ -341,7 +653,7 @@ pub(super) async fn vault_replace(
         vec![draft],
         Some(result.clone()),
         vec![VaultValueWrite::Upsert {
-            entry,
+            entry: view.entry,
             owner: account.id,
             sealed,
             ciphertext,
@@ -360,18 +672,24 @@ pub(super) async fn vault_replace(
     })
 }
 
-/// Answers a credential request with a value the Space seals.
+/// Answers a credential request with a new value, a replacement, or an entry
+/// the User already holds.
 ///
 /// The save is the request's entry: its name, kind, label, and purpose come
 /// from the card, and the entry names the request so the projection can resume
 /// the run. Only the User the Bot acts for answers, and only once.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn vault_submit(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
-    request: Id,
-    value: String,
+    request_id: Id,
+    value: Option<VaultSecret>,
+    secrets: Option<BTreeMap<String, VaultSecret>>,
+    values: Option<BTreeMap<String, Value>>,
+    grant: Option<VaultGrant>,
+    ephemeral: bool,
 ) -> Result<Outcome, ApiError> {
     // The answer, the entry, and the append are one decision: a second answer
     // must conflict instead of saving a second entry.
@@ -379,14 +697,14 @@ pub(super) async fn vault_submit(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let request = {
+    let (request, replaced) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let request = state
             .vault_requests
-            .get(&request)
+            .get(&request_id)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such credential request"))?;
         if request.acting != account.id {
@@ -419,10 +737,7 @@ pub(super) async fn vault_submit(
                 "the run that asked for the credential is no longer waiting",
             ));
         }
-        // The card can wait while the owner's Vault changes, so the record's
-        // own rules are checked here: a save the projection would refuse must
-        // be a conflict, never an event the record cannot replay.
-        match request.replace {
+        let replaced = match request.replace {
             Some(replaced) => {
                 let held = state.vault_entry(replaced);
                 if !held.is_some_and(|entry| {
@@ -432,6 +747,7 @@ pub(super) async fn vault_submit(
                         "the Vault entry this request replaces changed, so ask for the credential again",
                     ));
                 }
+                Some(held.expect("a checked Vault entry is present").clone())
             }
             None => {
                 // The card can wait while the owner's Vault fills: a save this
@@ -450,9 +766,10 @@ pub(super) async fn vault_submit(
                         "the Vault holds an entry under this name now, so ask for the credential again",
                     ));
                 }
+                None
             }
-        }
-        request
+        };
+        (request, replaced)
     };
     // The status read above and this answer are one step under the Bot's
     // gate: a stop that ended the run first is seen here, and the answer
@@ -512,19 +829,199 @@ pub(super) async fn vault_submit(
             events: appended.events,
         });
     }
-    check_value(&value).map_err(vault_refusal)?;
-    // The request is the entry: the record already names it, so the sealed
-    // value lands on the identifier the resume path reads.
-    let entry = request.request;
-    let sealed = Id::new();
-    let ciphertext = context
-        .secrets
-        .seal_vault_value(entry, request.acting, sealed, value.as_str())
-        .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
-    let draft = EventDraft::new(
-        EventKind::VaultSaved,
-        Author::User(account.id),
-        json!({
+    let mut drafts = Vec::new();
+    let mut writes = Vec::new();
+    let result;
+    // One shape decides the command: a grant reuses what the User holds, a
+    // replacement upgrades the entry the request names, and a save creates the
+    // request's entry.
+    if let Some(grant) = grant {
+        if value.is_some() || secrets.is_some() || values.is_some() || ephemeral {
+            return Err(ApiError::invalid_argument(
+                "a Vault grant names no new value and no one-off save",
+            ));
+        }
+        let entry = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state
+                .vault_entry(grant.entry)
+                .filter(|entry| entry.owner == request.acting)
+                .cloned()
+                .ok_or_else(|| ApiError::not_found("no such Vault entry"))?
+        };
+        if entry
+            .ephemeral_run
+            .is_some_and(|ephemeral| ephemeral != request.run)
+        {
+            return Err(ApiError::invalid_argument(
+                "a one-off Vault entry belongs to its own Run",
+            ));
+        }
+        // A persistent grant writes the entry's sharing; the projection adds
+        // the Bot, so the record's event alone states the widening.
+        if grant.persistent {
+            let bots = match &entry.bots {
+                VaultBots::All => VaultBots::All,
+                VaultBots::Chosen(chosen) => {
+                    let mut chosen = chosen.clone();
+                    if !chosen.contains(&request.bot) {
+                        chosen.push(request.bot);
+                    }
+                    VaultBots::Chosen(chosen)
+                }
+            };
+            check_bots(&bots).map_err(vault_refusal)?;
+        }
+        let data = VaultRequestGranted {
+            request: request.request,
+            run: request.run,
+            entry: entry.entry,
+            bot: request.bot,
+            persistent: grant.persistent,
+        };
+        drafts.push(
+            EventDraft::new(
+                EventKind::VaultRequestGranted,
+                Author::User(account.id),
+                serde_json::to_value(data).map_err(super::json_error)?,
+            )
+            .acting(account.id),
+        );
+        if let Some(task) = crate::commands::task_state_draft_for_run(
+            context.store,
+            context.state,
+            crate::commands::BoardRun {
+                bot: request.bot,
+                run: request.run,
+                acting: request.acting,
+            },
+            neha::record::TaskState::Claimed,
+        )
+        .await
+        .map_err(store_error)?
+        {
+            drafts.insert(0, task);
+        }
+        result = json!({
+            "request": request.request,
+            "entry": entry.entry,
+            "run": request.run,
+            "user": account.id,
+            "granted": true,
+            "ephemeral": false,
+            "persistent": grant.persistent,
+        });
+    } else if let Some(existing) = replaced {
+        if ephemeral {
+            return Err(ApiError::invalid_argument(
+                "a replaced Vault entry outlives the run",
+            ));
+        }
+        let shape = EntryShape::of_record(existing.template, existing.schema.clone());
+        // An entry keeps its shape when it is upgraded in place, so the card
+        // must have asked for the same fields. A different template would
+        // leave the entry's schema and its sealed fields disagreeing.
+        if !shape.matches(&request_shape(&request)) {
+            return Err(ApiError::conflict(
+                "the Vault entry under this name has a different shape, so remove it or save under another name",
+            ));
+        }
+        let (public, plaintext) =
+            submitted_replacement(&request, &shape, &existing, value, secrets, values)?;
+        let sealed = Id::new();
+        let ciphertext = context
+            .secrets
+            .seal_vault_value(existing.entry, request.acting, sealed, &plaintext)
+            .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
+        let bots = match &existing.bots {
+            VaultBots::All => VaultBots::All,
+            VaultBots::Chosen(chosen) => {
+                let mut chosen = chosen.clone();
+                if !chosen.contains(&request.bot) {
+                    chosen.push(request.bot);
+                }
+                VaultBots::Chosen(chosen)
+            }
+        };
+        let mut data = json!({
+            "entry": existing.entry,
+            "owner": request.acting,
+            "label": existing.label,
+            "hint": existing.hint,
+            "bots": bots,
+            "value_replaced": true,
+            "sealed": sealed,
+        });
+        let structured = !shape.is_legacy();
+        if let Some(public) = public {
+            data["values"] = json!(public);
+        }
+        let mut draft = EventDraft::new(EventKind::VaultUpdated, Author::User(account.id), data);
+        if structured {
+            draft = draft.at_version(2);
+        }
+        drafts.push(draft);
+        drafts.push(
+            EventDraft::new(
+                EventKind::VaultRequestGranted,
+                Author::User(account.id),
+                serde_json::to_value(VaultRequestGranted {
+                    request: request.request,
+                    run: request.run,
+                    entry: existing.entry,
+                    bot: request.bot,
+                    persistent: true,
+                })
+                .map_err(super::json_error)?,
+            )
+            .acting(account.id),
+        );
+        let task = crate::commands::task_state_draft_for_run(
+            context.store,
+            context.state,
+            crate::commands::BoardRun {
+                bot: request.bot,
+                run: request.run,
+                acting: request.acting,
+            },
+            neha::record::TaskState::Claimed,
+        )
+        .await
+        .map_err(store_error)?;
+        if let Some(task) = task {
+            drafts.insert(0, task);
+        }
+        writes.push(VaultValueWrite::Upsert {
+            entry: existing.entry,
+            owner: request.acting,
+            sealed,
+            ciphertext,
+        });
+        result = json!({
+            "request": request.request,
+            "entry": existing.entry,
+            "run": request.run,
+            "user": account.id,
+            "granted": false,
+            "ephemeral": false,
+        });
+    } else {
+        let shape = request_shape(&request);
+        let (public, plaintext) =
+            submitted_new_value(&request, &shape, value, secrets, values).await?;
+        // The request is the entry: the record already names it, so the sealed
+        // value lands on the identifier the resume path reads.
+        let entry = request.request;
+        let sealed = Id::new();
+        let ciphertext = context
+            .secrets
+            .seal_vault_value(entry, request.acting, sealed, &plaintext)
+            .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
+        let ephemeral_run = ephemeral.then_some(request.run);
+        let mut data = json!({
             "entry": entry,
             "owner": request.acting,
             "kind": request.kind,
@@ -533,43 +1030,54 @@ pub(super) async fn vault_submit(
             "hint": request.purpose,
             "bots": VaultBots::Chosen(vec![request.bot]),
             "request": request.request,
-            "replaced": request.replace,
+            "replaced": null,
             "sealed": sealed,
-        }),
-    )
-    .acting(account.id);
-    let result = json!({
-        "request": request.request,
-        "entry": entry,
-        "run": request.run,
-        "user": account.id,
-    });
-    let mut writes = vec![VaultValueWrite::Upsert {
-        entry,
-        owner: request.acting,
-        sealed,
-        ciphertext,
-    }];
-    if let Some(replaced) = request.replace {
-        writes.push(VaultValueWrite::Delete { entry: replaced });
+        });
+        let structured = !shape.is_legacy();
+        if ephemeral_run.is_some() {
+            data["ephemeral_run"] = json!(ephemeral_run);
+        }
+        if structured {
+            data["template"] = json!(shape.template);
+            data["schema"] = json!(shape.schema);
+            data["values"] = json!(public);
+        }
+        let mut draft = EventDraft::new(EventKind::VaultSaved, Author::User(account.id), data)
+            .acting(account.id);
+        if structured || ephemeral_run.is_some() {
+            draft = draft.at_version(2);
+        }
+        if let Some(task) = crate::commands::task_state_draft_for_run(
+            context.store,
+            context.state,
+            crate::commands::BoardRun {
+                bot: request.bot,
+                run: request.run,
+                acting: request.acting,
+            },
+            neha::record::TaskState::Claimed,
+        )
+        .await
+        .map_err(store_error)?
+        {
+            drafts.push(task);
+        }
+        drafts.push(draft);
+        writes.push(VaultValueWrite::Upsert {
+            entry,
+            owner: request.acting,
+            sealed,
+            ciphertext,
+        });
+        result = json!({
+            "request": request.request,
+            "entry": entry,
+            "run": request.run,
+            "user": account.id,
+            "granted": false,
+            "ephemeral": ephemeral,
+        });
     }
-    let mut drafts = Vec::new();
-    if let Some(task) = crate::commands::task_state_draft_for_run(
-        context.store,
-        context.state,
-        crate::commands::BoardRun {
-            bot: request.bot,
-            run: request.run,
-            acting: request.acting,
-        },
-        neha::record::TaskState::Claimed,
-    )
-    .await
-    .map_err(store_error)?
-    {
-        drafts.push(task);
-    }
-    drafts.push(draft);
     let appended = append_with_vault(
         context.store,
         command_id,
@@ -586,17 +1094,134 @@ pub(super) async fn vault_submit(
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
-        // The saved entry lets the run continue.
+        // The saved or granted entry lets the run continue.
         queued: vec![request.bot],
         events: appended.events,
     })
 }
 
-/// Declines a credential request and fails the run that waited on it.
+/// Validates one new entry's submitted value against the request's schema.
+async fn submitted_new_value(
+    request: &crate::state::VaultRequestView,
+    shape: &EntryShape,
+    value: Option<neha::surface::VaultSecret>,
+    secrets: Option<BTreeMap<String, neha::surface::VaultSecret>>,
+    values: Option<BTreeMap<String, Value>>,
+) -> Result<(BTreeMap<String, Value>, String), ApiError> {
+    // A card may send an empty value map for a shape with no public fields.
+    let values = values.filter(|values| !values.is_empty());
+    if shape.is_legacy() {
+        if secrets.is_some() || values.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a single-value credential names its one value",
+            ));
+        }
+        let Some(value) = value else {
+            return Err(ApiError::invalid_argument(
+                "a single-value credential request names its value",
+            ));
+        };
+        let value = value.into_inner();
+        check_value(&value).map_err(vault_refusal)?;
+        return Ok((BTreeMap::new(), value));
+    }
+    if value.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a schema-shaped credential names its secret fields, not one value",
+        ));
+    }
+    let values = with_defaults(values.unwrap_or_default(), request.defaults.as_ref());
+    let secrets = secret_values(secrets);
+    check_structured(&request.name, shape, &values, &secrets)?;
+    let plaintext = encode_secret_values(shape.schema(), &secrets).map_err(vault_refusal)?;
+    Ok((values, plaintext))
+}
+
+/// Validates one replacement of the entry a request names.
 ///
-/// The decline, the Bot's explanation, and the failed run land in one
-/// transaction, like a denied approval: a subscriber sees the answer and the
-/// final state in the record's order, and the Bot's queue continues.
+/// The entry keeps its identifier, kind, label, hint, schema, and Bots; only
+/// the sealed value and the full public values change. The submitted fields are
+/// checked against the entry's own schema, so the sealed payload can never
+/// disagree with the shape the record holds.
+fn submitted_replacement(
+    request: &crate::state::VaultRequestView,
+    shape: &EntryShape,
+    existing: &VaultView,
+    value: Option<neha::surface::VaultSecret>,
+    secrets: Option<BTreeMap<String, neha::surface::VaultSecret>>,
+    values: Option<BTreeMap<String, Value>>,
+) -> Result<(Option<BTreeMap<String, Value>>, String), ApiError> {
+    // A card may send an empty value map for a shape with no public fields.
+    let values = values.filter(|values| !values.is_empty());
+    if shape.is_legacy() {
+        if values.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a single-value Vault entry names no fields",
+            ));
+        }
+        // A structured card names the single value as its `value` secret; the
+        // legacy command names it directly.
+        let value = match (value, secrets) {
+            (Some(value), _) => value.into_inner(),
+            (None, Some(mut secrets)) => {
+                let Some(value) = secrets.remove("value") else {
+                    return Err(ApiError::invalid_argument(
+                        "a Vault replacement names its new value",
+                    ));
+                };
+                if !secrets.is_empty() {
+                    return Err(ApiError::invalid_argument(
+                        "a single-value Vault entry holds one field",
+                    ));
+                }
+                value.into_inner()
+            }
+            (None, None) => {
+                return Err(ApiError::invalid_argument(
+                    "a Vault replacement names its new value",
+                ));
+            }
+        };
+        check_value(&value).map_err(vault_refusal)?;
+        return Ok((None, value));
+    }
+    if value.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a schema-shaped Vault entry names its secret fields, not one value",
+        ));
+    }
+    // The card filled the request's schema; the entry keeps its own. A shape
+    // that cannot hold the submitted fields is a conflict the User can see
+    // by asking again.
+    let Some(schema) = shape.schema() else {
+        return Err(ApiError::internal("a Vault entry lost its schema"));
+    };
+    if request.entry_schema().as_ref() != Some(schema) {
+        return Err(ApiError::conflict(
+            "the Vault entry this request replaces has a different shape, so it cannot take these values",
+        ));
+    }
+    let mut public = existing.values.clone().unwrap_or_default();
+    for (key, value) in values.unwrap_or_default() {
+        if value.is_null() {
+            public.remove(&key);
+        } else {
+            public.insert(key, value);
+        }
+    }
+    let public = with_defaults(public, request.defaults.as_ref());
+    let secrets = secret_values(secrets);
+    check_structured(&existing.name, shape, &public, &secrets)?;
+    let plaintext = encode_secret_values(Some(schema), &secrets).map_err(vault_refusal)?;
+    Ok((Some(public), plaintext))
+}
+
+/// Declines a credential request and resumes the Run that waited on it.
+///
+/// The decline ends the card only: the Run continues, and the Bot's tool call
+/// answers with the refusal when the loop resumes. A record written before the
+/// graceful decline holds a `RunFinished(Failed)` after this event and replays
+/// on top of the resumed Run.
 pub(super) async fn vault_decline(
     context: &CommandContext<'_>,
     account: &Account,
@@ -644,11 +1269,11 @@ pub(super) async fn vault_decline(
             "the credential request is already answered",
         ));
     }
-    // The status read and the failed end are one step under the Bot's gate: a
-    // stop that ended the run first is seen here, and the decline never writes
-    // a second end for a stopped run.
+    // The status read and the answer are one step under the Bot's gate: a stop
+    // that ended the run first is seen here, and the decline never resumes a
+    // stopped run.
     let _gate = context.runs.gate(request.bot).await;
-    let (request, run, due) = {
+    let due = {
         let state = context
             .state
             .read()
@@ -663,24 +1288,20 @@ pub(super) async fn vault_decline(
                 "the credential request is already answered",
             ));
         }
-        let Some(run) = state.runs.get(&request.run).cloned() else {
-            return Err(ApiError::conflict(
-                "the run that asked for the credential is no longer waiting",
-            ));
-        };
-        let waits = run.status == RunStatus::Waiting && run.vault_request == Some(request.request);
+        let waits = state.runs.get(&request.run).is_some_and(|run| {
+            run.status == RunStatus::Waiting && run.vault_request == Some(request.request)
+        });
         if !waits {
             return Err(ApiError::conflict(
                 "the run that asked for the credential is no longer waiting",
             ));
         }
 
-        let due = crate::bot::expiry::due_request(
+        crate::bot::expiry::due_request(
             &state,
             &context.expiry,
             crate::state::waits::ExpirableWait::Credential(request.request),
-        );
-        (request, run, due)
+        )
     };
     if let Some(due) = due {
         let result = json!({
@@ -708,82 +1329,28 @@ pub(super) async fn vault_decline(
             events: appended.events,
         });
     }
-    let text = "I asked you for a credential and you declined, so I stopped.";
-    let reply = Id::new();
-    let usage = known_usage(context.state, run.id);
-    let automation = context
-        .state
-        .read()
-        .ok()
-        .and_then(|state| state.automation_of(&run));
-    let mut drafts = vec![
-        EventDraft::new(
-            EventKind::VaultDeclined,
-            Author::User(account.id),
-            json!({
-                "request": request.request,
-                "run": run.id,
-                "user": account.id,
-            }),
-        )
-        .acting(account.id),
-    ];
-    if let Some(task) = crate::commands::task_transition_for_run(
-        context.store,
-        context.state,
-        &run,
-        neha::record::TaskState::Failed,
+    let draft = EventDraft::new(
+        EventKind::VaultDeclined,
+        Author::User(account.id),
+        json!({
+            "request": request.request,
+            "run": request.run,
+            "user": account.id,
+        }),
     )
-    .await?
-    {
-        drafts.push(task);
-    }
-    drafts.push(
-        MessageDraft::bot_reply(
-            request.bot,
-            account.id,
-            run.chat,
-            reply,
-            text.to_owned(),
-            run.id,
-        )
-        .automation(automation)
-        .into_draft(),
-    );
-    drafts.push(crate::bot::run::finish_run(
-        request.bot,
-        account.id,
-        run.id,
-        RunStatus::Failed,
-        Some(reply),
-        usage,
-        Some(text.to_owned()),
-    ));
+    .acting(account.id);
     let result = json!({
         "request": request.request,
-        "run": run.id,
+        "run": request.run,
         "user": account.id,
     });
-    let confirmation = crate::commands::maybe_settle_legacy_command(
-        run.settles_command,
-        run.command,
-        json!({
-            "run": run.id,
-            "message": run.message,
-            "status": RunStatus::Failed,
-            "reply": reply,
-            "text": text,
-            "usage": usage,
-            "error": text,
-        }),
-    );
     let appended = append(
         context.store,
         command_id,
         fingerprint,
-        drafts,
+        vec![draft],
         Some(result.clone()),
-        confirmation,
+        None,
     )
     .await?;
     if appended.existing {
@@ -793,7 +1360,7 @@ pub(super) async fn vault_decline(
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
-        // The failed run frees the Bot's queue for the next one.
+        // The resumed run answers the Bot's call and continues.
         queued: vec![request.bot],
         events: appended.events,
     })

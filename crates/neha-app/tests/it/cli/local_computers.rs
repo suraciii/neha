@@ -1477,6 +1477,7 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
                 env: Vec::new(),
                 traceparent: None,
                 screen_generation: None,
+                secret_files: Vec::new(),
             })
             .await;
         // Hello's status plus one probe and one App action are all in flight.

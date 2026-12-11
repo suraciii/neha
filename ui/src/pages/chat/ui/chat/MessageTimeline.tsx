@@ -60,6 +60,7 @@ type MessageTimelineProps = Pick<
   | "files"
   | "approvalSeqs"
   | "credentials"
+  | "vaultEntries"
   | "questions"
   | "messages"
   | "decidingQuestion"
@@ -72,6 +73,7 @@ type MessageTimelineProps = Pick<
   | "retiring"
   | "onTakeover"
   | "onSaveCredential"
+  | "onGrantCredential"
   | "onDeclineCredential"
   | "onDecide"
   | "onDecideQuestion"
@@ -867,17 +869,27 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         </Show>
 
         <For each={props.credentials}>
-          {(request) => (
-            <CredentialCard
-              request={request}
-              botName={status.botName()}
-              botPicture={props.bot?.picture ?? undefined}
-              pending={props.answering === request.request}
-              readOnly={unavailable()}
-              onSave={props.onSaveCredential}
-              onDecline={props.onDeclineCredential}
-            />
-          )}
+          {(request) => {
+            // A Group request may come from any member Bot, so the Card names
+            // the Bot the request belongs to rather than the Chat's own.
+            const bot = () => identity.botOf(request.bot);
+            const own = () => request.bot === props.bot?.id;
+            return (
+              <CredentialCard
+                request={request}
+                botName={bot()?.name ?? identity.botNameOf(request.bot)}
+                botPicture={
+                  bot()?.picture ?? (own() ? (props.bot?.picture ?? undefined) : undefined)
+                }
+                entries={props.vaultEntries}
+                pending={props.answering === request.request}
+                readOnly={unavailable()}
+                onSave={props.onSaveCredential}
+                onGrant={props.onGrantCredential}
+                onDecline={props.onDeclineCredential}
+              />
+            );
+          }}
         </For>
 
         {/* One waiting card at a time: the first that waits, with its place

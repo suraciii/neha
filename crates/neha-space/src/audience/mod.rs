@@ -20,6 +20,7 @@
 //! the same event for the same viewer the same way.
 
 use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 
 use neha::id::Id;
 use neha::record::{
@@ -28,8 +29,10 @@ use neha::record::{
 use neha::surface::{
     BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
     BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MODEL_METADATA_CAPABILITY,
-    MODEL_METADATA_FIELDS_CAPABILITY, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    MODEL_METADATA_FIELDS_CAPABILITY, THINKING_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
+    VAULT_UPDATE_CAPABILITY,
 };
+use neha::vault::VaultTemplate;
 use serde_json::Value;
 
 use crate::commit::CommitRoutingMeta;
@@ -352,6 +355,7 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         | EventKind::VaultRemoved
         | EventKind::VaultUsed
         | EventKind::VaultUpdated
+        | EventKind::VaultRequestGranted
         | EventKind::ScreenControl
         | EventKind::QuestionRequested
         | EventKind::StandingWorkAdded
@@ -1646,6 +1650,59 @@ pub(crate) fn project_event(mut event: Event, capabilities: &HashSet<String>) ->
     if kind == EventKind::VaultSaved && !capabilities.contains(VAULT_UPDATE_CAPABILITY) {
         data.remove("sealed");
     }
+    // A schema-aware client renders a form from the schema. A built-in
+    // template names its own, so the projection fills the resolved shape a
+    // client would otherwise have to know how to expand; the recorded event
+    // keeps the template alone. A client without the capability never reads
+    // either key.
+    if kind == EventKind::VaultRequested
+        && capabilities.contains(VAULT_STRUCTURED_CAPABILITY)
+        && data.get("schema").is_none_or(Value::is_null)
+    {
+        let resolved = data
+            .get("template")
+            .and_then(Value::as_str)
+            .and_then(|template| VaultTemplate::from_str(template).ok())
+            .and_then(VaultTemplate::schema);
+        if let Some(schema) = resolved
+            && let Ok(value) = serde_json::to_value(schema)
+        {
+            data.insert("schema".to_owned(), value);
+        }
+    }
+    // The schema-shaped Vault fields were added after the base vocabulary. A
+    // reader that did not name `vault_structured` decodes the shape it
+    // published: an older `VaultRequested`/`VaultSaved`/`VaultUpdated` has no
+    // template, schema, values, defaults, or one-off run, and never receives
+    // the grant event at all.
+    if !capabilities.contains(neha::surface::VAULT_STRUCTURED_CAPABILITY) {
+        match kind {
+            EventKind::VaultRequested => {
+                data.remove("template");
+                data.remove("schema");
+                data.remove("defaults");
+            }
+            EventKind::VaultSaved => {
+                data.remove("template");
+                data.remove("schema");
+                data.remove("values");
+                data.remove("ephemeral_run");
+            }
+            EventKind::VaultUpdated => {
+                data.remove("values");
+            }
+            _ => {}
+        }
+        // A reader that reads the shape before schemas also reads the version
+        // that shape was published at: the record's v2 marker would otherwise
+        // tell it the payload is newer than the one it holds.
+        if matches!(
+            kind,
+            EventKind::VaultRequested | EventKind::VaultSaved | EventKind::VaultUpdated
+        ) {
+            event.version = neha::record::KIND_VERSION;
+        }
+    }
     // The picture was added to the create event after the base vocabulary. A
     // reader that did not name the capability still decodes the shape it
     // published; the current client reads the field.
@@ -1841,6 +1898,22 @@ pub(crate) fn project_for_viewer(
     // private settings that may share the same update. The owner keeps the
     // full event; capability projection may still remove the picture from an
     // older Reader below.
+    // A reader from before schemas rejects an empty chosen list, because its
+    // own rule names 1 to 64 Bots. The event is presentation, so a reader
+    // without the capability skips it and keeps the entries it already lists
+    // instead of reading a payload its rules refuse. The cursor still advances:
+    // the event stays in the record.
+    if !capabilities.contains(VAULT_STRUCTURED_CAPABILITY)
+        && matches!(event.kind, EventKind::VaultSaved | EventKind::VaultUpdated)
+        && event
+            .data
+            .get("bots")
+            .and_then(|bots| bots.get("chosen"))
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        return None;
+    }
     let shared_picture_update = event.kind == EventKind::BotUpdated
         && event.data.get("picture").is_some()
         && event_bot(&event).is_some_and(|bot| !view.owned_bots.contains(&bot));

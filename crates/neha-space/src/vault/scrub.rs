@@ -48,9 +48,29 @@ impl SecretSetBuilder {
     /// (full + 3-phase alignment cores in standard and URL-safe alphabets),
     /// case-insensitive percent-encoding (RFC 3986 + form `+`), and
     /// JSON-escaped forms when `value.len() >= MIN_SCRUB_BYTES`.
+    ///
+    /// A multiline secret (a private key, a certificate, a kubeconfig) also
+    /// registers its normalized and original full text and each meaningful
+    /// line after trimming, so a command that prints only `head`/`tail` or a
+    /// line range still loses the body. PEM armor lines are fixed template text
+    /// and are skipped.
     pub(crate) fn add_secret(&mut self, value: &str) -> &mut Self {
-        if !value.is_empty() {
-            self.secrets.push(value.to_owned());
+        if value.is_empty() {
+            return self;
+        }
+        self.secrets.push(value.to_owned());
+        if !value.contains(['\n', '\r']) {
+            return self;
+        }
+        let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+        if normalized != value {
+            self.secrets.push(normalized.clone());
+        }
+        for line in normalized.split('\n') {
+            let line = line.trim();
+            if line.len() >= MIN_SCRUB_BYTES && !is_armor_line(line) {
+                self.secrets.push(line.to_owned());
+            }
         }
         self
     }
@@ -770,6 +790,11 @@ fn normalize_percent_hex_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(normalized)
 }
 
+/// Returns whether a line is fixed PEM armor rather than secret body.
+fn is_armor_line(line: &str) -> bool {
+    (line.starts_with("-----BEGIN ") || line.starts_with("-----END ")) && line.ends_with("-----")
+}
+
 /// Runs up to [`MAX_PERCENT_DECODE_ROUNDS`] rounds of percent-decoding and
 /// checks whether any decoded result matches `ac`.
 fn percent_decode_matches_mode(bytes: &[u8], plus_as_space: bool, ac: &AhoCorasick) -> bool {
@@ -1267,5 +1292,31 @@ mod tests {
         let html = format!("<h1>{fully_hex_encoded}</h1>");
         let scrubbed = set.scrub_text(&html);
         assert!(set.contains_unredacted_in_text(&scrubbed));
+    }
+
+    #[test]
+    fn a_multiline_secret_scrubs_each_body_line_and_both_newline_forms() {
+        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+                   b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAAB\n\
+                   AAAzF2NvbnRlbnQtdGhhdC1pcy1zZWNyZXQtYm9keS1saW5l\n\
+                   -----END OPENSSH PRIVATE KEY-----";
+        let mut builder = SecretSet::builder();
+        builder.add_secret(key);
+        let set = builder.build();
+
+        // `head`, `tail`, and a line range print only body lines.
+        let body = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAAB";
+        assert!(
+            !set.scrub_text(&format!("prefix {body} suffix"))
+                .contains(body)
+        );
+        let trimmed = "  AAAzF2NvbnRlbnQtdGhhdC1pcy1zZWNyZXQtYm9keS1saW5l  ";
+        assert!(!set.scrub_text(trimmed).contains(trimmed.trim()));
+        // The CRLF form of the whole key is the same secret.
+        let crlf = key.replace('\n', "\r\n");
+        assert!(
+            !set.scrub_text(&format!("key {crlf} done"))
+                .contains("b3BlbnNzaC1rZXktdjE")
+        );
     }
 }

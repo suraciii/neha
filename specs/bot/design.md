@@ -137,7 +137,7 @@ A run stops between two actions when it waits for an Approval, a Question, or a 
 
 A Run MUST wait on at most one request at a time, and one rule decides when a waiting Run expires or resumes.
 
-A run resumes after the User submits a Credential request, replaying recorded answers and never running an action twice.
+A run resumes after the User answers a Credential request with a saved or granted entry, or declines it, replaying recorded answers and never running an action twice.
 
 A run that yields to a User's control records `neha.run.waiting` with reason `control`. A Control request records it with reason `takeover`, the sentence the User reads, and a request identity. Neither records a start for the action the run stood before, so the resumed step meets that action as new work.
 
@@ -519,21 +519,27 @@ A Bot asks the Acting User for a credential, reads the metadata of the Vault ent
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `request_credential` | `label`, `purpose`, `kind`, `name`, `replace` | Asks the User for an entry; the run waits for the answer |
-| `list_credentials` | None | Answers with the Acting User's entries the Bot MAY use: name, kind, and hint |
+| `request_credential` | `label`, `purpose`, `kind`, `name`, `template`, `schema`, `defaults`, `replace` | Asks the User for an entry shaped by a template or a custom schema; the run waits for the answer |
+| `list_credentials` | None | Answers with each entry the Bot MAY use: name, template, label, hint, non-secret values, and the variables its secret values arrive under |
 | `delete_credential` | `name` | Removes one such entry |
 
 Only `request_credential` makes the run wait; `list_credentials` and `delete_credential` answer at once. No tool returns a value, and a refusal is the tool result the Model reads. [Vault](../vault/design.md) states the entry a tool names, the names a Bot can ask for, and every refusal.
 
-A `request_credential` call stops the run in Waiting. The Chat shows a Credential request Card with the entry's label, the Bot's purpose, and the name; the User types the value into a masked field and saves it or declines.
+The request names a built-in `template` of `secret`, `ssh`, `login`, or `database`, or a custom `schema`; a built-in template given a schema is refused. `defaults` starts the Card's non-secret fields, and a default on a secret field is refused.
 
-On a save, the Space records the entry and the run resumes from the record. The call's answer says that the entry is saved and that its value never enters the conversation. On a decline, the run fails and the Bot says that the User declined.
+A `request_credential` call stops the run in Waiting. The Chat shows a Credential request Card with the entry's label, the Bot's purpose, and the fields the schema declares; the User fills them, grants an entry they already hold, or declines.
+
+On a save, the Space records the entry and the run resumes from the record. The call's answer says that the entry is saved and that its secret values never enter the conversation. A save that keeps the entry for one Run records `ephemeral_run`, and the Run's end removes it.
+
+On a reuse, the Space records `neha.vault.request_granted` with the request, Run, entry, Bot, and whether the grant persists, then answers the call with the entry's delivery. A persistent grant adds the Bot to the entry's Bots; a one-Run grant ends with the Run.
+
+On a decline, the Run continues and the call's answer is `The user declined to provide the credential "<name>".` The Bot says what it will do instead.
 
 An expired Credential request records `expired` as the call's result. The Run resumes without saving a value, and a replay returns the same result.
 
-Saving an entry, or changing or replacing it, is the User's approval for its delivery; the Space asks no separate approval before an action carries the value. [Vault](../vault/design.md#delivery) states how an action carries a value, what happens to one the Space cannot read, and how the Space scrubs what the Bot reads.
+Saving an entry, granting one, or changing or replacing it, is the User's approval for its delivery; the Space asks no separate approval before an action carries the value. [Vault](../vault/design.md#delivery) states how an action carries a value, what happens to one the Space cannot read, and how the Space scrubs what the Bot reads.
 
-The loop writes `neha.vault.requested` to ask and `neha.vault.answered` with a tool's answer, and an action records one `neha.vault.used` for each secret it carries; an action that never runs records no use.
+The loop writes `neha.vault.requested` to ask and `neha.vault.answered` with a tool's answer, and an action records one `neha.vault.used` for each entry it carries; an action that never runs records no use.
 
 ## Authority for an action
 

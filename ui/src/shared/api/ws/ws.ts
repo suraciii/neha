@@ -191,6 +191,10 @@ const ARGUMENT_COMMAND_NAMES = [
   "vault_update",
   "vault_replace",
   "vault_submit",
+  // The scoped answer shape: a structured field set, a reuse grant, or a
+  // one-off save. A Space from before it answers with an unknown command,
+  // which fails the answer closed instead of saving it with the wrong scope.
+  "vault_submit_scoped",
   "vault_decline",
   "skill_add",
   "skill_list",
@@ -535,6 +539,7 @@ export class Commands {
             "bot_instructions",
             "vault",
             "vault_update",
+            "vault_structured",
             "page",
             "question",
             "expiry",

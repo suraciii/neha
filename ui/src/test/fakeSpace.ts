@@ -3602,10 +3602,12 @@ export class FakeCommands {
         return { memory: asked.memory, user: "u1" } satisfies CommandResultMap["memory_remove"];
       }
       case "vault_list":
+      case "vault_set":
       case "vault_remove":
       case "vault_update":
       case "vault_replace":
       case "vault_submit":
+      case "vault_submit_scoped":
       case "vault_decline":
         return vault.command(name, args);
       case "catalog_list":
@@ -5001,7 +5003,6 @@ export class FakeCommands {
           | "model_set_enabled"
           | "provider_preview"
           | "control_release"
-          | "vault_set"
           | "subagent_show"
           | "subagent_stop";
         const unsupported: UnsupportedCommandName = name;

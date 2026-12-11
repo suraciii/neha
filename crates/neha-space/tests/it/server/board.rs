@@ -494,6 +494,7 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
                 "name": "signing-key",
             }),
         ),
+        text("declined and continued"),
     ])
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
@@ -584,7 +585,8 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
     );
     assert_eq!(save_state_events[2].command, saved_events[0].command);
 
-    // Task 2: VaultRequested -> Blocked; VaultDeclined -> Failed atomically with RunFinished(Failed).
+    // Task 2: VaultRequested -> Blocked; VaultDeclined resumes the Run, which
+    // answers its call with the refusal and completes the Task.
     let (task_decline, _root, run_decline) =
         create_assigned_task(&mut owner_socket, group, bot, "sign artifact").await;
     let waiting = wait_status(&mut owner_socket, run_decline, "waiting").await;
@@ -604,20 +606,26 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
     .await;
     assert_eq!(
         wait_run(&mut owner_socket, run_decline).await["status"],
-        "failed"
+        "succeeded"
     );
-    let failed_task = task_show(&mut owner_socket, task_decline).await;
-    assert_eq!(failed_task["state"], "failed");
-    assert!(failed_task["active_run"].is_null());
+    let completed_task = task_show(&mut owner_socket, task_decline).await;
+    assert_eq!(completed_task["state"], "completed");
+    assert!(completed_task["active_run"].is_null());
 
     let declined_events = run_events(&running, run_decline, EventKind::VaultDeclined).await;
+    assert_eq!(declined_events.len(), 1, "the decline is recorded once");
     let finished_events = run_events(&running, run_decline, EventKind::RunFinished).await;
+    let answers = run_events(&running, run_decline, EventKind::VaultAnswered).await;
+    assert_eq!(answers.len(), 1, "the Bot reads the refusal");
+    assert_eq!(
+        answers[0].data["answer"],
+        json!("The user declined to provide the credential \"signing-key\".")
+    );
     let decline_state_events = task_state_events(&running, task_decline).await;
     assert_eq!(
         task_states(&decline_state_events),
-        vec!["claimed", "blocked", "failed"]
+        vec!["claimed", "blocked", "completed"]
     );
-    assert_eq!(decline_state_events[2].command, declined_events[0].command);
     assert_eq!(decline_state_events[2].command, finished_events[0].command);
 
     member_socket.close(None).await.unwrap();
@@ -956,6 +964,8 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
     );
 
     // 2. User B declines a Credential request on User A's owner_only claimant Bot.
+    // The decline ends the Card, not the Run: the Bot reads the refusal and the
+    // Task completes.
     let (task_decline, run_decline) =
         create_member_task(&mut member_socket, "sign member build").await;
     let waiting = wait_status(&mut member_socket, run_decline, "waiting").await;
@@ -975,11 +985,11 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
     .await;
     assert_eq!(
         wait_run(&mut member_socket, run_decline).await["status"],
-        "failed"
+        "succeeded"
     );
-    let failed_task = task_show(&mut member_socket, task_decline).await;
-    assert_eq!(failed_task["state"], "failed");
-    assert!(failed_task["active_run"].is_null());
+    let completed_task = task_show(&mut member_socket, task_decline).await;
+    assert_eq!(completed_task["state"], "completed");
+    assert!(completed_task["active_run"].is_null());
 
     // 3. Hosted request_takeover is NOT offered to non-owner User B (so User B cannot be
     // stranded in an unclaimable Control request).

@@ -4,10 +4,15 @@ use ts_rs::TS;
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::BTreeMap;
+
 use crate::id::Id;
 use crate::record::EventDataError;
 use crate::time::Timestamp;
-use crate::vault::{self, VaultBots, VaultKind};
+use crate::vault::{self, VaultBots, VaultKind, VaultSchema, VaultTemplate};
+
+/// The values a schema-shaped entry carries outside its sealed fields.
+type PublicValues = BTreeMap<String, serde_json::Value>;
 
 /// The data of `neha.vault.requested`.
 ///
@@ -50,6 +55,17 @@ pub struct VaultRequested {
     /// When an unattended run's request expires; absent for an attended run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
+    /// The built-in shape the entry takes; absent for the single-value entry a
+    /// record written before schemas existed holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom entry declares; absent for a built-in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Box<VaultSchema>>,
+    /// The non-secret values a form starts with; absent for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Record<string, unknown> | null")]
+    pub defaults: Option<PublicValues>,
 }
 
 impl VaultRequested {
@@ -69,8 +85,55 @@ impl VaultRequested {
                 "a Vault request names its call".to_owned(),
             ));
         }
+        match (&self.template, &self.schema) {
+            (Some(VaultTemplate::Custom), Some(schema)) => schema.check()?,
+            (Some(VaultTemplate::Custom), None) => {
+                return Err(EventDataError::Data(
+                    "a custom Vault request names its schema".to_owned(),
+                ));
+            }
+            // A schema-aware projection fills a built-in template's resolved
+            // shape beside the template. The two must name the same fields; a
+            // different shape would render a form the record never described.
+            (Some(template), Some(schema)) => {
+                schema.check()?;
+                if template.schema().as_ref() != Some(schema.as_ref()) {
+                    return Err(EventDataError::Data(
+                        "a built-in Vault template names its own schema".to_owned(),
+                    ));
+                }
+            }
+            (None, Some(_)) => {
+                return Err(EventDataError::Data(
+                    "a custom Vault request names its template".to_owned(),
+                ));
+            }
+            (Some(_), None) | (None, None) => {}
+        }
+        if let Some(defaults) = &self.defaults {
+            let schema = self
+                .schema
+                .as_deref()
+                .cloned()
+                .or_else(|| self.template.and_then(VaultTemplate::schema))
+                .ok_or_else(|| {
+                    EventDataError::Data(
+                        "a Vault request without a schema names no defaults".to_owned(),
+                    )
+                })?;
+            schema.check_partial_public(defaults)?;
+        }
 
         Ok(())
+    }
+
+    /// Returns the schema the request's entry takes, if it is a structured one.
+    #[must_use]
+    pub fn entry_schema(&self) -> Option<VaultSchema> {
+        self.schema
+            .as_deref()
+            .cloned()
+            .or_else(|| self.template.and_then(VaultTemplate::schema))
     }
 }
 
@@ -109,6 +172,20 @@ pub struct VaultSaved {
     /// old record has no imported SQLite value and needs to be filled again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed: Option<Id>,
+    /// The built-in shape the entry takes; absent for the single-value entry a
+    /// record written before schemas existed holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom entry declares; absent for a built-in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Box<VaultSchema>>,
+    /// The non-secret values the entry holds; absent for a single value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Record<string, unknown> | null")]
+    pub values: Option<PublicValues>,
+    /// The run the entry is limited to; absent for a persistent entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ephemeral_run: Option<Id>,
 }
 
 impl VaultSaved {
@@ -122,6 +199,48 @@ impl VaultSaved {
         vault::check_label(&self.label)?;
         vault::check_hint(&self.hint)?;
         vault::check_bots(&self.bots)?;
+        match (&self.template, &self.schema) {
+            (Some(VaultTemplate::Custom), Some(schema)) => schema.check()?,
+            (Some(VaultTemplate::Custom), None) => {
+                return Err(EventDataError::Data(
+                    "a custom Vault entry names its schema".to_owned(),
+                ));
+            }
+            // A schema-aware projection fills a built-in template's resolved
+            // shape beside the template. The two must name the same fields.
+            (Some(template), Some(schema)) => {
+                schema.check()?;
+                if template.schema().as_ref() != Some(schema.as_ref()) {
+                    return Err(EventDataError::Data(
+                        "a built-in Vault template names its own schema".to_owned(),
+                    ));
+                }
+            }
+            (None, Some(_)) => {
+                return Err(EventDataError::Data(
+                    "a custom Vault entry names its template".to_owned(),
+                ));
+            }
+            (Some(_), None) | (None, None) => {}
+        }
+        if let Some(values) = &self.values {
+            let schema = self
+                .schema
+                .as_deref()
+                .cloned()
+                .or_else(|| self.template.and_then(VaultTemplate::schema))
+                .ok_or_else(|| {
+                    EventDataError::Data(
+                        "a Vault entry without a schema holds no public values".to_owned(),
+                    )
+                })?;
+            schema.check_public_save(values)?;
+        }
+        if self.ephemeral_run.is_some() && self.request.is_none() {
+            return Err(EventDataError::Data(
+                "a one-off Vault entry answers a request".to_owned(),
+            ));
+        }
 
         Ok(())
     }
@@ -242,6 +361,10 @@ pub struct VaultUpdated {
     /// replaced it; absent for a metadata edit, which names no bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed: Option<Id>,
+    /// The non-secret values the entry holds after the edit; absent keeps them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Record<string, unknown> | null")]
+    pub values: Option<PublicValues>,
 }
 
 impl VaultUpdated {
@@ -269,6 +392,35 @@ impl VaultUpdated {
             }
         }
 
+        Ok(())
+    }
+}
+
+/// The data of `neha.vault.request_granted`.
+///
+/// One answer that reuses an entry the User already holds: the Bot receives the
+/// entry's value through its next action instead of the User filling the card
+/// again. A persistent grant adds the Bot to the entry's `bots`; a one-off grant
+/// leaves the entry's sharing alone and admits the Bot only while the run works.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VaultRequestGranted {
+    /// The request the grant answers.
+    pub request: Id,
+    /// The run that waited for it.
+    pub run: Id,
+    /// The entry the User grants.
+    pub entry: Id,
+    /// The Bot the entry is granted to.
+    pub bot: Id,
+    /// Whether the grant outlives the run.
+    pub persistent: bool,
+}
+
+impl VaultRequestGranted {
+    /// Checks the parts of one grant that its fields alone decide.
+    pub fn validate(&self) -> Result<(), EventDataError> {
         Ok(())
     }
 }

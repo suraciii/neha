@@ -851,8 +851,10 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
     let computer = base.bots[&bot].computer;
     let mut push = |kind, author, data| {
         let event = if matches!(author, Author::Bot(_))
-            || matches!(kind, EventKind::VaultDeclined | EventKind::VaultSaved)
-        {
+            || matches!(
+                kind,
+                EventKind::VaultDeclined | EventKind::VaultSaved | EventKind::VaultRequestGranted
+            ) {
             acted_event(kind, author, owner, data, next_seq)
         } else {
             event(kind, author, data, next_seq)
@@ -1039,6 +1041,31 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
         EventKind::VaultDeclined,
         Author::User(owner),
         serde_json::json!({"request": declined_request, "run": run, "user": owner}),
+    );
+    // A request answered by an entry the User already holds: the grant admits
+    // the entry to the run without saving a new one.
+    let shared = Id::new();
+    push(
+        EventKind::VaultSaved,
+        Author::User(owner),
+        vault_saved(shared, owner, "shared-key", VaultBots::All, None, None),
+    );
+    let granted_request = Id::new();
+    push(
+        EventKind::VaultRequested,
+        Author::Bot(bot),
+        vault_requested(granted_request, run, chat, bot, owner, "granted", None),
+    );
+    push(
+        EventKind::VaultRequestGranted,
+        Author::User(owner),
+        serde_json::json!({
+            "request": granted_request,
+            "run": run,
+            "entry": shared,
+            "bot": bot,
+            "persistent": false,
+        }),
     );
     push(
         EventKind::ChatCompacted,

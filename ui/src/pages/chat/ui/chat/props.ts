@@ -28,8 +28,10 @@ import type {
   TaskView,
   ThinkingLevel,
   User,
+  VaultEntry,
   VaultRequest,
 } from "@/shared/api";
+import type { CredentialSubmission } from "@/shared/lib/vault";
 import type { GroupAction } from "../GroupActionDialog";
 
 // The Chat page's view contract. The page owns the record, drafts, and command
@@ -84,6 +86,9 @@ export interface ChatViewProps {
   // The Chat's credential request cards: those still waiting and the ones
   // answered here.
   credentials: VaultRequest[];
+  // The User's saved Vault entries, so a credential request can offer the
+  // entries it may reuse instead of only a new value.
+  vaultEntries?: VaultEntry[];
   questions: Record<string, QuestionView>;
   // A command is in flight; the composer waits for its answer.
   submitting: boolean;
@@ -199,9 +204,11 @@ export interface ChatViewProps {
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   onDecide: (approval: Approval | ApprovalAudienceView, allow: boolean, lasting: boolean) => void;
   onDecideQuestion: (question: QuestionView, decision: QuestionDecision) => void;
-  // Saves the value the User typed for one request. The value leaves with the
+  // Saves the value the User typed for one request. A secret leaves with the
   // command and is never kept on this page.
-  onSaveCredential: (request: VaultRequest, value: string) => void;
+  onSaveCredential: (request: VaultRequest, submission: CredentialSubmission) => void;
+  // Answers one request with a saved entry, for this Run or from now on.
+  onGrantCredential: (request: VaultRequest, entry: string, persistent: boolean) => void;
   // Declines one credential request, so its Run ends.
   onDeclineCredential: (request: VaultRequest) => void;
   // The reader allows every card that still waits, one answer after another.

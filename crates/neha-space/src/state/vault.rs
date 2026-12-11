@@ -7,11 +7,14 @@
 
 use neha::id::Id;
 use neha::record::{
-    Author, CredentialExpired, Event, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested,
-    VaultSaved, VaultUpdated, VaultUsed,
+    Author, CredentialExpired, Event, VaultAnswered, VaultDeclined, VaultRemoved,
+    VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
 };
 
 use neha::time::Timestamp;
+use neha::vault::{
+    VaultBots, VaultSchema, VaultTemplate, VaultVariable, check_bots, entry_variables,
+};
 
 use super::waits::{self, WaitTransition};
 use super::{
@@ -87,6 +90,11 @@ where
             label: data.label,
             purpose: data.purpose,
             replace: data.replace,
+            template: data.template,
+            schema: data.schema,
+            defaults: data.defaults,
+            granted_entry: None,
+            granted_persistent: false,
             saved: false,
             declined: false,
             expired: false,
@@ -116,7 +124,7 @@ where
                 state.vault_request(&request),
                 "a Vault save must answer a recorded request",
             )?;
-            if view.saved || view.declined || view.expired {
+            if view.saved || view.declined || view.expired || view.granted_entry.is_some() {
                 return Err("a Vault request is answered once".to_owned());
             }
             if view.acting != data.owner {
@@ -172,6 +180,10 @@ where
         label: data.label,
         hint: data.hint,
         bots: data.bots,
+        template: data.template,
+        schema: data.schema,
+        values: data.values,
+        ephemeral_run: data.ephemeral_run,
         sealed: data.sealed,
         seq: event.seq,
     });
@@ -185,6 +197,90 @@ where
         super::board::apply_run_waiting(state, request.run, false);
         state.follow_run(request.run)?;
     }
+    Ok(())
+}
+
+/// Grants an entry the User already holds to the request it answers.
+///
+/// A persistent grant joins the Bot to the entry's `bots`; a one-off grant
+/// admits the entry only while the run works. Either way the request is
+/// fulfilled and the Run resumes like a save.
+pub(super) fn apply_request_granted<S>(
+    state: &mut S,
+    event: &Event,
+    data: VaultRequestGranted,
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let view = required(
+        state.vault_request(&data.request),
+        "a Vault grant must answer a recorded request",
+    )?
+    .clone();
+    if view.saved || view.declined || view.expired || view.granted_entry.is_some() {
+        return Err("a Vault request is answered once".to_owned());
+    }
+    if view.run != data.run || view.bot != data.bot {
+        return Err("a Vault grant names its request's Run and Bot".to_owned());
+    }
+    if event.acting != Some(view.acting)
+        || !matches!(event.author, Author::User(author) if author == view.acting)
+    {
+        return Err("a Vault grant is written by the request's acting User".to_owned());
+    }
+    let entry = state
+        .vault_entry(&data.entry)
+        .ok_or("a Vault grant names an existing entry")?;
+    if entry.owner != view.acting {
+        return Err("a Vault grant names the User's own entry".to_owned());
+    }
+    if entry.ephemeral_run.is_some() && entry.ephemeral_run != Some(view.run) {
+        return Err("a one-off Vault entry belongs to its own Run".to_owned());
+    }
+    let run = required(
+        state.run(&view.run),
+        "a Vault grant must belong to an existing run",
+    )?;
+    if run.acting != view.acting {
+        return Err("a Vault grant names the request's User".to_owned());
+    }
+    let bots = if data.persistent {
+        let entry = state
+            .vault_entry(&data.entry)
+            .ok_or("a Vault grant names an existing entry")?;
+        match &entry.bots {
+            VaultBots::All => VaultBots::All,
+            VaultBots::Chosen(chosen) => {
+                let mut chosen = chosen.clone();
+                if !chosen.contains(&data.bot) {
+                    chosen.push(data.bot);
+                }
+                VaultBots::Chosen(chosen)
+            }
+        }
+    } else {
+        state.insert_vault_run_grant((data.run, data.entry));
+        VaultBots::All
+    };
+    if data.persistent {
+        check_bots(&bots).map_err(|error| error.to_string())?;
+        state
+            .vault_entry_mut(&data.entry)
+            .ok_or("a Vault grant names an existing entry")?
+            .bots = bots;
+    }
+    let view = required(
+        state.vault_request_mut(&data.request),
+        "a Vault grant must answer a recorded request",
+    )?;
+    view.granted_entry = Some(data.entry);
+    view.granted_persistent = data.persistent;
+    if let Some(run) = optional(state.run_mut(&data.run))? {
+        waits::transition(run, WaitTransition::SaveVault(data.request))?;
+    }
+    super::board::apply_run_waiting(state, data.run, false);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
@@ -213,13 +309,13 @@ where
     let waited = state
         .vault_requests()
         .find(|view| view.run == data.run && view.step == data.step && view.call == data.call);
-    if let Some(view) = waited {
-        if view.declined {
-            return Err("a declined Vault request takes no answer".to_owned());
-        }
-        if !view.saved && !view.expired {
-            return Err("a Vault answer belongs to a saved or expired request".to_owned());
-        }
+    if let Some(view) = waited
+        && !view.saved
+        && !view.expired
+        && !view.declined
+        && view.granted_entry.is_none()
+    {
+        return Err("a Vault answer belongs to an answered request".to_owned());
     }
     let request = waited.map(|view| view.request);
     let step = data.step;
@@ -289,6 +385,11 @@ where
 }
 
 /// Declines a Vault request as its acting User.
+///
+/// The decline ends the card and resumes the Run; the Bot's tool call is
+/// answered when its Run next records `neha.vault.answered`. A record written
+/// before the graceful decline holds a `RunFinished(Failed)` after this event,
+/// which replays on top of the same transition.
 pub(super) fn apply_declined<S>(
     state: &mut S,
     event: &Event,
@@ -302,7 +403,7 @@ where
         "a declined Vault request must exist",
     )?
     .clone();
-    if view.saved || view.declined || view.expired {
+    if view.saved || view.expired || view.granted_entry.is_some() {
         return Err("a Vault request is answered once".to_owned());
     }
     if view.run != data.run {
@@ -314,12 +415,21 @@ where
     {
         return Err("a Vault request is answered by its acting User".to_owned());
     }
+    if view.declined {
+        // A record whose Run already ended replays the decline idempotently.
+        return Ok(());
+    }
     if let Some(view) = optional(state.vault_request_mut(&data.request))? {
         view.declined = true;
     }
-    if let Some(run) = optional(state.run_mut(&data.run))? {
+    let waiting = optional(state.run(&data.run))?.is_some_and(|run| {
+        run.status == RunStatus::Waiting && run.vault_request == Some(data.request)
+    });
+    if waiting && let Some(run) = optional(state.run_mut(&data.run))? {
         waits::transition(run, WaitTransition::DeclineVault(data.request))?;
     }
+    super::board::apply_run_waiting(state, data.run, false);
+    state.follow_run(data.run)?;
     Ok(())
 }
 
@@ -396,12 +506,19 @@ where
     if !matches!(event.author, Author::User(author) if author == data.owner) {
         return Err("a Vault update is authored by its owner".to_owned());
     }
+    let structured = entry.schema.is_some() || entry.template.is_some();
+    if data.values.is_some() && !structured {
+        return Err("a Vault entry without a schema holds no public values".to_owned());
+    }
     let entry = state
         .vault_entry_mut(&data.entry)
         .ok_or("a Vault update names an existing entry")?;
     entry.label = data.label;
     entry.hint = data.hint;
     entry.bots = data.bots;
+    if let Some(values) = data.values {
+        entry.values = Some(values);
+    }
     if let Some(sealed) = data.sealed {
         entry.sealed = Some(sealed);
     }
@@ -424,9 +541,9 @@ impl State {
     /// Returns one User's Vault entry under a name.
     #[must_use]
     pub fn vault_entry_named(&self, owner: Id, name: &str) -> Option<&VaultView> {
-        self.vault
-            .iter()
-            .find(|entry| entry.owner == owner && entry.name == name)
+        self.vault.iter().find(|entry| {
+            entry.owner == owner && entry.name == name && entry.ephemeral_run.is_none()
+        })
     }
 
     /// Returns a Vault entry by identifier.
@@ -512,7 +629,9 @@ impl State {
         self.vault_requests
             .values()
             .filter(|view| {
-                view.run == run && !view.declined && !view.answered && (view.saved || view.expired)
+                view.run == run
+                    && !view.answered
+                    && (view.saved || view.expired || view.declined || view.granted_entry.is_some())
             })
             .min_by_key(|view| view.seq)
     }
@@ -534,10 +653,27 @@ impl State {
     /// The entry is the User's own and its `bots` admits this Bot; the record
     /// order is the order the record saved them.
     #[must_use]
-    pub fn usable_vault_entries(&self, owner: Id, bot: Id) -> Vec<&VaultView> {
+    pub fn usable_vault_entries(&self, owner: Id, bot: Id, run: Option<Id>) -> Vec<&VaultView> {
         self.vault
             .iter()
-            .filter(|entry| entry.owner == owner && entry.bots.allows(bot))
+            .filter(|entry| entry.owner == owner)
+            .filter(|entry| match entry.ephemeral_run {
+                Some(ephemeral) => Some(ephemeral) == run,
+                None => {
+                    entry.bots.allows(bot)
+                        || run
+                            .is_some_and(|run| self.vault_run_grants.contains(&(run, entry.entry)))
+                }
+            })
+            .collect()
+    }
+
+    /// Returns the one-off entries one Run saved, in record order.
+    #[must_use]
+    pub fn ephemeral_vault_entries(&self, run: Id) -> Vec<&VaultView> {
+        self.vault
+            .iter()
+            .filter(|entry| entry.ephemeral_run == Some(run))
             .collect()
     }
 
@@ -586,7 +722,46 @@ impl State {
     pub fn vault_count(&self, owner: Id) -> usize {
         self.vault
             .iter()
-            .filter(|entry| entry.owner == owner)
+            .filter(|entry| entry.owner == owner && entry.ephemeral_run.is_none())
             .count()
+    }
+}
+
+/// Drops what one finished Run's end removes from the Vault projection.
+///
+/// A one-off entry lives only for its Run, and a one-off grant admits an entry
+/// only while the Run works; both end with it. The record keeps the events.
+pub(super) fn apply_finished<S: StateAccess>(state: &mut S, run: Id) -> Result<(), String> {
+    let ephemeral: Vec<Id> = state
+        .vault()
+        .filter(|entry| entry.ephemeral_run == Some(run))
+        .map(|entry| entry.entry)
+        .collect();
+    for entry in ephemeral {
+        state.remove_vault_entry(&entry);
+        state.remove_vault_last_use(&entry);
+    }
+    state.retain_vault_run_grants(|(granted_run, _)| *granted_run != run);
+    Ok(())
+}
+
+impl VaultView {
+    /// Returns the schema that validates the entry's sealed values.
+    #[must_use]
+    pub fn entry_schema(&self) -> Option<VaultSchema> {
+        self.schema
+            .as_deref()
+            .cloned()
+            .or_else(|| self.template.and_then(VaultTemplate::schema))
+    }
+
+    /// Returns the environment variables the entry's secrets reach an action
+    /// under.
+    ///
+    /// The names were checked when the entry was saved, so a record that names
+    /// a reserved variable reads as no delivery rather than refusing to replay.
+    #[must_use]
+    pub fn variables(&self) -> Vec<VaultVariable> {
+        entry_variables(&self.name, self.entry_schema().as_ref()).unwrap_or_default()
     }
 }

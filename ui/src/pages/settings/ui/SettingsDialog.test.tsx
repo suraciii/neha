@@ -134,6 +134,8 @@ const vault: VaultEntry[] = [
     label: "API token",
     hint: "For the Model Provider",
     bots: "all",
+    values: {},
+    variables: [],
     readable: true,
     last_used: null,
     owner: "u1",

@@ -39,6 +39,7 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import type { UsageKind } from "@/shared/lib/usage";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
+import type { VaultReplaceChange } from "../model/sections/vault";
 import type { SettingsSection } from "../model/settings";
 import type {
   AdminComputer,
@@ -358,7 +359,7 @@ export interface SettingsDialogActions {
   /** From createSettings().updateVaultEntry. */
   onVaultUpdate: (input: VaultUpdate) => Promise<boolean>;
   /** From createSettings().replaceVaultValue. */
-  onVaultReplace: (entry: string, value: string) => Promise<boolean>;
+  onVaultReplace: (entry: string, change: VaultReplaceChange) => Promise<boolean>;
 }
 
 export interface SettingsDialogProps {

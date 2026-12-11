@@ -13,6 +13,8 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use std::io::{Seek as _, SeekFrom};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd as _;
 
 use tokio::process::Command;
 
@@ -54,6 +56,12 @@ pub(crate) const SCRIPT_FD: libc::c_int = 3;
 /// only inside that sandbox and disappears with it.
 #[cfg(target_os = "linux")]
 const SCRIPT_DIR: &str = "/tmp/neha-script";
+/// The fixed sandbox directory one action's secret files are mounted in.
+///
+/// It is created after the sandbox's own `/tmp` tmpfs, so the files exist only
+/// inside that sandbox and disappear with it.
+#[cfg(target_os = "linux")]
+const SECRET_DIR: &str = "/tmp/neha-secrets";
 /// The name the anonymous file holding a skill script's bytes carries.
 #[cfg(target_os = "linux")]
 const SCRIPT_MEMFD_NAME: &std::ffi::CStr = c"neha-script";
@@ -241,6 +249,15 @@ impl LocalRuntime {
             if command_line_utf16_len(&shell.path, &argv) > MAX_WINDOWS_COMMAND_LINE_UTF16 {
                 return ActionResult::failed("the script wrapper command line is too long");
             }
+            let secret_entries = self
+                .secret_files
+                .lock()
+                .map(|files| files.clone())
+                .unwrap_or_default();
+            let secrets = match host_secret_files(&secret_entries) {
+                Ok(secrets) => secrets,
+                Err(message) => return ActionResult::failed(message),
+            };
             let mut command = Command::new(&shell.path);
             command
                 .current_dir(self.base())
@@ -253,14 +270,17 @@ impl LocalRuntime {
                     "-File",
                 ])
                 .arg(wrapper.path());
+            let mut command = self.configure_shell_command_with_env(
+                command,
+                &[
+                    ("NEHA_SCRIPT_PATH".to_owned(), path.to_owned()),
+                    ("NEHA_SCRIPT_ARGS".to_owned(), arguments_path.to_owned()),
+                ],
+            );
+            command.envs(secrets.env.iter().cloned());
             let process = PreparedShell {
-                command: self.configure_shell_command_with_env(
-                    command,
-                    &[
-                        ("NEHA_SCRIPT_PATH".to_owned(), path.to_owned()),
-                        ("NEHA_SCRIPT_ARGS".to_owned(), arguments_path.to_owned()),
-                    ],
-                ),
+                command,
+                _secret_files: secrets,
                 _temporary_files: vec![script, arguments_file, wrapper],
                 #[cfg(windows)]
                 sandboxed: !self.full_access,
@@ -453,6 +473,15 @@ impl LocalRuntime {
     ) -> Result<PreparedShell, ActionResult> {
         #[cfg(windows)]
         let mut temporary_script = None;
+        // The action's file credentials, written once where its shell can read
+        // them: a private directory bound into a bubblewrap sandbox, the
+        // fence's own scratch directory, or a host directory.
+        let secret_entries = self
+            .secret_files
+            .lock()
+            .map(|files| files.clone())
+            .unwrap_or_default();
+        let mut secrets: Option<SecretFiles> = None;
         let process = if let Some(bwrap) = &self.hosted {
             let mut arguments = hosted_sandbox_args(
                 bwrap,
@@ -464,6 +493,13 @@ impl LocalRuntime {
             .map_err(ActionResult::failed)?;
             mount_script(&mut arguments, script);
             #[cfg(target_os = "linux")]
+            let (secret, _secret_mount) =
+                bubblewrap_secret_files(&secret_entries, &mut arguments, &[])
+                    .map_err(ActionResult::failed)?;
+            #[cfg(not(target_os = "linux"))]
+            let secret = sandbox_secret_files(&secret_entries).map_err(ActionResult::failed)?;
+            secrets = Some(secret);
+            #[cfg(target_os = "linux")]
             let command = match script {
                 Some(_) => format!("exec {SCRIPT_FD}>&-; {command}"),
                 None => command.to_owned(),
@@ -473,15 +509,27 @@ impl LocalRuntime {
             let mut process = Command::new(bwrap);
             process.args(arguments);
             #[cfg(target_os = "linux")]
-            if let Some(script) = script {
-                let script_fd = script.raw_fd();
-                // SAFETY: the closure runs in the child between `fork` and
-                // `exec`, where only async-signal-safe calls are allowed;
-                // `install_script_fd` only moves this child's descriptors and
-                // allocates nothing. The sealed file is still open in the
-                // parent, so the descriptor is valid when the child forks.
-                unsafe {
-                    process.pre_exec(move || install_script_fd(script_fd));
+            {
+                let script_fd = script.map(SealedScript::raw_fd);
+                if script_fd.is_some() || _secret_mount.is_some() {
+                    // SAFETY: the closure runs in the child between `fork` and
+                    // `exec`, where only async-signal-safe calls are allowed;
+                    // `install_script_fd` and `inherit_secret_dir` only move
+                    // this child's descriptors and allocate nothing. The sealed
+                    // file and the secret directory are still open in the
+                    // parent, so the descriptors are valid when the child
+                    // forks.
+                    unsafe {
+                        process.pre_exec(move || {
+                            if let Some(script_fd) = script_fd {
+                                install_script_fd(script_fd)?;
+                            }
+                            if let Some((source, target)) = _secret_mount {
+                                inherit_secret_dir(source, target)?;
+                            }
+                            Ok(())
+                        });
+                    }
                 }
             }
             process.arg("/usr/bin/sh").arg("-c").arg(command);
@@ -530,10 +578,17 @@ impl LocalRuntime {
                                 "cannot start a fenced macOS shell: {error}"
                             ))
                         })?;
+                    // The fence allows reads in its scratch directory alone,
+                    // so the secret files live there and the fence removes
+                    // them with the shell.
+                    let secret = SecretFiles::in_directory(fence.temporary.path(), &secret_entries)
+                        .map_err(ActionResult::failed)?;
                     process = self.configure_shell_command(process);
                     process.env("TMPDIR", fence.temporary.path());
+                    process.envs(secret.env.iter().cloned());
                     return Ok(PreparedShell {
                         command: process,
+                        _secret_files: secret,
                         _seatbelt: Some(fence),
                     });
                 }
@@ -618,6 +673,20 @@ impl LocalRuntime {
                     })
                     .map_err(ActionResult::failed)?;
                     mount_script(&mut arguments, script);
+                    #[cfg(target_os = "linux")]
+                    let (secret, _secret_mount) = {
+                        let mut used = grant_fds.clone();
+                        used.push(folder.as_raw_fd());
+                        if let Some(script) = script {
+                            used.push(script.raw_fd());
+                        }
+                        bubblewrap_secret_files(&secret_entries, &mut arguments, &used)
+                            .map_err(ActionResult::failed)?
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let secret =
+                        sandbox_secret_files(&secret_entries).map_err(ActionResult::failed)?;
+                    secrets = Some(secret);
                     let mut process = Command::new(bwrap);
                     process.args(arguments);
                     // The parent keeps these descriptors close-on-exec, so other
@@ -659,6 +728,10 @@ impl LocalRuntime {
                                 if let Some(script_fd) = script_fd {
                                     install_script_fd(script_fd)?;
                                 }
+                                #[cfg(target_os = "linux")]
+                                if let Some((source, target)) = _secret_mount {
+                                    inherit_secret_dir(source, target)?;
+                                }
                                 Ok(())
                             });
                         }
@@ -689,9 +762,15 @@ impl LocalRuntime {
                 }
             }
         };
-        let process = self.configure_shell_command(process);
+        let secrets = match secrets {
+            Some(secrets) => secrets,
+            None => host_secret_files(&secret_entries).map_err(ActionResult::failed)?,
+        };
+        let mut process = self.configure_shell_command(process);
+        process.envs(secrets.env.iter().cloned());
         Ok(PreparedShell {
             command: process,
+            _secret_files: secrets,
             #[cfg(target_os = "macos")]
             _seatbelt: None,
             #[cfg(windows)]
@@ -848,6 +927,7 @@ impl LocalRuntime {
         #[cfg(windows)]
         let sandboxed = shell.sandboxed;
         let mut process = shell.command;
+        let _secret_files = shell._secret_files;
         #[cfg(windows)]
         let _temporary_files = shell._temporary_files;
         #[cfg(unix)]
@@ -863,6 +943,16 @@ impl LocalRuntime {
                 {
                     return ActionResult::failed(format!(
                         "cannot let the fenced shell read its private script: {error}"
+                    ));
+                }
+            }
+            // The secret files live in the same temporary directory and need
+            // the same read entry for the restricted token.
+            for file in _secret_files.files() {
+                if let Err(error) = super::windows_sandbox::grant_read_file(&self.root, file.path())
+                {
+                    return ActionResult::failed(format!(
+                        "cannot let the fenced shell read its secret file: {error}"
                     ));
                 }
             }
@@ -1030,12 +1120,207 @@ impl LocalRuntime {
 /// A built shell command and the private file, if any, that must outlive it.
 struct PreparedShell {
     command: Command,
+    /// The private files this command's `secret_files` entries name.
+    ///
+    /// Dropping the guard removes the files, so a shell that finished, failed
+    /// to start, or was cancelled all clean up the same way.
+    _secret_files: SecretFiles,
     #[cfg(target_os = "macos")]
     _seatbelt: Option<super::seatbelt::Fence>,
     #[cfg(windows)]
     _temporary_files: Vec<TemporaryScript>,
     #[cfg(windows)]
     sandboxed: bool,
+}
+
+/// The private files one action's `secret_files` are delivered in.
+///
+/// Each pair is written to its own file, readable only by its owner
+/// ([`FILE_MODE`]), and the shell sees `VAR=<path>`. The guard owns whatever
+/// removes them: a private directory it created, a Seatbelt fence's scratch
+/// directory, or the Windows files that unlink themselves.
+#[derive(Default)]
+struct SecretFiles {
+    /// Environment entries naming the files, as the shell must see them.
+    env: Vec<(String, String)>,
+    /// The private directory this guard created, when it created one.
+    ///
+    /// A Seatbelt shell writes into the fence's own scratch directory, whose
+    /// guard removes it; that shell's files leave this empty.
+    #[cfg(unix)]
+    directory: Option<tempfile::TempDir>,
+    /// The directory descriptor bubblewrap binds into the sandbox.
+    ///
+    /// The sandbox's `/tmp` is its own tmpfs by the time the bind runs, so a
+    /// host path under `/tmp` no longer resolves there; the descriptor does.
+    #[cfg(target_os = "linux")]
+    descriptor: Option<std::fs::File>,
+    /// The Windows files, which unlink themselves when the guard drops.
+    #[cfg(windows)]
+    files: Vec<TemporaryScript>,
+}
+
+/// The name one delivered file carries in its private directory.
+///
+/// The environment variable carries the only name a command needs, so the file
+/// name stays fixed and no Vault entry can steer a path.
+fn secret_file_name(index: usize) -> String {
+    format!("secret-{index}")
+}
+
+/// Writes each entry to its own private file under a new `0700` directory.
+#[cfg(unix)]
+impl SecretFiles {
+    fn host(entries: &[(String, String)]) -> Result<Self, String> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        if entries.is_empty() {
+            return Ok(Self::default());
+        }
+        let directory = tempfile::Builder::new()
+            .prefix("neha-secrets-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .map_err(|error| format!("cannot create the secret file directory: {error}"))?;
+        let env = write_secret_files(directory.path(), entries)?;
+        Ok(Self {
+            env,
+            directory: Some(directory),
+            ..Self::default()
+        })
+    }
+
+    /// Writes each entry into a directory the shell's own fence provides.
+    ///
+    /// The macOS fence allows reads only in its scratch directory, so a file
+    /// there needs no further mount and the fence removes it.
+    #[cfg(target_os = "macos")]
+    fn in_directory(directory: &Path, entries: &[(String, String)]) -> Result<Self, String> {
+        Ok(Self {
+            env: write_secret_files(directory, entries)?,
+            ..Self::default()
+        })
+    }
+
+    /// Writes each entry under a private host directory and names the sandbox
+    /// path bubblewrap mounts it at.
+    #[cfg(target_os = "linux")]
+    fn sandboxed(entries: &[(String, String)]) -> Result<Self, String> {
+        let mut files = Self::host(entries)?;
+        let Some(directory) = &files.directory else {
+            return Ok(files);
+        };
+        // Open the directory now: a rename cannot move the bytes the
+        // descriptor names between this action's build and its spawn.
+        let mut descriptor = std::fs::File::open(directory.path())
+            .map_err(|error| format!("cannot open the secret file directory: {error}"))?;
+        // The child moves fixed one-digit numbers to its own mounts before
+        // this bind runs, so a source descriptor that already used one would
+        // be closed first. A duplicate is a fresh number.
+        while matches!(descriptor.as_raw_fd(), MOUNT_FD | SCRIPT_FD) {
+            descriptor = descriptor
+                .try_clone()
+                .map_err(|error| format!("cannot duplicate the secret file descriptor: {error}"))?;
+        }
+        for (index, entry) in files.env.iter_mut().enumerate() {
+            entry.1 = format!("{SECRET_DIR}/{}", secret_file_name(index));
+        }
+        files.descriptor = Some(descriptor);
+        Ok(files)
+    }
+
+    /// The descriptor a bubblewrap shell binds, when it has one.
+    #[cfg(target_os = "linux")]
+    fn descriptor(&self) -> Option<libc::c_int> {
+        self.descriptor
+            .as_ref()
+            .map(|descriptor| descriptor.as_raw_fd())
+    }
+}
+
+/// Writes each entry to its own file under `directory` and returns the
+/// environment entries naming them.
+#[cfg(unix)]
+fn write_secret_files(
+    directory: &Path,
+    entries: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    let mut env = Vec::with_capacity(entries.len());
+    for (index, (variable, contents)) in entries.iter().enumerate() {
+        let path = directory.join(secret_file_name(index));
+        write_secret_file(&path, contents)?;
+        let path = path
+            .to_str()
+            .ok_or_else(|| "the secret file path is not valid UTF-8".to_owned())?;
+        env.push((variable.clone(), path.to_owned()));
+    }
+    Ok(env)
+}
+
+#[cfg(unix)]
+fn write_secret_file(path: &Path, contents: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(FILE_MODE)
+        .open(path)
+        .map_err(|error| format!("cannot create a secret file: {error}"))?;
+    file.write_all(contents.as_bytes())
+        .map_err(|error| format!("cannot write a secret file: {error}"))?;
+    Ok(())
+}
+
+/// Writes each entry to a private file in the Windows temporary directory.
+#[cfg(windows)]
+impl SecretFiles {
+    fn windows(entries: &[(String, String)]) -> Result<Self, String> {
+        let mut files = Vec::with_capacity(entries.len());
+        let mut env = Vec::with_capacity(entries.len());
+        for (index, (variable, contents)) in entries.iter().enumerate() {
+            let file = TemporaryScript::create(&secret_file_name(index), contents.as_bytes())?;
+            let Some(path) = file.path().to_str() else {
+                return Err("the secret file path is not valid UTF-8".to_owned());
+            };
+            env.push((variable.clone(), path.to_owned()));
+            files.push(file);
+        }
+        Ok(Self { env, files })
+    }
+
+    /// The files a fenced shell needs a read access-control entry for.
+    fn files(&self) -> &[TemporaryScript] {
+        &self.files
+    }
+}
+
+/// Writes the entries where a shell without a sandbox reads them.
+#[cfg(unix)]
+fn host_secret_files(entries: &[(String, String)]) -> Result<SecretFiles, String> {
+    SecretFiles::host(entries)
+}
+
+/// Writes the entries where a shell without a sandbox reads them.
+#[cfg(windows)]
+fn host_secret_files(entries: &[(String, String)]) -> Result<SecretFiles, String> {
+    SecretFiles::windows(entries)
+}
+
+/// Writes the entries where a bubblewrap shell reads them.
+///
+/// Only Linux builds a bubblewrap fence; another platform keeps the values as
+/// host paths because its hosted branch never runs.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn sandbox_secret_files(entries: &[(String, String)]) -> Result<SecretFiles, String> {
+    SecretFiles::host(entries)
+}
+
+/// Writes the entries where a bubblewrap shell reads them.
+#[cfg(windows)]
+fn sandbox_secret_files(entries: &[(String, String)]) -> Result<SecretFiles, String> {
+    SecretFiles::windows(entries)
 }
 
 /// Finds `bwrap` on the machine user's `PATH`.
@@ -1522,6 +1807,84 @@ fn install_script_fd(script_fd: libc::c_int) -> std::io::Result<()> {
     }
 
     Ok(())
+}
+
+/// Adds one action's secret directory to a bubblewrap command line.
+///
+/// The arguments end with the `--` separating bubblewrap's own arguments, and
+/// the mount goes last: it lands inside the sandbox's own `/tmp`, after the
+/// tmpfs that replaced the host's. `target` is the descriptor the child moves
+/// the directory to before this runs, so the source path stays valid inside
+/// the sandbox.
+#[cfg(target_os = "linux")]
+fn mount_secret_files(arguments: &mut Vec<OsString>, target: libc::c_int) {
+    if arguments.last().is_some_and(|last| last == "--") {
+        arguments.pop();
+    }
+    arguments.push(OsString::from("--dir"));
+    arguments.push(OsString::from(SECRET_DIR));
+    arguments.push(OsString::from("--ro-bind"));
+    arguments.push(OsString::from(format!("/proc/self/fd/{target}")));
+    arguments.push(OsString::from(SECRET_DIR));
+    arguments.push(OsString::from("--"));
+}
+
+/// Picks a descriptor number for the secret directory that closes nothing the
+/// sandbox must inherit.
+///
+/// The target starts above the one-digit numbers the wrapper reserves for the
+/// Bot folder and a sealed script, and skips every descriptor the arguments
+/// already name.
+#[cfg(target_os = "linux")]
+fn secret_mount_descriptor(used: &[libc::c_int]) -> libc::c_int {
+    let mut descriptor = 10;
+    while used.contains(&descriptor) {
+        descriptor += 1;
+    }
+    descriptor
+}
+
+/// Moves the secret directory's descriptor to a number bubblewrap can bind.
+///
+/// The hook runs between `fork` and `exec`, where only async-signal-safe calls
+/// are allowed: `dup2` and `fcntl` are, and they allocate nothing. The child
+/// keeps both descriptors; the extra one is harmless because it names the same
+/// read-only directory.
+#[cfg(target_os = "linux")]
+fn inherit_secret_dir(source: libc::c_int, target: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: the descriptor is inherited from the parent and the calls only
+    // change this child's own descriptor table.
+    unsafe {
+        if source != target && libc::dup2(source, target) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::fcntl(target, libc::F_SETFD, 0) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Writes one action's secret files for a bubblewrap shell and adds their
+/// mount to its arguments.
+///
+/// `used` names the descriptors the command's arguments already rely on, so
+/// the chosen target cannot close one of them.
+#[cfg(target_os = "linux")]
+fn bubblewrap_secret_files(
+    entries: &[(String, String)],
+    arguments: &mut Vec<OsString>,
+    used: &[libc::c_int],
+) -> Result<(SecretFiles, Option<(libc::c_int, libc::c_int)>), String> {
+    let secret = SecretFiles::sandboxed(entries)?;
+    let mount = secret.descriptor().map(|source| {
+        let mut used = used.to_vec();
+        used.push(source);
+        let target = secret_mount_descriptor(&used);
+        mount_secret_files(arguments, target);
+        (source, target)
+    });
+    Ok((secret, mount))
 }
 
 /// The bytes the capability probe mounts and reads back.
@@ -2501,5 +2864,264 @@ mod macos_tests {
         assert!(directories.contains(&"/opt/homebrew/bin"));
         assert!(directories.contains(&"/opt/homebrew/sbin"));
         assert!(directories.contains(&"/usr/local/bin"));
+    }
+}
+
+/// The private files one action's multi-line credentials are delivered in.
+#[cfg(all(test, unix))]
+mod secret_tests {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+
+    use super::SecretFiles;
+
+    #[test]
+    fn secret_files_are_private_and_removed_with_their_guard() {
+        let files =
+            SecretFiles::host(&[("KEY_FILE".to_owned(), "private\nkey".to_owned())]).unwrap();
+        assert_eq!(files.env.len(), 1);
+        assert_eq!(files.env[0].0, "KEY_FILE");
+        let path = PathBuf::from(&files.env[0].1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "private\nkey");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "the credential file is readable by its owner alone"
+        );
+        let directory = path.parent().expect("the private directory").to_path_buf();
+        assert_eq!(
+            std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "only its owner enters the directory"
+        );
+
+        drop(files);
+        assert!(!path.exists(), "the action's file is removed with it");
+        assert!(!directory.exists(), "the private directory is removed too");
+    }
+
+    /// Runs one managed shell action, which needs no platform fence.
+    #[cfg(target_os = "linux")]
+    async fn action(runtime: &super::LocalRuntime, command: &str) -> crate::action::ActionResult {
+        use crate::action::ComputerRuntime as _;
+
+        runtime
+            .execute(crate::action::Action::Shell {
+                command: command.to_owned(),
+            })
+            .await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_action_reads_its_secret_file_then_the_run_removes_it() {
+        let workspace = tempfile::tempdir().unwrap();
+        let runtime = super::LocalRuntime::new(workspace.path()).unwrap();
+        runtime.set_secret_files(vec![(
+            "NEHA_TEST_SECRET_FILE".to_owned(),
+            "line one\nline two".to_owned(),
+        )]);
+        let result = action(
+            &runtime,
+            "stat -c '%a' \"$NEHA_TEST_SECRET_FILE\"; \
+             cat \"$NEHA_TEST_SECRET_FILE\"; \
+             printf '\\n%s' \"$NEHA_TEST_SECRET_FILE\"",
+        )
+        .await;
+        assert_eq!(
+            result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{}",
+            result.output.text
+        );
+        let stdout = result
+            .output
+            .text
+            .split_once("stdout:\n")
+            .expect("the shell printed its stdout")
+            .1;
+        let mut lines = stdout.lines();
+        assert_eq!(lines.next(), Some("600"));
+        assert_eq!(lines.next(), Some("line one"));
+        assert_eq!(lines.next(), Some("line two"));
+        let path = lines.next().expect("the path the variable named");
+        assert!(
+            path.contains("neha-secrets-"),
+            "the file sits in the action's private directory: {path}"
+        );
+        assert!(!Path::new(path).exists(), "the finished action removed it");
+
+        // The next action sees the replaced list: an entry the User removed no
+        // longer arrives.
+        runtime.set_secret_files(Vec::new());
+        let result = action(&runtime, "printf '%s' \"${NEHA_TEST_SECRET_FILE-}\"").await;
+        assert_eq!(result.status, crate::action::ActionStatus::Succeeded);
+        assert_eq!(result.output.text, "exit code: 0\n");
+    }
+
+    /// Opens a fenced machine runtime, or returns `None` when the bubblewrap
+    /// tests are switched off.
+    #[cfg(target_os = "linux")]
+    fn fenced_runtime() -> Option<(tempfile::TempDir, super::LocalRuntime)> {
+        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+            eprintln!("skipping the fenced secret test: NEHA_TEST_BWRAP is not set");
+            return None;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = super::LocalRuntime::machine(directory.path().join("bot"))
+            .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox");
+        Some((directory, runtime))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_fenced_action_reads_its_secret_file_from_the_sandbox() {
+        let Some((_directory, runtime)) = fenced_runtime() else {
+            return;
+        };
+        runtime.set_secret_files(vec![(
+            "NEHA_TEST_SECRET_FILE".to_owned(),
+            "line one\nline two".to_owned(),
+        )]);
+        let result = action(
+            &runtime,
+            "stat -c '%a' \"$NEHA_TEST_SECRET_FILE\"; \
+             cat \"$NEHA_TEST_SECRET_FILE\"; \
+             printf '\\n%s' \"$NEHA_TEST_SECRET_FILE\"",
+        )
+        .await;
+        assert_eq!(
+            result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{}",
+            result.output.text
+        );
+        let stdout = result
+            .output
+            .text
+            .split_once("stdout:\n")
+            .expect("the fenced shell printed its stdout")
+            .1;
+        let mut lines = stdout.lines();
+        assert_eq!(lines.next(), Some("600"));
+        assert_eq!(lines.next(), Some("line one"));
+        assert_eq!(lines.next(), Some("line two"));
+        assert_eq!(
+            lines.next(),
+            Some("/tmp/neha-secrets/secret-0"),
+            "the variable names the fixed sandbox path, not a host path"
+        );
+        assert!(
+            !Path::new("/tmp/neha-secrets").exists(),
+            "the mount exists only inside the sandbox"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_fenced_skill_script_reads_its_secret_file() {
+        let Some((_directory, runtime)) = fenced_runtime() else {
+            return;
+        };
+        runtime.set_secret_files(vec![(
+            "NEHA_TEST_SECRET_FILE".to_owned(),
+            "line one\nline two".to_owned(),
+        )]);
+        // A sealed skill script and the secret directory both inherit
+        // descriptors through the same child hook; one must not close the
+        // other.
+        let result = runtime
+            .run_script(
+                "read-secret.sh",
+                "#!/bin/sh\ncat \"$NEHA_TEST_SECRET_FILE\"",
+                &[],
+            )
+            .await;
+        assert_eq!(
+            result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{}",
+            result.output.text
+        );
+        assert!(
+            result.output.text.contains("line one\nline two"),
+            "{}",
+            result.output.text
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_hosted_action_reads_its_secret_file_from_the_sandbox() {
+        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+            eprintln!("skipping the hosted secret test: NEHA_TEST_BWRAP is not set");
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = super::LocalRuntime::hosted(directory.path().join("workspace"))
+            .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a Hosted sandbox");
+        runtime.set_secret_files(vec![(
+            "NEHA_TEST_SECRET_FILE".to_owned(),
+            "hosted secret".to_owned(),
+        )]);
+        let result = action(
+            &runtime,
+            "cat \"$NEHA_TEST_SECRET_FILE\"; printf '\\n%s' \"$NEHA_TEST_SECRET_FILE\"",
+        )
+        .await;
+        assert_eq!(
+            result.status,
+            crate::action::ActionStatus::Succeeded,
+            "{}",
+            result.output.text
+        );
+        assert!(
+            result
+                .output
+                .text
+                .contains("hosted secret\n/tmp/neha-secrets/secret-0"),
+            "{}",
+            result.output.text
+        );
+    }
+}
+
+/// The bubblewrap argument list an action's secret files add.
+#[cfg(all(test, target_os = "linux"))]
+mod secret_mount_tests {
+    use std::ffi::OsString;
+
+    use super::{mount_secret_files, secret_mount_descriptor};
+
+    #[test]
+    fn the_secret_mount_lands_after_the_sandbox_tmp() {
+        let mut arguments = ["--tmpfs", "/tmp", "--"]
+            .into_iter()
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        mount_secret_files(&mut arguments, 11);
+        assert_eq!(
+            arguments,
+            [
+                "--tmpfs",
+                "/tmp",
+                "--dir",
+                "/tmp/neha-secrets",
+                "--ro-bind",
+                "/proc/self/fd/11",
+                "/tmp/neha-secrets",
+                "--"
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_secret_descriptor_skips_the_descriptors_the_arguments_name() {
+        assert_eq!(secret_mount_descriptor(&[]), 10);
+        assert_eq!(secret_mount_descriptor(&[10, 11]), 12);
+        assert_eq!(secret_mount_descriptor(&[10, 11, 12]), 13);
     }
 }

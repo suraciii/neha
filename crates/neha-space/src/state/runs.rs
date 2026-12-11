@@ -295,6 +295,7 @@ where
     // list for `run_show`.
     state.retain_plan_writes(|(run, _, _), _| *run != data.run);
     state.release_finished_replay_state(data.run);
+    super::vault::apply_finished(state, data.run)?;
     state.record_run_finished_usage(data.run, data.usage);
     let projected_usage = Some(state.run_usage(data.run));
     let run = required(state.run_mut(&data.run), "a finished run must have started")?;

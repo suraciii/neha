@@ -993,12 +993,12 @@ data: Record<string, unknown>, };
 /**
  * The data each event kind carries.
  */
-export type EventData = { "kind": "neha.user.joined", "data": UserJoined } | { "kind": "neha.user.removed", "data": UserRemoved } | { "kind": "neha.user.updated", "data": UserUpdated } | { "kind": "neha.user.transferred", "data": UserTransferred } | { "kind": "neha.invitation.changed", "data": InvitationChanged } | { "kind": "neha.space.updated", "data": SpaceUpdated } | { "kind": "neha.space.quotas_updated", "data": SpaceQuotasUpdated } | { "kind": "neha.provider.added", "data": ProviderAdded } | { "kind": "neha.provider.models_updated", "data": ProviderModelsUpdated } | { "kind": "neha.provider.updated", "data": ProviderUpdated } | { "kind": "neha.provider.key_replaced", "data": ProviderKeyReplaced } | { "kind": "neha.provider.removed", "data": ProviderRemoved } | { "kind": "neha.bot.created", "data": BotCreated } | { "kind": "neha.bot.moved", "data": BotMoved } | { "kind": "neha.bot.updated", "data": BotUpdated } | { "kind": "neha.bot.renamed", "data": BotRenamed } | { "kind": "neha.bot.access.changed", "data": BotAccessChanged } | { "kind": "neha.bot.deleted", "data": BotDeleted } | { "kind": "neha.computer.created", "data": ComputerCreated } | { "kind": "neha.computer.updated", "data": ComputerUpdated } | { "kind": "neha.computer.renamed", "data": ComputerRenamed } | { "kind": "neha.computer.deleted", "data": ComputerDeleted } | { "kind": "neha.chat.created", "data": ChatCreated } | { "kind": "neha.group.created", "data": GroupCreated } | { "kind": "neha.group.member_added", "data": GroupMemberAdded } | { "kind": "neha.group.member_removed", "data": GroupMemberRemoved } | { "kind": "neha.group.deleted", "data": GroupDeleted } | { "kind": "neha.group.grant_set", "data": GroupGrantSet } | { "kind": "neha.group.grant_revoked", "data": GroupGrantRevoked } | { "kind": "neha.group.bot_subscription_set", "data": GroupBotSubscriptionSet } | { "kind": "neha.group.state_changed", "data": GroupStateChanged } | { "kind": "neha.group.board_set", "data": GroupBoardSet } | { "kind": "neha.group.canvas_saved", "data": GroupCanvasSaved } | { "kind": "neha.task.created", "data": TaskCreated } | { "kind": "neha.task.updated", "data": TaskUpdated } | { "kind": "neha.task.state_changed", "data": TaskStateChanged } | { "kind": "neha.board.created", "data": BoardCreated } | { "kind": "neha.board.updated", "data": BoardUpdated } | { "kind": "neha.board.deleted", "data": BoardDeleted } | { "kind": "neha.message.added", "data": MessageAdded } | { "kind": "neha.file.added", "data": FileAdded } | { "kind": "neha.page.created", "data": PageCreated } | { "kind": "neha.page.saved", "data": PageSaved } | { "kind": "neha.page.renamed", "data": PageRenamed } | { "kind": "neha.page.access.changed", "data": PageAccessChanged } | { "kind": "neha.page.deleted", "data": PageDeleted } | { "kind": "neha.page.transferred", "data": PageTransferred } | { "kind": "neha.page.archived", "data": PageArchived } | { "kind": "neha.run.queued", "data": RunQueued } | { "kind": "neha.run.started", "data": RunStarted } | { "kind": "neha.run.context", "data": RunContext } | { "kind": "neha.run.access", "data": RunAccess } | { "kind": "neha.run.finished", "data": RunFinished } | { "kind": "neha.run.step", "data": RunStep } | { "kind": "neha.action.started", "data": ActionStarted } | { "kind": "neha.action.finished", "data": ActionFinished } | { "kind": "neha.run.reply", "data": RunReply } | { "kind": "neha.run.steered", "data": RunSteered } | { "kind": "neha.subagent.answered", "data": SubagentAnswered } | { "kind": "neha.approval.requested", "data": ApprovalRequested } | { "kind": "neha.approval.decided", "data": ApprovalDecided } | { "kind": "neha.approval.expired", "data": ApprovalExpired } | { "kind": "neha.rule.added", "data": RuleAdded } | { "kind": "neha.rule.removed", "data": RuleRemoved } | { "kind": "neha.skill.added", "data": SkillAdded } | { "kind": "neha.skill.updated", "data": SkillUpdated } | { "kind": "neha.skill.removed", "data": SkillRemoved } | { "kind": "neha.bot.skill.enabled", "data": BotSkillEnabled } | { "kind": "neha.bot.skill.disabled", "data": BotSkillDisabled } | { "kind": "neha.mcp.server.added", "data": McpServerAdded } | { "kind": "neha.mcp.server.updated", "data": McpServerUpdated } | { "kind": "neha.mcp.server.removed", "data": McpServerRemoved } | { "kind": "neha.bot.mcp.enabled", "data": BotMcpEnabled } | { "kind": "neha.bot.mcp.disabled", "data": BotMcpDisabled } | { "kind": "neha.plugin.installed", "data": PluginInstalled } | { "kind": "neha.plugin.updated", "data": PluginUpdated } | { "kind": "neha.plugin.removed", "data": PluginRemoved } | { "kind": "neha.plugin.enabled", "data": PluginEnabled } | { "kind": "neha.plugin.disabled", "data": PluginDisabled } | { "kind": "neha.plugin.reported", "data": PluginReported } | { "kind": "neha.memory.added", "data": MemoryAdded } | { "kind": "neha.memory.removed", "data": MemoryRemoved } | { "kind": "neha.memory.answered", "data": MemoryAnswered } | { "kind": "neha.chat.compacted", "data": Compacted } | { "kind": "neha.run.planned", "data": RunPlanned } | { "kind": "neha.vault.requested", "data": VaultRequested } | { "kind": "neha.vault.saved", "data": VaultSaved } | { "kind": "neha.vault.answered", "data": VaultAnswered } | { "kind": "neha.vault.declined", "data": VaultDeclined } | { "kind": "neha.credential.expired", "data": CredentialExpired } | { "kind": "neha.vault.removed", "data": VaultRemoved } | { "kind": "neha.vault.used", "data": VaultUsed } | { "kind": "neha.vault.updated", "data": VaultUpdated } | { "kind": "neha.computer.control", "data": ScreenControl } | { "kind": "neha.run.waiting", "data": RunWaiting } | { "kind": "neha.run.resumed", "data": RunResumed } | { "kind": "neha.question.requested", "data": QuestionRequested } | { "kind": "neha.question.decided", "data": QuestionDecided } | { "kind": "neha.question.expired", "data": QuestionExpired } | { "kind": "neha.standing_work.added", "data": StandingWorkAdded } | { "kind": "neha.standing_work.updated", "data": StandingWorkUpdate } | { "kind": "neha.standing_work.removed", "data": StandingWorkRemoved } | { "kind": "neha.standing_work.fired", "data": StandingWorkFired } | { "kind": "neha.standing_work.fingerprint", "data": StandingWorkFingerprint } | { "kind": "neha.standing_work.auto_paused", "data": StandingWorkAutoPaused } | { "kind": "neha.standing_work.stopped", "data": StandingWorkStopped } | { "kind": "neha.notification.muted", "data": NotificationMuted } | { "kind": "neha.user.in_flight_mode", "data": UserInFlightMode } | { "kind": "neha.user.approval_mode", "data": UserApprovalMode } | { "kind": "neha.user.primary_bot_set", "data": UserPrimaryBotSet };
+export type EventData = { "kind": "neha.user.joined", "data": UserJoined } | { "kind": "neha.user.removed", "data": UserRemoved } | { "kind": "neha.user.updated", "data": UserUpdated } | { "kind": "neha.user.transferred", "data": UserTransferred } | { "kind": "neha.invitation.changed", "data": InvitationChanged } | { "kind": "neha.space.updated", "data": SpaceUpdated } | { "kind": "neha.space.quotas_updated", "data": SpaceQuotasUpdated } | { "kind": "neha.provider.added", "data": ProviderAdded } | { "kind": "neha.provider.models_updated", "data": ProviderModelsUpdated } | { "kind": "neha.provider.updated", "data": ProviderUpdated } | { "kind": "neha.provider.key_replaced", "data": ProviderKeyReplaced } | { "kind": "neha.provider.removed", "data": ProviderRemoved } | { "kind": "neha.bot.created", "data": BotCreated } | { "kind": "neha.bot.moved", "data": BotMoved } | { "kind": "neha.bot.updated", "data": BotUpdated } | { "kind": "neha.bot.renamed", "data": BotRenamed } | { "kind": "neha.bot.access.changed", "data": BotAccessChanged } | { "kind": "neha.bot.deleted", "data": BotDeleted } | { "kind": "neha.computer.created", "data": ComputerCreated } | { "kind": "neha.computer.updated", "data": ComputerUpdated } | { "kind": "neha.computer.renamed", "data": ComputerRenamed } | { "kind": "neha.computer.deleted", "data": ComputerDeleted } | { "kind": "neha.chat.created", "data": ChatCreated } | { "kind": "neha.group.created", "data": GroupCreated } | { "kind": "neha.group.member_added", "data": GroupMemberAdded } | { "kind": "neha.group.member_removed", "data": GroupMemberRemoved } | { "kind": "neha.group.deleted", "data": GroupDeleted } | { "kind": "neha.group.grant_set", "data": GroupGrantSet } | { "kind": "neha.group.grant_revoked", "data": GroupGrantRevoked } | { "kind": "neha.group.bot_subscription_set", "data": GroupBotSubscriptionSet } | { "kind": "neha.group.state_changed", "data": GroupStateChanged } | { "kind": "neha.group.board_set", "data": GroupBoardSet } | { "kind": "neha.group.canvas_saved", "data": GroupCanvasSaved } | { "kind": "neha.task.created", "data": TaskCreated } | { "kind": "neha.task.updated", "data": TaskUpdated } | { "kind": "neha.task.state_changed", "data": TaskStateChanged } | { "kind": "neha.board.created", "data": BoardCreated } | { "kind": "neha.board.updated", "data": BoardUpdated } | { "kind": "neha.board.deleted", "data": BoardDeleted } | { "kind": "neha.message.added", "data": MessageAdded } | { "kind": "neha.file.added", "data": FileAdded } | { "kind": "neha.page.created", "data": PageCreated } | { "kind": "neha.page.saved", "data": PageSaved } | { "kind": "neha.page.renamed", "data": PageRenamed } | { "kind": "neha.page.access.changed", "data": PageAccessChanged } | { "kind": "neha.page.deleted", "data": PageDeleted } | { "kind": "neha.page.transferred", "data": PageTransferred } | { "kind": "neha.page.archived", "data": PageArchived } | { "kind": "neha.run.queued", "data": RunQueued } | { "kind": "neha.run.started", "data": RunStarted } | { "kind": "neha.run.context", "data": RunContext } | { "kind": "neha.run.access", "data": RunAccess } | { "kind": "neha.run.finished", "data": RunFinished } | { "kind": "neha.run.step", "data": RunStep } | { "kind": "neha.action.started", "data": ActionStarted } | { "kind": "neha.action.finished", "data": ActionFinished } | { "kind": "neha.run.reply", "data": RunReply } | { "kind": "neha.run.steered", "data": RunSteered } | { "kind": "neha.subagent.answered", "data": SubagentAnswered } | { "kind": "neha.approval.requested", "data": ApprovalRequested } | { "kind": "neha.approval.decided", "data": ApprovalDecided } | { "kind": "neha.approval.expired", "data": ApprovalExpired } | { "kind": "neha.rule.added", "data": RuleAdded } | { "kind": "neha.rule.removed", "data": RuleRemoved } | { "kind": "neha.skill.added", "data": SkillAdded } | { "kind": "neha.skill.updated", "data": SkillUpdated } | { "kind": "neha.skill.removed", "data": SkillRemoved } | { "kind": "neha.bot.skill.enabled", "data": BotSkillEnabled } | { "kind": "neha.bot.skill.disabled", "data": BotSkillDisabled } | { "kind": "neha.mcp.server.added", "data": McpServerAdded } | { "kind": "neha.mcp.server.updated", "data": McpServerUpdated } | { "kind": "neha.mcp.server.removed", "data": McpServerRemoved } | { "kind": "neha.bot.mcp.enabled", "data": BotMcpEnabled } | { "kind": "neha.bot.mcp.disabled", "data": BotMcpDisabled } | { "kind": "neha.plugin.installed", "data": PluginInstalled } | { "kind": "neha.plugin.updated", "data": PluginUpdated } | { "kind": "neha.plugin.removed", "data": PluginRemoved } | { "kind": "neha.plugin.enabled", "data": PluginEnabled } | { "kind": "neha.plugin.disabled", "data": PluginDisabled } | { "kind": "neha.plugin.reported", "data": PluginReported } | { "kind": "neha.memory.added", "data": MemoryAdded } | { "kind": "neha.memory.removed", "data": MemoryRemoved } | { "kind": "neha.memory.answered", "data": MemoryAnswered } | { "kind": "neha.chat.compacted", "data": Compacted } | { "kind": "neha.run.planned", "data": RunPlanned } | { "kind": "neha.vault.requested", "data": VaultRequested } | { "kind": "neha.vault.saved", "data": VaultSaved } | { "kind": "neha.vault.answered", "data": VaultAnswered } | { "kind": "neha.vault.declined", "data": VaultDeclined } | { "kind": "neha.credential.expired", "data": CredentialExpired } | { "kind": "neha.vault.removed", "data": VaultRemoved } | { "kind": "neha.vault.used", "data": VaultUsed } | { "kind": "neha.vault.updated", "data": VaultUpdated } | { "kind": "neha.vault.request_granted", "data": VaultRequestGranted } | { "kind": "neha.computer.control", "data": ScreenControl } | { "kind": "neha.run.waiting", "data": RunWaiting } | { "kind": "neha.run.resumed", "data": RunResumed } | { "kind": "neha.question.requested", "data": QuestionRequested } | { "kind": "neha.question.decided", "data": QuestionDecided } | { "kind": "neha.question.expired", "data": QuestionExpired } | { "kind": "neha.standing_work.added", "data": StandingWorkAdded } | { "kind": "neha.standing_work.updated", "data": StandingWorkUpdate } | { "kind": "neha.standing_work.removed", "data": StandingWorkRemoved } | { "kind": "neha.standing_work.fired", "data": StandingWorkFired } | { "kind": "neha.standing_work.fingerprint", "data": StandingWorkFingerprint } | { "kind": "neha.standing_work.auto_paused", "data": StandingWorkAutoPaused } | { "kind": "neha.standing_work.stopped", "data": StandingWorkStopped } | { "kind": "neha.notification.muted", "data": NotificationMuted } | { "kind": "neha.user.in_flight_mode", "data": UserInFlightMode } | { "kind": "neha.user.approval_mode", "data": UserApprovalMode } | { "kind": "neha.user.primary_bot_set", "data": UserPrimaryBotSet };
 
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.standing_work.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.primary_bot_set";
+export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.vault.request_granted" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.standing_work.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.primary_bot_set";
 
 /**
  * The data of `neha.file.added`.
@@ -3538,9 +3538,65 @@ run: string,
 user: string, };
 
 /**
+ * A hint that gives one string field a shape a client renders.
+ */
+export type VaultFieldFormat = "uri" | "email" | "multiline";
+
+/**
+ * One field of a Vault schema.
+ *
+ * The field's key is the property name that carries it; the rest is the JSON
+ * Schema vocabulary a browser or a Model reads. Only `x-secret` is outside the
+ * standard: a field that names it never leaves the Space as plain text.
+ */
+export type VaultFieldSpec = { 
+/**
+ * The field's key: the property name that carries it.
+ */
+key: string, 
+/**
+ * The text a form shows above the field.
+ */
+title: string, 
+/**
+ * The sentence a form shows under the title.
+ */
+description?: string | null, 
+/**
+ * The value's type.
+ */
+type: VaultFieldType, 
+/**
+ * A rendering hint for a string field.
+ */
+format?: VaultFieldFormat | null, 
+/**
+ * The non-secret value a form starts with.
+ */
+default?: unknown, 
+/**
+ * The fixed choices a non-secret string field takes.
+ */
+enum?: Array<string> | null, 
+/**
+ * Whether the field's value is secret.
+ */
+"x-secret"?: boolean, };
+
+/**
+ * The type of one schema field.
+ */
+export type VaultFieldType = "string" | "integer" | "number" | "boolean";
+
+/**
  * What a Vault entry is for.
  */
 export type VaultKind = "key" | "login" | "card" | "contact" | "secret";
+
+/**
+ * The object type every Vault schema declares.
+ */
+export type VaultObjectType = "object";
 
 /**
  * The data of `neha.vault.removed`.
@@ -3550,6 +3606,36 @@ export type VaultRemoved = {
  * The entry.
  */
 entry: string, };
+
+/**
+ * The data of `neha.vault.request_granted`.
+ *
+ * One answer that reuses an entry the User already holds: the Bot receives the
+ * entry's value through its next action instead of the User filling the card
+ * again. A persistent grant adds the Bot to the entry's `bots`; a one-off grant
+ * leaves the entry's sharing alone and admits the Bot only while the run works.
+ */
+export type VaultRequestGranted = { 
+/**
+ * The request the grant answers.
+ */
+request: string, 
+/**
+ * The run that waited for it.
+ */
+run: string, 
+/**
+ * The entry the User grants.
+ */
+entry: string, 
+/**
+ * The Bot the entry is granted to.
+ */
+bot: string, 
+/**
+ * Whether the grant outlives the run.
+ */
+persistent: boolean, };
 
 /**
  * The data of `neha.vault.requested`.
@@ -3616,7 +3702,20 @@ replace?: string | null,
 /**
  * When an unattended run's request expires; absent for an attended run.
  */
-expires_at?: string | null, };
+expires_at?: string | null, 
+/**
+ * The built-in shape the entry takes; absent for the single-value entry a
+ * record written before schemas existed holds.
+ */
+template?: VaultTemplate | null, 
+/**
+ * The fields a custom entry declares; absent for a built-in template.
+ */
+schema?: VaultSchema | null, 
+/**
+ * The non-secret values a form starts with; absent for none.
+ */
+defaults?: Record<string, unknown> | null, };
 
 /**
  * The data of `neha.vault.saved`.
@@ -3668,7 +3767,54 @@ replaced?: string | null,
  * names one; absent on a record written before generations existed. Such an
  * old record has no imported SQLite value and needs to be filled again.
  */
-sealed?: string | null, };
+sealed?: string | null, 
+/**
+ * The built-in shape the entry takes; absent for the single-value entry a
+ * record written before schemas existed holds.
+ */
+template?: VaultTemplate | null, 
+/**
+ * The fields a custom entry declares; absent for a built-in template.
+ */
+schema?: VaultSchema | null, 
+/**
+ * The non-secret values the entry holds; absent for a single value.
+ */
+values?: Record<string, unknown> | null, 
+/**
+ * The run the entry is limited to; absent for a persistent entry.
+ */
+ephemeral_run?: string | null, };
+
+/**
+ * A flat JSON Schema-like object that shapes one Vault entry.
+ *
+ * `fields` is an array rather than a `properties` object so the declared order
+ * survives every JSON round trip without depending on a map's key order. Each
+ * field carries its own `key`; `required` names the keys a save needs.
+ */
+export type VaultSchema = { 
+/**
+ * The object type, always `object`.
+ */
+type: VaultObjectType, 
+/**
+ * The fields, in the order a form shows them.
+ */
+fields: Array<VaultFieldSpec>, 
+/**
+ * The field keys a save needs.
+ */
+required: Array<string>, };
+
+/**
+ * The shape of a Vault entry a User or a Bot starts from.
+ *
+ * A built-in template is a schema this crate owns; `custom` carries the schema
+ * the caller supplies. `secret` keeps the single-value entry every record
+ * written before schemas existed holds.
+ */
+export type VaultTemplate = "secret" | "ssh" | "login" | "database" | "custom";
 
 /**
  * The data of `neha.vault.updated`.
@@ -3710,7 +3856,11 @@ value_replaced: boolean,
  * The sealed generation that holds the entry's value, when this update
  * replaced it; absent for a metadata edit, which names no bytes.
  */
-sealed?: string | null, };
+sealed?: string | null, 
+/**
+ * The non-secret values the entry holds after the edit; absent keeps them.
+ */
+values?: Record<string, unknown> | null, };
 
 /**
  * The data of `neha.vault.used`.
@@ -3731,6 +3881,26 @@ bot: string,
  * The Computer the action ran on.
  */
 computer: string, };
+
+/**
+ * One place a schema field reaches an action.
+ *
+ * A single-line secret arrives in the environment under its variable; a
+ * `multiline` secret is written to a file and the variable holds its path.
+ */
+export type VaultVariable = { 
+/**
+ * The schema field the variable carries.
+ */
+field: string, 
+/**
+ * The environment variable.
+ */
+variable: string, 
+/**
+ * Whether the variable names a file that holds the value.
+ */
+file: boolean, };
 
 /** One recorded event, with the payload its kind decides. */
 export type RecordEvent = Omit<Event, "kind" | "data"> & EventData;

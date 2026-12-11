@@ -713,6 +713,14 @@
     border-top: 1px solid var(--line-soft);
   }
 
+  /* The readable fields a structured Vault entry edits inside its metadata
+     form: one schema form under its own label, not another raised block. */
+
+  .row__editor .vault-editor__values {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
   /* The actions a row carries beside its text. */
 
   .row__actions {

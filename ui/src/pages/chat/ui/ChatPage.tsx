@@ -30,10 +30,12 @@ import type {
   TaskView,
   ThinkingLevel,
   User,
+  VaultEntry,
   VaultRequest,
 } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import type { CredentialSubmission } from "@/shared/lib/vault";
 import { computerCanControl } from "../model/computer";
 import type { ChatPane, FrozenChat } from "../model/panes";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
@@ -63,6 +65,8 @@ export interface ChatPageProps {
   threadRequest: { group: string; thread: string; request: number } | null;
   // The chat page's own state and setter; the page writes through them.
   chat: ChatState;
+  // The User's saved Vault entries, for the Cards that may reuse one.
+  vaultEntries: VaultEntry[];
   group: Group | null;
   groupApprovals: GroupApproval[];
   activities: RunActivity[];
@@ -145,7 +149,8 @@ export interface ChatPageProps {
     lasting: boolean,
   ) => Promise<void>;
   decideQuestion: (question: QuestionView, decision: QuestionDecision) => Promise<void>;
-  saveCredential: (request: VaultRequest, value: string) => Promise<void>;
+  saveCredential: (request: VaultRequest, submission: CredentialSubmission) => Promise<void>;
+  grantCredential: (request: VaultRequest, entry: string, persistent: boolean) => Promise<void>;
   declineCredential: (request: VaultRequest) => Promise<void>;
   allowAllApprovals: (cards: Approval[]) => Promise<void>;
   decideTakeover: (
@@ -310,6 +315,7 @@ export default function ChatPage(props: ChatPageProps) {
     stopRun,
     decideApproval,
     saveCredential,
+    grantCredential,
     declineCredential,
     allowAllApprovals,
     decideTakeover,
@@ -502,6 +508,7 @@ export default function ChatPage(props: ChatPageProps) {
                 approvals={approvals()}
                 approvalSeqs={chat.approvalSeqs}
                 credentials={credentials()}
+                vaultEntries={props.vaultEntries}
                 questions={questions()}
                 submitting={submitting()}
                 stopping={stopping()}
@@ -571,8 +578,11 @@ export default function ChatPage(props: ChatPageProps) {
                 onDecideQuestion={(question, decision) => {
                   if (!retiring()) void props.decideQuestion(question, decision);
                 }}
-                onSaveCredential={(request, value) => {
-                  if (!retiring()) void saveCredential(request, value);
+                onSaveCredential={(request, submission) => {
+                  if (!retiring()) void saveCredential(request, submission);
+                }}
+                onGrantCredential={(request, entry, persistent) => {
+                  if (!retiring()) void grantCredential(request, entry, persistent);
                 }}
                 onDeclineCredential={(request) => {
                   if (!retiring()) void declineCredential(request);
