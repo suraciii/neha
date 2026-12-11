@@ -69,7 +69,8 @@ pub use action::{
 };
 pub use channel::{
     CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES,
-    MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, WireAction, WirePicture,
+    MAX_SCREEN_FRAME_BYTES, PROCESS_VERSION, ProcessSignal, SCREEN_CHANGED_WHILE_READY,
+    WireAction, WirePicture,
     screen_input_is_stale,
 };
 pub use local::{LocalRuntime, MachineAccess, ReadIsolation, RuntimeError};
