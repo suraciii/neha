@@ -56,10 +56,18 @@ pub(super) struct LoginBudget {
     source: RateLimitPermit,
 }
 
-/// Builds the Host ceremony service when the authentication origin is secure.
-pub(super) fn passkeys(origin: &str, state: Arc<dyn AuthStateBackend>) -> Option<Passkeys> {
+/// Builds one Host ceremony service when the authentication origin is secure.
+///
+/// `scope` keeps the ceremonies of two origins apart in the shared transient
+/// state: a challenge held for the loopback RP ID must not be readable under
+/// the external RP ID, and each origin keeps its own ceremony budget.
+pub(super) fn passkeys(
+    origin: &str,
+    state: Arc<dyn AuthStateBackend>,
+    scope: &str,
+) -> Option<Passkeys> {
     let origin = Url::parse(origin).ok()?;
-    Passkeys::with_backend(&origin, state, "host").ok()
+    Passkeys::with_backend(&origin, state, scope).ok()
 }
 
 impl ControlPlane {

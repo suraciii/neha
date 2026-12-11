@@ -20,6 +20,7 @@ const CHANNELS = Object.freeze({
   remoteAccess: "desktop:remote-access",
   remoteAccessSet: "desktop:remote-access-set",
   remoteAccessTest: "desktop:remote-access-test",
+  remoteAccessChanged: "desktop:remote-access-changed",
   spacesRoot: "desktop:spaces-root",
   spacesOpenRoot: "desktop:spaces-open-root",
   spacesList: "desktop:spaces-list",
@@ -75,14 +76,26 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
         externalOrigin: typeof config?.externalOrigin === "string" ? config.externalOrigin : "",
         port: config?.port,
         preventSleep: config?.preventSleep !== false,
+        // Undefined leaves the saved list in place; the main process falls
+        // back to the previous value instead of forcing an empty list.
         trustedProxies:
-          typeof config?.trustedProxies === "string" ? config.trustedProxies : "",
+          config?.trustedProxies === undefined
+            ? undefined
+            : String(config.trustedProxies),
       }),
     testRemoteAccess: (origin) =>
       ipcRenderer.invoke(
         CHANNELS.remoteAccessTest,
         origin === undefined ? undefined : String(origin),
       ),
+    // A save from the native menu or another trusted window can change the
+    // settings while this page is open. The payload is the new view so the
+    // page can re-render without another request.
+    onRemoteAccessChanged: (callback) => {
+      const listener = (_event, view) => callback(view);
+      ipcRenderer.on(CHANNELS.remoteAccessChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.remoteAccessChanged, listener);
+    },
     // Exposes the shell's operating system without guessing from the user agent.
     platform: process.platform,
   });

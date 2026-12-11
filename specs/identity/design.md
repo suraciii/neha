@@ -238,7 +238,7 @@ A signed-in User MAY request a ticket from the Space, and it stays in the answer
 
 The start accepts an optional pairing nonce. The first request that presents a live nonce binds it, and a missing or spent nonce leaves the request approvable by its typed code.
 
-`GET /api/host/connect/pair/{nonce}` answers `idle`, `waiting`, `approved`, `denied`, or `expired`. A `waiting` answer also names the client and the displayed code. Only the Account that created the nonce MUST observe it, and another Account is told the pairing does not exist.
+`GET /api/host/connect/pair/{nonce}` answers `idle`, `waiting`, `approved`, `denied`, or `expired`. A `waiting` answer also names the client and the displayed code. Only the Account that created the nonce MAY observe it; another Account MUST be told the pairing does not exist.
 
 `POST /api/host/devices/{preview,approve,deny}` decide a pending browser request through the same code path as a command-line device login. The `/device` page and `neha device approve <code>` therefore work unchanged for browser connections.
 

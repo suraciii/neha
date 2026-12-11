@@ -10,7 +10,6 @@ import {
   untrack,
 } from "solid-js";
 import { createChatShell } from "@/app/chat/shell";
-import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/app/model/deploymentMode";
 import { createRecordFeed } from "@/app/model/record";
 import { createRoute } from "@/app/model/route";
 import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
@@ -76,6 +75,7 @@ import {
 } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/shared/lib/deploymentMode";
 import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
 import {
@@ -809,8 +809,9 @@ export default function App() {
     // The approved view replaces the page with the workspace.
   }
 
-  // The one home-screen hint, in whichever home surface the viewport shows: the
-  // roster on a phone, the empty Chat surface on a wider viewport.
+  // The one home-screen hint, above the roster list. It stays there on every
+  // viewport: a wide window that auto-opens the Primary Bot has no empty home
+  // surface left to hold it.
   function homeConnectBanner() {
     return (
       <Show when={homeConnectHint()}>
@@ -1315,11 +1316,16 @@ export default function App() {
   // the pair nonce rides in on the query, and the one-time value is held only
   // in this component.
   function ConnectRoute() {
+    // A Retry remounts this entry after reading the deployment again, so the
+    // view reads its configuration once instead of tracking it.
+    const config = untrack(() => deployment());
     return (
       <ConnectView
-        config={deployment()}
+        config={config}
         pair={untrack(() => connectPair() ?? null)}
         onAuthed={afterConnect}
+        initiallyOffline={config === null && lastKnownDeploymentMode() === "local"}
+        onRetryConfig={() => void boot()}
       />
     );
   }
@@ -1391,7 +1397,7 @@ export default function App() {
                       <div class={shellClass()}>
                         <Roster
                           account={account()}
-                          homeBanner={isMobile() ? homeConnectBanner() : undefined}
+                          homeBanner={homeConnectBanner()}
                           bots={chatState.bots}
                           users={chatState.users}
                           chats={chatState.chats}
@@ -1598,7 +1604,6 @@ export default function App() {
                             </Show>
                             <ChatPage
                               account={account}
-                              homeBanner={isMobile() ? undefined : homeConnectBanner()}
                               inFlightMode={settingsState.inFlightMode}
                               users={chatState.users}
                               models={shellState.models}

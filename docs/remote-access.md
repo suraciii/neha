@@ -105,6 +105,8 @@ An untrusted or omitted value is the safe default. The Space then counts every r
 
 For a proxy on another machine, name its address or CIDR range instead of `127.0.0.1`. Clearing the desktop dialog's trusted proxy field trusts no proxy, which is the safe default when you do not know the proxy's address.
 
+The proxy must overwrite `X-Forwarded-For` with the connecting client's address, not pass an upstream chain through. The Space counts a sign-in attempt by the final value only from a proxy named in `NEHA_TRUSTED_PROXIES`; a proxy that forwards a well-formed earlier header defeats that. [Terminate TLS](deploying.md#terminate-tls) shows the nginx headers that do this.
+
 Name only a proxy you run. Never expose port 7337 to the network: the loopback listener is not a public endpoint, and every request that reaches it must arrive through the proxy.
 
 ## Two origins

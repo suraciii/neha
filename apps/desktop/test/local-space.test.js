@@ -133,10 +133,11 @@ function fakeStartChild() {
 }
 
 /** Loads the shell with one fake Space child and records its spawn. */
-function spawningShell(t) {
+function spawningShell(t, options = {}) {
   const child = fakeStartChild();
   const spawns = [];
   const main = loadMain(t, {
+    ...options,
     childProcess: {
       spawn: (command, args, options) => {
         spawns.push({ command, args, options });
@@ -265,7 +266,7 @@ test("a Remote Access off start asks for a random port and clears every inherite
   }
   assert.deepEqual(
     JSON.parse(JSON.stringify(vm.runInContext("remoteAccessStatus()", main.context))),
-    { enabled: false, port: 7337 },
+    { enabled: false, port: 7337, hasLocalSpace: false },
     "the menu still says Remote Access is off",
   );
   assert.equal(main.dialogs.length, 0);
@@ -489,7 +490,10 @@ test("Connect phone leaves a fresh /setup URL and its token alone", async (t) =>
     };
     return page;
   };
-  setModel(main, withRemoteAccess(emptyModel(), enabled({ port: 7337 })));
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), enabled({ port: 7337 })),
+  );
   vm.runInContext(
     `
       spaces = new Map();
@@ -535,7 +539,10 @@ test("changing Remote Access with the Local Space stopped only persists", async 
 
 test("an unexpected child exit clears the cached address and a re-save starts a process", async (t) => {
   const { child, main } = spawningShell(t);
-  setModel(main, withRemoteAccess(emptyModel(), enabled()));
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), enabled()),
+  );
   vm.runInContext(
     `
       READY_GRACE_MS = 0;
@@ -731,4 +738,80 @@ test("a failed rebind on the new port is reconciled by the next successful start
   await vm.runInContext("connectPhoneFromMenu()", main.context);
   assert.equal(loads.at(-1), "http://neha-abc.localhost:7443/#connect-phone");
   assert.equal(loads.some((url) => url.includes(":7337")), false);
+});
+
+test("a failed start releases the sleep blocker", async (t) => {
+  const calls = [];
+  const powerSaveBlocker = {
+    start(type) {
+      calls.push(["start", type]);
+      return 5;
+    },
+    isStarted(id) {
+      return id === 5;
+    },
+    stop(id) {
+      calls.push(["stop", id]);
+    },
+  };
+  const { child, main } = spawningShell(t, { powerSaveBlocker });
+  setModel(main, withRemoteAccess(emptyModel(), enabled()));
+  vm.runInContext("server = {}; updateSleepPrevention();", main.context);
+  assert.deepEqual(calls, [["start", "prevent-app-suspension"]]);
+
+  const starting = vm.runInContext("startSpace(false)", main.context);
+  child.exitCode = 1;
+  child.emit("exit", 1, null);
+  child.emit("close", 1, null);
+  await starting.catch(() => {});
+  assert.deepEqual(calls.at(-1), ["stop", 5], "the blocker does not outlive the failed child");
+  assert.equal(vm.runInContext("sleepBlocker.active()", main.context), false);
+});
+
+test("a restart racing quit leaves no child behind and no later start", async (t) => {
+  const main = loadMain(t);
+  const calls = [];
+  let releaseStop;
+  const stopGate = new Promise((resolve) => {
+    releaseStop = resolve;
+  });
+  main.context.__calls = calls;
+  main.context.__gate = () => stopGate;
+  vm.runInContext(
+    `
+      computerControllers = new Map();
+      quitting = false;
+      server = { pid: 1 };
+      localComputerWanted = () => false;
+      startSpace = async () => { __calls.push("start"); return { child: {}, listening: "http://127.0.0.1:7443", setup: null, browser: null }; };
+      discoverOrigin = async () => "http://neha-abc.localhost:7443";
+      stopSpace = async () => { __calls.push("stop"); await __gate(); server = undefined; };
+    `,
+    main.context,
+  );
+
+  const restarting = vm.runInContext("restartLocalSpace()", main.context);
+  await flush();
+  assert.equal(calls.includes("stop"), true, "the restart reached its stop");
+
+  vm.runInContext("quitting = true", main.context);
+  let cleaned = false;
+  const cleaning = vm.runInContext("cleanup()", main.context).then(() => {
+    cleaned = true;
+  });
+  await flush();
+  assert.equal(cleaned, false, "cleanup waits for the in-flight restart");
+  assert.equal(calls.includes("start"), false, "no child starts after quit");
+
+  releaseStop();
+  await Promise.all([restarting, cleaning]);
+  assert.equal(calls.includes("start"), false, "the aborted restart never spawned");
+  assert.equal(vm.runInContext("server", main.context), undefined);
+  assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
+  assert.equal(vm.runInContext("localSpaceNeedsStart", main.context), false);
+
+  // A start attempted after quit is refused instead of spawning behind cleanup.
+  const before = calls.filter((call) => call === "start").length;
+  await assert.rejects(vm.runInContext("ensureLocalSpace(false)", main.context), /quitting/);
+  assert.equal(calls.filter((call) => call === "start").length, before);
 });

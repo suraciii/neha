@@ -48,6 +48,9 @@ export interface RemoteAccessView extends RemoteAccessConfig {
   localOrigin: string | null;
   // Whether the Local Space behind Remote Access is running.
   running: boolean;
+  // Whether closing the window stops the Local Space. A shell that keeps the
+  // Space running without a window omits the field or sends false.
+  quitOnClose?: boolean;
 }
 
 /** Why a Remote Access probe did not reach the Local Space. */
@@ -108,6 +111,10 @@ export interface LauncherBridge {
   remoteAccess?(): Promise<RemoteAccessView>;
   setRemoteAccess?(config: RemoteAccessConfig): Promise<RemoteAccessSave>;
   testRemoteAccess?(origin?: string): Promise<RemoteAccessTest>;
+  // The shell broadcasts a changed view, such as the native menu's
+  // "Turn off Remote Access", so an open launcher updates without a reload.
+  // An older shell omits the method.
+  onRemoteAccessChanged?(callback: (view: RemoteAccessView) => void): () => void;
   platform: string;
 }
 
