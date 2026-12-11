@@ -14,7 +14,7 @@ pub mod billing;
 pub mod blobs;
 mod board;
 pub(crate) mod bot;
-pub mod builtin_plugins;
+pub use neha_mcp::builtin_plugins;
 pub(crate) mod clock;
 pub mod commands;
 mod commit;
@@ -36,16 +36,16 @@ pub mod identity;
 pub mod kek;
 mod legacy;
 mod local;
-pub mod mcp;
+pub use neha_mcp::mcp;
 pub mod metrics;
 pub mod model;
-pub(crate) mod net;
+pub(crate) use neha_mcp::net;
 mod ownership;
 pub use model::catalog;
-pub mod oauth;
-pub mod package_index;
+pub use neha_mcp::oauth;
+pub use neha_mcp::package_index;
 pub mod passkey;
-pub mod plugins;
+pub use neha_mcp::plugins;
 #[cfg(feature = "postgres")]
 mod postgres;
 mod presence;
@@ -58,12 +58,12 @@ pub mod screens;
 mod search;
 pub mod secrets;
 pub mod server;
-pub mod skills;
+pub use neha_mcp::skills;
 mod space;
 mod space_backend;
 mod space_tasks;
 pub mod state;
-pub mod stdio;
+pub use neha_mcp::stdio;
 pub mod store;
 pub mod ticket;
 mod vault;
@@ -74,6 +74,21 @@ pub use neha_space_api::with_command_results;
 /// The package index API under its former module path.
 pub mod plugin_index {
     pub use crate::package_index::*;
+}
+
+#[cfg(test)]
+mod plugin_index_alias_tests {
+    #[test]
+    fn the_legacy_module_path_keeps_the_package_index_api() {
+        let cache: crate::plugin_index::PluginIndexCache =
+            crate::package_index::PackageIndexCache::default();
+        let _: crate::plugin_index::PackageIndexCache = cache;
+        let _: crate::plugin_index::PackageBrowseView = crate::package_index::PackageBrowseView {
+            indexes: Vec::new(),
+            packages: Vec::new(),
+            truncated: false,
+        };
+    }
 }
 
 pub use blobs::{Blobs, BlobsError};

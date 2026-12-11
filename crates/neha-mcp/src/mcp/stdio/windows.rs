@@ -289,23 +289,23 @@ fn unsandboxed_allowed() -> bool {
 }
 
 /// Whether this Space may run an explicitly opted-in Windows server.
-pub(crate) fn sandbox_available() -> bool {
+pub fn sandbox_available() -> bool {
     unsandboxed_allowed()
 }
 
 /// Whether this Space's sandbox can actually start a program.
-pub(crate) fn sandbox_smoke() -> bool {
+pub fn sandbox_smoke() -> bool {
     static SMOKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
     *SMOKE.get_or_init(sandbox_available)
 }
 
 /// The fixed reason this machine cannot run a sandboxed stdio server.
-pub(crate) fn sandbox_unavailable_reason() -> &'static str {
+pub fn sandbox_unavailable_reason() -> &'static str {
     NO_WINDOWS_SANDBOX
 }
 
 /// Checks one Windows launch without creating its working directory.
-pub(crate) fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
+pub fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
     super::check_launch_spec(spec)
 }

@@ -253,7 +253,7 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 /// This is the cheap check: it finds the sandbox program but starts nothing.
 /// [`sandbox_smoke`] is the answer a launch or a list row uses, because a
 /// sandbox that is installed can still refuse to start a process.
-pub(crate) fn sandbox_available() -> bool {
+pub fn sandbox_available() -> bool {
     linux_sandbox_available()
 }
 
@@ -265,13 +265,13 @@ fn linux_sandbox_available() -> bool {
 /// Whether this Space's sandbox can actually start a program.
 ///
 /// The install, a list row, and a launch all ask this instead of
-/// [`sandbox_available`]: bubblewrap can be installed and still fail to start
+/// `sandbox_available`: bubblewrap can be installed and still fail to start
 /// anything, most often when the kernel leaves user namespaces disabled. The
 /// probe runs bubblewrap with a trusted program this machine provides and the
 /// sandbox flags a launch uses; no package code runs. The answer is asked once
 /// and cached, so a listing that checks many servers starts one probe, and the
 /// first check is the only one that may wait on it.
-pub(crate) fn sandbox_smoke() -> bool {
+pub fn sandbox_smoke() -> bool {
     static SMOKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
     *SMOKE.get_or_init(|| {
@@ -283,7 +283,7 @@ pub(crate) fn sandbox_smoke() -> bool {
 }
 
 /// Checks one Linux launch without creating its working directory.
-pub(crate) fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
+pub fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
     let system_mounts = mounted_system_directories();
     check_space_home(&spec.space_home, &system_mounts)?;
     resolver_mount_args_for(
@@ -299,7 +299,7 @@ pub(crate) fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
 ///
 /// It names no package, path, or credential: a list row and a failed launch may
 /// both carry it.
-pub(crate) fn sandbox_unavailable_reason() -> &'static str {
+pub fn sandbox_unavailable_reason() -> &'static str {
     if linux_sandbox_available() {
         SANDBOX_SMOKE_FAILED
     } else {

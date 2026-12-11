@@ -30,7 +30,7 @@ use crate::computer::HostedBackend;
 use crate::computer_link::ComputerLinks;
 use crate::config::{Config, DeploymentMode, DeploymentPolicy, SecurityPolicy, Storage};
 use crate::conversation::drafts::MessageDraft;
-use crate::local::{LocalPluginRoot, LocalSandboxRoot};
+use crate::local::LocalSandboxRoot;
 use crate::model::ModelClient;
 use crate::proxy::ProxyConfig;
 use crate::secrets::Secrets;
@@ -569,9 +569,10 @@ impl SpaceServer {
             ),
             None => CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security),
         });
+        crate::diagnostics::install_mcp_telemetry();
         let local_hosted = local_hosted.then(|| LocalSandboxRoot::from_home(&home));
         let local_plugins = local_plugins.then(|| {
-            LocalPluginRoot::from_home(&home)
+            crate::local::local_plugin_root(&home)
                 .with_private_roots(private_roots.roots().iter().cloned())
         });
         #[cfg(feature = "postgres")]

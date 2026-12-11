@@ -2589,11 +2589,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-mcp"
+version = "2026.12.1"
+dependencies = [
+ "aho-corasick",
+ "axum",
+ "base64 0.23.1",
+ "flate2",
+ "futures-util",
+ "libc",
+ "neha",
+ "neha-computer",
+ "neha-space-api",
+ "rand 0.10.4",
+ "reqwest",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "neha-space"
 version = "2026.12.1"
 dependencies = [
  "aes-gcm",
- "aho-corasick",
  "argon2",
  "axum",
  "base64 0.23.1",
@@ -2610,6 +2637,7 @@ dependencies = [
  "neha-gateway",
  "neha-host-api",
  "neha-loop",
+ "neha-mcp",
  "neha-space-api",
  "opendal",
  "opentelemetry",
@@ -2619,13 +2647,10 @@ dependencies = [
  "prometheus",
  "rand 0.10.4",
  "reqwest",
- "rustix",
  "rustls",
  "sad-web-push",
- "semver",
  "serde",
  "serde_json",
- "serde_norway",
  "sha1 0.11.0",
  "sha2",
  "sqlx",

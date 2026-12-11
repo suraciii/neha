@@ -74,12 +74,12 @@ mod archive;
 mod source;
 mod validate;
 
-pub(crate) use archive::{
+pub use archive::{
     PackageExtraction, decode as decode_stored_archive, encode as encode_stored_archive,
     executable_paths as package_executable_paths, materialize as materialize_package,
     planned_root as planned_package_root,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use source::read_directory;
 pub use source::{
     MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_PACKAGE_FILE_BYTES, MAX_PACKAGE_FILES, Source,

@@ -61,7 +61,7 @@ pub struct McpClient {
     headers: reqwest::header::HeaderMap,
     /// Precompiled scrubber covering the bearer token, server URL, and
     /// configured headers.
-    scrubber: crate::vault::SecretSet,
+    scrubber: crate::redact::SecretSet,
 }
 
 impl McpClient {
@@ -78,7 +78,7 @@ impl McpClient {
     pub fn new(
         url: &str,
         credential: Option<&str>,
-        security: crate::config::SecurityPolicy,
+        security: crate::SecurityPolicy,
     ) -> Result<Self, McpError> {
         let url = reqwest::Url::parse(url.trim())
             .map_err(|_| protocol_error("the MCP server URL is not valid"))?;
@@ -189,8 +189,15 @@ impl McpClient {
         {
             headers.insert(AUTHORIZATION, value);
         }
-        crate::diagnostics::inject_headers(&mut headers);
+        crate::telemetry::inject_headers(&mut headers);
         headers
+    }
+
+    /// Returns the outbound headers built for one request, for traceparent tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn request_headers_for_test(&self) -> HeaderMap {
+        self.request_headers()
     }
 
     /// Uses another request timeout, for a caller that shows a status rather
@@ -328,7 +335,7 @@ impl McpClient {
         );
         let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
         if let Some(mut params) = params {
-            span.in_scope(|| crate::diagnostics::inject_json_meta(&mut params));
+            span.in_scope(|| crate::telemetry::inject_json_meta(&mut params));
             message["params"] = params;
         }
 
@@ -339,7 +346,7 @@ impl McpClient {
             Ok(answer) => answer,
             Err(_) => Err(unreachable_error("the server did not answer in time")),
         };
-        crate::metrics::install().mcp_call(if result.is_ok() { "ok" } else { "failed" });
+        crate::telemetry::record_mcp_call(if result.is_ok() { "ok" } else { "failed" });
         span.in_scope(|| match &result {
             Ok(_) => tracing::debug!(target: "neha::mcp", event = "mcp.call", outcome = "ok", "an MCP call answered"),
             Err(error) => tracing::warn!(target: "neha::mcp", event = "mcp.call", outcome = "failed", error_kind = mcp_error_kind(error), "an MCP call failed"),
@@ -477,7 +484,7 @@ impl McpClient {
     fn redact(&self, text: &str) -> String {
         let scrubbed = self.scrubber.scrub_text(text);
         if self.scrubber.contains_unredacted_in_text(&scrubbed) {
-            crate::vault::REDACTED.to_owned()
+            crate::redact::REDACTED.to_owned()
         } else {
             scrubbed
         }
@@ -488,9 +495,9 @@ fn build_http_scrubber(
     credential: Option<&str>,
     url: &str,
     headers: &HeaderMap,
-) -> crate::vault::SecretSet {
-    let mut builder = crate::vault::SecretSet::builder();
-    crate::vault::add_connection(
+) -> crate::redact::SecretSet {
+    let mut builder = crate::redact::SecretSet::builder();
+    crate::redact::add_connection(
         &mut builder,
         credential,
         Some(url),

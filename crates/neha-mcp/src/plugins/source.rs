@@ -420,7 +420,7 @@ pub fn read_authorized_directory(
 /// Returns [`PluginError::Read`] when the directory or one of its files cannot
 /// be read, [`PluginError::Escape`] for a path that resolves outside the root,
 /// and [`PluginError::TooLarge`] past a limit.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn read_directory(
     path: &Path,
     skipped: &mut Vec<String>,
@@ -713,7 +713,7 @@ fn read_resolved_root(
 /// between the check and the open but cannot eliminate it. It is used on
 /// platforms without the descriptor walk, for a root the Space published itself,
 /// and by tests.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, feature = "test-support", not(target_os = "linux")))]
 fn read_portable_root(
     root: &Path,
     skipped: &mut Vec<String>,
@@ -861,7 +861,7 @@ fn read_regular_file(
 }
 
 /// Returns one path relative to the package root, with `/` separators.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, feature = "test-support", not(target_os = "linux")))]
 fn relative_path(root: &Path, path: &Path) -> Result<String, PluginError> {
     let relative = path
         .strip_prefix(root)
@@ -883,7 +883,7 @@ fn relative_path(root: &Path, path: &Path) -> Result<String, PluginError> {
 }
 
 /// Refuses one path that resolves outside the package root.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, feature = "test-support", not(target_os = "linux")))]
 fn ensure_within(root: &Path, path: &Path, relative: &str) -> Result<(), PluginError> {
     let resolved = path
         .canonicalize()

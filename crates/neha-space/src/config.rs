@@ -193,31 +193,7 @@ impl Default for AddressMode {
     }
 }
 
-/// The sign-in and egress rules one deployment enforces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SecurityPolicy {
-    /// Whether an Account signs in with an email address. Local deployments
-    /// sign in with a username instead.
-    pub require_email: bool,
-    /// Whether this deployment may install and launch a local stdio MCP
-    /// server. A containerized or multi-Space deployment keeps no supported
-    /// local-process sandbox, so neither may.
-    pub allow_stdio_mcp: bool,
-    /// Whether a Provider, MCP server, or package index may name a private or
-    /// loopback address. A multi-Space deployment reaches public addresses
-    /// only and follows no redirect.
-    pub allow_private_endpoints: bool,
-}
-
-impl Default for SecurityPolicy {
-    fn default() -> Self {
-        Self {
-            require_email: false,
-            allow_stdio_mcp: true,
-            allow_private_endpoints: true,
-        }
-    }
-}
+pub use neha_mcp::SecurityPolicy;
 
 /// The resolved policy one deployment runs under.
 ///

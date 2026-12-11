@@ -22,7 +22,7 @@ use neha::vault::MIN_SCRUB_BYTES;
 use serde_json::Value;
 
 /// The constant marker replacing every matched secret span.
-pub(crate) const REDACTED: &str = "[redacted]";
+pub const REDACTED: &str = "[redacted]";
 
 /// Maximum rounds of percent-decoding performed when checking for double- or
 /// partially-encoded secrets in text.
@@ -30,7 +30,7 @@ const MAX_PERCENT_DECODE_ROUNDS: usize = 2;
 
 /// Builder for a compiled [`SecretSet`].
 #[derive(Default)]
-pub(crate) struct SecretSetBuilder {
+pub struct SecretSetBuilder {
     /// Secrets receiving full treatment (plain + encoded forms when
     /// `len >= MIN_SCRUB_BYTES`).
     secrets: Vec<String>,
@@ -40,7 +40,7 @@ pub(crate) struct SecretSetBuilder {
 
 impl SecretSetBuilder {
     /// Starts an empty builder.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
@@ -48,7 +48,7 @@ impl SecretSetBuilder {
     /// (full + 3-phase alignment cores in standard and URL-safe alphabets),
     /// case-insensitive percent-encoding (RFC 3986 + form `+`), and
     /// JSON-escaped forms when `value.len() >= MIN_SCRUB_BYTES`.
-    pub(crate) fn add_secret(&mut self, value: &str) -> &mut Self {
+    pub fn add_secret(&mut self, value: &str) -> &mut Self {
         if !value.is_empty() {
             self.secrets.push(value.to_owned());
         }
@@ -56,7 +56,7 @@ impl SecretSetBuilder {
     }
 
     /// Adds every secret in `values` with full treatment.
-    pub(crate) fn extend_secrets<I, S>(&mut self, values: I) -> &mut Self
+    pub fn extend_secrets<I, S>(&mut self, values: I) -> &mut Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -69,7 +69,7 @@ impl SecretSetBuilder {
 
     /// Adds a non-secret value (such as connection metadata) for plain-only
     /// matching without expanding encoded forms.
-    pub(crate) fn add_plain_only(&mut self, value: &str) -> &mut Self {
+    pub fn add_plain_only(&mut self, value: &str) -> &mut Self {
         if !value.is_empty() {
             self.plain_only.push(value.to_owned());
         }
@@ -77,7 +77,7 @@ impl SecretSetBuilder {
     }
 
     /// Compiles the collected secrets into an immutable [`SecretSet`].
-    pub(crate) fn build(self) -> SecretSet {
+    pub fn build(self) -> SecretSet {
         if self.secrets.is_empty() && self.plain_only.is_empty() {
             return SecretSet::empty();
         }
@@ -184,7 +184,7 @@ enum LongMatcher {
 ///
 /// One `SecretSet` is compiled per scope and reused across every text, JSON,
 /// and byte check in that scope. Every operation is a fast no-op when empty.
-pub(crate) struct SecretSet {
+pub struct SecretSet {
     /// Matches every plain secret, every encoded form of long secrets, and
     /// every plain-only entry in a single pass.
     text_ac: Option<AhoCorasick>,
@@ -211,7 +211,7 @@ impl Default for SecretSet {
 
 impl SecretSet {
     /// Returns an empty set that matches nothing.
-    pub(crate) fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             text_ac: None,
             percent_ac: None,
@@ -223,19 +223,19 @@ impl SecretSet {
     }
 
     /// Starts building a new set.
-    pub(crate) fn builder() -> SecretSetBuilder {
+    pub fn builder() -> SecretSetBuilder {
         SecretSetBuilder::new()
     }
 
     /// Builds a set containing a single secret with full treatment.
-    pub(crate) fn single(secret: &str) -> Self {
+    pub fn single(secret: &str) -> Self {
         let mut builder = Self::builder();
         builder.add_secret(secret);
         builder.build()
     }
 
     /// Returns whether this set holds no secrets.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.text_ac.is_none()
     }
 
@@ -246,7 +246,7 @@ impl SecretSet {
     /// `[redacted]` markers are never scanned again, so short secrets spelled
     /// inside `[redacted]` (such as `"act"` or `"red"`) cannot cause nesting
     /// or unbounded growth.
-    pub(crate) fn scrub_text(&self, text: &str) -> String {
+    pub fn scrub_text(&self, text: &str) -> String {
         if text.is_empty() || self.text_ac.is_none() {
             return text.to_owned();
         }
@@ -259,7 +259,7 @@ impl SecretSet {
     ///
     /// A scalar keeps its type when its textual representation carries no
     /// secret; otherwise it becomes `Value::String("[redacted]")`.
-    pub(crate) fn scrub_json(&self, value: Value) -> Value {
+    pub fn scrub_json(&self, value: Value) -> Value {
         if self.is_empty() {
             return value;
         }
@@ -298,7 +298,7 @@ impl SecretSet {
     /// Returns whether `text` carries any secret in plain form, any compiled
     /// encoded form, case-insensitive `%xx` form, or percent-decoded form
     /// (covering partial encodings such as `encodeURI` and double-encoding).
-    pub(crate) fn contains_in_text(&self, text: &str) -> bool {
+    pub fn contains_in_text(&self, text: &str) -> bool {
         let Some(text_ac) = &self.text_ac else {
             return false;
         };
@@ -324,7 +324,7 @@ impl SecretSet {
 
     /// Returns whether raw bytes spell any secret, encoded form, or
     /// percent-decoded long secret (such as `base64(percent_encode(secret))`).
-    pub(crate) fn contains_in_bytes(&self, bytes: &[u8]) -> bool {
+    pub fn contains_in_bytes(&self, bytes: &[u8]) -> bool {
         let Some(text_ac) = &self.text_ac else {
             return false;
         };
@@ -378,7 +378,7 @@ impl SecretSet {
     /// base64-shaped words (`"object"`, `"boolean"`, `"type"`) from tripping
     /// on 1–5 byte secrets; explicit binary wire blobs (`Audio.data`,
     /// `Resource.blob`) use [`Self::contains_in_wire_base64`].
-    pub(crate) fn contains_in_base64(&self, payload: &str) -> bool {
+    pub fn contains_in_base64(&self, payload: &str) -> bool {
         if payload.is_empty() || self.long_ac().is_none() {
             return false;
         }
@@ -388,7 +388,7 @@ impl SecretSet {
     /// Returns whether an explicit wire-base64 binary field (`Audio.data`,
     /// `Resource.blob`) decodes to bytes carrying any secret in this set,
     /// including short secrets under [`MIN_SCRUB_BYTES`].
-    pub(crate) fn contains_in_wire_base64(&self, payload: &str) -> bool {
+    pub fn contains_in_wire_base64(&self, payload: &str) -> bool {
         if payload.is_empty() || self.is_empty() {
             return false;
         }
@@ -397,7 +397,7 @@ impl SecretSet {
 
     /// Returns whether any string, object key, or scalar in `value` carries a
     /// secret in text or base64 form.
-    pub(crate) fn contains_in_json(&self, value: &Value) -> bool {
+    pub fn contains_in_json(&self, value: &Value) -> bool {
         if self.is_empty() {
             return false;
         }
@@ -417,7 +417,7 @@ impl SecretSet {
 
     /// Returns whether any string or object key in `value` is a base64 payload
     /// that decodes to bytes carrying a secret in this set.
-    pub(crate) fn contains_in_json_base64(&self, value: &Value) -> bool {
+    pub fn contains_in_json_base64(&self, value: &Value) -> bool {
         if self.is_empty() {
             return false;
         }
@@ -439,7 +439,7 @@ impl SecretSet {
     /// `"act"` or `"redacted"`) does it split on `[redacted]` to avoid false
     /// positives on inserted markers, while still checking `long_ac` unsplit
     /// whenever long secrets do not themselves match `[redacted]`.
-    pub(crate) fn contains_unredacted_in_text(&self, scrubbed: &str) -> bool {
+    pub fn contains_unredacted_in_text(&self, scrubbed: &str) -> bool {
         if scrubbed.is_empty() || self.is_empty() {
             return false;
         }
@@ -472,7 +472,7 @@ impl SecretSet {
 
     /// Returns whether a post-scrub JSON value still carries any unredacted
     /// secret in any string, object key, or surviving scalar.
-    pub(crate) fn contains_unredacted_in_json(&self, scrubbed: &Value) -> bool {
+    pub fn contains_unredacted_in_json(&self, scrubbed: &Value) -> bool {
         if self.is_empty() {
             return false;
         }
@@ -491,7 +491,7 @@ impl SecretSet {
     }
 
     /// Returns the merged, ordered, disjoint byte spans of every match in `text`.
-    pub(crate) fn match_spans(&self, text: &str) -> Vec<(usize, usize)> {
+    pub fn match_spans(&self, text: &str) -> Vec<(usize, usize)> {
         let Some(text_ac) = &self.text_ac else {
             return Vec::new();
         };
@@ -656,7 +656,7 @@ fn percent_forms(value: &str) -> Vec<String> {
 }
 
 /// Returns the RFC 3986 percent-encoded form a URL would carry `value` in.
-pub(crate) fn percent_encoded(value: &str) -> String {
+pub fn percent_encoded(value: &str) -> String {
     percent_encode_with(value, false)
 }
 
@@ -888,9 +888,53 @@ fn decode_base64_any(payload: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// Adds one MCP server's credential, address, and configured header values.
+pub fn add_connection<'a>(
+    builder: &mut SecretSetBuilder,
+    credential: Option<&str>,
+    url: Option<&str>,
+    headers: impl IntoIterator<Item = &'a str>,
+) {
+    if let Some(credential) = credential {
+        builder.add_secret(credential);
+    }
+    if let Some(url) = url {
+        builder.add_secret(url);
+    }
+    for value in headers {
+        builder.add_secret(value);
+    }
+}
+
+/// Adds the run token and the Vault values one Run holds.
+pub fn add_run(builder: &mut SecretSetBuilder, token: Option<&str>, values: &[String]) {
+    if let Some(token) = token {
+        builder.add_secret(token);
+    }
+    builder.extend_secrets(values);
+}
+
+/// Builds the set covering one Run's token and Vault values.
+#[must_use]
+pub fn run(token: Option<&str>, values: &[String]) -> SecretSet {
+    let mut builder = SecretSet::builder();
+    add_run(&mut builder, token, values);
+    builder.build()
+}
+
+/// Adds non-secret connection metadata for plain-only matching.
+pub fn add_plain_connection<'a>(
+    builder: &mut SecretSetBuilder,
+    values: impl IntoIterator<Item = &'a str>,
+) {
+    for value in values {
+        builder.add_plain_only(value);
+    }
+}
+
 /// The distinct plain and encoded forms one slice of Vault values produces.
-#[cfg(test)]
-pub(crate) fn distinct_forms(values: &[String]) -> Vec<String> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn distinct_forms(values: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut forms = Vec::new();
     for value in values {
@@ -916,8 +960,8 @@ pub(crate) fn distinct_forms(values: &[String]) -> Vec<String> {
 }
 
 /// The merged byte spans of every secret form of `values` in `text`.
-#[cfg(test)]
-pub(crate) fn redaction_spans(text: &str, values: &[String]) -> Vec<(usize, usize)> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn redaction_spans(text: &str, values: &[String]) -> Vec<(usize, usize)> {
     let mut builder = SecretSet::builder();
     builder.extend_secrets(values);
     builder.build().match_spans(text)

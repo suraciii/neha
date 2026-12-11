@@ -46,7 +46,7 @@ pub const INDEX_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 /// The most bytes one index base URL may carry.
 const MAX_BASE_BYTES: usize = 2048;
 /// The most bytes one package entry's name may carry.
-pub(crate) const MAX_PACKAGE_NAME_BYTES: usize = 64;
+pub const MAX_PACKAGE_NAME_BYTES: usize = 64;
 /// The most bytes one package entry's version may carry.
 const MAX_PACKAGE_VERSION_BYTES: usize = 128;
 /// The most characters one package entry's description may carry.
@@ -361,7 +361,7 @@ fn parse_document(bytes: &[u8]) -> Result<IndexDocument, String> {
 }
 
 /// Whether the text is one package name: 1 to 64 printable bytes.
-pub(crate) fn valid_package_name(name: &str) -> bool {
+pub fn valid_package_name(name: &str) -> bool {
     printable(name, MAX_PACKAGE_NAME_BYTES)
 }
 
@@ -456,7 +456,7 @@ pub fn resolve_archive(base: &str, archive: &str) -> Result<Url, String> {
 /// Returns a reason that is shown to an Admin and carries no address.
 pub async fn fetch_index(
     base: &str,
-    security: crate::config::SecurityPolicy,
+    security: crate::SecurityPolicy,
 ) -> Result<IndexDocument, String> {
     let (_, mut address, path) = base_parts(base)?;
     address.set_path(&format!("{path}/index.json"));
@@ -477,7 +477,7 @@ pub async fn fetch_index(
 pub async fn fetch_index_archive(
     address: &Url,
     expected_sha256: &str,
-    security: crate::config::SecurityPolicy,
+    security: crate::SecurityPolicy,
 ) -> Result<Vec<u8>, String> {
     let bytes = fetch_bytes(address, MAX_ARCHIVE_BYTES, "the archive", security).await?;
     if hex(&Sha256::digest(&bytes)) != expected_sha256 {
@@ -492,7 +492,7 @@ async fn fetch_bytes(
     address: &Url,
     limit: u64,
     what: &str,
-    security: crate::config::SecurityPolicy,
+    security: crate::SecurityPolicy,
 ) -> Result<Vec<u8>, String> {
     // reqwest connects IP literals without calling the DNS resolver.
     if !security.allow_private_endpoints
@@ -617,7 +617,7 @@ impl PackageIndexCache {
         &self,
         base: &str,
         refresh: bool,
-        security: crate::config::SecurityPolicy,
+        security: crate::SecurityPolicy,
     ) -> Result<(IndexDocument, Option<Timestamp>), String> {
         if !refresh && let Some((document, fetched_at_wall)) = cached_document(&self.inner, base) {
             return Ok((document, Some(fetched_at_wall)));
@@ -690,7 +690,7 @@ pub async fn browse(
     installed: &[InstalledPackage],
     builtin: bool,
     refresh: bool,
-    security: crate::config::SecurityPolicy,
+    security: crate::SecurityPolicy,
 ) -> PackageBrowseView {
     let answers = join_all(indexes.iter().map(|base| async move {
         let answer = cache.document(base, refresh, security).await;
@@ -792,7 +792,7 @@ pub async fn browse(
 }
 
 /// Whether both versions parse as SemVer and the offered one is newer.
-pub(crate) fn newer_version(offered: Option<&str>, current: Option<&str>) -> bool {
+pub fn newer_version(offered: Option<&str>, current: Option<&str>) -> bool {
     match (
         offered.and_then(|version| semver::Version::parse(version).ok()),
         current.and_then(|version| semver::Version::parse(version).ok()),
