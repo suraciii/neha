@@ -1812,7 +1812,8 @@ impl Recorder for RunRecorder<'_> {
         // The answer was given for one Computer. A grant the owner revoked
         // while the card waited must not execute, so the target is checked
         // again under the decision that resumes the action.
-        if approval.computer != home
+        if approval.server.is_none()
+            && approval.computer != home
             && crate::bot::computer_access::resolve_run_computer_use(
                 &state,
                 &run,
