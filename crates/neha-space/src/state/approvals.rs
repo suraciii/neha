@@ -440,17 +440,15 @@ impl GroupApprovalFacts {
     /// Returns why one account may not answer the Group Approval, if it may not.
     pub(crate) fn refusal(self, account: Id) -> Option<ApprovalRefusal> {
         if self.management {
-            if account != self.acting && !self.owns_bot {
-                return Some(ApprovalRefusal::ManagementOnly);
-            }
-        } else if !self.member_post {
+            // A management Approval skips the Post rule; the acting User or the
+            // Bot's owner answers it, and the Bot's grant is not the permission.
+            return (account != self.acting && !self.owns_bot)
+                .then_some(ApprovalRefusal::ManagementOnly);
+        }
+        if !self.member_post {
             return Some(ApprovalRefusal::NotWriter);
         }
-        if self.management {
-            if account != self.acting && !self.owns_bot {
-                return Some(ApprovalRefusal::Unreachable);
-            }
-        } else if !self.bot_in_group {
+        if !self.bot_in_group {
             return Some(ApprovalRefusal::Unreachable);
         }
         None
