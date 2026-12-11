@@ -305,7 +305,13 @@ impl RedactingRuntime<'_> {
             return withheld_vault_result(result);
         };
         let scrubber = self.scrubbed(&values);
-        let result = if result.status == neha_computer::ActionStatus::Succeeded {
+        let windowed = matches!(
+            call,
+            neha_computer::ProcessCall::Start { .. }
+                | neha_computer::ProcessCall::Read { .. }
+                | neha_computer::ProcessCall::Stop { .. }
+        );
+        let result = if result.status == neha_computer::ActionStatus::Succeeded && windowed {
             self.window_process_result(computer, call, result, &values, &scrubber)
         } else {
             result
@@ -335,7 +341,18 @@ impl RedactingRuntime<'_> {
             sessions.ended(computer, &reply.session);
         }
         let holdback = holdback_for(self.secret.as_deref(), values);
-        let reply = match sessions.windowed(computer, reply, scrubber, holdback) {
+        // A read names the cursors the Model was last answered at; a start
+        // reads from the beginning and a stop carries none.
+        let expected = match call {
+            neha_computer::ProcessCall::Start { .. } => Some((0, 0)),
+            neha_computer::ProcessCall::Read {
+                stdout_cursor,
+                stderr_cursor,
+                ..
+            } => Some((*stdout_cursor, *stderr_cursor)),
+            _ => None,
+        };
+        let reply = match sessions.windowed(computer, expected, reply, scrubber, holdback) {
             Ok(reply) => reply,
             Err(message) => return ActionResult::failed(message),
         };

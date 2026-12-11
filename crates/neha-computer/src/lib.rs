@@ -73,8 +73,8 @@ pub use channel::{
     WirePicture, screen_input_is_stale,
 };
 pub use local::{
-    LocalRuntime, MachineAccess, ProcessCall, ProcessListReply, ProcessManager, ProcessReply,
-    ReadIsolation, RuntimeError,
+    LocalRuntime, MachineAccess, ProcessCall, ProcessChunk, ProcessListReply, ProcessManager,
+    ProcessReply, ReadIsolation, RuntimeError,
 };
 pub use local::{LocalRuntime, MachineAccess, ReadIsolation, RuntimeError};
 pub use output::{

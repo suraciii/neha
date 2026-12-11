@@ -70,6 +70,7 @@ impl crate::bot::process_sessions::PrefixScrubber for Scrubbed {
         let limit = limit.min(raw.len());
         let mut text = String::new();
         let mut cursor = 0;
+        let mut cut = limit;
         for (start, end) in self.secrets.match_spans(raw) {
             if start >= limit {
                 break;
@@ -77,14 +78,15 @@ impl crate::bot::process_sessions::PrefixScrubber for Scrubbed {
             if end > limit {
                 // This match crosses the answer's end. It is not emitted at
                 // all: the next read answers it once the whole match is known.
+                cut = start;
                 break;
             }
             text.push_str(&raw[cursor..start]);
             text.push_str(crate::vault::REDACTED);
             cursor = end;
         }
-        text.push_str(&raw[cursor..limit]);
-        (text, limit)
+        text.push_str(&raw[cursor..cut]);
+        (text, cut)
     }
 }
 
@@ -312,6 +314,8 @@ mod tests {
         MAX_REASONING_BYTES, REASONING_HEAD_BYTES, REASONING_TAIL_BYTES, Scrubbed,
         reasoning_preview, reasoning_row, reasoning_row_with, truncate_reasoning,
     };
+    use neha::id::Id;
+    use neha_computer::{ProcessChunk, ProcessReply};
     use neha_loop::model::ReasoningCapture;
 
     #[test]
@@ -499,5 +503,87 @@ mod tests {
             &scrubbed_letter,
         );
         assert_eq!(row.text.as_deref(), Some("object boolean type"));
+    }
+
+    /// Builds one Computer answer for one stream cursor and its text.
+    fn reply(cursor: u64, next_cursor: u64, text: &str, exited: bool) -> ProcessReply {
+        ProcessReply {
+            session: "process-1".to_owned(),
+            stdout: ProcessChunk {
+                cursor,
+                next_cursor,
+                text: text.to_owned(),
+                lost_bytes: 0,
+            },
+            stderr: ProcessChunk::default(),
+            exited,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            written: 0,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn a_split_secret_across_two_reads_is_scrubbed() {
+        let secret = "supersecretvalue";
+        let scrubber = Scrubbed::new(None, &[secret.to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        // The first read ends inside the secret: the whole tail is withheld.
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply(0, 8, "hello su", false),
+                &scrubber,
+                16,
+            )
+            .expect("the window answers");
+        assert!(
+            first.stdout.text.is_empty(),
+            "a secret's start is never answered: {:?}",
+            first.stdout.text
+        );
+        // The second read completes the secret and has room to answer what
+        // precedes it, but not the secret itself.
+        let second = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply(8, 22, "persecretvalue", false),
+                &scrubber,
+                16,
+            )
+            .expect("the window answers");
+        assert_eq!(second.stdout.text, "hello ");
+        // The exit flushes the rest, scrubbed whole.
+        let third = sessions
+            .windowed(computer, None, reply(22, 22, "", true), &scrubber, 16)
+            .expect("the window answers");
+        let answered = format!(
+            "{}{}{}",
+            first.stdout.text, second.stdout.text, third.stdout.text
+        );
+        for half in ["supersecret", "secretvalue", secret] {
+            assert!(
+                !answered.contains(half),
+                "no read answers half a secret: {answered:?}"
+            );
+        }
+        assert_eq!(answered, "hello [redacted]");
+    }
+
+    #[test]
+    fn a_secret_crossing_the_answer_end_is_held_back() {
+        let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
+        let (text, covered) = crate::bot::process_sessions::PrefixScrubber::scrub_prefix(
+            &scrubber,
+            "hello supersecretvalue",
+            8,
+        );
+        assert_eq!(text, "hello ");
+        assert_eq!(covered, 6, "the answer stops before the match's first byte");
     }
 }
