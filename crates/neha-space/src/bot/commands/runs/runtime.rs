@@ -683,8 +683,20 @@ impl RedactingRuntime<'_> {
     /// drained it. The Home check reads the Run's own Computer; a granted
     /// target reads that target's drain state.
     fn draining_denial(&self, target: Id) -> Option<String> {
-        if target == self.computer {
-            return self.draining_refusal();
+        if target == self.computer
+            && let Some(reason) = self.draining_refusal()
+        {
+            return Some(reason);
+        }
+        // The projection carries the same privacy-safe reason the manager
+        // wrote, including on a command plane that has no worker handle.
+        if let Ok(state) = self.state.read()
+            && let Some(reason) = state
+                .computers
+                .get(&target)
+                .and_then(|view| view.draining_reason.clone())
+        {
+            return Some(reason);
         }
         let worker = self
             .plane
@@ -991,16 +1003,7 @@ impl RedactingRuntime<'_> {
         if let Ok(mut last) = self.last.lock() {
             *last = Some(target);
         }
-        if let Some(worker) = self
-            .plane
-            .as_ref()
-            .and_then(|plane| plane.worker_runtime.as_ref())
-            .or_else(|| {
-                self.deps
-                    .and_then(|deps| deps.plane.worker_runtime.as_ref())
-            })
-            && let Some(reason) = worker.draining_reason(target)
-        {
+        if let Some(reason) = self.draining_denial(target) {
             return neha_computer::ActionResult::failed(reason);
         }
         // The final check: everything the action needed to build is ready,

@@ -103,7 +103,7 @@ The machine keeps its pairings in one protected configuration file, `~/.config/n
 
 ## Revoke a machine
 
-`neha computer revoke <computer-id>` withdraws a Local Computer's access. The owner runs it from any signed-in client; the machine's daemon drops that Space's connection and its next reconnect is refused, so it stops retrying for that Space. Revocation is per Space: the daemon keeps serving the machine's other Spaces and exits only when every paired Space has revoked it or the User stops it. The Computer stays listed as offline, and its Bots wait.
+`neha computer revoke <computer-id>` withdraws a Local Computer's access. The owner runs it from any signed-in client; the machine's daemon drops that Space's connection and its next reconnect is refused, so it stops retrying for that Space. Revocation is per Space: the daemon keeps serving the machine's other Spaces and exits only when every paired Space has revoked it or the User stops it. The Computer stays listed as offline. Its Bots keep chatting, and each Computer tool answers offline.
 
 Revocation is not deletion: the Computer record and its Workspace stay. Pair the machine again to use it, which creates a new Computer; move Bots to it with `neha bot move`.
 
@@ -490,9 +490,9 @@ The command prints the Computer the Bot now works on. The Bot's memory, its Chat
 
 Files do not move. The old Computer keeps its Workspace, so work the Bot did not deliver stays there. The new Computer gives the Bot a directory of its own inside its Workspace; the first action there creates the directory when it does not exist, and a directory that already exists keeps its files. A Bot moved to a Local Computer asks for approval on its first action there; a Hosted Computer asks nothing.
 
-A run already under way finishes on the old Computer. A run that starts after the move uses the new Computer, including a request that was still waiting in the queue.
+A run already under way finishes on the old Computer. A run that starts after the move uses the new Computer, including a request that was still waiting in the queue for a reset or for Local Standing Work.
 
-The old Computer may be offline when you move the Bot. If the new Computer is offline too, the move is still recorded, and waiting work runs when it comes back.
+The old Computer may be offline when you move the Bot. If the new Computer is offline too, the move is still recorded; a purely textual Run still answers, and its Computer tools answer offline until the new machine is back.
 
 ## While the machine is offline
 
@@ -506,7 +506,7 @@ The channel speaks version 12, and a Space accepts versions 11 and 12 during an 
 
 `neha chat send` waits up to 180 seconds for the run to end. If the run is still queued, the command stops with `the run did not end within 180s`, and the Message and its run stay in the record.
 
-When the daemon starts again with `neha computer run`, it reconnects and queued runs start. Read the Chat later for the reply; do not send the same Message again. `neha chat list` names the Chats, and `neha chat read <chat-id>` shows their Messages.
+When the daemon starts again with `neha computer run`, it reconnects; a Computer tool that was waiting for it can bind, and an already approved Local action resumes. Read the Chat later for the reply; do not send the same Message again. `neha chat list` names the Chats, and `neha chat read <chat-id>` shows their Messages.
 
 If the connection drops while an action runs, the Space records that action as unknown and fails the run. The Bot tells the Chat that it lost its Computer. The run does not resume.
 

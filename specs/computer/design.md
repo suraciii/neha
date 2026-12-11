@@ -106,7 +106,7 @@ A record written before these fields existed replays onto the Run's one Computer
 
 An Approval rule names the Computer it covers. A rule without one covers the Home Computer only. The matcher compares `(user, Bot, Computer, effect, tool, prefix, script, server)`; an Allow written on the Home Computer can never run on a granted one.
 
-The run engine resolves one target per call and binds lazily. It binds the Home Computer at start and a granted Local Computer only while its channel is up. A Hosted Grant is refused in this version, so no Worker wakes for a granted target.
+The run engine resolves one target per call and binds lazily. It binds the Home Computer on the first Computer tool and a granted Local Computer only while its channel is up. A Hosted Grant is refused in this version, so no Worker wakes for a granted target.
 
 A Run that never names a granted Computer pays no wake and no bind. An offline Local Computer is refused before a card is written; a sleeping Hosted Computer wakes only when the first Computer tool needs it.
 

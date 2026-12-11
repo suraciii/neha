@@ -2152,10 +2152,6 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             let code = DrainCode::for_refusal(&refusal);
                             let reason = compute_drain_reason(&refusal);
                             runtime.mark_draining_with_code(computer, &reason, code);
-                            crate::bot::run::fail_queued_runs_on_computer(
-                                &server, computer, &reason,
-                            )
-                            .await;
                         }
                     }
                     pass = Some(PassTrigger::Event);
@@ -2181,10 +2177,6 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             let code = DrainCode::for_refusal(&refusal);
                             let reason = compute_drain_reason(&refusal);
                             runtime.mark_draining_with_code(computer, &reason, code);
-                            crate::bot::run::fail_queued_runs_on_computer(
-                                &server, computer, &reason,
-                            )
-                            .await;
                             just_refused.insert(computer);
                             runtime.notify_demand();
                         }
@@ -2763,9 +2755,6 @@ async fn drain_computer_tick(
     always_on: bool,
     now: Instant,
 ) -> ComputerTickOutcome {
-    let reason = runtime
-        .draining_reason(computer)
-        .unwrap_or_else(|| "Hosted Compute is no longer available for this Computer".to_owned());
     let pending = server.links.pending_actions(computer);
     let expired = runtime
         .drain_deadline(computer)
@@ -2796,11 +2785,9 @@ async fn drain_computer_tick(
         // earlier stop already put the Worker down. Without always_on a later
         // start asks admission again; with always_on the demand never goes
         // away, so the drain stays until the periodic re-check allows it
-        // instead of retrying admission every second. New Runs queued behind
-        // the drained Computer end now: no create or start will ever pick them
-        // up while the policy refuses.
-        crate::bot::run::fail_queued_runs_on_computer(server, computer, &reason).await;
-        if !always_on {
+        // instead of retrying admission every second. A queued or textual Run
+        // is not failed here: the next Computer tool answers the refusal.
+        if !always_on && !runtime.has_run_demand(computer) {
             runtime.clear_draining(computer);
         }
         return ComputerTickOutcome {
@@ -2816,16 +2803,14 @@ async fn drain_computer_tick(
             skipped: false,
         };
     }
-    // The runs behind this Worker end with it: a Running one keeps its
-    // Workspace files, and a Waiting one gets a terminal answer now instead of
-    // after the next restart.
-    crate::bot::run::fail_runs_on_computer(server, computer, &reason).await;
     match supervised(computer, "stop", runtime.stop_worker(computer)).await {
         Ok(()) => {
-            // An `always_on` Computer keeps the drain after its Worker stops:
-            // clearing it here would let the next tick retry admission every
-            // second. The periodic recovery check owns that wake instead.
-            if !always_on {
+            // Keep the drain until the channel is actually gone. A Worker
+            // can acknowledge the stop while its connection is still sending
+            // an Action; clearing now would admit that Action during the
+            // shutdown window. An `always_on` Computer keeps the drain until
+            // the periodic recovery check allows it.
+            if !always_on && !runtime.has_run_demand(computer) && !server.links.online(computer) {
                 runtime.clear_draining(computer);
             }
             ComputerTickOutcome {

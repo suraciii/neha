@@ -106,7 +106,7 @@ sum(rate(neha_model_retries_total[5m])) > 1
 # Queue backlog
 max_over_time(neha_runs_queued[10m]) > 5
 
-# A Computer is offline while work waits
+# A Local Computer is offline while Local Standing Work or an approved action waits
 neha_computers_connected < 1 and neha_runs_queued > 0
 
 # Record growth over an hour

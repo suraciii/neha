@@ -32,7 +32,7 @@ A Compute session opens when a worker-backed Hosted Computer registers its chann
 
 | Awake time | Metered |
 | --- | --- |
-| A Run, a Subagent, or a Board Task on the Computer | Yes |
+| Live Run Computer demand on the Computer: a Computer tool, a Hosted Watcher check, a Watch, or a Wake | Yes |
 | A quiet Automation Watcher check, a Wake hold, or an idle countdown | Yes |
 | A User who watches a Screen or holds control, including the reconnect grace | Yes |
 | Image pulling, Worker scheduling, or a failed cold start | No |
@@ -77,9 +77,9 @@ Billing decides every entrance that can start Hosted Compute. A refusal stops th
 | Entrance | A refused entrance |
 | --- | --- |
 | A Wake or a Watch of a Hosted Computer | The Wake is refused, and the Computer panel or the command states the reason |
-| A quiet Automation Watcher check | The Firing is `skipped` with the reason, and no Worker starts |
-| A Run that starts on an awake Hosted Computer | The Run fails before its first Action, and the Bot states the reason |
-| A queued Run that would wake a Hosted Computer | The Worker does not start, and the Computer's queued and waiting Runs fail with the reason |
+| A quiet Automation Watcher check | The check starts; its Computer action answers the refusal and the Run records a failure with the reason, and no Worker starts |
+| A Run on a Hosted Computer | A purely textual turn is not refused; the first Computer tool answers the refusal and no Worker starts |
+| A queued Run that would wake a Hosted Computer | The Run still starts its Model turn; only the Computer tool that needs the Worker answers the refusal |
 | An `always_on` Hosted Computer | A refusal stops it as it stops any other Hosted Computer |
 
 A paused Deployment refuses every entrance. A Free rate passes unless the Deployment is paused or the Space is suspended.
@@ -94,9 +94,9 @@ A refusal names the amount spent, the limit, and the reset date to the Computer'
 
 A running Hosted Computer drains when its owner's limit is reached, the Space's credit is spent, the Deployment is paused, or the Space is suspended.
 
-A draining Computer refuses every new Run, Step, Action, and Watch. It stops at once when no Action is in flight and otherwise when the current Action ends, within 60 seconds.
+A draining Computer refuses every new Computer Action, Hosted Watcher Computer action, and Watch. A purely textual Run, its Steps, and its Model calls are not refused. The Computer stops at once when no Action is in flight and otherwise when the current Action ends, within 60 seconds.
 
-A stop keeps the Workspace and Files. A later Message wakes the Computer again, and the Bot works from the Workspace it kept.
+A stop keeps the Workspace and Files. The next Computer tool, Hosted Watcher check, Watch, or Wake starts it again, and the Bot works from the Workspace it kept.
 
 A Model charge that spends the last credit or reaches the owner's limit drains the same way, without waiting for the next Compute slice.
 
@@ -109,5 +109,5 @@ A rate of zero reads as Free, and a Space with no Worker capability reports no H
 ## Acceptance
 
 - A Hosted Computer under a nonzero rate records its slices and their cost, and a Free rate records the same runtime with no charge.
-- A Member whose limit is reached starts no Run, and a running Computer stops within 60 seconds while its Files stay.
+- A Member who reached the Hosted Compute limit keeps chatting; the next Computer tool is refused, and a running Computer stops within 60 seconds while its Files stay.
 - A Local Computer and a Bot with its own model key keep working while the Space's credit is zero.

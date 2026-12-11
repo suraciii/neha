@@ -919,40 +919,6 @@ impl<'a> StandingOps<'a> {
                 }
             }
         }
-        // Hosted Compute is checked for every firing, including a Watcher's
-        // quiet check that skips the Model quota: the occurrence still wakes a
-        // billed Worker, and a paused policy or an exhausted credit must not
-        // start one. The Watcher is not paused by this skip; the next firing
-        // simply checks again.
-        if let Some(quota) = &self.quota
-            && let Some(meter) = quota.compute_meter
-        {
-            let target = {
-                let state = self
-                    .state
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                state
-                    .bots
-                    .get(&work.bot)
-                    .map(|bot| bot.computer)
-                    .and_then(|computer| {
-                        state
-                            .computers
-                            .get(&computer)
-                            .filter(|view| view.kind == "hosted")
-                            .map(|view| (computer, view.owner))
-                    })
-            };
-            if let Some((_, owner)) = target
-                && let Err(refusal) = meter.check_allowed(owner, work.creator).await
-            {
-                return Ok(Admission::Skip(
-                    StandingSkipReason::QuotaExceeded,
-                    Some(crate::bot::run::compute_refusal_text(refusal, in_group)),
-                ));
-            }
-        }
         Ok(Admission::Ready)
     }
 

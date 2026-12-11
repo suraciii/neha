@@ -4623,10 +4623,10 @@ async fn an_always_on_computer_still_drains() {
 /// A Run queued on a drained, asleep `always_on` Computer ends now instead of
 /// waiting forever behind a Worker the policy refuses.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_drained_always_on_computer_fails_new_queued_runs() {
+async fn a_drained_computer_answers_a_computer_tool_without_starting() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, calls, _supervisor_task, _gates) = fake_supervisor_with(false).await;
-    let (provider, provider_task) = fake_tool_provider().await;
+    let (provider, provider_task) = fake_tool_then_text_provider().await;
     let config = WorkerConfig::for_test(
         supervisor,
         "supervisor-secret",
@@ -4712,23 +4712,28 @@ async fn a_drained_always_on_computer_fails_new_queued_runs() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let shown = loop {
         let shown = command(&mut socket, CommandCall::RunShow { run }).await;
-        if shown["status"] == json!("failed") {
+        if shown["status"] == json!("succeeded") {
             break shown;
         }
         assert!(
             Instant::now() < deadline,
-            "the queued Run stayed {:?} on a drained Computer",
+            "the textual Run did not finish on a drained Computer: {:?}",
             shown["status"]
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
+    // The Model still answered; only its Computer Action was refused, with
+    // the privacy-safe drain reason.
+    let actions = shown["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{shown:?}");
+    assert_eq!(actions[0]["status"], "failed", "{shown:?}");
     assert!(
-        shown["error"]
+        actions[0]["error"]
             .as_str()
             .is_some_and(|error| error.contains(reason) || error.contains("credit")),
-        "the failed Run did not name the drain: {shown:?}"
+        "the failed Action did not name the drain: {shown:?}"
     );
-    // The Computer must not have started a Worker to pick the Run up.
+    // The Computer must not have started a Worker to pick the Action up.
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(actions_for(&calls, computer, "start"), 1);
 
@@ -4838,15 +4843,12 @@ async fn a_draining_computer_waits_for_its_pending_action() {
 
     let reason = "the Deployment Hosted Compute credit is exhausted";
     let worker = worker_manager(&running);
+    // Hold the lifecycle lock so the test observes the Run's own drain gate,
+    // not a manager stop racing the next dispatch.
+    let lifecycle = worker.lock_lifecycle_for_test(computer).await;
     worker.mark_draining(computer, reason);
     worker.notify_demand();
-    // The grace is far away, so the in-flight Action keeps the Worker up.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        actions_for(&calls, computer, "stop"),
-        0,
-        "a draining Computer stopped with an Action in flight"
-    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let listed = command(&mut socket, CommandCall::ComputerList).await;
     assert_eq!(listed[0]["draining_reason"], json!(reason));
     assert!(
@@ -4879,8 +4881,8 @@ async fn a_draining_computer_waits_for_its_pending_action() {
     while Instant::now() < until {
         let left = until.saturating_duration_since(Instant::now());
         match tokio::time::timeout(left, next_device_frame(&mut device)).await {
-            Ok(neha_computer::channel::HostFrame::Action { .. }) => {
-                panic!("a draining Computer dispatched a second Action")
+            Ok(neha_computer::channel::HostFrame::Action { id, action, .. }) => {
+                panic!("a draining Computer dispatched a second Action {id}: {action:?}")
             }
             // Notices and heartbeats are not work; keep looking for an Action
             // until the observation window closes.
@@ -4888,15 +4890,14 @@ async fn a_draining_computer_waits_for_its_pending_action() {
             Err(_) => break,
         }
     }
-    // The downstream Run ends with the drain instead of waiting out the grace,
-    // so the Worker stops as soon as its last Action is answered.
+    // Releasing the lifecycle lock lets the manager stop the Worker and end
+    // the drain grace; the next Computer tool now answers the refusal.
+    drop(lifecycle);
     wait_for_actions(&calls, computer, "stop", 1).await;
-    let shown = command(&mut socket, CommandCall::RunShow { run }).await;
-    assert_eq!(
-        shown["status"], "failed",
-        "the drained Run did not fail: {shown:?}"
-    );
-    wait_for_drain_end(&worker, computer).await;
+    // End the Run so its demand is released and the manager may clear the
+    // drain once the channel is gone.
+    command(&mut socket, CommandCall::RunStop { run }).await;
+    let _ = worker;
     device.close(None).await.ok();
     // The close reaches the socket handler asynchronously: poll until the
     // final slice settled and `awake_since` cleared.

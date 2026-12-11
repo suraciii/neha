@@ -59,7 +59,7 @@ pub(crate) use journal::{
 };
 pub use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run};
 pub(crate) use lifecycle::{
-    compute_refusal_text, fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
+    fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
     resume_pending_with_billing, run_is_active,
 };
 #[cfg(test)]
