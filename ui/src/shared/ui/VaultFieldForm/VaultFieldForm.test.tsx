@@ -86,6 +86,9 @@ describe("VaultFieldForm", () => {
     const textarea = control<HTMLTextAreaElement>(screen.container, "vault-field-private_key");
     expect(textarea.tagName).toBe("TEXTAREA");
     expect(textarea.classList.contains("vault-field__mono")).toBe(true);
+    // A pasted secret is not a word the browser offers to remember or spell.
+    expect(textarea.getAttribute("autocomplete")).toBe("off");
+    expect(textarea.getAttribute("spellcheck")).toBe("false");
 
     const picker = control<HTMLInputElement>(screen.container, "vault-field-private_key-file");
     flush(() =>
@@ -149,7 +152,13 @@ describe("VaultFieldForm", () => {
       Array.from(grid?.querySelectorAll(".vault-field__title") ?? []).map((label) =>
         label.textContent?.trim(),
       ),
-    ).toEqual(["Site", "Username", "Password", "Remember this login"]);
+    ).toEqual(["Site", "Username", "Password"]);
+    // A boolean field's switch row is its one label; the form adds no second.
+    const boolean = control<HTMLInputElement>(screen.container, "vault-field-remember");
+    const booleanField = boolean.closest(".vault-field");
+    expect(booleanField?.querySelectorAll(".field__label")).toHaveLength(0);
+    const titles = (booleanField?.textContent ?? "").match(/Remember this login/g) ?? [];
+    expect(titles).toHaveLength(1);
   });
 
   it("says the controls and the file action in the reader's language", async () => {

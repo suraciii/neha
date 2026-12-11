@@ -32,15 +32,26 @@ export default function ReplaceSecretDialog(props: {
   const [clear, setClear] = createSignal<Record<string, boolean>>({});
   const [error, setError] = createSignal<string | null>(null);
   const secretSchema = () => entrySchemaSide(props.entry, true);
+  // An entry whose sealed value cannot be opened is repaired rather than
+  // patched: the Space holds no secret to merge over, so the form names every
+  // required secret and offers no partial clear.
+  const unreadable = () => props.entry.readable === false;
   const optionalSecrets = () => {
     const schema = secretSchema();
-    if (!schema) return [];
+    if (!schema || unreadable()) return [];
     return schema.fields.filter((field) => !schema.required.includes(field.key));
   };
 
   function ready(): boolean {
     if (props.busy) return false;
-    if (secretSchema() === null) return value() !== "";
+    const schema = secretSchema();
+    if (schema === null) return value() !== "";
+    if (unreadable()) {
+      // A repair needs a secret to seal and every field the schema requires.
+      const drafts = secrets();
+      if (!Object.values(drafts).some((draft) => draft !== "")) return false;
+      return schema.required.every((key) => (drafts[key] ?? "") !== "");
+    }
     return (
       Object.values(secrets()).some((draft) => draft !== "") || Object.values(clear()).some(Boolean)
     );
@@ -62,8 +73,10 @@ export default function ReplaceSecretDialog(props: {
         if (draft !== undefined && draft !== "") next[field.key] = draft;
       }
       // An explicit clear wins over text typed into the same field.
-      for (const [key, cleared] of Object.entries(clear())) {
-        if (cleared) next[key] = "";
+      if (!unreadable()) {
+        for (const [key, cleared] of Object.entries(clear())) {
+          if (cleared) next[key] = "";
+        }
       }
       change = { secrets: next };
     }
@@ -89,6 +102,11 @@ export default function ReplaceSecretDialog(props: {
           <span class="chip">{props.entry.label}</span>
         </div>
         <p class="panel__note">{t("vault.replace.note")}</p>
+        <Show when={unreadable()}>
+          <p class="field__hint" role="status">
+            {t("vault.replace.unreadable")}
+          </p>
+        </Show>
 
         <Show
           when={secretSchema()}

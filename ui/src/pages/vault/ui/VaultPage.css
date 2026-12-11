@@ -597,30 +597,6 @@
       margin-inline-start: 0;
     }
 
-    .vault-conflict {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--sp-3);
-      padding: 10px var(--sp-3);
-      border: 1px solid var(--attention-line);
-      border-radius: var(--r-md);
-      background: var(--attention-soft);
-    }
-
-    .vault-conflict__text {
-      flex: 1;
-      min-width: 0;
-      margin: 0;
-      color: var(--attention);
-      font-size: var(--text-sm);
-      line-height: 1.45;
-    }
-
-    .vault-conflict .btn {
-      flex: none;
-    }
-
     .vault-form__replace {
       align-items: flex-start;
     }

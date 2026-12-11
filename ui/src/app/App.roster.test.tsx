@@ -618,7 +618,9 @@ describe("App roster", () => {
       declined: true,
     }));
     record("neha.vault.declined", { request: "v-r2", run: "r2", chat: "h2", bot: "b2" });
-    await waitFor(() => expect(rowState(view, "Quill")).toBe(""));
+    // The decline releases the Run rather than failing it, so the row stops
+    // naming the wait and follows the work that resumed.
+    await waitFor(() => expect(rowState(view, "Quill")).toBe("Working"));
   });
 
   it("leaves no attention destination in the shell", async () => {

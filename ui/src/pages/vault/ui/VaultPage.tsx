@@ -7,17 +7,12 @@ import type { Accessor } from "solid-js";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Bot, Commands, VaultEntry, VaultSet, VaultUpdate } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { vaultTemplateLabel } from "@/shared/lib/vault";
+import { vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
 import { Input, Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import {
-  vaultBotsLabel,
-  vaultLastUsedLabel,
-  vaultShownValues,
-  vaultVariableHint,
-} from "../model/display";
+import { vaultBotsLabel, vaultLastUsedLabel, vaultVariableHint } from "../model/display";
 import { VAULT_TEMPLATES } from "../model/templates";
 import { createVaultWorkspace, type VaultReadStatus } from "../model/workspace";
 import CreateCredentialDialog from "./CreateCredentialDialog";
@@ -247,6 +242,9 @@ export default function VaultPage(props: VaultPageProps) {
   function loadLatestAccess() {
     const current = dialog();
     if (current === null || current.kind !== "edit") return;
+    // The refusal is answered once the latest access is loaded, so the error
+    // strip and the conflict card leave with the draft the User keeps.
+    workspace.clearError();
     setLatestEntry(entries().find((entry) => entry.entry === current.entry) ?? null);
   }
 

@@ -342,4 +342,30 @@ describe("ThreadView Subagent panel", () => {
     expect(view.container.textContent).not.toContain("Other key");
     expect(element(view.container, ".credential .approval__source").textContent).toContain("Scout");
   });
+
+  it("names a waiting credential in the Thread header", async () => {
+    const view = threadView({
+      credentials: [
+        {
+          request: "v1",
+          run: "sub1",
+          chat: "g1",
+          bot: "b1",
+          kind: "secret",
+          name: "site-key",
+          label: "Site key",
+          purpose: "Sign in to the site.",
+          saved: false,
+          declined: false,
+        },
+      ],
+    });
+
+    // The Thread's Card asks the User for a value, so its header names the
+    // wait even while the Thread's own projection still reads idle.
+    await waitFor(() => expect(view.container.querySelector(".credential")).toBeTruthy());
+    const status = element(view.container, ".thread-view__status");
+    expect(status.classList.contains("thread-view__status--attention")).toBe(true);
+    expect(status.textContent).toBe("Waiting");
+  });
 });

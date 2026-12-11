@@ -88,20 +88,24 @@ function VaultField(props: VaultFieldProps) {
 
   return (
     <div class="field vault-field">
-      <span class="field__label">
-        <span class="vault-field__title">{props.spec.title}</span>
-        <Show when={secret()}>
-          <span class="vault-field__seal" title={t("vault.field.secretTitle")}>
-            <Icon name="lock" size="sm" />
-            <span class="vault-field__sr">{t("vault.field.secretTitle")}</span>
-          </span>
-        </Show>
-        <Show when={props.required}>
-          <span class="vault-field__required" aria-hidden="true">
-            *
-          </span>
-        </Show>
-      </span>
+      {/* A boolean field is a switch row whose own label is the title, so the
+          outer label would name it twice. */}
+      <Show when={props.spec.type !== "boolean"}>
+        <span class="field__label">
+          <span class="vault-field__title">{props.spec.title}</span>
+          <Show when={secret()}>
+            <span class="vault-field__seal" title={t("vault.field.secretTitle")}>
+              <Icon name="lock" size="sm" />
+              <span class="vault-field__sr">{t("vault.field.secretTitle")}</span>
+            </span>
+          </Show>
+          <Show when={props.required}>
+            <span class="vault-field__required" aria-hidden="true">
+              *
+            </span>
+          </Show>
+        </span>
+      </Show>
       <Show
         when={props.spec.type === "boolean"}
         fallback={
@@ -133,6 +137,8 @@ function VaultField(props: VaultFieldProps) {
                   class="vault-field__mono"
                   rows={6}
                   value={secret() ? props.secretValue : typedValue()}
+                  autocomplete="off"
+                  spellcheck={false}
                   disabled={props.disabled}
                   ariaLabel={ariaLabel()}
                   ariaRequired={props.required}

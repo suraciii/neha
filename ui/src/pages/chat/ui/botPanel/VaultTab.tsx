@@ -13,7 +13,7 @@ import { ProtocolError } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
-import { vaultTemplateLabel } from "@/shared/lib/vault";
+import { vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import "./VaultTab.css";
@@ -82,14 +82,6 @@ function lastUsedLabel(entry: VaultEntry): string | null {
   return lastUsed.bot_name == null
     ? t("vault.row.lastUsed.unnamed", { time })
     : t("vault.row.lastUsed", { time, name: lastUsed.bot_name });
-}
-
-// The non-secret values a structured entry carries, as the reader may see
-// them. A write-only field never reaches this listing at all.
-function publicValues(entry: VaultEntry): Array<[string, string]> {
-  return Object.entries(entry.values ?? {})
-    .filter(([, value]) => value !== null && value !== undefined && value !== "")
-    .map(([key, value]) => [key, String(value)]);
 }
 
 export default function VaultTab(props: VaultTabProps) {
@@ -218,8 +210,13 @@ export default function VaultTab(props: VaultTabProps) {
     const removing = armed();
     if (
       removing !== null &&
-      !next.some((entry) => entry.entry === removing && entry.bots !== "all")
+      !next.some(
+        (entry) =>
+          entry.entry === removing && entry.bots !== "all" && mayUse(entry, props.bot().id),
+      )
     ) {
+      // The row that armed the removal is gone: another client revoked this
+      // Bot, so the confirmation no longer names an action the reader started.
       setArmed(null);
     }
   }
@@ -257,7 +254,7 @@ export default function VaultTab(props: VaultTabProps) {
         // overwriting it.
         expected_bots: entry.bots,
       });
-      setNote(t("chat.credential.granted"));
+      setNote(t("vault.panel.note.granted"));
       await reread();
     } catch (reason) {
       setGrantError(writeRefusal(reason));
@@ -292,7 +289,7 @@ export default function VaultTab(props: VaultTabProps) {
         expected_bots: entry.bots,
       });
       setArmed(null);
-      setNote(t("settingsGrants.revoke.done"));
+      setNote(t("vault.panel.note.revoked"));
       await reread();
     } catch (reason) {
       setRevokeErrors((errors) => ({ ...errors, [entry.entry]: writeRefusal(reason) }));
@@ -424,11 +421,11 @@ export default function VaultTab(props: VaultTabProps) {
               }}
             >
               <label class="field bot-vault__choose">
-                <span class="field__label">{t("chat.credential.choose")}</span>
+                <span class="field__label">{t("vault.panel.grant.choose")}</span>
                 <select
                   class="input"
                   name="vault_grant"
-                  aria-label={t("chat.credential.choose")}
+                  aria-label={t("vault.panel.grant.choose")}
                   disabled={writing() !== null}
                   value={selected()}
                   onChange={(event) => {
@@ -456,13 +453,13 @@ export default function VaultTab(props: VaultTabProps) {
                 aria-label={
                   selectedEntry() === undefined
                     ? undefined
-                    : t("settingsGrants.grant.label", {
+                    : t("vault.panel.grant.label", {
                         name: props.bot().name,
-                        computer: selectedEntry()?.label ?? "",
+                        entry: selectedEntry()?.label ?? "",
                       })
                 }
               >
-                {writing() === selected() ? t("common.working") : t("common.add")}
+                {writing() === selected() ? t("common.working") : t("vault.panel.grant.action")}
               </button>
             </form>
             <Show when={grantError()}>
@@ -475,7 +472,7 @@ export default function VaultTab(props: VaultTabProps) {
           </Show>
 
           <div class="bot-vault__group">
-            <h3 class="bot-section__sub">{t("settingsGrants.granted")}</h3>
+            <h3 class="bot-section__sub">{t("vault.panel.granted")}</h3>
             <Show
               when={allowed().length > 0}
               fallback={<p class="rows__empty">{t("vault.field.bots.none")}</p>}
@@ -487,7 +484,7 @@ export default function VaultTab(props: VaultTabProps) {
                       <div class="row__text">
                         <span class="row__name">{entry.label}</span>
                         <span class="row__meta">
-                          {entry.name} · {templateLabel(entry)}
+                          <code class="mono">{entry.name}</code> · {templateLabel(entry)}
                           <Show when={lastUsedLabel(entry)}>
                             {(lastUsed) => <> · {lastUsed()}</>}
                           </Show>
@@ -495,20 +492,23 @@ export default function VaultTab(props: VaultTabProps) {
                         <Show when={entry.hint}>
                           <span class="row__meta">{entry.hint}</span>
                         </Show>
-                        <Show when={publicValues(entry).length > 0}>
+                        <Show when={vaultShownValues(entry).length > 0}>
                           <span class="row__meta bot-vault__meta">
-                            <For each={publicValues(entry)}>
-                              {(pair) => (
-                                <span class="bot-vault__value">
-                                  {pair[0]}: {pair[1]}
+                            <For each={vaultShownValues(entry)}>
+                              {(value) => (
+                                <span
+                                  class="bot-vault__value"
+                                  title={`${value.title}: ${value.text}`}
+                                >
+                                  {value.title}: {value.text}
                                 </span>
                               )}
                             </For>
                           </span>
                         </Show>
-                        <Show when={entry.variables.length > 0}>
+                        <Show when={(entry.variables ?? []).length > 0}>
                           <span class="row__meta bot-vault__meta">
-                            <For each={entry.variables}>
+                            <For each={entry.variables ?? []}>
                               {(variable) => (
                                 <span class="bot-vault__variable">
                                   <Icon name={variable.file ? "file" : "terminal"} size="sm" />
@@ -554,17 +554,15 @@ export default function VaultTab(props: VaultTabProps) {
                         <div class="row__actions">
                           <InlineConfirm
                             armed={armed() === entry.entry}
-                            label={t("group.members.revoke")}
-                            ariaLabel={t("settingsGrants.revoke.label", {
+                            label={t("vault.panel.revoke")}
+                            ariaLabel={t("vault.panel.revoke.label", {
                               name: props.bot().name,
-                              computer: entry.label,
+                              entry: entry.label,
                             })}
-                            confirmLabel={t("group.members.revokeBot", {
+                            confirmLabel={t("vault.panel.revoke.confirm")}
+                            hint={t("vault.panel.revoke.label", {
                               name: props.bot().name,
-                            })}
-                            hint={t("settingsGrants.revoke.label", {
-                              name: props.bot().name,
-                              computer: entry.label,
+                              entry: entry.label,
                             })}
                             disabled={writing() !== null && writing() !== entry.entry}
                             onArm={() => {

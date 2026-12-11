@@ -192,7 +192,10 @@ impl VaultSaved {
     /// Checks the parts of one entry that its fields alone decide.
     ///
     /// The projection checks the rest: that the owner exists, that a request it
-    /// answers waits, and that no entry repeats.
+    /// answers waits, and that no entry repeats. The public values are checked
+    /// the way a record written before required strings were non-empty decodes,
+    /// so an older empty value replays; a command write checks the stricter
+    /// rule before it builds this event.
     pub fn validate(&self) -> Result<(), EventDataError> {
         vault::check_kind_usable(self.kind)?;
         vault::check_name(&self.name)?;
@@ -234,7 +237,7 @@ impl VaultSaved {
                         "a Vault entry without a schema holds no public values".to_owned(),
                     )
                 })?;
-            schema.check_public_save(values)?;
+            schema.check_public_save_legacy(values)?;
         }
         if self.ephemeral_run.is_some() && self.request.is_none() {
             return Err(EventDataError::Data(

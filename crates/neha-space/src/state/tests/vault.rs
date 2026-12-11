@@ -127,53 +127,78 @@ fn a_vault_request_names_its_run_and_what_it_replaces() {
     let requested = |run: Id, request: Id, replace: Option<Id>| {
         vault_requested(request, run, chat, bot, owner, "site-api-key", replace)
     };
-    // A request that names a taken name without replacing it, or replaces
-    // an entry its owner does not hold, is refused.
-    assert!(
-        state
-            .apply(&acted_event(
-                EventKind::VaultRequested,
-                Author::Bot(bot),
-                owner,
-                requested(run, request, None),
-                7,
-            ))
-            .is_err(),
-        "the name is taken"
+    // A taken name without a replacement is a reuse or a one-off candidate, not
+    // a refusal: the request applies, the run waits, and the event records that
+    // it replaces nothing.
+    let applied = acted_event(
+        EventKind::VaultRequested,
+        Author::Bot(bot),
+        owner,
+        requested(run, request, None),
+        7,
     );
+    state.apply(&applied).unwrap();
+    let view = state
+        .vault_requests
+        .get(&request)
+        .expect("the recorded request");
+    assert_eq!(view.replace, None);
+    assert!(view.pending());
+    assert_eq!(state.runs[&run].status, RunStatus::Waiting);
+    assert_eq!(state.runs[&run].vault_request, Some(request));
+    assert_eq!(applied.data["replace"], serde_json::Value::Null);
+    // A request that replaces an entry its owner does not hold is refused.
     assert!(
         state
             .apply(&acted_event(
                 EventKind::VaultRequested,
                 Author::Bot(bot),
                 owner,
-                requested(run, request, Some(Id::new())),
+                vault_requested(
+                    Id::new(),
+                    other_run,
+                    chat,
+                    bot,
+                    owner,
+                    "site-api-key",
+                    Some(Id::new()),
+                ),
                 8,
             ))
             .is_err(),
         "the replacement names another entry"
     );
-    // The same request twice, a request from another Bot, and a request
-    // that names a run another Bot works are refused too.
-    assert!(
-        state
-            .apply(&acted_event(
-                EventKind::VaultRequested,
-                Author::Bot(bot),
-                owner,
-                requested(run, request, Some(existing)),
-                9,
-            ))
-            .is_ok()
+    // An explicit replace names the entry it replaces, and that run waits too.
+    let explicit = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            owner,
+            requested(other_run, explicit, Some(existing)),
+            9,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.vault_requests[&explicit].replace,
+        Some(existing),
+        "an explicit replace names the entry"
     );
+    assert_eq!(state.runs[&other_run].status, RunStatus::Waiting);
+    assert_eq!(state.runs[&other_run].vault_request, Some(explicit));
+
+    // A recorded request is not recorded twice, and only the run's Bot, acting
+    // for its User, writes one.
+    let run_three = Id::new();
+    queue_run(&mut state, owner, bot, chat, run_three, 10);
     assert!(
         state
             .apply(&acted_event(
                 EventKind::VaultRequested,
                 Author::Bot(bot),
                 owner,
-                requested(run, request, Some(existing)),
-                10,
+                requested(run_three, request, None),
+                11,
             ))
             .is_err(),
         "a request is recorded once"
@@ -184,8 +209,8 @@ fn a_vault_request_names_its_run_and_what_it_replaces() {
                 EventKind::VaultRequested,
                 Author::Bot(Id::new()),
                 owner,
-                requested(other_run, Id::new(), Some(existing)),
-                11,
+                requested(run_three, Id::new(), None),
+                12,
             ))
             .is_err(),
         "another Bot writes no request of this run"
@@ -196,17 +221,17 @@ fn a_vault_request_names_its_run_and_what_it_replaces() {
                 EventKind::VaultRequested,
                 Author::Bot(bot),
                 Id::new(),
-                vault_requested(Id::new(), other_run, chat, bot, owner, "other-key", None,),
-                12,
+                vault_requested(Id::new(), run_three, chat, bot, owner, "other-key", None),
+                13,
             ))
             .is_err(),
         "the request names the User the run acts for"
     );
-    assert_eq!(state.vault_requests.len(), 1);
-    assert_eq!(state.runs[&other_run].status, RunStatus::Queued);
+    assert_eq!(state.vault_requests.len(), 2);
+    assert_eq!(state.runs[&run_three].status, RunStatus::Queued);
 
-    // Saving over the taken name without the replacement is refused, and
-    // so is a save that does not keep what its request asked for.
+    // Saving a persistent entry over the taken name without the replacement is
+    // refused, and so is a save that does not keep what its request asked for.
     let new = Id::new();
     assert!(
         state
@@ -222,16 +247,17 @@ fn a_vault_request_names_its_run_and_what_it_replaces() {
                     Some(request),
                     None
                 ),
-                13,
+                14,
             ))
-            .is_err()
+            .is_err(),
+        "a persistent save may not repeat a name without replacing it"
     );
     let mut wrong_kind = vault_saved(
         new,
         owner,
         "site-api-key",
         VaultBots::All,
-        Some(request),
+        Some(explicit),
         Some(existing),
     );
     wrong_kind["kind"] = serde_json::json!("key");
@@ -242,7 +268,7 @@ fn a_vault_request_names_its_run_and_what_it_replaces() {
                 Author::User(owner),
                 owner,
                 wrong_kind,
-                14,
+                15,
             ))
             .is_err(),
         "a save keeps the kind its request asked for"
@@ -258,10 +284,10 @@ fn a_vault_request_names_its_run_and_what_it_replaces() {
                 owner,
                 "site-api-key",
                 VaultBots::All,
-                Some(request),
+                Some(explicit),
                 Some(existing),
             ),
-            15,
+            16,
         ))
         .unwrap();
     assert!(

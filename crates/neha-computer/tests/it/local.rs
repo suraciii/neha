@@ -1926,7 +1926,7 @@ fn a_granted_sandbox_mounts_a_minimal_rootfs() {
         &[],
         std::slice::from_ref(&protected),
         std::slice::from_ref(&toolchain),
-        &[(std::ffi::OsString::from("/proc/self/fd/9"), grant.clone())],
+        &[(9, grant.clone())],
         &[],
     );
     let shown: Vec<String> = arguments
@@ -1965,7 +1965,7 @@ fn a_granted_sandbox_mounts_a_minimal_rootfs() {
         .unwrap();
     assert_eq!(
         shown[grant_at - 2..grant_at],
-        ["--ro-bind", "/proc/self/fd/9"],
+        ["--ro-bind-fd", "9"],
         "{shown:?}"
     );
     let protected_text = protected.to_string_lossy().into_owned();
@@ -2117,7 +2117,7 @@ fn a_protected_store_inside_a_granted_root_is_still_covered() {
         std::slice::from_ref(&protected),
         &[],
         &[],
-        &[(std::ffi::OsString::from("/proc/self/fd/9"), grant.clone())],
+        &[(9, grant.clone())],
     );
     let shown: Vec<String> = arguments
         .iter()
@@ -3932,6 +3932,50 @@ exit 0
         "the script ran without its verified mount"
     );
     assert!(!folder.join(".neha").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bubblewrap_without_descriptor_mounts_refuses_a_machine() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let bwrap = directory.path().join("bwrap");
+    // A bubblewrap older than 0.10: it starts and mounts by path, but it does
+    // not know the options that bind a granted folder by descriptor.
+    std::fs::write(
+        &bwrap,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+    printf 'bubblewrap 0.9.0\n'
+    exit 0
+fi
+for argument in "$@"; do
+    case "$argument" in
+        --bind-fd|--ro-bind-fd)
+            printf 'bwrap: Unknown option %s\n' "$argument" >&2
+            exit 1
+            ;;
+    esac
+done
+exit 0
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&bwrap, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = machine_with_written_bwrap(directory.path().join("bot"), bwrap)
+        .err()
+        .expect("a bwrap without descriptor mounts must refuse the machine");
+    assert!(matches!(error, RuntimeError::NoSandbox(_)), "{error}");
+    assert!(
+        error.to_string().contains("--bind-fd"),
+        "the failure names the missing option: {error}"
+    );
+    assert!(
+        error.to_string().contains("descriptor"),
+        "the failure says what capability is missing: {error}"
+    );
 }
 
 #[tokio::test]
