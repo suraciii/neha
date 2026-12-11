@@ -1105,6 +1105,18 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         // frame; a repeated acknowledgement needs no work. Cancel is handled
         // out of band by the reader.
         HostFrame::Welcome | HostFrame::Cancel { .. } => DeviceFrame::Pong,
+        // Managed process sessions are answered by their own tasks beside the
+        // reader, so a process frame that reaches the serial worker is a
+        // support question, not an action.
+        HostFrame::ProcessStart { id, .. }
+        | HostFrame::ProcessRead { id, .. }
+        | HostFrame::ProcessWrite { id, .. }
+        | HostFrame::ProcessStop { id, .. }
+        | HostFrame::ProcessList { id, .. } => DeviceFrame::Failed {
+            id,
+            message: "managed process sessions are not supported by this Computer".to_owned(),
+        },
+        HostFrame::ProcessStopRun { .. } => DeviceFrame::Pong,
         HostFrame::Action {
             id,
             bot,

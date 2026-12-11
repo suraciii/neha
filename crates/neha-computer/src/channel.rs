@@ -35,8 +35,12 @@ use neha::folder::PathStyle;
 /// file: the Computer writes each pair to a `0600` file and sets its variable
 /// to that path. A Space accepts version 13 and version 12 during a rolling
 /// upgrade, sends no `Cancel` frame to a version 11 Computer, and sends no
-/// secret file to one either.
-pub const CHANNEL_VERSION: u32 = 13;
+/// secret file to one either. Version 14 adds the managed process and PTY
+/// session frames: the Space starts one, reads its output by cursor, writes its
+/// input, stops it, lists the sessions of a Run, and ends a whole Run's
+/// sessions. A Space accepts version 14 and version 13 during a rolling
+/// upgrade and never sends a process frame to a version 13 Computer.
+pub const CHANNEL_VERSION: u32 = 14;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -53,7 +57,28 @@ pub const CANCEL_VERSION: u32 = 12;
 /// a Computer that already understands it.
 pub const SECRET_FILES_VERSION: u32 = 13;
 
+/// The channel version that first carries the managed process session frames.
+///
+/// A Space sends no `Process*` frame to a Computer that speaks an older
+/// version: that daemon would refuse the unknown frame and drop the whole
+/// channel. This stays its own number so the next bump does not start dropping
+/// a process frame a Computer already understands.
+pub const PROCESS_VERSION: u32 = 14;
+
 pub use neha::record::PlatformPermission;
+
+/// A signal one process session write delivers instead of text input.
+///
+/// A terminal session sends the control character the terminal already uses
+/// for the signal; a pipe session signals the process group directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessSignal {
+    /// Interrupt whatever the session runs now.
+    Interrupt,
+    /// Deliver end-of-file to the session's input.
+    Eof,
+}
 
 /// The largest frame either end accepts, 64 MiB.
 pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -224,6 +249,113 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "AccessFrame::is_default")]
         access: AccessFrame,
     },
+    /// Starts one managed process or PTY session.
+    ///
+    /// The session outlives this answer: its output is read by cursor with
+    /// [`HostFrame::ProcessRead`], its input arrives with
+    /// [`HostFrame::ProcessWrite`], and its whole process tree ends when the
+    /// process exits, on [`HostFrame::ProcessStop`], when its Run ends with
+    /// [`HostFrame::ProcessStopRun`], or when this channel closes. It runs
+    /// under the same Workspace and access fence as `shell`.
+    ProcessStart {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The Bot whose folder and access the session uses.
+        bot: String,
+        /// The Run that owns the session.
+        run: String,
+        /// The command line to run.
+        command: String,
+        /// Whether the session gets a pseudo-terminal instead of pipes.
+        ///
+        /// A terminal session combines stdout and stderr on one stream; a pipe
+        /// session keeps them separate.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pty: bool,
+        /// The directory this run works in; absent means the Bot's folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_dir: Option<String>,
+        /// The owner-granted write access this run carries.
+        #[serde(default, skip_serializing_if = "AccessFrame::is_default")]
+        access: AccessFrame,
+        /// Environment entries the session adds to its command.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        env: Vec<(String, String)>,
+        /// File credentials the session adds to its command, as an action's
+        /// `secret_files` do.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        secret_files: Vec<(String, String)>,
+        /// How long the answer may wait for the first output, in milliseconds.
+        #[serde(default)]
+        wait_ms: u64,
+    },
+    /// Reads one session's output from two cursors.
+    ProcessRead {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The Bot whose session this is.
+        bot: String,
+        /// The Run that owns the session.
+        run: String,
+        /// The session the start answer named.
+        session: String,
+        /// The first stdout byte the caller has not seen.
+        #[serde(default)]
+        stdout_cursor: u64,
+        /// The first stderr byte the caller has not seen.
+        #[serde(default)]
+        stderr_cursor: u64,
+        /// How long the answer may wait for output or the session's end.
+        #[serde(default)]
+        wait_ms: u64,
+    },
+    /// Writes text, or one signal, into a session.
+    ProcessWrite {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The Bot whose session this is.
+        bot: String,
+        /// The Run that owns the session.
+        run: String,
+        /// The session to write to.
+        session: String,
+        /// The text to write, when this write delivers text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        /// The signal to deliver, when this write delivers one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<ProcessSignal>,
+    },
+    /// Stops one session and its whole process tree.
+    ProcessStop {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The Bot whose session this is.
+        bot: String,
+        /// The Run that owns the session.
+        run: String,
+        /// The session to stop.
+        session: String,
+    },
+    /// Lists the sessions one Run owns on this Computer.
+    ProcessList {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The Bot whose sessions these are.
+        bot: String,
+        /// The Run whose sessions these are.
+        run: String,
+    },
+    /// Ends every session one Run owns on this Computer.
+    ///
+    /// The Space sends it after the Run ended, so a session cannot outlive the
+    /// Run that owns it. A Computer with no such session answers nothing.
+    ProcessStopRun {
+        /// The Bot whose sessions these are.
+        bot: String,
+        /// The Run whose sessions these are.
+        run: String,
+    },
     /// Asks this Computer to serve one Bot's screen to one viewer.
     ///
     /// The Computer answers on its own screen connection, not on this channel:
@@ -303,10 +435,18 @@ impl HostFrame {
     #[must_use]
     pub fn request_id(&self) -> Option<u64> {
         match self {
-            Self::Action { id, .. } | Self::Read { id, .. } | Self::Write { id, .. } => Some(*id),
+            Self::Action { id, .. }
+            | Self::Read { id, .. }
+            | Self::Write { id, .. }
+            | Self::ProcessStart { id, .. }
+            | Self::ProcessRead { id, .. }
+            | Self::ProcessWrite { id, .. }
+            | Self::ProcessStop { id, .. }
+            | Self::ProcessList { id, .. } => Some(*id),
             Self::Welcome
             | Self::QueryPermissions
             | Self::Cancel { .. }
+            | Self::ProcessStopRun { .. }
             | Self::ScreenOpen { .. }
             | Self::ScreenClose { .. }
             | Self::ControlMode { .. }
@@ -633,7 +773,7 @@ mod tests {
 
     use super::{
         CANCEL_VERSION, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
-        MAX_CHANNEL_FRAME_BYTES, WireAction, WirePicture,
+        MAX_CHANNEL_FRAME_BYTES, PROCESS_VERSION, ProcessSignal, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
 
@@ -642,10 +782,12 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_thirteen_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 13);
+    fn the_channel_is_pinned_to_version_fourteen_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 14);
         assert_eq!(CANCEL_VERSION, 12);
+        assert_eq!(PROCESS_VERSION, 14);
         const { assert!(CANCEL_VERSION < CHANNEL_VERSION) };
+        const { assert!(PROCESS_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 
@@ -1093,6 +1235,123 @@ mod tests {
                         },
                     },
                 }),
+            ),
+            (
+                HostFrame::ProcessStart {
+                    id: 31,
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    command: "npm run dev".to_owned(),
+                    pty: true,
+                    working_dir: Some("/data/app".to_owned()),
+                    access: super::AccessFrame::default(),
+                    env: vec![("TERM".to_owned(), "xterm-256color".to_owned())],
+                    secret_files: Vec::new(),
+                    wait_ms: 250,
+                },
+                json!({
+                    "type": "process_start",
+                    "id": 31,
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "command": "npm run dev",
+                    "pty": true,
+                    "working_dir": "/data/app",
+                    "env": [["TERM", "xterm-256color"]],
+                    "wait_ms": 250,
+                }),
+            ),
+            (
+                HostFrame::ProcessRead {
+                    id: 32,
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    stdout_cursor: 40,
+                    stderr_cursor: 0,
+                    wait_ms: 1000,
+                },
+                json!({
+                    "type": "process_read",
+                    "id": 32,
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "session": "session-1",
+                    "stdout_cursor": 40,
+                    "stderr_cursor": 0,
+                    "wait_ms": 1000,
+                }),
+            ),
+            (
+                HostFrame::ProcessWrite {
+                    id: 33,
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    input: Some("yes\n".to_owned()),
+                    signal: None,
+                },
+                json!({
+                    "type": "process_write",
+                    "id": 33,
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "session": "session-1",
+                    "input": "yes\n",
+                }),
+            ),
+            (
+                HostFrame::ProcessWrite {
+                    id: 34,
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    input: None,
+                    signal: Some(ProcessSignal::Interrupt),
+                },
+                json!({
+                    "type": "process_write",
+                    "id": 34,
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "session": "session-1",
+                    "signal": "interrupt",
+                }),
+            ),
+            (
+                HostFrame::ProcessStop {
+                    id: 35,
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    session: "session-1".to_owned(),
+                },
+                json!({
+                    "type": "process_stop",
+                    "id": 35,
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "session": "session-1",
+                }),
+            ),
+            (
+                HostFrame::ProcessList {
+                    id: 36,
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                },
+                json!({
+                    "type": "process_list",
+                    "id": 36,
+                    "bot": "bot-1",
+                    "run": "run-1",
+                }),
+            ),
+            (
+                HostFrame::ProcessStopRun {
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                },
+                json!({ "type": "process_stop_run", "bot": "bot-1", "run": "run-1" }),
             ),
             (HostFrame::Ping, json!({ "type": "ping" })),
         ];
