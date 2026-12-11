@@ -293,9 +293,10 @@ recipient address nor a token.
 When a code or invitation email fails, the deployment logs one structured
 `hosting.email.failed` event. `purpose` names the kind of message, `status` is
 the gateway's HTTP status (`0` when no answer arrived), `detail` is the
-sanitized response fragment or the transport error when no answer
-arrived, and `recipient_domain` is the part after the `@`,
-never the full address. The deployment retries once after 300 ms on a transport
+gateway's own error name and message or the transport error, and
+`recipient_domain` is the part after the `@`, never the full address. An answer
+that is not JSON contributes no text, and the request's recipient, token, and
+code are removed from the detail. The deployment retries once after 300 ms on a transport
 error or a 5xx answer; a 4xx answer is terminal.
 
 In a Cluster deployment, these variables live on the `neha-host` Deployment,

@@ -336,7 +336,7 @@ Every client reads `GET /api/host/config` for Deployment capabilities. The clien
 | `address_mode` | `single_origin` or `subdomain` |
 | `require_email` | Whether Hosted email is the required Account identifier |
 | `email_delivery` | Whether the Deployment can send verification and reset codes |
-| `initial_credit_enabled` | Whether verifying an email also unlocks the Deployment's one-time initial credit |
+| `initial_credit_enabled` | Whether the Deployment's configured one-time initial credit is nonzero; verification unlocks it when email delivery is configured |
 | `passkey_enabled` | Whether the authentication origin supports passkey ceremonies |
 | `default_space_id` | The default Space identifier, or `null` when none exists |
 | `space_name` | The default Space's readable name, when one exists |

@@ -134,11 +134,11 @@ pub(crate) async fn deliver(
             Ok(response) if response.status().is_success() => return Ok(()),
             Ok(response) => {
                 let status = response.status().as_u16();
-                let fragment = error_fragment(response).await;
-                let detail = if fragment.is_empty() {
+                let summary = provider_summary(response).await;
+                let detail = if summary.is_empty() {
                     format!("mail gateway returned HTTP {status}")
                 } else {
-                    format!("mail gateway returned HTTP {status}: {fragment}")
+                    format!("mail gateway returned HTTP {status}: {summary}")
                 };
                 MailFailure::Status {
                     status,
@@ -182,20 +182,28 @@ fn recipient_domain(to: &str) -> &str {
     to.rsplit_once('@').map_or("", |(_, domain)| domain)
 }
 
-/// Removes the request's secrets from a diagnostic, so an upstream body that
-/// echoes what it refused leaves only the status and a scrubbed summary.
+/// Removes the request's secrets from a diagnostic, longest first so a token
+/// that contains the code cannot leave the token's tail behind.
 pub(crate) fn redact_secrets(
     detail: &str,
     to: &str,
     code: Option<&str>,
     token: Option<&str>,
 ) -> String {
-    let mut detail = redact_case_insensitive(detail, to, "[recipient]");
-    if let Some(code) = code.filter(|code| code.len() >= 6) {
-        detail = detail.replace(code, "[code]");
+    let mut secrets: Vec<(&str, &str)> = Vec::new();
+    if let Some(token) = token.filter(|token| token.len() >= 8) {
+        secrets.push((token, "[token]"));
     }
-    if let Some(token) = token.filter(|token| !token.is_empty()) {
-        detail = detail.replace(token, "[token]");
+    if let Some(code) = code.filter(|code| code.len() >= 6) {
+        secrets.push((code, "[code]"));
+    }
+    if !to.is_empty() {
+        secrets.push((to, "[recipient]"));
+    }
+    secrets.sort_by_key(|(secret, _)| std::cmp::Reverse(secret.len()));
+    let mut detail = detail.to_owned();
+    for (secret, replacement) in secrets {
+        detail = redact_case_insensitive(&detail, secret, replacement);
     }
     detail
 }
@@ -220,8 +228,13 @@ fn redact_case_insensitive(detail: &str, secret: &str, replacement: &str) -> Str
     redacted
 }
 
-/// Reads at most [`ERROR_BODY_BYTES`] of a failed answer, cleaned for a log.
-async fn error_fragment(mut response: reqwest::Response) -> String {
+/// Reads at most [`ERROR_BODY_BYTES`] of a failed answer and keeps only the
+/// provider error fields a diagnostic may name.
+///
+/// Arbitrary body text never reaches a log or an Operator answer: a proxy that
+/// echoes the rejected request would otherwise carry its recipient, code, or
+/// token past the known-secret scrub.
+async fn provider_summary(mut response: reqwest::Response) -> String {
     let mut body = Vec::new();
     while body.len() < ERROR_BODY_BYTES {
         match response.chunk().await {
@@ -235,7 +248,33 @@ async fn error_fragment(mut response: reqwest::Response) -> String {
             Ok(None) | Err(_) => break,
         }
     }
-    clean_detail(&String::from_utf8_lossy(&body))
+    provider_fields(&String::from_utf8_lossy(&body))
+}
+
+/// Extracts the provider's own error names and message from a JSON answer.
+fn provider_fields(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(object) = value.as_object() {
+        for key in ["name", "code", "type"] {
+            if let Some(text) = object.get(key).and_then(serde_json::Value::as_str) {
+                parts.push(format!("{key}={}", clean_detail(text)));
+            }
+        }
+        if let Some(text) = object.get("message").and_then(serde_json::Value::as_str) {
+            parts.push(clean_detail(text));
+        }
+        if let Some(error) = object.get("error").and_then(serde_json::Value::as_object) {
+            for key in ["code", "type", "message"] {
+                if let Some(text) = error.get(key).and_then(serde_json::Value::as_str) {
+                    parts.push(format!("error.{key}={}", clean_detail(text)));
+                }
+            }
+        }
+    }
+    truncate_detail(&parts.join(" "))
 }
 
 /// Collapses one diagnostic to a single short line with no control characters.
@@ -605,35 +644,37 @@ mod tests {
     }
 
     #[test]
+    fn only_provider_error_fields_survive_a_failed_answer() {
+        let body = "{\"statusCode\":422,\"name\":\"validation_error\",\
+                    \"message\":\"The domain is not verified.\",\
+                    \"to\":\"owner@example.com\",\"text\":\"Use code 123456\"}";
+        let summary = provider_fields(body);
+        assert!(summary.contains("validation_error"), "{summary}");
+        assert!(summary.contains("domain is not verified"), "{summary}");
+        assert!(!summary.contains("owner@example.com"), "{summary}");
+        assert!(!summary.contains("123456"), "{summary}");
+        assert_eq!(provider_fields("<html>Forbidden</html>"), "");
+        assert_eq!(provider_fields("not json"), "");
+    }
+
+    #[test]
     fn an_echoed_request_cannot_put_its_secrets_into_a_log() {
-        let detail = "mail gateway returned HTTP 422: {\"to\":\"Owner@Example.com\",\
-                      \"text\":\"Use code 123456\",\
-                      \"authorization\":\"Bearer mail-token\"}";
         let redacted = redact_secrets(
-            detail,
+            "Bearer 123456mail-token and Owner@Example.com used 123456",
             "owner@example.com",
             Some("123456"),
-            Some("mail-token"),
+            Some("123456mail-token"),
         );
+        assert!(!redacted.contains("123456"), "{redacted}");
+        assert!(!redacted.contains("mail-token"), "{redacted}");
         assert!(
             !redacted.to_ascii_lowercase().contains("owner@example.com"),
             "{redacted}"
         );
-        assert!(!redacted.contains("123456"), "{redacted}");
-        assert!(!redacted.contains("mail-token"), "{redacted}");
-        assert!(redacted.contains("[recipient]"));
-        assert!(redacted.contains("[code]"));
-        assert!(redacted.contains("[token]"));
-        assert!(
-            redacted.contains("HTTP 422"),
-            "the diagnostic keeps its status"
-        );
+        assert!(redacted.contains("[token]"), "{redacted}");
+        assert!(redacted.contains("[recipient]"), "{redacted}");
         assert_eq!(
             redact_secrets("no secret here", "owner@example.com", None, None),
-            "no secret here"
-        );
-        assert_eq!(
-            redact_secrets("no secret here", "", Some("123456"), Some("")),
             "no secret here"
         );
     }
