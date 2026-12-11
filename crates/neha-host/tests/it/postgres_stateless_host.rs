@@ -336,22 +336,6 @@ impl MailServer {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }
-
-    /// Returns the newest six-digit code mailed to one address.
-    fn last_code_to(&self, to: &str) -> String {
-        let messages = self.state.messages.lock().unwrap();
-        messages
-            .iter()
-            .rev()
-            .filter(|message| message["to"] == json!(to))
-            .filter_map(|message| message["text"].as_str())
-            .find_map(|text| {
-                text.split_whitespace()
-                    .find(|word| word.len() == 6 && word.bytes().all(|byte| byte.is_ascii_digit()))
-                    .map(str::to_owned)
-            })
-            .expect("a six-digit email code")
-    }
 }
 
 impl Drop for MailServer {
