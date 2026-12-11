@@ -118,45 +118,127 @@ impl RemoteConnector {
         if let Some(link) = self.links.link(self.computer)
             && worker.draining_reason(self.computer).is_none()
         {
+            if *self.stop.borrow() {
+                self.record("cancelled", 0);
+                return Err("the run was stopped".to_owned());
+            }
+            if self.runs.draining() {
+                self.record("pod_draining", 0);
+                return Err("this Space is moving to another host".to_owned());
+            }
+            if self
+                .state
+                .read()
+                .ok()
+                .and_then(|state| state.runs.get(&self.run).map(|run| run.status.is_active()))
+                == Some(false)
+            {
+                self.record("cancelled", 0);
+                return Err("the run is no longer active".to_owned());
+            }
+            if self.budget.is_some_and(|budget| {
+                budget.as_microseconds() <= neha::time::Timestamp::now().as_microseconds()
+            }) {
+                self.record("timeout", 0);
+                return Err("the run exceeded its time budget".to_owned());
+            }
             let guard = worker.acquire_run_demand(self.computer, self.run, self.acting);
             return Ok((link, Some(guard)));
         }
-        // Hosted Compute is the only authority that may start a Worker.
-        let admitted = match self.meter.as_ref() {
-            Some(meter) => match meter.check_allowed(self.owner, self.acting).await {
-                Ok(()) => true,
-                Err(refusal) => {
-                    self.record("billing_refused", 0);
-                    return Err(refusal.privacy_safe().message());
-                }
-            },
-            None => false,
-        };
-        // A billing refusal that has since been lifted must not keep the old
-        // drain. Another drain mark is not this Run's to clear.
-        if admitted && worker.draining_reason(self.computer).is_some() {
-            worker.clear_draining(self.computer);
-        }
-        if !admitted && worker.draining_reason(self.computer).is_some() {
-            self.record("draining", 0);
-            return Err(worker
-                .draining_reason(self.computer)
-                .unwrap_or_else(|| "the Computer is draining".to_owned()));
-        }
-        let guard = worker.acquire_run_demand(self.computer, self.run, self.acting);
+
+        // Subscribe before the Billing call: a cancel, Pod drain, or drain
+        // transition that lands while admission awaits is still observed.
+        let mut stop = self.stop.clone();
+        let mut runs_drain = self.runs.drain_changes();
         let started = std::time::Instant::now();
         let wake_deadline = tokio::time::Instant::from_std(started + WAKE_TIMEOUT);
-        let mut pull_deadline: Option<tokio::time::Instant> = None;
         let budget_deadline = self.budget.map(|budget| {
             let remaining = budget
                 .as_microseconds()
                 .saturating_sub(neha::time::Timestamp::now().as_microseconds());
             tokio::time::Instant::now() + Duration::from_micros(remaining.max(0) as u64)
         });
-        let mut stop = self.stop.clone();
-        let mut runs_drain = self.runs.drain_changes();
+        let drain_generation = worker.drain_generation(self.computer);
+        let mut admission_drain = worker.drain_changes();
         let mut status_tick = tokio::time::interval(Duration::from_millis(100));
         status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        // Hosted Compute is the only authority that may start a Worker, and
+        // its call is cancellable like the wake wait it precedes.
+        let admitted = match self.meter.as_ref() {
+            Some(meter) => {
+                let deadline = budget_deadline.unwrap_or(wake_deadline);
+                let admission = meter.check_allowed(self.owner, self.acting);
+                tokio::pin!(admission);
+                loop {
+                    tokio::select! {
+                        result = &mut admission => break match result {
+                            Ok(()) => true,
+                            Err(refusal) => {
+                                self.record("billing_refused", started.elapsed().as_millis() as u64);
+                                return Err(refusal.privacy_safe().message());
+                            }
+                        },
+                        _ = stop.changed(), if *stop.borrow() => {
+                            self.record("cancelled", started.elapsed().as_millis() as u64);
+                            return Err("the run was stopped".to_owned());
+                        }
+                        _ = runs_drain.changed(), if *runs_drain.borrow() => {
+                            self.record("pod_draining", started.elapsed().as_millis() as u64);
+                            return Err("this Space is moving to another host".to_owned());
+                        }
+                        _ = admission_drain.changed(), if worker.drain(self.computer).is_some() => {
+                            let reason = worker.drain(self.computer)
+                                .map_or_else(|| "the Computer is draining".to_owned(), |view| view.reason);
+                            self.record("draining", started.elapsed().as_millis() as u64);
+                            return Err(reason);
+                        }
+                        _ = status_tick.tick() => {
+                            let active = self.state.read().ok()
+                                .and_then(|state| state.runs.get(&self.run).map(|run| run.status.is_active()));
+                            if active == Some(false) {
+                                self.record("cancelled", started.elapsed().as_millis() as u64);
+                                return Err("the run is no longer active".to_owned());
+                            }
+                        }
+                        _ = tokio::time::sleep_until(deadline) => {
+                            self.record("timeout", started.elapsed().as_millis() as u64);
+                            return Err("the Computer did not come online in time".to_owned());
+                        }
+                    }
+                }
+            }
+            None => false,
+        };
+        // A drain that appeared or changed while Billing was asked belongs to
+        // that newer decision; only the exact old billing mark is cleared, in
+        // the same lock that compares its generation.
+        if admitted {
+            if let Some(view) = worker.drain(self.computer) {
+                let Some(generation) = drain_generation else {
+                    self.record("draining", started.elapsed().as_millis() as u64);
+                    return Err(view.reason);
+                };
+                if !worker.clear_draining_if_generation(self.computer, generation) {
+                    self.record("draining", started.elapsed().as_millis() as u64);
+                    return Err(worker
+                        .drain(self.computer)
+                        .map_or(view.reason, |now| now.reason));
+                }
+            }
+        } else if let Some(view) = worker.drain(self.computer) {
+            self.record("draining", started.elapsed().as_millis() as u64);
+            return Err(view.reason);
+        }
+        let now = tokio::time::Instant::now();
+        if budget_deadline.is_some_and(|deadline| now >= deadline)
+            || (!worker.pulling(self.computer) && now >= wake_deadline)
+        {
+            self.record("timeout", started.elapsed().as_millis() as u64);
+            return Err("the Computer did not come online in time".to_owned());
+        }
+        let guard = worker.acquire_run_demand(self.computer, self.run, self.acting);
+        let mut pull_deadline: Option<tokio::time::Instant> = None;
         if *stop.borrow() {
             self.record("cancelled", 0);
             drop(guard);
@@ -173,12 +255,6 @@ impl RemoteConnector {
         // Subscribe first, then check: a Worker that came online between the
         // two is seen by the check, and one that comes later by the change.
         loop {
-            if let Some(link) = self.links.link(self.computer)
-                && worker.draining_reason(self.computer).is_none()
-            {
-                self.record("ready", started.elapsed().as_millis() as u64);
-                return Ok((link, Some(guard)));
-            }
             let active = self
                 .state
                 .read()
@@ -188,6 +264,29 @@ impl RemoteConnector {
                 self.record("cancelled", started.elapsed().as_millis() as u64);
                 drop(guard);
                 return Err("the run is no longer active".to_owned());
+            }
+            if worker.pulling(self.computer) {
+                pull_deadline.get_or_insert(tokio::time::Instant::now() + PULL_TIMEOUT);
+            } else {
+                // A pull that ended without a channel does not keep the long
+                // pull budget: the Worker is back to the ordinary wake wait.
+                pull_deadline = None;
+            }
+            let wait_deadline = pull_deadline.unwrap_or(wake_deadline);
+            let budget_deadline = budget_deadline.unwrap_or(wait_deadline);
+            let deadline = wait_deadline.min(budget_deadline);
+            // A ready link and the deadline can become ready in the same
+            // select turn; the deadline wins so a bind never exceeds its wait.
+            if tokio::time::Instant::now() >= deadline {
+                self.record("timeout", started.elapsed().as_millis() as u64);
+                drop(guard);
+                return Err("the Computer did not come online in time".to_owned());
+            }
+            if let Some(link) = self.links.link(self.computer)
+                && worker.draining_reason(self.computer).is_none()
+            {
+                self.record("ready", started.elapsed().as_millis() as u64);
+                return Ok((link, Some(guard)));
             }
             if let Some(reason) = worker.draining_reason(self.computer) {
                 self.record("draining", started.elapsed().as_millis() as u64);
@@ -201,16 +300,6 @@ impl RemoteConnector {
                 drop(guard);
                 return Err(message);
             }
-            if worker.pulling(self.computer) {
-                pull_deadline.get_or_insert(tokio::time::Instant::now() + PULL_TIMEOUT);
-            } else {
-                // A pull that ended without a channel does not keep the long
-                // pull budget: the Worker is back to the ordinary wake wait.
-                pull_deadline = None;
-            }
-            let wait_deadline = pull_deadline.unwrap_or(wake_deadline);
-            let budget_deadline = budget_deadline.unwrap_or(wait_deadline);
-            let deadline = wait_deadline.min(budget_deadline);
             tokio::select! {
                 _ = stop.changed() => {
                     if *stop.borrow() {

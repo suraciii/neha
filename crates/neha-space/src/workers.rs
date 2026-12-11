@@ -983,6 +983,10 @@ struct DrainState {
     reason: String,
     /// The stable machine code naming that refusal.
     code: DrainCode,
+    /// Monotonic per-Computer generation. Every mark bumps it, even when the
+    /// reason and code are unchanged, so a conditional clear can tell a new
+    /// refusal from the mark it captured before admission.
+    generation: u64,
     /// When the drain stops waiting for in-flight Actions.
     deadline: Option<Instant>,
 }
@@ -1424,15 +1428,16 @@ impl WorkerRuntime {
             };
             match draining.entry(computer) {
                 Entry::Occupied(mut entry) => {
-                    let changed = entry.get().reason != reason || entry.get().code != code;
                     entry.get_mut().reason = reason.to_owned();
                     entry.get_mut().code = code;
-                    changed
+                    entry.get_mut().generation = entry.get().generation.wrapping_add(1);
+                    true
                 }
                 Entry::Vacant(entry) => {
                     entry.insert(DrainState {
                         reason: reason.to_owned(),
                         code,
+                        generation: 1,
                         deadline: Some(Instant::now() + self.config.compute_drain_grace),
                     });
                     true
@@ -1452,6 +1457,37 @@ impl WorkerRuntime {
             .lock()
             .map(|draining| draining.contains_key(&computer))
             .unwrap_or(false)
+    }
+    /// The current drain generation of one Computer, if it is draining.
+    #[must_use]
+    pub fn drain_generation(&self, computer: Id) -> Option<u64> {
+        self.draining
+            .lock()
+            .ok()
+            .and_then(|draining| draining.get(&computer).map(|state| state.generation))
+    }
+
+    /// Clears one Computer's drain only if it still has `generation`.
+    ///
+    /// The comparison and removal happen under the same lock, so a refusal
+    /// that lands after admission awaited is never erased by a stale clear.
+    pub(crate) fn clear_draining_if_generation(&self, computer: Id, generation: u64) -> bool {
+        let cleared = self.draining.lock().is_ok_and(|mut draining| {
+            if draining
+                .get(&computer)
+                .is_some_and(|state| state.generation == generation)
+            {
+                draining.remove(&computer);
+                true
+            } else {
+                false
+            }
+        });
+        if cleared {
+            self.notify_drain_change();
+            self.notify_link_change(computer);
+        }
+        cleared
     }
 
     /// The refusal that placed the Computer in draining, when it is draining.
@@ -2687,18 +2723,18 @@ async fn compute_admission(
 
 /// The privacy-safe reason one manager-initiated drain records and relays.
 ///
-/// A drain reason is not answered to the acting User: it reaches queued Run
-/// failures and `ComputerView`s that any Member sharing the Bot can read, so
-/// an owner's exact monthly amounts must never travel with it.
+/// A drain reason is not answered to the acting User: it reaches Computer
+/// tool refusals and `ComputerView`s that any Member sharing the Bot can
+/// read, so an owner's exact monthly amounts must never travel with it.
 pub(crate) fn compute_drain_reason(refusal: &crate::billing::ComputeRefusal) -> String {
     refusal.clone().privacy_safe().message()
 }
 
 /// Places one Computer in draining after a refused create or start.
 ///
-/// The queued Runs on it end now: waiting for a Worker that a paused policy or
-/// an exhausted credit will never start would strand their Chats and Board
-/// Tasks until the next restart.
+/// It does not end the Runs: a textual turn keeps working, and the next
+/// Computer tool answers the reason while a paused or exhausted policy
+/// refuses the Worker.
 fn refuse_compute_start(
     runtime: &WorkerRuntime,
     computer: Id,
@@ -2774,6 +2810,23 @@ async fn drain_computer_tick(
             stopped,
             last_active,
             phase,
+            start_attempted: None,
+            error: None,
+            gone: false,
+            skipped: false,
+        };
+    }
+    // The Supervisor accepted a stop but the channel is still winding down.
+    // Keep the drain and wait for the link change instead of issuing /stop
+    // once per tick.
+    if stopped && server.links.online(computer) {
+        return ComputerTickOutcome {
+            computer,
+            provisioned,
+            running,
+            stopped,
+            last_active,
+            phase: Some(WorkerPhase::Asleep),
             start_attempted: None,
             error: None,
             gone: false,
@@ -3426,10 +3479,12 @@ mod tests {
         );
         viewers.borrow_and_update();
 
-        // A repeated refusal changes nothing a client would re-read.
+        // A repeated refusal is a new generation: a bind that awaited Billing
+        // must observe it and must not clear the mark as stale.
         runtime.mark_draining(computer, "the Hosted Compute credit is exhausted");
-        assert!(clients.try_recv().is_err());
-        assert!(!viewers.has_changed().unwrap_or(true));
+        assert_eq!(clients.try_recv(), Ok(computer));
+        assert!(viewers.has_changed().unwrap_or(false));
+        viewers.borrow_and_update();
 
         runtime.clear_draining(computer);
         assert_eq!(clients.try_recv(), Ok(computer));
@@ -5702,6 +5757,28 @@ mod tests {
             !computer_active(&screens, false, computer),
             "after the grace the Computer has no demand left"
         );
+    }
+
+    #[test]
+    fn a_drain_generation_changes_on_every_mark_and_clears_atomically() {
+        let worker = WorkerRuntime::new(WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            Duration::from_secs(60),
+        ))
+        .unwrap();
+        let computer = Id::new();
+        worker.mark_draining_with_code(computer, "paused", super::DrainCode::ComputePaused);
+        let first = worker.drain_generation(computer).unwrap();
+        // The same reason marks a new refusal: a stale clear must not erase it.
+        worker.mark_draining_with_code(computer, "paused", super::DrainCode::ComputePaused);
+        let second = worker.drain_generation(computer).unwrap();
+        assert!(second > first);
+        assert!(!worker.clear_draining_if_generation(computer, first));
+        assert!(worker.is_draining(computer));
+        assert!(worker.clear_draining_if_generation(computer, second));
+        assert!(!worker.is_draining(computer));
     }
 
     #[tokio::test]

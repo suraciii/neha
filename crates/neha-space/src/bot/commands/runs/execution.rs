@@ -649,14 +649,11 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         if log.pod_draining() {
             return Err("the Pod is draining".to_owned());
         }
-        match log.draining_refusal() {
-            // A drained Computer pays for no more Model work: the compaction
-            // before the first step ends the Run with the drain reason instead.
-            Some(reason) => Err(reason),
-            None => match log.budget_exceeded() {
-                Some(budget) => Err(budget.message()),
-                None => Ok(()),
-            },
+        // Hosted Compute draining refuses Computer tools, not the compaction
+        // that prepares a textual step.
+        match log.budget_exceeded() {
+            Some(budget) => Err(budget.message()),
+            None => Ok(()),
         }
     };
     let meter = build_run_usage_meter(deps, &pending);

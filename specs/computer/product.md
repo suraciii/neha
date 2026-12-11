@@ -137,7 +137,7 @@ The Space Owner or an Admin MAY read every Hosted Computer, including each User'
 
 The Space Owner or an Admin MAY stop any Hosted Computer's Worker, even one with work or a watched Screen. That stop is live-only and records nothing; a Space that keeps worker-backed Hosted Computers awake refuses it.
 
-A Run in flight then fails or becomes unknown, as a lost channel does. The next Computer tool, Hosted Watcher check, Watch, or Wake starts the Computer again.
+A Computer Action in flight then fails or becomes unknown, as a lost channel does. A purely textual Run continues; the next Computer tool, Hosted Watcher check, Watch, or Wake starts the Computer again.
 
 A worker-backed Hosted Computer is asleep, starting, or awake. A Computer tool, Hosted Watcher check, Watch, or Wake wakes it; a purely textual Run does not. The owner MAY wake or stop it from the Computers list, and a Wake holds it awake without work for ten minutes.
 

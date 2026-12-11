@@ -7,9 +7,10 @@
 //! Losing a wake-up or replacing a pump therefore never strands a run: the next
 //! wake, and the next start of the Space, read the backlog from the record.
 //!
-//! A real Computer that is offline holds its Bot's queue: the pump stops in
-//! front of the waiting run instead of skipping it, so the record's order is
-//! the order the Computer runs the work in.
+//! Only a reset, Local Standing Work whose machine is offline, or a Local
+//! resume that would verify an approved Computer Action or unfinished
+//! `write_file` holds the queue. An offline Home no longer blocks a textual
+//! Run; the first Computer tool answers with the lazy-bind refusal.
 //!
 //! One pump works the runs of one Bot at a time. A run it cannot prepare, or
 //! one it cannot finish, is recorded by the pump itself; a store failure ends
@@ -1506,6 +1507,29 @@ async fn work_inner(
                     let Some(_drain_work) = deps.plane.runs.begin_work() else {
                         continue;
                     };
+                    // The target can leave between `next_resumable` and this
+                    // point. Re-read the newest state and runtime before the
+                    // Run holds the Bot's execution place, so an approval is
+                    // not spent on an Action that would answer offline.
+                    let can_start = {
+                        let state = deps.plane.state.read();
+                        let runtime = deps.plane.runtime.lock();
+                        match (state, runtime) {
+                            (Ok(state), Ok(runtime)) => {
+                                state.ready_to_resume(&run)
+                                    && resumable_can_start(
+                                        &state,
+                                        &deps.plane.links,
+                                        &runtime,
+                                        &run,
+                                    )
+                            }
+                            _ => false,
+                        }
+                    };
+                    if !can_start {
+                        continue;
+                    }
                     let recovering = deps
                         .plane
                         .state
@@ -1518,6 +1542,28 @@ async fn work_inner(
                     // Running.
                     {
                         let _gate = deps.plane.runs.gate(bot).await;
+                        // The gate can wait behind a command; the target may
+                        // have left while it was held. Check once more before
+                        // this Run takes the execution place.
+                        let still_startable = {
+                            let state = deps.plane.state.read();
+                            let runtime = deps.plane.runtime.lock();
+                            match (state, runtime) {
+                                (Ok(state), Ok(runtime)) => {
+                                    state.ready_to_resume(&run)
+                                        && resumable_can_start(
+                                            &state,
+                                            &deps.plane.links,
+                                            &runtime,
+                                            &run,
+                                        )
+                                }
+                                _ => false,
+                            }
+                        };
+                        if !still_startable {
+                            continue;
+                        }
                         deps.plane.runs.set_active(bot, lane, run.id);
                         if recovering && let Ok(mut state) = deps.plane.state.write() {
                             state.clear_recovered(run.id);
@@ -2353,6 +2399,10 @@ fn resumable_can_start(
             let Some(view) = state.approval(approval) else {
                 return true;
             };
+            // A denied, expired, or skipped card never runs the action.
+            if view.expired || view.decided == Some(false) || view.handoff {
+                return true;
+            }
             if view.server.is_some()
                 || !crate::bot::computer_access::is_computer_action_tool(&view.tool)
             {
@@ -2366,7 +2416,9 @@ fn resumable_can_start(
                     .and_then(|value| value.as_str());
                 match crate::bot::computer_access::resolve_named_computer(state, run, bot, named) {
                     Ok(source) => targets.push(source),
-                    Err(_) => return false,
+                    // A revoked or missing source is refused by the normal
+                    // resume path with a readable answer, not held forever.
+                    Err(_) => return true,
                 }
             }
         }
@@ -2773,7 +2825,9 @@ async fn resume_if_free(deps: &RunDeps, run: Id) {
 
 #[cfg(test)]
 mod tests {
-    use super::{bot_computer_online, observe_recorded_events, terminal_status};
+    use super::{
+        bot_computer_online, observe_recorded_events, resumable_can_start, terminal_status,
+    };
     use crate::state::RunStatus;
 
     fn event(
@@ -2942,6 +2996,118 @@ mod tests {
         assert!(!bot_computer_online(&state, &links, &process, bot));
         process.end_reset(computer);
         assert!(bot_computer_online(&state, &links, &process, bot));
+    }
+
+    #[test]
+    fn a_resumable_target_gate_reads_the_actual_approval_target() {
+        let home = neha::id::Id::new();
+        let granted = neha::id::Id::new();
+        let owner = neha::id::Id::new();
+        let bot_id = neha::id::Id::new();
+        let mut state = crate::state::State::default();
+        state.computers.insert(
+            home,
+            serde_json::from_value(serde_json::json!({
+                "id": home, "owner": owner, "kind": "hosted", "online": true,
+                "workspace": "workspaces/home", "name": "Home",
+                "sharing": "exclusive", "space": false,
+            }))
+            .unwrap(),
+        );
+        state.computers.insert(
+            granted,
+            serde_json::from_value(serde_json::json!({
+                "id": granted, "owner": owner, "kind": "local", "online": false,
+                "workspace": "workspaces/granted", "name": "Laptop",
+                "sharing": "exclusive", "space": false,
+            }))
+            .unwrap(),
+        );
+        state.bots.insert(
+            bot_id,
+            serde_json::from_value(serde_json::json!({
+                "id": bot_id, "owner": owner, "name": "Scout",
+                "computer": home, "chat": neha::id::Id::new(),
+            }))
+            .unwrap(),
+        );
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.bot = bot_id;
+        run.acting = owner;
+        run.computer = Some(home);
+        run.status = RunStatus::Running;
+        let approval = neha::id::Id::new();
+        run.approval = Some(approval);
+        state.runs.insert(run.id, run.clone());
+        let approval_view = crate::state::ApprovalView {
+            approval,
+            run: run.id,
+            bot: bot_id,
+            computer: granted,
+            chat: run.chat,
+            thread: None,
+            subagent_title: None,
+            acting: owner,
+            action: neha::id::Id::new(),
+            index: 0,
+            step: 1,
+            call: "c1".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: serde_json::json!({"command": "pwd"}),
+            summary: "run".to_owned(),
+            reason: neha::record::ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            cautions: Vec::new(),
+            decided: Some(true),
+            expires_at: None,
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: neha::seq::Seq::from_i64(2).unwrap(),
+        };
+        state.approvals.push(approval_view.clone());
+        let links = crate::computer_link::ComputerLinks::default();
+        let runtime = crate::state::SharedRuntime::default();
+        let runtime = runtime.lock().unwrap();
+        assert!(
+            !resumable_can_start(&state, &links, &runtime, &run),
+            "a granted Local target is offline even though Home is online"
+        );
+        for skip in [
+            crate::state::ApprovalView {
+                decided: Some(false),
+                ..approval_view.clone()
+            },
+            crate::state::ApprovalView {
+                expired: true,
+                ..approval_view.clone()
+            },
+            crate::state::ApprovalView {
+                handoff: true,
+                ..approval_view.clone()
+            },
+            crate::state::ApprovalView {
+                server: Some(neha::id::Id::new()),
+                ..approval_view.clone()
+            },
+        ] {
+            state.approvals[0] = skip;
+            assert!(
+                resumable_can_start(&state, &links, &runtime, &run),
+                "a skipped card or an MCP call never waits for a Computer"
+            );
+        }
     }
 
     #[tokio::test]

@@ -4,9 +4,10 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
+use neha::usage::ComputePolicy;
 use neha_computer::channel::{DeviceFrame, HostFrame};
 use neha_computer::{Action, ActionStatus, ByteError, ComputerRuntime, ToolOutput};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc, watch};
 
 use super::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
 use crate::computer_link::{Answer, ComputerLink, ComputerLinks, OFFLINE, PictureBytes, answer};
@@ -689,4 +690,202 @@ async fn a_file_request_that_never_answers_times_out() {
 #[test]
 fn the_remote_limit_adds_five_seconds_to_the_tool_timeout() {
     assert_eq!(TIMEOUT_GRACE, Duration::from_secs(5));
+}
+
+/// A pricing seam that holds admission until the test releases it.
+struct SlowPricing {
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl crate::server::HostedComputePricing for SlowPricing {
+    fn compute_policy(
+        &self,
+        _space_id: Id,
+    ) -> crate::server::BoxFuture<'_, Result<ComputePolicy, String>> {
+        Box::pin(async move {
+            self.started.notify_waiters();
+            self.release.notified().await;
+            Ok(ComputePolicy::free())
+        })
+    }
+}
+
+/// Builds the minimum Hosted bind fixture: a meter whose admission waits.
+async fn slow_hosted() -> (
+    tempfile::TempDir,
+    Arc<SlowPricing>,
+    Arc<crate::workers::WorkerRuntime>,
+    Arc<crate::bot::run::RunQueue>,
+    crate::state::SharedState,
+    Arc<ComputerLinks>,
+    Arc<crate::compute_meter::ComputeMeter>,
+    Id,
+    Id,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(dir.path().join("space")).unwrap();
+    let store = crate::store::Store::open(&home).await.unwrap();
+    let state = crate::state::SharedState::from_state(crate::state::State::default());
+    let computer = Id::new();
+    let run = Id::new();
+    let mut view = crate::commands::fixtures::run_view(None);
+    view.id = run;
+    view.computer = Some(computer);
+    view.status = crate::state::RunStatus::Running;
+    state.write().unwrap().runs.insert(run, view);
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let pricing = Arc::new(SlowPricing {
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+    });
+    let meter = crate::compute_meter::ComputeMeter::new(
+        store,
+        state.clone(),
+        Some(Id::new()),
+        None,
+        Some(Arc::clone(&pricing) as Arc<dyn crate::server::HostedComputePricing>),
+        ComputePolicy::free(),
+    );
+    let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(60),
+    ))
+    .unwrap();
+    let links = Arc::new(ComputerLinks::new());
+    let runs = Arc::new(crate::bot::run::RunQueue::new());
+    (
+        dir, pricing, worker, runs, state, links, meter, computer, run,
+    )
+}
+
+#[tokio::test]
+async fn a_stop_cancels_a_slow_hosted_admission() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (stop, stop_rx) = watch::channel(false);
+    let connector = Arc::new(RemoteConnector::new(
+        computer,
+        Id::new(),
+        Id::new(),
+        run,
+        true,
+        "action",
+        Arc::clone(&links),
+        Some(worker),
+        Some(meter),
+        Arc::clone(&runs),
+        state,
+        stop_rx,
+        None,
+    ));
+    let runtime = RemoteRuntime::lazy(connector, Id::new(), links.ids(), Duration::from_millis(50));
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    stop.send(true).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(2), call)
+        .await
+        .expect("the stop interrupts billing admission")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains("stopped"),
+        "{}",
+        result.output.text
+    );
+}
+
+#[tokio::test]
+async fn a_new_drain_cancels_a_slow_hosted_admission() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = Arc::new(RemoteConnector::new(
+        computer,
+        Id::new(),
+        Id::new(),
+        run,
+        true,
+        "action",
+        Arc::clone(&links),
+        Some(Arc::clone(&worker)),
+        Some(meter),
+        Arc::clone(&runs),
+        state,
+        stop_rx,
+        None,
+    ));
+    let runtime = RemoteRuntime::lazy(connector, Id::new(), links.ids(), Duration::from_millis(50));
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    let reason = "the Operator paused Hosted Compute";
+    worker.mark_draining_with_code(computer, reason, crate::workers::DrainCode::ComputePaused);
+    let result = tokio::time::timeout(Duration::from_secs(2), call)
+        .await
+        .expect("the new drain interrupts billing admission")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains(reason),
+        "{}",
+        result.output.text
+    );
+    assert!(
+        !worker.has_run_demand(computer),
+        "a failed bind holds no demand"
+    );
+}
+
+#[tokio::test]
+async fn a_run_stop_cancels_a_slow_hosted_admission() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = Arc::new(RemoteConnector::new(
+        computer,
+        Id::new(),
+        Id::new(),
+        run,
+        true,
+        "action",
+        Arc::clone(&links),
+        Some(worker),
+        Some(meter),
+        Arc::clone(&runs),
+        state.clone(),
+        stop_rx,
+        None,
+    ));
+    let runtime = RemoteRuntime::lazy(connector, Id::new(), links.ids(), Duration::from_millis(50));
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    state.write().unwrap().runs.get_mut(&run).unwrap().status = crate::state::RunStatus::Cancelled;
+    let result = tokio::time::timeout(Duration::from_secs(2), call)
+        .await
+        .expect("the Run stop interrupts billing admission")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains("no longer active"),
+        "{}",
+        result.output.text
+    );
 }
