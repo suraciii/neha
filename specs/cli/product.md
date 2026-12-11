@@ -325,7 +325,7 @@ Only the Computer's owner resets it, and only a Hosted Computer is reset. A Comp
 
 `neha computer revoke <computer>` withdraws a Local Computer's credential and disconnects its Computer process. Only the Computer's owner revokes it, and a Hosted Computer is withdrawn by its Worker instead. The record stays listed offline, and pairing the machine again creates a new Computer.
 
-`neha computer grant <computer> <bot>` lets one of the User's own Bots use one of their own Computers beside its Home Computer, and `neha computer ungrant <computer> <bot>` revokes that use. Both are idempotent and name only the caller's Computer and Bot.
+`neha computer grant <computer> <bot>` lets one of the User's own Bots use one of their own Local Computers beside its Home Computer, and `neha computer ungrant <computer> <bot>` revokes that use. Both are idempotent and name only the caller's Computer and Bot.
 
 Neither command touches the machine's pairing credential. A grant that would put a second Bot on an exclusive Computer is refused with the reason, and a revoke takes effect at the next action that names that Computer.
 

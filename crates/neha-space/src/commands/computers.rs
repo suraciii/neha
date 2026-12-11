@@ -1322,6 +1322,11 @@ async fn computer_grant(
         if view.owner != account.id {
             return Err(ApiError::not_found("no such Computer"));
         }
+        if view.kind != "local" {
+            return Err(ApiError::invalid_argument(
+                "only a Local Computer can be granted to a Bot in this version",
+            ));
+        }
         let owned = state
             .owned_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;

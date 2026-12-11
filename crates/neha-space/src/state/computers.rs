@@ -189,6 +189,9 @@ pub(super) fn apply_grant_added<S: StateAccess>(
     if bot.computer == data.computer {
         return Err("a Bot's Home Computer needs no grant".to_owned());
     }
+    if computer.kind != "local" {
+        return Err("only a Local Computer can be granted to a Bot in this version".to_owned());
+    }
     if state.contains_computer_grant(&(data.computer, data.bot)) {
         return Ok(());
     }

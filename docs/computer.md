@@ -457,7 +457,7 @@ The Bot sees both Computers in its prompt and can pass `computer` (a name or id)
 
 The two filesystems stay separate. Reading or writing a path names the Computer it is on, and a Bot never assumes a file from one machine exists on the other.
 
-A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card, and a worker-backed Hosted Computer wakes when an action first names it, under your billing admission. The grant never blocks a message and is never woken just because a run started.
+`neha computer grant` names a Local Computer only in this version; a Hosted Computer is refused with that explanation. A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card. The grant never blocks a message and is never woken just because a run started.
 
 Each Computer keeps its own folder grants, full access, and approval rules. Use `--computer` to change the second machine's access without touching the Home Computer:
 

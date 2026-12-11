@@ -1246,7 +1246,7 @@ pub fn offers_computer_parameter(name: &str) -> bool {
     matches!(
         name,
         SHELL | READ_FILE | WRITE_FILE | LIST_FILES | RUN_SKILL_SCRIPT
-    ) || APP_NAMES.contains(&name)
+    )
 }
 
 /// Adds the optional `computer` argument to one Computer tool.
@@ -4914,7 +4914,6 @@ mod tests {
                 r#"{"computer":"cmp_1","path":"/tmp/a","content":"x"}"#,
             ),
             (LIST_FILES, r#"{"computer":"cmp_1","path":"/tmp"}"#),
-            (APP_NAMES[0], r#"{"computer":"cmp_1"}"#),
         ] {
             assert!(action(name, arguments).is_ok(), "{name}");
         }
@@ -4924,6 +4923,7 @@ mod tests {
         );
         assert!(script.is_ok(), "{script:?}");
         // A tool that does not take a target keeps refusing the extra key.
+        assert!(action(APP_NAMES[0], r#"{"computer":"cmp_1"}"#).is_err());
         assert!(action(SCREENSHOT, r#"{"computer":"cmp_1"}"#).is_err());
         assert!(action(REQUEST_TAKEOVER, r#"{"computer":"cmp_1","reason":"x"}"#).is_err());
     }

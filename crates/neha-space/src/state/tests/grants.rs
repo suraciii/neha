@@ -100,6 +100,17 @@ fn a_foreign_user_cannot_grant() {
 }
 
 #[test]
+fn a_hosted_computer_cannot_be_granted() {
+    let owner = Id::new();
+    let mut state = State::default();
+    let home = create_computer(&mut state, owner, "local", 1);
+    let hosted = create_computer(&mut state, owner, "hosted", 2);
+    let bot = create_bot(&mut state, owner, home, 3);
+    let error = apply_grant(&mut state, owner, hosted, bot, 4).unwrap_err();
+    assert!(error.contains("Local Computer"), "{error}");
+}
+
+#[test]
 fn an_exclusive_computer_refuses_a_second_user() {
     let owner = Id::new();
     let mut state = State::default();

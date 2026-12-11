@@ -321,7 +321,7 @@ A Bot does what it was asked without asking. It asks before an action that goes 
 
 ## Using more than one Computer
 
-A Bot whose owner granted it another Computer MAY act there without leaving its Home Computer. Its tool list then gains an optional `computer` argument on the built-in Computer tools, and two tools of their own:
+A Bot whose owner granted it another Local Computer MAY act there without leaving its Home Computer. This version grants Local Computers only. Its tool list then gains an optional `computer` argument on the shell and file tools, and two tools of their own:
 
 | Tool | Kind | What it does |
 | --- | --- | --- |
@@ -330,11 +330,9 @@ A Bot whose owner granted it another Computer MAY act there without leaving its 
 
 Omit `computer` to act on the Home Computer. A value names an exact id or a name that names exactly one Computer the Run MAY use; an unknown or ambiguous name fails the call before any approval.
 
-When exactly one Local Computer offers app control and the Model omits `computer` on an `app_*` call, the Space resolves it to that machine. More than one makes the call fail with the candidates named.
+Screen and application tools stay with the Home Computer. A granted Local Computer offers shell, file, skill script, and `transfer_file` tools only; `screenshot`, `screen_act`, and `app_*` never take a `computer` argument.
 
-Screen tools stay with the Home Computer. A granted Local Computer offers `app_*` tools, not pixel screens, and a call that names it with `screenshot` or `screen_act` is refused with that explanation.
-
-The system prompt names only the static topology (Home and granted Computers, their ids and kinds). Live online state comes from `list_computers`, so a laptop that closes and opens again does not move the prompt prefix.
+The system prompt names only the static topology (Home and granted Local Computers, their ids and kinds). Live online state comes from `list_computers`, so a laptop that closes and opens again does not move the prompt prefix.
 
 A Bot with no grant keeps exactly the tool schemas, prompt, and behavior it had: the multi-Computer section and parameters appear only while `eligible_granted_computers` is non-empty.
 

@@ -196,7 +196,7 @@ The one Computer a Bot lives on: its default Workspace, default computer actions
 _Avoid_: primary computer, main computer, resident computer, host computer
 
 **Computer Grant**:
-A lasting permission a Computer's owner gives one of their Bots to run actions on another Computer they own, in addition to the Bot's Home Computer. Each Computer owns its Grants, and its owner may revoke one at any time. A Computer Grant applies only when the Bot acts for that owner in their own private Chat during an attended Run.
+A lasting permission a Local Computer's owner gives one of their Bots to run actions on it, in addition to the Bot's Home Computer. This version grants Local Computers only. Each Computer owns its Grants, and its owner may revoke one at any time. A Computer Grant applies only when the Bot acts for that owner in their own private Chat during an attended Run.
 _Avoid_: attached device, remote node, linked computer, secondary computer, paired bot
 
 **Local Computer**:

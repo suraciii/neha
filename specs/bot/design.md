@@ -55,7 +55,7 @@ The Bot's Computer can change, and a move changes only where its actions run.
 
 A Run MAY act on more than its Home Computer. A Computer Grant adds one target the owner allows. The Run resolves the target from the call's optional `computer` argument, checks the five grant conditions, and binds that Computer's runtime on first use.
 
-The Home Computer is always bound. A granted Local Computer is used only while its channel is up. A worker-backed granted Computer is woken on first use through Hosted Compute admission.
+The Home Computer is always bound. A granted Local Computer is used only while its channel is up. This version grants Local Computers only, so a Hosted Computer is never woken for a granted target.
 
 The target is resolved before approval and re-checked after it, so a revoked grant cannot run.
 

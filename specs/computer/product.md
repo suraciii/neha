@@ -75,7 +75,7 @@ A Grant applies only while all of these hold:
 
 A Run MAY reach a granted Computer only when its Action names that Computer. A granted Computer never blocks a Message and is never woken because a Run started.
 
-A Local Computer that is offline answers with a readable error before any approval card. A worker-backed Hosted Computer wakes when an Action first names it, under [Billing](../billing/product.md#admission).
+A Grant names a Local Computer only in this version; granting a Hosted Computer is refused with that explanation, so no Worker is woken for a granted target. A granted Local Computer that is offline answers with a readable error before any approval card.
 
 Each Computer carries its own folders, full access, Approval rules, and screen generation. A lasting Allow on the Home Computer never covers a granted Computer, and a record written before Grants existed covers the Home Computer only.
 

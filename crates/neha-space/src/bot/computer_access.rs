@@ -38,6 +38,8 @@ pub(crate) enum ComputerUseError {
     NotGranted,
     /// A grant applies only in a private, attended Chat.
     RequiresPrivateAttendedChat,
+    /// This version grants Local Computers only.
+    NotLocal,
 }
 
 impl ComputerUseError {
@@ -52,6 +54,7 @@ impl ComputerUseError {
             Self::RequiresPrivateAttendedChat => {
                 "a granted Computer applies only in the owner's own Chat during an attended Run"
             }
+            Self::NotLocal => "only a Local Computer can be granted to a Bot in this version",
         }
     }
 }
@@ -76,6 +79,9 @@ pub(crate) fn resolve_run_computer_use(
         .ok_or(ComputerUseError::NotFound)?;
     if computer.owner != run.acting {
         return Err(ComputerUseError::NotComputerOwner);
+    }
+    if computer.kind != "local" {
+        return Err(ComputerUseError::NotLocal);
     }
     if !state.has_computer_grant(target, bot.id) {
         return Err(ComputerUseError::NotGranted);
