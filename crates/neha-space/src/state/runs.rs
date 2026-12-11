@@ -435,7 +435,9 @@ where
         tool: data.tool,
         arguments: data.arguments.clone(),
         server: data.server,
-        computer: target,
+        // The view keeps only the target a record wrote. A Home action stays
+        // `None`, which is what every reader before Grants saw.
+        computer: data.computer,
         skill: data.skill,
         script: data.script,
         script_sha256: data.script_sha256,

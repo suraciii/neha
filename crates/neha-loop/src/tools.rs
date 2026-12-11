@@ -2295,6 +2295,15 @@ pub fn vault(name: &str, arguments: &str) -> Result<VaultCall, String> {
 
 /// Turns one raw tool call into a Computer action.
 pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
+    // The optional `computer` argument selects a target before dispatch; it is
+    // not part of the action the target Computer receives. A tool that does not
+    // take it keeps refusing the extra key.
+    let arguments = if offers_computer_parameter(name) {
+        without_computer(arguments)
+    } else {
+        std::borrow::Cow::Borrowed(arguments)
+    };
+    let arguments = arguments.as_ref();
     if APP_NAMES.contains(&name) {
         return apps::action(name, arguments);
     }
@@ -2352,6 +2361,21 @@ pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
         }
         SCREEN_ACT => Err("screen_act is a Space call, not a Computer action".to_owned()),
         _ => Err(format!("there is no tool named {name}")),
+    }
+}
+
+/// Removes the target Computer from one Computer tool's arguments.
+fn without_computer(arguments: &str) -> std::borrow::Cow<'_, str> {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return std::borrow::Cow::Borrowed(arguments);
+    };
+    let removed = value
+        .as_object_mut()
+        .is_some_and(|object| object.remove("computer").is_some());
+    if removed {
+        std::borrow::Cow::Owned(value.to_string())
+    } else {
+        std::borrow::Cow::Borrowed(arguments)
     }
 }
 
@@ -4868,5 +4892,30 @@ mod tests {
              - site-api-key (secret): Push the release\n\
              - webhook (secret): Sign the payload"
         );
+    }
+
+    #[test]
+    fn the_target_computer_is_not_part_of_the_action() {
+        // The target travels beside the action for the Space's router; each
+        // tool parses the arguments it always parsed.
+        for (name, arguments) in [
+            (SHELL, r#"{"computer":"cmp_1","command":"pwd"}"#),
+            (READ_FILE, r#"{"computer":"cmp_1","path":"/tmp/a"}"#),
+            (
+                WRITE_FILE,
+                r#"{"computer":"cmp_1","path":"/tmp/a","content":"x"}"#,
+            ),
+            (LIST_FILES, r#"{"computer":"cmp_1","path":"/tmp"}"#),
+            (
+                RUN_SKILL_SCRIPT,
+                r#"{"computer":"cmp_1","skill":"s","script":"a.sh","arguments":[]}"#,
+            ),
+            (APP_NAMES[0], r#"{"computer":"cmp_1"}"#),
+        ] {
+            assert!(action(name, arguments).is_ok(), "{name}");
+        }
+        // A tool that does not take a target keeps refusing the extra key.
+        assert!(action(SCREENSHOT, r#"{"computer":"cmp_1"}"#).is_err());
+        assert!(action(REQUEST_TAKEOVER, r#"{"computer":"cmp_1","reason":"x"}"#).is_err());
     }
 }

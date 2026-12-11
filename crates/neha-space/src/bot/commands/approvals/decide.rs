@@ -95,6 +95,11 @@ pub(crate) async fn approval_decide(
             "an Auto review card only allows this one time",
         ));
     }
+    if lasting && view.reason == ApprovalReason::CrossComputerPivot {
+        return Err(ApiError::invalid_argument(
+            "a cross-computer card only allows this one time",
+        ));
+    }
     check_answer_shape(&view, account.id, computer_owner, allow, lasting)?;
 
     // The read of the Bot's grants and the events this answer writes must not
@@ -181,7 +186,10 @@ pub(crate) async fn approval_decide(
     let lasting_rule = if lasting
         && !matches!(
             view.reason,
-            ApprovalReason::Grant | ApprovalReason::ReadGrant | ApprovalReason::FirstUseLocal
+            ApprovalReason::Grant
+                | ApprovalReason::ReadGrant
+                | ApprovalReason::FirstUseLocal
+                | ApprovalReason::CrossComputerPivot
         )
         && screen_rules.is_none()
     {
