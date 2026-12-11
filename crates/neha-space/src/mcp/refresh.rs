@@ -217,9 +217,11 @@ async fn with_connection_redactions(
             resolved.redactions.push(secret.clone());
         }
     }
-    if resolved.token().is_none()
-        && let Some(client) = client_secret(secrets, server).await?
-    {
+    // Every credential path scrubs the server's Space client secret too: a
+    // later configuration may be echoed by a server that never received it.
+    // A row that cannot be read refuses the call rather than leaving a secret
+    // unscrubbed.
+    if let Some(client) = client_secret(secrets, server).await? {
         resolved.redactions.push(client.secret);
     }
     Ok(resolved)
@@ -1733,6 +1735,56 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some(expected.as_str()),
             "the Deployment client's own secret refreshes its envelope"
+        );
+        assert!(
+            renewed
+                .redactions()
+                .iter()
+                .any(|value| value == "space-secret"),
+            "the Space secret configured later is still scrubbed"
+        );
+    }
+    #[tokio::test]
+    async fn a_proactive_refresh_scrubs_a_later_space_client_secret() {
+        let (_directory, secrets) = space().await;
+        let server = Id::new();
+        let token_server = FakeTokenServer::start(vec![Answer::Bearer {
+            access_token: "access-2",
+            refresh_token: Some("refresh-2"),
+            expires_in: Some(3600),
+        }])
+        .await;
+        let credential = credential(
+            &format!("{}/token", token_server.base),
+            Some(now_seconds() + 10),
+        );
+        store(&secrets, server, &credential).await;
+        secrets
+            .store_mcp_oauth_client_secret(
+                server,
+                "space-client",
+                OAuthTokenAuthMethod::ClientSecretBasic,
+                "space-secret",
+            )
+            .await
+            .unwrap();
+
+        let resolved = resolve(&secrets, server).await.unwrap();
+
+        assert_eq!(resolved.token(), Some("access-2"));
+        assert!(
+            resolved
+                .redactions()
+                .iter()
+                .any(|value| value == "space-secret"),
+            "a later Space secret is scrubbed even for a dynamic client"
+        );
+        let requests = token_server.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0].0.get("authorization").is_none()
+                && !requests[0].1.contains_key("client_secret"),
+            "the refresh still uses only the dynamic client's authentication"
         );
     }
 }

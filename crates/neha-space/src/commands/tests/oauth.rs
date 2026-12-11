@@ -1190,6 +1190,10 @@ async fn a_space_client_wins_over_a_deployment_client() {
 
     assert_eq!(choice.client_id.as_deref(), Some("space-client"));
     assert_eq!(
+        choice.client_source,
+        crate::secrets::OAuthClientSource::Space
+    );
+    assert_eq!(
         choice.client_secret.as_deref(),
         Some("space-secret"),
         "the Space client's secret comes from its Vault slot"
@@ -1250,6 +1254,10 @@ async fn a_deployment_client_is_matched_by_the_exact_address() {
     .await
     .unwrap();
     assert_eq!(choice.client_id.as_deref(), Some("deploy-client"));
+    assert_eq!(
+        choice.client_source,
+        crate::secrets::OAuthClientSource::Deployment
+    );
     assert_eq!(choice.client_secret.as_deref(), Some("deploy-secret"));
     assert_eq!(
         choice.auth_method,
@@ -1579,6 +1587,50 @@ async fn a_cleared_and_rebuilt_client_refuses_the_old_callback() {
             .unwrap()
             .is_none(),
         "the old callback writes no credential"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_finished_sign_in_records_the_planned_client_source() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let mut plan = sign_in_plan();
+    plan.client_source = crate::secrets::OAuthClientSource::Space;
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: Some(server),
+        name: None,
+        url,
+        scope: neha::record::McpScope::Space,
+        plan,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+    };
+    super::super::complete_sign_in(writes, &pending, &token_response("space-token"))
+        .await
+        .unwrap();
+
+    let stored = space
+        .plane
+        .secrets
+        .stored_mcp_credential(server, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.oauth().unwrap().client_source,
+        crate::secrets::OAuthClientSource::Space,
+        "the envelope keeps the client the plan signed in with"
     );
     server_task.abort();
 }

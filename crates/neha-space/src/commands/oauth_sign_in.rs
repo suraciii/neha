@@ -463,7 +463,7 @@ pub(crate) async fn complete_sign_in(
     let credential = StoredMcpCredential::OAuth(OAuthCredential {
         v: 1,
         authorization: Id::new(),
-        client_source: crate::secrets::OAuthClientSource::Dynamic,
+        client_source: pending.plan.client_source,
         access_token: response.access_token.clone(),
         refresh_token: response.refresh_token.clone(),
         expires_at,
