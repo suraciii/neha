@@ -1857,3 +1857,171 @@ async fn a_waiting_run_on_an_offline_computer_resumes_when_the_computer_returns(
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// Builds the JSON one fake Computer answers for one session.
+fn process_reply(session: &str, cursor: u64, next_cursor: u64, text: &str, exited: bool) -> Value {
+    json!({
+        "session": session,
+        "stdout": {
+            "cursor": cursor,
+            "next_cursor": next_cursor,
+            "text": text,
+            "lost_bytes": 0
+        },
+        "stderr": {"cursor": 0, "next_cursor": 0, "text": "", "lost_bytes": 0},
+        "exited": exited,
+        "exit_code": null,
+        "signal": null,
+        "pty": false,
+        "written": 0,
+        "note": null
+    })
+}
+
+async fn reply_process(device: &mut Socket, id: u64, reply: &Value) {
+    send_device(
+        device,
+        DeviceFrame::Result {
+            id,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full(serde_json::to_string(reply).unwrap()),
+            picture: None,
+        },
+    )
+    .await;
+}
+
+/// A Run drives a managed session through its Computer: the start and read
+/// cross the channel inside the same approval fence as a shell, the Model
+/// sees the output at once, both calls are Computer actions in the Record,
+/// and the Run's end tells the Computer to end the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "process_start",
+                json!({"command": "npm run dev", "wait_ms": 0}),
+            ),
+            // The fake Model names the cursor the start's answer returned:
+            // the start answered 19 bytes.
+            tool(
+                "process_read",
+                json!({"session_id": "process-1", "stdout_cursor": 19, "wait_ms": 0}),
+            ),
+            text("the dev server is up"),
+        ],
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "start the dev server", None).await);
+
+    // The start waits on the same card a shell would: the Local Computer's
+    // first use, and the card keeps the tool's own name.
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(approval["tool"], "process_start");
+    assert_eq!(approval["reason"], "first_use_local");
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+
+    let (id, bot, named_run, command, pty) = match next_host_frame(&mut local.device).await {
+        HostFrame::ProcessStart {
+            id,
+            bot,
+            run,
+            command,
+            pty,
+            ..
+        } => (id, bot, run, command, pty),
+        other => panic!("expected a process start, got {other:?}"),
+    };
+    assert_eq!(bot, local.bot.to_string());
+    assert_eq!(named_run, run.to_string());
+    assert_eq!(command, "npm run dev");
+    assert!(!pty, "the start named no terminal");
+    reply_process(
+        &mut local.device,
+        id,
+        &process_reply("process-1", 0, 19, "Listening on :3000\n", false),
+    )
+    .await;
+
+    // The read continues from the Computer cursor the start answered at.
+    let (id, session, stdout_cursor) = match next_host_frame(&mut local.device).await {
+        HostFrame::ProcessRead {
+            id,
+            session,
+            stdout_cursor,
+            ..
+        } => (id, session, stdout_cursor),
+        other => panic!("expected a process read, got {other:?}"),
+    };
+    assert_eq!(session, "process-1");
+    assert_eq!(stdout_cursor, 19);
+    reply_process(
+        &mut local.device,
+        id,
+        &process_reply("process-1", 19, 24, "ready", false),
+    )
+    .await;
+
+    let shown = wait_run(&mut local.socket, run).await;
+    if shown["status"] != "succeeded" {
+        panic!("run did not succeed: {shown:#}");
+    }
+    // Both calls are Computer actions the Record and `run show` name, and
+    // their rows carry the text the Model saw.
+    let actions = shown["actions"].as_array().expect("run show lists actions");
+    assert_eq!(actions.len(), 2, "{shown}");
+    assert_eq!(actions[0]["tool"], "process_start");
+    assert_eq!(actions[0]["status"], "succeeded", "{actions:#?}");
+    assert_eq!(actions[1]["tool"], "process_read");
+    assert_eq!(actions[1]["status"], "succeeded", "{actions:#?}");
+    let started: Value =
+        serde_json::from_str(actions[0]["output"].as_str().expect("the start's output")).unwrap();
+    assert_eq!(started["stdout"]["text"], "Listening on :3000\n");
+    assert_eq!(started["stdout"]["next_cursor"], 19);
+    let read: Value =
+        serde_json::from_str(actions[1]["output"].as_str().expect("the read's output")).unwrap();
+    assert_eq!(read["stdout"]["text"], "ready");
+
+    // The Record's rows are exactly the text the Model received: the Space
+    // stores the answer after its window translated the cursors, and the
+    // Model sees the same JSON.
+    let requests = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
+    for row in [&actions[0], &actions[1]] {
+        let text = row["output"]
+            .as_str()
+            .expect("the action's recorded output");
+        let quoted = serde_json::to_string(text).unwrap();
+        assert!(
+            requests.contains(&quoted),
+            "the Record row is the Model's text: {text}"
+        );
+    }
+    assert!(
+        requests.contains("Listening on :3000"),
+        "the start's output reached the Model"
+    );
+
+    // The Run's end ends the session on the Computer.
+    let stopped = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        next_host_frame(&mut local.device),
+    )
+    .await
+    .expect("the Run's end told the Computer");
+    match stopped {
+        HostFrame::ProcessStopRun { bot, run: stopped } => {
+            assert_eq!(bot, local.bot.to_string());
+            assert_eq!(stopped, run.to_string());
+        }
+        other => panic!("expected the Run's end to stop its sessions, got {other:?}"),
+    }
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
