@@ -194,6 +194,7 @@ impl ProcessSessions {
     pub(crate) fn windowed(
         &self,
         computer: Id,
+        expected: Option<(u64, u64)>,
         reply: ProcessReply,
         scrubber: &dyn PrefixScrubber,
         holdback: usize,
@@ -209,11 +210,26 @@ impl ProcessSessions {
         ] {
             let key = (computer, reply.session.clone(), stream);
             let window = windows.entry(key).or_default();
-            if chunk.cursor != window.model {
+            // The Computer answered from where this Space stopped reading.
+            if chunk.cursor != window.computer {
                 return Err(format!(
-                    "this session's read cursor is out of date: the Model asked for byte {} but the Space is at byte {}. Start a new session or read from the beginning of this one",
-                    chunk.cursor, window.model
+                    "this session's Computer cursor is out of date: the Computer answered from byte {} but the Space stopped at byte {}",
+                    chunk.cursor, window.computer
                 ));
+            }
+            // And the Model asked from where the Space last left it.
+            if let Some((stdout, stderr)) = expected {
+                let asked = if stream == Stream::Stdout {
+                    stdout
+                } else {
+                    stderr
+                };
+                if asked != window.model {
+                    return Err(format!(
+                        "this session's read cursor is out of date: the Model asked for byte {asked} but the Space is at byte {}. Read the session again from its start",
+                        window.model
+                    ));
+                }
             }
             if chunk.lost_bytes > 0 {
                 // The Computer dropped bytes nobody read. They cannot be

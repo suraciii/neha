@@ -421,6 +421,21 @@ pub fn action_accepts_vault_delivery(action: &Action) -> bool {
     matches!(action, Action::Shell { .. } | Action::RunScript { .. })
 }
 
+/// Returns why a Computer of one channel version cannot run a process session.
+///
+/// A daemon that predates the process frames would drop the whole channel on
+/// one it does not know, so the Space refuses the call before sending it.
+#[must_use]
+pub(crate) fn process_version_refusal(version: u32) -> Option<String> {
+    if version >= neha_computer::PROCESS_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot run managed process sessions; update the Computer to channel version {} and reconnect it, then try again",
+        neha_computer::PROCESS_VERSION
+    ))
+}
+
 /// A runtime whose work runs on a real Computer.
 pub struct RemoteRuntime {
     /// The first live channel this runtime bound, with its Run demand.
@@ -831,7 +846,20 @@ impl RemoteRuntime {
             },
             neha_computer::ProcessCall::List => HostFrame::ProcessList { id, bot, run },
         };
-        let answer = tokio::time::timeout(self.timeout, self.link.request(id, frame)).await;
+        // A lazy runtime binds its channel on the first call, which also holds
+        // the Run's demand against the Worker: a process_start may be the first
+        // thing a Run does on a sleeping Computer.
+        let link = match self.ensure_link().await {
+            Ok(link) => link,
+            Err(message) => return ActionResult::failed(message),
+        };
+        // The gate belongs here, not only at the caller: a lazy runtime has no
+        // negotiated version until this bind, and a frame an older daemon does
+        // not know would drop the whole channel.
+        if let Some(reason) = process_version_refusal(link.channel_version()) {
+            return ActionResult::failed(reason);
+        }
+        let answer = tokio::time::timeout(self.timeout, link.request(id, frame)).await;
         match answer {
             Ok(Answer::ActionResult { result, .. }) => result,
             Ok(Answer::Bytes(_)) => {

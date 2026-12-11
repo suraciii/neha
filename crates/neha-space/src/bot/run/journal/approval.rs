@@ -8,6 +8,7 @@ use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::{ApprovalReason, ApprovalScope, RuleEffect, SshComputerConfig};
 use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
+use serde_json::Value;
 
 use crate::bot::approval::{
     ReadDecision, ReadTarget, ScriptCall, ambiguous_rule_at, decisive_rule, display_scope,
@@ -239,6 +240,51 @@ pub(super) fn plan_approval_bound(
             computer_view.name, call.tool
         )));
     }
+    // Reading or steering a session the Run already started asks no second
+    // card: the Computer refuses any request that does not name this Run's own
+    // session. A write is still a write on that Computer, so it keeps the same
+    // cross-boundary confirmation a shell write has; its command was approved
+    // when the session started, so no command rule applies again.
+    if neha_loop::tools::is_process_lifecycle(&call.tool) {
+        let writes = call.tool == neha_loop::tools::PROCESS_WRITE
+            && call
+                .arguments
+                .get("input")
+                .and_then(Value::as_str)
+                .is_some_and(|input| !input.is_empty());
+        let cross_boundary = writes
+            && crate::bot::computer_access::requires_cross_boundary_card(
+                &call.tool,
+                granted,
+                local,
+                crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
+            );
+        if cross_boundary {
+            return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
+                bot: bot.id,
+                computer,
+                path_style: style,
+                chat: run.chat,
+                reason: neha::record::ApprovalReason::CrossComputerPivot,
+                ambiguous: false,
+                rule: None,
+                lasting_scope: None,
+                lasting_scope_display: None,
+                grant_folder: None,
+                read_grant_folder: None,
+                dispatched: Dispatched {
+                    script: None,
+                    mcp: None,
+                    computer: (computer != home).then_some(computer),
+                },
+            })));
+        }
+        return Ok(ApprovalPlan::Allow(Dispatched {
+            script: None,
+            mcp: None,
+            computer: (computer != home).then_some(computer),
+        }));
+    }
     // A Group's FirstUseLocal answer covers its own Run only, so it counts
     // beside the lasting first-use allowance and never writes one.
     let first_use = local
@@ -254,10 +300,14 @@ pub(super) fn plan_approval_bound(
     let script_first = script
         .as_ref()
         .is_some_and(|script| !state.script_run_allowed(log.acting, script.skill, &script.name));
+    // A managed start is a shell command under the same fence, so the User's
+    // `shell` rules and consent judge it; the card and the record keep the
+    // tool's own name.
+    let approval_tool = neha_loop::tools::approval_tool(&call.tool);
     let tool_rules: Vec<RuleView> = state
         .rules_of(bot.id)
         .into_iter()
-        .filter(|rule| rule.user == log.acting && rule.tool == call.tool)
+        .filter(|rule| rule.user == log.acting && rule.tool == approval_tool)
         .cloned()
         .collect();
     // A rule covers one Computer. A record written before this dimension

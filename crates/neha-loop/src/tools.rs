@@ -205,7 +205,7 @@ pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 55] = [
+pub const NAMES: [&str; 60] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -237,6 +237,11 @@ pub const NAMES: [&str; 55] = [
     AUTOMATION_PAUSE,
     AUTOMATION_DELETE,
     AUTOMATION_RUN,
+    PROCESS_START,
+    PROCESS_READ,
+    PROCESS_WRITE,
+    PROCESS_STOP,
+    PROCESS_LIST,
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -1040,7 +1045,132 @@ pub fn specs() -> Vec<ToolSpec> {
         },
     ];
     tools.extend(automation_specs());
+    tools.extend(process_specs());
     tools
+}
+
+/// Returns the managed process tool schemas.
+///
+/// The Model needs to tell these from `shell`: a managed session outlives its
+/// answer, keeps running, and is read and steered later. The descriptions say
+/// what the bounds are, so a refused call names a fix the Model can make.
+fn process_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: PROCESS_START.to_owned(),
+            description: "Start a long-running process or terminal session; the answer names it \
+                          and its first output. Use it for a dev server, build, test suite, or \
+                          interactive CLI; shell is for commands that finish in time. Read, write, \
+                          and stop it with process_read, process_write, and process_stop. It ends \
+                          with its Run."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "The command line to run."},
+                    "pty": {
+                        "type": "boolean",
+                        "description": "Run it on a pseudo-terminal for an interactive CLI; terminal output is one stream. TERM defaults to xterm-256color when no environment entry names one."
+                    },
+                    "wait_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_PROCESS_WAIT_MS,
+                        "description": "How long to wait for the first output before answering, in milliseconds. Defaults to 1000."
+                    }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: PROCESS_READ.to_owned(),
+            description: format!(
+                "Read a session's output from a cursor, waiting up to {} ms for output or \
+                 its end. Pass the last answer's stdout_cursor and stderr_cursor; only new \
+                 output is answered. A stream's last bytes may be held briefly. An ended \
+                 session answers exited with its code, signal, and last output.",
+                MAX_PROCESS_WAIT_MS
+            ),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "The session the start answer named."},
+                    "stdout_cursor": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "The stdout position the last answer returned. Omit to read from the start."
+                    },
+                    "stderr_cursor": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "The stderr position the last answer returned."
+                    },
+                    "wait_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_PROCESS_WAIT_MS,
+                        "description": "How long to wait for output or the end, in milliseconds. Defaults to 1000; 0 answers at once."
+                    }
+                },
+                "required": ["session_id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: PROCESS_WRITE.to_owned(),
+            description: "Write text into a session, or deliver one signal. input sends text \
+                          such as a line of standard input; signal interrupt stops the \
+                          foreground work as Ctrl-C does, and signal eof closes the input. A \
+                          write on another Computer asks the one-time cross-Computer card; no \
+                          command rule applies."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "The session to write into."},
+                    "input": {
+                        "type": "string",
+                        "maxLength": MAX_PROCESS_INPUT_BYTES,
+                        "description": "The text to deliver, with a trailing newline when the program reads lines."
+                    },
+                    "signal": {
+                        "type": "string",
+                        "enum": ["interrupt", "eof"],
+                        "description": "One signal instead of text."
+                    }
+                },
+                "required": ["session_id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: PROCESS_STOP.to_owned(),
+            description: "Stop a session and its whole process tree. The answer carries the \
+                          session's last output and how it ended."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "The session to stop."}
+                },
+                "required": ["session_id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: PROCESS_LIST.to_owned(),
+            description: "List the sessions this Run owns on its Computer, with each command, \
+                          whether it runs on a terminal, whether it ended, and where its next \
+                          read starts."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+    ]
 }
 
 /// Returns the Automation tool schemas.
@@ -3484,16 +3614,18 @@ mod tests {
         DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
         HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES,
         LOAD_MCP_TOOLS, ListedCredential, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
-        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS,
-        MemoryCall, NAMES, PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES,
-        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT,
-        SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall,
-        SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE,
-        TRANSFER_FILE, VaultCall, WRITE_FILE, action, granted_output, is_automation, is_builtin,
-        is_computer, is_credential, is_load_mcp_tools, is_memory, is_plan, is_question, is_screen,
-        is_space_management, is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs,
-        observes_screen, parse, plan_output, request_output, screen_specs, space_management_specs,
-        specs, takeover_spec, vault,
+        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES,
+        MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_WAIT_MS, MAX_WAIT_MS, MemoryCall, NAMES, PROCESS_LIST,
+        PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, PlanCall,
+        PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
+        REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
+        SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
+        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
+        action, granted_output, is_automation, is_builtin, is_computer, is_credential,
+        is_load_mcp_tools, is_memory, is_plan, is_question, is_screen, is_space_management,
+        is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs, observes_screen,
+        parse, plan_output, request_output, screen_specs, space_management_specs, specs,
+        takeover_spec, vault,
     };
 
     #[test]
@@ -3793,7 +3925,7 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_strict_schema() {
-        assert_eq!(specs().len(), 31);
+        assert_eq!(specs().len(), 36);
         assert_eq!(screen_specs().len(), 2);
         for spec in specs()
             .iter()
@@ -4286,7 +4418,7 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            55,
+            60,
             "a rename keeps every built-in slot; the loader and screen_act differ from the plan's count"
         );
         let declared = specs();
@@ -5487,6 +5619,75 @@ mod tests {
                 "Its secret values never enter this conversation.",
             )
         );
+    }
+
+    #[test]
+    fn the_process_tools_are_offered_and_bounded() {
+        let declared = specs();
+        for name in PROCESS_NAMES {
+            assert!(
+                declared.iter().any(|spec| spec.name == *name),
+                "{name} is offered"
+            );
+        }
+        let start = parse(PROCESS_START, r#"{"command":"npm run dev","pty":true}"#).unwrap();
+        let Call::Process(neha_computer::ProcessCall::Start { pty, wait_ms, .. }) = start else {
+            panic!("a start parses");
+        };
+        assert!(pty, "the terminal flag reaches the call");
+        assert_eq!(wait_ms, 1_000, "a start waits one second by default");
+        // A wait over the cap is clamped, never refused for a legal call.
+        let read = parse(
+            PROCESS_READ,
+            r#"{"session_id":"process-1","wait_ms":600000}"#,
+        )
+        .unwrap();
+        let Call::Process(neha_computer::ProcessCall::Read { wait_ms, .. }) = read else {
+            panic!("a read parses");
+        };
+        assert_eq!(wait_ms, MAX_PROCESS_WAIT_MS);
+        // A write is text or one signal, exactly.
+        assert!(
+            parse(
+                PROCESS_WRITE,
+                r#"{"session_id":"process-1","input":"yes\n","signal":"interrupt"}"#
+            )
+            .is_err(),
+            "a write cannot carry both"
+        );
+        assert!(
+            parse(PROCESS_WRITE, r#"{"session_id":"process-1"}"#).is_err(),
+            "a write needs text or a signal"
+        );
+        let signal = parse(
+            PROCESS_WRITE,
+            r#"{"session_id":"process-1","signal":"eof"}"#,
+        );
+        assert!(signal.is_ok(), "{signal:?}");
+        // Bounds a refusal can name.
+        let long = "x".repeat(MAX_PROCESS_INPUT_BYTES + 1);
+        let oversized = parse(
+            PROCESS_WRITE,
+            &serde_json::json!({"session_id": "process-1", "input": long}).to_string(),
+        );
+        assert!(oversized.is_err(), "an oversized write is refused");
+        assert!(
+            parse(PROCESS_READ, r#"{"session_id":""}"#).is_err(),
+            "a read needs a session"
+        );
+        let list = parse(PROCESS_LIST, "{}");
+        assert!(matches!(
+            list,
+            Ok(Call::Process(neha_computer::ProcessCall::List))
+        ));
+        let stop = parse(PROCESS_STOP, r#"{"session_id":"process-1"}"#);
+        assert!(stop.is_ok(), "{stop:?}");
+        // The optional target Computer travels beside the call, not inside it.
+        let targeted = parse(
+            PROCESS_START,
+            r#"{"computer":"cmp_1","command":"make","wait_ms":0}"#,
+        );
+        assert!(targeted.is_ok(), "{targeted:?}");
     }
 
     #[test]

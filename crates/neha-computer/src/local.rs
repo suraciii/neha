@@ -48,7 +48,7 @@ mod windows_fs;
 mod windows_sandbox;
 
 pub use process_sessions::{
-    Cursors as ProcessCursors, MAX_INPUT_BYTES as MAX_PROCESS_INPUT_BYTES,
+    Chunk as ProcessChunk, Cursors as ProcessCursors, MAX_INPUT_BYTES as MAX_PROCESS_INPUT_BYTES,
     MAX_READ_BYTES as MAX_PROCESS_READ_BYTES, MAX_SESSIONS_PER_BOT, MAX_WAIT as MAX_PROCESS_WAIT,
     Owner as ProcessOwner, ProcessCall, ProcessInfo, ProcessListReply, ProcessManager,
     ProcessReply, StartRequest as ProcessStartRequest,

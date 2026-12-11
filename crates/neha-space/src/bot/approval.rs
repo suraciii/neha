@@ -162,7 +162,7 @@ pub(crate) fn derived_rule(
                 script: Some(script.to_owned()),
             })
         }
-        neha_loop::tools::SHELL => {
+        neha_loop::tools::SHELL | neha_loop::tools::PROCESS_START => {
             let command = view
                 .arguments
                 .get("command")
@@ -172,7 +172,16 @@ pub(crate) fn derived_rule(
                 ApiError::invalid_argument("the action has no command to make a rule from")
             })?;
 
-            Ok(plain(Some(word.to_owned()), None))
+            // A managed start is the same command under the same fence, so its
+            // lasting answer is a shell rule: one consent covers both tools.
+            Ok(DerivedRule {
+                tool: neha_loop::tools::SHELL.to_owned(),
+                command_prefix: Some(word.to_owned()),
+                path_prefix: None,
+                server: None,
+                skill: None,
+                script: None,
+            })
         }
         neha_loop::tools::READ_FILE
         | neha_loop::tools::WRITE_FILE
@@ -314,7 +323,7 @@ pub(crate) fn ambiguous_rule_at(
         return false;
     }
     match call.tool.as_str() {
-        neha_loop::tools::SHELL => call
+        neha_loop::tools::SHELL | neha_loop::tools::PROCESS_START => call
             .arguments
             .get("command")
             .and_then(Value::as_str)
@@ -418,7 +427,7 @@ pub(crate) fn lasting_scope_at(
                 script: script?.to_owned(),
             })
         }
-        neha_loop::tools::SHELL => {
+        neha_loop::tools::SHELL | neha_loop::tools::PROCESS_START => {
             let command = call
                 .arguments
                 .get("command")
@@ -478,6 +487,7 @@ pub(crate) fn display_scope(scope: &ApprovalScope) -> ApprovalScope {
 pub(crate) fn cautions(tool: &str) -> Vec<Caution> {
     match tool {
         neha_loop::tools::SHELL
+        | neha_loop::tools::PROCESS_START
         | neha_loop::tools::WRITE_FILE
         | neha_loop::tools::RUN_SKILL_SCRIPT => vec![Caution::NotUndoable],
         _ => Vec::new(),
@@ -779,7 +789,7 @@ pub(crate) fn rule_matches_at_for(
     script: Option<&ScriptCall>,
     style: PathStyle,
 ) -> bool {
-    if rule.tool != call.tool || rule.server.is_some() {
+    if rule.tool != neha_loop::tools::approval_tool(&call.tool) || rule.server.is_some() {
         return false;
     }
     // A script rule matches one installed skill and one of its scripts, and a
@@ -1428,6 +1438,7 @@ pub(crate) fn sanitize_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use neha::folder::PathStyle;
     use neha::id::Id;
     use neha::record::RuleEffect;
     use neha::seq::Seq;
@@ -1861,6 +1872,81 @@ mod tests {
             None,
             neha::folder::PathStyle::Windows,
         ));
+    }
+    #[test]
+    fn a_shell_rule_covers_the_same_process_start_command() {
+        let start = call(
+            neha_loop::tools::PROCESS_START,
+            serde_json::json!({"command": "git status"}),
+        );
+        assert!(
+            super::rule_matches_at_for(
+                &ask("shell", Some("git"), None),
+                &start,
+                None,
+                None,
+                PathStyle::Posix,
+            ),
+            "the User's shell rule judges the same managed start"
+        );
+        assert!(
+            !super::rule_matches_at_for(
+                &ask("shell", Some("npm"), None),
+                &start,
+                None,
+                None,
+                PathStyle::Posix,
+            ),
+            "another command's rule does not"
+        );
+    }
+
+    #[test]
+    fn an_always_allow_on_process_start_writes_a_shell_rule() {
+        let view = crate::state::ApprovalView {
+            approval: Id::new(),
+            run: Id::new(),
+            bot: Id::new(),
+            computer: Id::new(),
+            chat: Id::new(),
+            thread: None,
+            subagent_title: None,
+            acting: Id::new(),
+            action: Id::new(),
+            index: 0,
+            step: 1,
+            call: "c1".to_owned(),
+            tool: neha_loop::tools::PROCESS_START.to_owned(),
+            arguments: serde_json::json!({"command": "npm test"}),
+            summary: "run".to_owned(),
+            reason: neha::record::ApprovalReason::FirstUseLocal,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            cautions: Vec::new(),
+            decided: Some(true),
+            expires_at: None,
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: Seq::from_i64(2).unwrap(),
+        };
+        let rule = super::derived_rule(&view, None, PathStyle::Posix).expect("a rule");
+        assert_eq!(
+            rule.tool,
+            neha_loop::tools::SHELL,
+            "the lasting answer is a shell rule, so one consent covers both tools"
+        );
+        assert_eq!(rule.command_prefix.as_deref(), Some("npm"));
     }
 }
 

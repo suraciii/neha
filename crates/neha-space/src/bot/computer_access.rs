@@ -266,7 +266,12 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
 pub(crate) fn is_execution_or_write(tool: &str) -> bool {
     matches!(
         tool,
-        "shell" | "write_file" | "run_skill_script" | "transfer_file"
+        "shell"
+            | "write_file"
+            | "run_skill_script"
+            | "transfer_file"
+            | "process_start"
+            | "process_write"
     ) || tool.starts_with("app_")
 }
 
@@ -286,6 +291,11 @@ pub(crate) fn is_computer_action_tool(tool: &str) -> bool {
             | "screenshot"
             | "screen_act"
             | "transfer_file"
+            | "process_start"
+            | "process_read"
+            | "process_write"
+            | "process_stop"
+            | "process_list"
     ) || tool.starts_with("app_")
 }
 

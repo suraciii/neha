@@ -1221,6 +1221,20 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_is_offered_the_process_tools() {
+        // A Subagent that drives a coding agent or a dev server needs the
+        // whole session family, not only `shell`.
+        for name in neha_loop::tools::PROCESS_NAMES {
+            let mut tools = offered();
+            offer_subagent_tools(&mut tools, Some(Id::new()), neha::record::RunOrigin::User);
+            assert!(
+                names(&tools).contains(name),
+                "{name} is offered to a Subagent"
+            );
+        }
+    }
+
+    #[test]
     fn a_subagent_reads_the_canvas_but_is_never_offered_the_edit() {
         let mut tools = offered();
         offer_subagent_tools(&mut tools, Some(Id::new()), neha::record::RunOrigin::User);

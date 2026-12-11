@@ -211,6 +211,8 @@ pub(crate) fn action_taints(tool: &str, server: Option<Id>) -> bool {
         return true;
     }
     tool == neha_loop::tools::SHELL
+        || tool == neha_loop::tools::PROCESS_START
+        || tool == neha_loop::tools::PROCESS_READ
         || tool == neha_loop::tools::READ_FILE
         || tool == neha_loop::tools::RUN_SKILL_SCRIPT
         || neha_loop::tools::is_screen(tool)
@@ -1112,6 +1114,18 @@ mod tests {
             None,
             "a not-found answer carries no child output"
         );
+    }
+
+    #[test]
+    fn process_start_and_process_read_taint_the_run() {
+        // A session's output is external text the Run did not write, exactly
+        // as a shell's command output is.
+        assert!(action_taints(neha_loop::tools::PROCESS_START, None));
+        assert!(action_taints(neha_loop::tools::PROCESS_READ, None));
+        // Steering a session writes to the machine; it reads nothing back.
+        assert!(!action_taints(neha_loop::tools::PROCESS_WRITE, None));
+        assert!(!action_taints(neha_loop::tools::PROCESS_LIST, None));
+        assert!(!action_taints(neha_loop::tools::PROCESS_STOP, None));
     }
 
     #[test]
