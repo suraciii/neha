@@ -5687,31 +5687,40 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         })
         .await
         .unwrap();
-    let parent_view = space
-        .plane
-        .state
-        .read()
-        .unwrap()
-        .runs
-        .get(&parent)
-        .unwrap()
-        .clone();
-    let sql_transition = crate::commands::task_transition_for_run(
+    let blocked_batch = crate::board::derive_task_transitions(
         &space.plane.store,
         &space.plane.state,
-        &parent_view,
-        neha::record::TaskState::Blocked,
+        vec![
+            EventDraft::new(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                json!({"run": parent}),
+            )
+            .acting(owner),
+        ],
     )
     .await
     .unwrap();
-    let sql_ready = crate::commands::task_transition_for_run(
+    let sql_transition = blocked_batch
+        .into_iter()
+        .find(|draft| draft.kind == EventKind::TaskStateChanged);
+    let ready_batch = crate::board::derive_task_transitions(
         &space.plane.store,
         &space.plane.state,
-        &parent_view,
-        neha::record::TaskState::Ready,
+        vec![
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({"run": parent, "status": neha::record::RunStatus::Cancelled}),
+            )
+            .acting(owner),
+        ],
     )
     .await
     .unwrap();
+    let sql_ready = ready_batch
+        .into_iter()
+        .find(|draft| draft.kind == EventKind::TaskStateChanged);
 
     // Verify exact parity against Hot State scans.
     let hot_task = {
@@ -5816,12 +5825,12 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     assert_eq!(
         sql_transition.unwrap().data["task"],
         json!(task_id),
-        "task_transition_for_run matches Hot active_run lookup"
+        "board commit reactor (Blocked) matches Hot active_run lookup"
     );
     assert_eq!(
         sql_ready.unwrap().data["task"],
         json!(task_id),
-        "task_transition_for_run(Ready) matches Hot active_run lookup"
+        "board commit reactor (Ready) matches Hot active_run lookup"
     );
 }
 

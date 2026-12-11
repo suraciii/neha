@@ -42,7 +42,7 @@ const ERROR_TEXT_LIMIT: usize = 500;
 /// task must see. The task subscribes first, then catches up through the
 /// store, because an event recorded between the capture and the subscription
 /// is in neither the channel nor before the cursor.
-pub(crate) fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
+pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
     // A deployment that disabled the channel follows nothing. The task still
     // exists so its owner can track and stop it, but it ends at once: no
     // catch-up, no delivery, and no typing heartbeat.

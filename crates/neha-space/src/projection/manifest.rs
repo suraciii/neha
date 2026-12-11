@@ -28,17 +28,20 @@ use crate::schema;
 /// reading Hot History. Upgraded Spaces holding version 13 or earlier rebuild
 /// once so the new field exists.
 ///
-/// Version 15 adds the per-Computer file access a Bot carries, the Computer a
-/// lasting rule covers, and the Computer every projected action ran on.
-/// Upgraded Spaces holding version 14 or earlier rebuild once so the new
-/// fields exist.
+/// Version 15 adds the schema-shaped Vault fields an entry, request, and
+/// update hold (template, schema, public values, card defaults, one-off run,
+/// and granted entry), the per-Computer file access a Bot carries, the
+/// Computer a lasting rule covers, and the Computer every projected action
+/// ran on. An upgraded Space holding version 14 or earlier rebuilds once so
+/// the new fields exist.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
 /// version 14 as soon as its schema 38 expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
 /// startup. An N-1 writer that meets version 14 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "15";
+#[doc(hidden)]
+pub const HOT_STATE_MANIFEST_VERSION: &str = "15";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
@@ -124,7 +127,8 @@ pub(crate) struct HotProjectionRows {
 
 /// A consistent snapshot of the cursor, trust markers, and required DTO rows.
 #[derive(Clone, Debug)]
-pub(crate) struct ProjectionMetadata {
+#[doc(hidden)]
+pub struct ProjectionMetadata {
     pub(crate) last_seq: Seq,
     pub(crate) projection_seq: Option<String>,
     pub(crate) manifest_version: Option<String>,
@@ -138,7 +142,8 @@ pub(crate) struct ProjectionMetadata {
 
 #[cfg(any(test, feature = "postgres"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ProjectionTrust {
+#[doc(hidden)]
+pub enum ProjectionTrust {
     /// A brand-new Space has no events and no cache rows to distrust.
     Fresh,
     Trusted,
@@ -159,7 +164,8 @@ pub(crate) enum HydratedProjectionTrust {
 
 impl ProjectionMetadata {
     #[cfg(any(test, feature = "postgres"))]
-    pub(crate) fn trust(&self) -> ProjectionTrust {
+    #[doc(hidden)]
+    pub fn trust(&self) -> ProjectionTrust {
         match self.trust_and_hydrate() {
             HydratedProjectionTrust::Fresh => ProjectionTrust::Fresh,
             HydratedProjectionTrust::Trusted(_) => ProjectionTrust::Trusted,

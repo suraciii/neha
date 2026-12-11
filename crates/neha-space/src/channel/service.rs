@@ -22,7 +22,7 @@ use crate::store::{Store, StoredChannelConnection};
 
 /// How a connection delivers proactive work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SyncMode {
+pub enum SyncMode {
     /// Deliver channel-originated work always, and desktop or Automation work
     /// only while the desktop is away.
     Smart,
@@ -49,7 +49,7 @@ impl SyncMode {
 
 /// The lifecycle state of one connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChannelStatus {
+pub enum ChannelStatus {
     /// Polling and delivering.
     Active,
     /// A temporary pause; the token is still valid.
@@ -82,7 +82,7 @@ impl ChannelStatus {
 
 /// One connection as this process reads it.
 #[derive(Clone, Debug)]
-pub(crate) struct ChannelConnection {
+pub struct ChannelConnection {
     pub id: Id,
     pub user_id: Id,
     pub kind: ChannelKind,
@@ -224,7 +224,7 @@ pub(crate) struct PolledAuth {
 }
 
 /// The Space's channel state.
-pub(crate) struct Channels {
+pub struct Channels {
     store: Arc<Store>,
     secrets: Arc<Secrets>,
     http: Option<reqwest::Client>,
@@ -291,7 +291,7 @@ impl Channels {
     }
 
     /// Returns the connection of one User, when the Space holds one.
-    pub(crate) fn connection_for(&self, user: Id) -> Option<ChannelConnection> {
+    pub fn connection_for(&self, user: Id) -> Option<ChannelConnection> {
         self.state
             .read()
             .ok()?
@@ -301,11 +301,11 @@ impl Channels {
             .cloned()
     }
 
-    pub(crate) fn connection(&self, id: Id) -> Option<ChannelConnection> {
+    pub fn connection(&self, id: Id) -> Option<ChannelConnection> {
         self.state.read().ok()?.connections.get(&id).cloned()
     }
 
-    pub(crate) fn connections(&self) -> Vec<ChannelConnection> {
+    pub fn connections(&self) -> Vec<ChannelConnection> {
         self.state
             .read()
             .map(|state| state.connections.values().cloned().collect())
@@ -313,10 +313,7 @@ impl Channels {
     }
 
     /// Returns the client for one connection, or an error when it has no token.
-    pub(crate) fn client(
-        &self,
-        connection: &ChannelConnection,
-    ) -> Result<WeixinClient, ChannelError> {
+    pub fn client(&self, connection: &ChannelConnection) -> Result<WeixinClient, ChannelError> {
         let token = connection
             .token
             .clone()
@@ -655,7 +652,7 @@ impl Channels {
     }
 
     /// Ends every connection of one Account after a freeze or departure.
-    pub(crate) async fn disable_user(&self, user: Id) -> Result<Vec<Id>, ApiError> {
+    pub async fn disable_user(&self, user: Id) -> Result<Vec<Id>, ApiError> {
         let ids = self
             .store
             .disable_channel_connections_for_user(user)
@@ -705,7 +702,7 @@ impl Channels {
     }
 
     /// Records a `-14` or HTTP 401 on the connection.
-    pub(crate) async fn mark_reauthorization(&self, connection: Id, generation: i64, reason: &str) {
+    pub async fn mark_reauthorization(&self, connection: Id, generation: i64, reason: &str) {
         let Some(mut updated) = self.connection(connection) else {
             return;
         };
@@ -759,7 +756,7 @@ impl Channels {
     }
 
     /// Records a temporary pause on one connection of the given generation.
-    pub(crate) async fn mark_paused(
+    pub async fn mark_paused(
         &self,
         connection: Id,
         generation: i64,
@@ -842,7 +839,7 @@ pub(crate) fn channel_error(error: ChannelError) -> ApiError {
     }
 }
 
-pub(crate) fn secret_error_kind(error: &SecretsError) -> &'static str {
+pub fn secret_error_kind(error: &SecretsError) -> &'static str {
     match error {
         SecretsError::NotFound => "missing",
         SecretsError::Key
@@ -881,7 +878,7 @@ fn test_api_base() -> Option<String> {
 /// Points a test build's QR login at its mock iLink server.
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn set_test_api_base(base: Option<String>) {
+pub fn set_test_api_base(base: Option<String>) {
     if let Ok(mut current) = TEST_API_BASE.lock() {
         *current = base;
     }

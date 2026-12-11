@@ -56,7 +56,8 @@ use super::redaction::Scrubbed;
 /// record, so the Model continues where it stopped and no recorded action runs
 /// again. A structure the record cannot resume fails the run instead of
 /// guessing.
-pub(crate) async fn resume_run(
+#[doc(hidden)]
+pub async fn resume_run(
     deps: &RunDeps,
     run: &crate::state::RunView,
     recovered_at_takeover: bool,

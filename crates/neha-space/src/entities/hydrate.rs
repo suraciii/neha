@@ -506,6 +506,21 @@ pub(crate) fn hydrate_hot_state_checked(
         }
     }
 
+    // A grant lives in its request's answer and admits the entry while the Run
+    // works; rebuilding it from the requests keeps the admission across an
+    // entities-only cold open. A persistent grant's entry is already shared
+    // with the Bot, so admitting it to the Run changes nothing.
+    let run_grants: Vec<(Id, Id)> = state
+        .vault_requests
+        .values()
+        .filter(|request| !request.granted_persistent)
+        .filter_map(|request| request.granted_entry.map(|entry| (request.run, entry)))
+        .filter(|(run, _)| state.runs.contains_key(run))
+        .collect();
+    for grant in run_grants {
+        state.vault_run_grants.insert(grant);
+    }
+
     if settings_count != 1 {
         return Err(format!(
             "required space_settings(singleton) row count is {settings_count}, expected 1"

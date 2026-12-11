@@ -15,7 +15,7 @@ use crate::net::EgressResolver;
 /// multi-tenant WeChat traffic without a code change. A configured proxy
 /// resolves the destination itself, so the public-address resolver applies to
 /// direct traffic and the proxy hop is the operator's policy.
-pub(crate) fn build_http_client() -> Result<reqwest::Client, String> {
+pub fn build_http_client() -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .redirect(reqwest::redirect::Policy::none())

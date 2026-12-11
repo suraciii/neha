@@ -74,7 +74,7 @@ def test_cluster_rust_enables_chaos() -> None:
     for path in (
         "crates/neha-space/src/schema.rs",
         "crates/neha-space/src/postgres/lease.rs",
-        "crates/neha-space/src/hosting/runtime.rs",
+        "crates/neha-host/src/hosting/runtime.rs",
         "crates/neha-space/src/server/startup.rs",
         "crates/neha-space/src/workers.rs",
         "crates/neha-gateway/src/lib.rs",

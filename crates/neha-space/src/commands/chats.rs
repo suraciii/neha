@@ -353,7 +353,7 @@ async fn end_group_runs(
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
     for run in runs {
-        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
+        let (mut ended, confirmation) = stop_end_events(context, &run)?;
         confirmations.extend(crate::commands::maybe_settle_legacy_command(
             run.settles_command,
             run.command,
@@ -482,7 +482,7 @@ async fn remove_group_member(
             .collect::<Vec<_>>()
     };
     for run in runs {
-        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
+        let (mut ended, confirmation) = stop_end_events(context, &run)?;
         confirmations.extend(crate::commands::maybe_settle_legacy_command(
             run.settles_command,
             run.command,
@@ -592,7 +592,7 @@ pub(crate) async fn group_delete(
     let mut stopped_runs = Vec::new();
     for run in runs {
         stopped_runs.push(run.id);
-        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
+        let (mut ended, confirmation) = stop_end_events(context, &run)?;
         confirmations.extend(crate::commands::maybe_settle_legacy_command(
             run.settles_command,
             run.command,

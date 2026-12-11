@@ -342,7 +342,8 @@ impl HomeLock {
     ///
     /// The lock file is created when it does not exist and left in place after
     /// the Space exits; only the lock itself is transient.
-    pub(crate) fn acquire(home: &Home) -> Result<Self, HomeLockError> {
+    #[doc(hidden)]
+    pub fn acquire(home: &Home) -> Result<Self, HomeLockError> {
         let path = home.root().join(LOCK_FILE);
         let file = fs::OpenOptions::new()
             .read(true)

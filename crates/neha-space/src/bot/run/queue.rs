@@ -50,7 +50,8 @@ const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 /// them. A pump therefore does not keep the command surface or sockets alive;
 /// only the record, Model execution, and home-lock capabilities it uses remain.
 #[derive(Clone)]
-pub(crate) struct RunDeps {
+#[doc(hidden)]
+pub struct RunDeps {
     /// Every shared handle a Run pump uses: the record, projection, locks,
     /// queue, and the command surface it wakes.
     pub(crate) plane: Arc<crate::commands::plane::CommandPlane>,
@@ -275,7 +276,8 @@ impl RunQueue {
     /// it works: the current Model attempt or Action finishes, and the Run
     /// stays `Running` in the record for its new owner to resume. A pump that
     /// was waiting for the next queued Run stops at its next check.
-    pub(crate) fn begin_drain(&self) {
+    #[doc(hidden)]
+    pub fn begin_drain(&self) {
         let _gate = self.drain_gate.lock().expect("drain gate");
         self.draining.store(true, Ordering::SeqCst);
         let _ = self.drain.send_replace(true);
@@ -320,7 +322,8 @@ impl RunQueue {
     /// Returns `false` when `budget` elapsed; the caller then falls back to
     /// [`Self::shutdown`], which aborts what is left. Call
     /// [`Self::begin_drain`] first, or a pump may still take new work.
-    pub(crate) async fn wait_for_drain(&self, budget: Duration) -> bool {
+    #[doc(hidden)]
+    pub async fn wait_for_drain(&self, budget: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + budget;
         loop {
             if *self.active_work.lock().expect("drain accounting") == 0 {
@@ -649,7 +652,8 @@ impl RunQueue {
     }
 
     /// Marks a Run's lane active, choosing the lane from its Subagent.
-    pub(crate) fn set_active_run(&self, bot: Id, run: Id, subagent: Option<Id>) {
+    #[doc(hidden)]
+    pub fn set_active_run(&self, bot: Id, run: Id, subagent: Option<Id>) {
         self.set_active(bot, subagent.map_or(Lane::Main, Lane::Subagent), run);
     }
 
@@ -736,7 +740,8 @@ impl RunQueue {
     ///
     /// The record already holds the run, so a lost wake-up, or a pump that
     /// ended after a store failure, is healed by the next wake or start.
-    pub(crate) fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
+    #[doc(hidden)]
+    pub fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
         deps.notify_worker_demand();
         self.wake_main(deps, bot);
         self.wake_subagents_from_projection(deps, bot, None, false);
@@ -892,7 +897,8 @@ impl RunQueue {
     /// A start after a stop and a Computer connecting or leaving need it: the
     /// pumps then work the record in its own order, so no wake-up has to be
     /// remembered.
-    pub(crate) fn wake_all_deps(&self, deps: &RunDeps) {
+    #[doc(hidden)]
+    pub fn wake_all_deps(&self, deps: &RunDeps) {
         deps.notify_worker_demand();
         if *self.stop.borrow() || deps.is_closed() || self.draining() {
             return;
@@ -1134,7 +1140,8 @@ static WORK_PAUSES: Mutex<Option<HashMap<Id, WorkPause>>> = Mutex::new(None);
 /// Installs a pause for one Bot's pump before it takes the Bot's admit lock;
 /// returns (reached, release).
 #[cfg(feature = "test-support")]
-pub(crate) fn pause_work_for_test(bot: Id) -> WorkPause {
+#[doc(hidden)]
+pub fn pause_work_for_test(bot: Id) -> WorkPause {
     let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let mut pauses = WORK_PAUSES.lock().expect("work pause lock");
     pauses
@@ -2271,66 +2278,10 @@ fn log_run_finish(
     });
 }
 
-/// Watches the events a successful record append wrote and counts a run when
-/// its `RunFinished` first lands. The start time comes from the observed
-/// `RunStarted`, so a run that waited for an approval keeps the whole duration.
-pub(crate) fn observe_recorded_events(events: &[neha::record::Event]) {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-
-    static STARTS: OnceLock<Mutex<HashMap<Id, std::time::Instant>>> = OnceLock::new();
-    let starts = STARTS.get_or_init(|| Mutex::new(HashMap::new()));
-
-    for event in events {
-        let Some(run) = event
-            .data
-            .get("run")
-            .and_then(|run| serde_json::from_value::<Id>(run.clone()).ok())
-        else {
-            continue;
-        };
-        match event.kind {
-            neha::record::EventKind::RunStarted => {
-                starts
-                    .lock()
-                    .expect("run start map")
-                    .insert(run, std::time::Instant::now());
-            }
-            neha::record::EventKind::RunFinished => {
-                let status = event
-                    .data
-                    .get("status")
-                    .and_then(|status| serde_json::from_value::<RunStatus>(status.clone()).ok());
-                let Some(status) = status.and_then(terminal_status) else {
-                    continue;
-                };
-                let started = starts.lock().expect("run start map").remove(&run);
-                match started {
-                    Some(started) => crate::metrics::install()
-                        .run_finished(status, started.elapsed().as_secs_f64()),
-                    None => crate::metrics::install().run_finished_without_duration(status),
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The metric label for a persisted terminal run status.
-///
-/// A queued, running, or waiting run is not finished: counting it here would
-/// count a run twice after it resumes and skew the failure rate.
-fn terminal_status(status: RunStatus) -> Option<&'static str> {
-    if !status.is_terminal() {
-        return None;
-    }
-    match status {
-        RunStatus::Succeeded => Some("succeeded"),
-        RunStatus::Failed => Some("failed"),
-        RunStatus::Cancelled => Some("cancelled"),
-        _ => None,
-    }
-}
+#[cfg(test)]
+use crate::metrics::observe_recorded_events;
+#[cfg(test)]
+use crate::metrics::terminal_run_status as terminal_status;
 
 /// The work one turn of a pump does.
 enum Work {

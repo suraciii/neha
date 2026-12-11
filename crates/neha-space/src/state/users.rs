@@ -286,7 +286,7 @@ where
             |_, work| !work.paused && !work.done,
             |_, work| {
                 work.next_due =
-                    crate::bot::automation::next_due(&work.trigger, now, &work.time_zone);
+                    crate::state::schedule::next_due(&work.trigger, now, &work.time_zone);
             },
         );
     }

@@ -17,7 +17,7 @@ use neha::id::Id;
 use neha::record::{Event, EventData, EventKind, StandingTrigger};
 use neha::time::Timestamp;
 
-use crate::bot::automation as standing;
+use crate::state::schedule as standing;
 use crate::state::waits::ExpirableWait;
 use crate::state::{StandingWorkView, State, StateCollections};
 
@@ -26,7 +26,8 @@ const MAX_ORPHAN_QUIET_OCCURRENCES: usize = 256;
 
 /// Non-Hot Standing Work scheduling history paired with Hot [`State`].
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct WakeupState {
+#[doc(hidden)]
+pub struct WakeupState {
     occurrences: HashMap<Id, OccurrenceLog>,
     /// Quiet Runs may be recorded before their Standing Work in legacy logs.
     /// Keep only the small identity needed to backfill or cascade them.
@@ -114,7 +115,8 @@ struct OrphanQuiet {
 
 impl WakeupState {
     /// Builds the cache from a fully replayed projection.
-    pub(crate) fn from_state(state: &State) -> Result<Self, String> {
+    #[doc(hidden)]
+    pub fn from_state(state: &State) -> Result<Self, String> {
         Self::from_state_with_hydration(state, None)
     }
 
@@ -578,6 +580,7 @@ pub(crate) fn event_affects_wakeup(kind: EventKind) -> bool {
             | EventKind::ApprovalExpired
             | EventKind::VaultRequested
             | EventKind::VaultSaved
+            | EventKind::VaultRequestGranted
             | EventKind::VaultDeclined
             | EventKind::VaultAnswered
             | EventKind::CredentialExpired

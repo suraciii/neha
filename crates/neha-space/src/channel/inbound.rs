@@ -115,10 +115,7 @@ struct ChatAttention {
 }
 
 /// Handles one inbound channel message.
-pub(crate) async fn handle(
-    server: &Arc<SpaceServer>,
-    inbound: ChannelInbound,
-) -> Result<(), ApiError> {
+pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Result<(), ApiError> {
     let Some(mut connection) = server.channels.connection(inbound.connection) else {
         return Ok(());
     };

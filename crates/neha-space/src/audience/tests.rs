@@ -377,6 +377,11 @@ fn fixture() -> Fixture {
             label: "API".to_owned(),
             purpose: "test".to_owned(),
             replace: None,
+            template: None,
+            schema: None,
+            defaults: None,
+            granted_entry: None,
+            granted_persistent: false,
             saved: false,
             declined: false,
             expired: false,
@@ -548,6 +553,7 @@ fn all_capabilities() -> HashSet<String> {
         neha::surface::STANDING_WORK_CAPABILITY,
         neha::surface::THINKING_CAPABILITY,
         neha::surface::VAULT_CAPABILITY,
+        neha::surface::VAULT_STRUCTURED_CAPABILITY,
         neha::surface::VAULT_UPDATE_CAPABILITY,
     ]
     .into_iter()
@@ -656,6 +662,7 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::VaultRemoved
         | EventKind::VaultUsed
         | EventKind::VaultUpdated
+        | EventKind::VaultRequestGranted
         | EventKind::ScreenControl
         | EventKind::StandingWorkAdded
         | EventKind::StandingWorkUpdated
@@ -673,7 +680,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 112);
+    assert_eq!(EventKind::ALL.len(), 113);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }
@@ -1947,4 +1954,70 @@ fn page_change_candidates_include_both_sides_of_the_audience() {
     };
     assert!(accounts.contains(&fixture.admin));
     assert!(!accounts.contains(&fixture.member));
+}
+
+#[test]
+fn an_old_reader_skips_a_paused_entry_that_its_rules_refuse() {
+    let viewer = Id::new();
+    let baseline: HashSet<String> = [
+        neha::surface::VAULT_CAPABILITY.to_owned(),
+        neha::surface::VAULT_UPDATE_CAPABILITY.to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    let capable: HashSet<String> = baseline
+        .iter()
+        .cloned()
+        .chain([neha::surface::VAULT_STRUCTURED_CAPABILITY.to_owned()])
+        .collect();
+    let view = empty_view();
+
+    // A new Space may pause every Bot. A reader from before schemas refuses an
+    // empty chosen list, so this presentation event is skipped for it; the
+    // capable reader keeps the pause and the entry.
+    let saved = Event {
+        acting: Some(viewer),
+        ..event(
+            EventKind::VaultSaved,
+            Author::User(viewer),
+            json!({
+                "entry": Id::new(),
+                "owner": viewer,
+                "kind": "secret",
+                "name": "paused",
+                "label": "Paused",
+                "hint": "Kept for later",
+                "bots": {"chosen": []},
+                "sealed": Id::new(),
+                "template": "secret",
+                "values": {},
+            }),
+        )
+    };
+    assert!(
+        project_for_viewer(viewer, saved.clone(), &view, &baseline).is_none(),
+        "an old reader skips a save it cannot validate"
+    );
+    let delivered = project_for_viewer(viewer, saved, &view, &capable)
+        .expect("a schema-aware reader keeps the paused entry");
+    assert_eq!(delivered.data["bots"]["chosen"], json!([]));
+
+    // Revoking the last Bot is the same state through an update.
+    let updated = Event {
+        acting: Some(viewer),
+        ..event(
+            EventKind::VaultUpdated,
+            Author::User(viewer),
+            json!({
+                "entry": Id::new(),
+                "owner": viewer,
+                "label": "Paused",
+                "hint": "Kept for later",
+                "bots": {"chosen": []},
+                "value_replaced": false,
+            }),
+        )
+    };
+    assert!(project_for_viewer(viewer, updated.clone(), &view, &baseline).is_none());
+    assert!(project_for_viewer(viewer, updated, &view, &capable).is_some());
 }

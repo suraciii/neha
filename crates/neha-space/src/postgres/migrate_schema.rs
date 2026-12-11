@@ -7,8 +7,7 @@ use sqlx::Connection as _;
 use sqlx::postgres::{PgConnection, PgPoolOptions};
 use uuid::Uuid;
 
-use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
-use crate::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
+use crate::schema::{HOST_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, schema_build_label};
 
 use super::PostgresError;
 use super::schema::{
@@ -314,7 +313,8 @@ async fn apply(
     })
 }
 
-pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
+#[doc(hidden)]
+pub async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
     ensure_cluster_schema(connection).await?;
     ensure_host_schema(connection).await?;
     ensure_v37_schema(connection).await?;
@@ -474,10 +474,10 @@ mod tests {
     use sqlx::Connection as _;
 
     use super::{ContractState, SchemaMigration, apply, contract_state, read_version};
-    use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
     use crate::postgres::{
         PostgresError, RETIRED_SPACE_TABLES, SPACE_TABLES, test_admin_pool, test_pool,
     };
+    use crate::schema::HOST_SCHEMA_VERSION;
     use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V42_TABLES};
     use crate::store::postgres::{PostgresStore, purge};
 

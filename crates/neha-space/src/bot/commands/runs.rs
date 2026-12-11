@@ -24,7 +24,8 @@ pub(crate) use self::read::{fill_run_summaries, run_item_detail, run_list, run_t
 pub(crate) use self::recovery::prepare_recovery;
 #[cfg(test)]
 pub(crate) use self::recovery::prepare_recovery_for_test as prepare_recovery;
-pub(crate) use self::recovery::resume_run;
+#[doc(hidden)]
+pub use self::recovery::resume_run;
 #[cfg(test)]
 pub(crate) use self::recovery::{
     prepare_resume_for_test as prepare_resume, record_recovered_action,
@@ -89,7 +90,7 @@ use crate::server::ApiError;
 use crate::state::{RunStatus, RunView};
 
 use crate::commands::{
-    CommandContext, Outcome, append, existing, existing_outcome, json_error, store_error,
+    CommandContext, Outcome, existing, existing_outcome, json_error, store_error,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -235,8 +236,8 @@ pub(crate) async fn run_stop(
                 .active
                 .as_ref()
                 .ok_or_else(|| ApiError::invalid_argument("the run is no longer active"))?;
-            let (drafts, confirmation) = stop_end_events(context, active).await?;
-            let appended = append(
+            let (drafts, confirmation) = stop_end_events(context, active)?;
+            let appended = crate::commit::append(
                 context.store,
                 command_id,
                 fingerprint,
@@ -360,32 +361,9 @@ async fn stop_target(
 ///
 /// The caller holds the Bot's gate from this read through the append that
 /// records these drafts, so the Run's own loop cannot write between them.
-pub(crate) async fn stop_end_events(
+pub(crate) fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
-) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    let task = crate::commands::task_transition_for_run(
-        context.store,
-        context.state,
-        run,
-        neha::record::TaskState::Ready,
-    )
-    .await?;
-    stop_end_events_with_task(context, run, task)
-}
-
-/// Stops a Run without writing its Task transition; the caller writes one.
-pub(crate) fn stop_end_events_without_task(
-    context: &CommandContext<'_>,
-    run: &crate::state::RunView,
-) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    stop_end_events_with_task(context, run, None)
-}
-
-fn stop_end_events_with_task(
-    context: &CommandContext<'_>,
-    run: &crate::state::RunView,
-    ready_task: Option<EventDraft>,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = known_usage(context.state, run.id);
     let mut drafts = {
@@ -422,9 +400,6 @@ fn stop_end_events_with_task(
             })
             .unwrap_or_default()
     };
-    if let Some(task) = ready_task {
-        drafts.push(task);
-    }
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,

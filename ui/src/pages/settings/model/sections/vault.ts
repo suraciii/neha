@@ -1,5 +1,14 @@
-import type { Commands, VaultReplaceResult, VaultUpdate, VaultUpdateResult } from "@/shared/api";
+import type {
+  CommandArgs,
+  Commands,
+  VaultReplaceResult,
+  VaultUpdate,
+  VaultUpdateResult,
+} from "@/shared/api";
 import type { SettingsState } from "../store";
+
+/** What one replacement changes: the legacy value or the write-only fields. */
+export type VaultReplaceChange = Omit<CommandArgs<"vault_replace">, "entry">;
 
 export interface VaultSectionDeps {
   commands: Commands;
@@ -43,10 +52,11 @@ export function createVaultSection(deps: VaultSectionDeps) {
     }
   }
 
-  async function replaceVaultValue(entry: string, value: string): Promise<boolean> {
+  async function replaceVaultValue(entry: string, change: VaultReplaceChange): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command("vault_replace", { entry, value });
+      const input: CommandArgs<"vault_replace"> = { entry, ...change };
+      await commands.command("vault_replace", input);
       await refreshVaultRead();
       patch({ managing: false });
       return true;

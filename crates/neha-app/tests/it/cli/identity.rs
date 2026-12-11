@@ -18,7 +18,7 @@ fn authenticator_code(output: &str, step_offset: u64) -> String {
     let seed = data_encoding::BASE32_NOPAD
         .decode(secret.as_bytes())
         .expect("a base32 seed");
-    neha_space::authenticator::code(&seed, neha_space::authenticator::unix_now() + step_offset)
+    neha_host::authenticator::code(&seed, neha_host::authenticator::unix_now() + step_offset)
 }
 
 /// Runs login with one piped input line, exercising the non-terminal prompt.

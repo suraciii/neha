@@ -24,20 +24,10 @@ const pageKind = process.argv.includes("--neha-root")
 
 if (pageKind === "trusted" && window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld("nehaDesktop", {
-    // Both choices are strict booleans: a page that omits the second keeps
-    // isolated Hosted Computers off, as a page from before it existed does.
-    chooseLocal: (useLocalComputer, useIsolatedComputers) =>
-      ipcRenderer.invoke(
-        CHANNELS.chooseLocal,
-        useLocalComputer === true,
-        useIsolatedComputers === true,
-      ),
-    // A Local Space that is already saved is opened from the list; these
-    // carry the same two choices to the launcher, which changes them for the
-    // next start without restarting the running Space.
-    localSettings: () => ipcRenderer.invoke(CHANNELS.localSettings),
-    setIsolatedComputers: (enabled) =>
-      ipcRenderer.invoke(CHANNELS.localSettingsSet, enabled === true),
+    // Local mode enables this machine's fenced Local Computer by default;
+    // omitting the flag starts the Local Space ready to use this computer.
+    chooseLocal: (useLocalComputer = true) =>
+      ipcRenderer.invoke(CHANNELS.chooseLocal, useLocalComputer !== false),
     connectRemote: (url) => ipcRenderer.invoke(CHANNELS.connectRemote, String(url)),
     // Remote Access is a Local Space setting the trusted launcher owns. The
     // probe runs in the main process; a Space page never receives these.
@@ -56,8 +46,7 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
         CHANNELS.remoteAccessTest,
         origin === undefined ? undefined : String(origin),
       ),
-    // The launcher reads the platform only to word what a Local Space's
-    // Local Computer consent enables on macOS and Windows.
+    // Exposes the shell's operating system without guessing from the user agent.
     platform: process.platform,
   });
 

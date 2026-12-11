@@ -336,7 +336,8 @@ pub async fn bump_fencing_token(pool: &PgPool, space_id: Id) -> Result<u64, Stor
 }
 
 /// Bumps the fencing epoch and durably records its Worker cleanup intent.
-pub(crate) async fn bump_fencing_token_with_worker_cleanup(
+#[doc(hidden)]
+pub async fn bump_fencing_token_with_worker_cleanup(
     pool: &PgPool,
     space_id: Id,
     keep_data: bool,
@@ -367,7 +368,8 @@ pub(crate) async fn bump_fencing_token_in(
 }
 
 /// Records the Worker cleanup that must follow one fencing epoch.
-pub(crate) async fn record_worker_cleanup_in(
+#[doc(hidden)]
+pub async fn record_worker_cleanup_in(
     transaction: &mut PgConnection,
     space_id: Id,
     epoch: u64,
@@ -388,7 +390,8 @@ pub(crate) async fn record_worker_cleanup_in(
 }
 
 /// Confirms a Worker cleanup only for the epoch that produced it.
-pub(crate) async fn clear_worker_cleanup(
+#[doc(hidden)]
+pub async fn clear_worker_cleanup(
     pool: &PgPool,
     space_id: Id,
     epoch: u64,
@@ -404,7 +407,8 @@ pub(crate) async fn clear_worker_cleanup(
 }
 
 /// Returns the current Worker cleanup intent, discarding a superseded epoch.
-pub(crate) async fn pending_worker_cleanup(
+#[doc(hidden)]
+pub async fn pending_worker_cleanup(
     pool: &PgPool,
     space_id: Id,
 ) -> Result<Option<(u64, bool)>, StoreError> {

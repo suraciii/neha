@@ -16,7 +16,7 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha::vault::{VaultBots, VaultKind};
+use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use neha_loop::tools;
 use serde::{Deserialize, Serialize};
 
@@ -38,8 +38,8 @@ pub(crate) fn primary_bot_offer_command(user: Id) -> Id {
     Id::from_deterministic(0, &[b"primary-bot-init", user.as_uuid().as_bytes()])
 }
 
-use crate::model::Usage;
 use crate::store::Projection;
+use neha::usage::Usage;
 
 #[cfg(test)]
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
@@ -63,7 +63,10 @@ mod plugins;
 mod providers;
 mod questions;
 mod runs;
-pub(crate) mod runtime;
+#[doc(hidden)]
+pub mod runtime;
+#[doc(hidden)]
+pub mod schedule;
 mod skills;
 mod standing;
 pub(crate) use standing::update_standing_work;
@@ -71,12 +74,14 @@ mod users;
 mod vault;
 pub(crate) mod waits;
 pub(crate) mod wakeup;
-pub(crate) use providers::legacy_thinking_levels;
+#[doc(hidden)]
+pub use providers::legacy_thinking_levels;
 pub(crate) use questions::QuestionRefusal;
 pub(crate) use runtime::SharedRuntime;
 pub(crate) use vault::CredentialRefusal;
 pub(crate) use waits::TakeoverRefusal;
-pub(crate) use wakeup::WakeupState;
+#[doc(hidden)]
+pub use wakeup::WakeupState;
 
 /// An MCP server a Space or a User connected.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -376,6 +381,19 @@ pub struct VaultView {
     pub hint: String,
     /// The Bots that may use it.
     pub bots: VaultBots,
+    /// The built-in shape the entry takes; absent for the single-value entry a
+    /// record written before schemas existed holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom entry declares; absent for a built-in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Box<VaultSchema>>,
+    /// The non-secret values the entry holds; absent for a single value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<BTreeMap<String, serde_json::Value>>,
+    /// The run the entry is limited to; absent for a persistent entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ephemeral_run: Option<Id>,
     /// The sealed generation that holds the value the record names, when the
     /// record names one; `None` is an entry written before generations existed,
     /// which has no imported SQLite value.
@@ -418,6 +436,18 @@ pub struct VaultRequestView {
     pub purpose: String,
     /// The entry this request replaces, when the name is taken.
     pub replace: Option<Id>,
+    /// The built-in shape the request's entry takes; absent for the
+    /// single-value entry a record written before schemas existed holds.
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom entry declares; absent for a built-in template.
+    pub schema: Option<Box<VaultSchema>>,
+    /// The non-secret values a form starts with; absent for none.
+    pub defaults: Option<BTreeMap<String, serde_json::Value>>,
+    /// The existing entry the User granted instead of saving a new value.
+    pub granted_entry: Option<Id>,
+    /// Whether that grant shares the entry with the Bot beyond the Run.
+    #[serde(default)]
+    pub granted_persistent: bool,
     /// Whether the User saved the entry the request asked for.
     pub saved: bool,
     /// Whether the User declined the request.
@@ -439,7 +469,20 @@ impl VaultRequestView {
     /// is never pending even when its run still waits for the Bot's answer.
     #[must_use]
     pub fn pending(&self) -> bool {
-        !self.saved && !self.declined && !self.expired
+        !self.saved
+            && !self.declined
+            && !self.expired
+            && self.granted_entry.is_none()
+            && !self.answered
+    }
+
+    /// Returns the schema the requested entry takes, if it is a structured one.
+    #[must_use]
+    pub fn entry_schema(&self) -> Option<VaultSchema> {
+        self.schema
+            .as_deref()
+            .cloned()
+            .or_else(|| self.template.and_then(VaultTemplate::schema))
     }
 }
 
@@ -706,7 +749,8 @@ pub struct State {
     /// The highest record sequence that added, updated, removed, or transferred
     /// a Space User.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) roster_seq: Option<Seq>,
+    #[doc(hidden)]
+    pub roster_seq: Option<Seq>,
     /// The Providers, by identifier.
     pub providers: HashMap<Id, ProviderView>,
     /// The Models, by identifier.
@@ -826,6 +870,13 @@ pub struct State {
     /// The credential requests, by identifier. A decided request stays so its
     /// run's answer can refer to it; a removed entry's request keeps no entry.
     pub vault_requests: HashMap<Id, VaultRequestView>,
+    /// The (run, entry) pairs a one-off grant admitted while the run works.
+    ///
+    /// A persistent grant changes the entry's `bots` instead; this admits an
+    /// entry to one run without widening its sharing. `RunFinished` drops the
+    /// run's pairs.
+    #[serde(default)]
+    pub vault_run_grants: HashSet<(Id, Id)>,
     /// The Questions, by identifier. Decided and expired Questions stay so a
     /// client can read what became of their Cards.
     pub questions: HashMap<Id, QuestionView>,
@@ -1130,7 +1181,8 @@ impl State {
     }
 
     /// Whether one Page's access lets the account read it.
-    pub(crate) fn page_readable(&self, page: Id, account: Id) -> bool {
+    #[doc(hidden)]
+    pub fn page_readable(&self, page: Id, account: Id) -> bool {
         self.page_acls.get(&page).is_some_and(|acl| {
             self.page_audience_readable(&acl.access, acl.owner, acl.source_chat, account)
         })
@@ -1324,6 +1376,30 @@ pub(crate) fn speaks_to_the_model(message: &MessageView) -> bool {
     message.file.is_some() || !message.text.trim().is_empty() || message.card.is_none()
 }
 
+/// Escapes control characters and line separators so user- or Bot-written
+/// text stays on one prompt line and cannot forge a Space prompt section.
+pub(crate) fn prompt_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\n' => line.push_str("\\n"),
+            '\r' => line.push_str("\\r"),
+            '\t' => line.push_str("\\t"),
+            // A line or paragraph separator ends a line the same way a
+            // newline does, and no section may start from Bot-written text.
+            '\u{2028}' => line.push_str("\\u{2028}"),
+            '\u{2029}' => line.push_str("\\u{2029}"),
+            control if control.is_control() => {
+                use std::fmt::Write as _;
+                let _ = write!(line, "\\u{{{:x}}}", control as u32);
+            }
+            other => line.push(other),
+        }
+    }
+
+    line
+}
+
 /// The Model's section for the app state one Message carries.
 ///
 /// Each entry is one escaped data line: the app's text never starts a section
@@ -1338,7 +1414,7 @@ pub(crate) fn app_context_prompt(entries: &[neha::record::AppContextEntry]) -> S
     );
     for entry in entries {
         section.push_str("\n- ");
-        section.push_str(&crate::bot::run::prompt_line(&entry.text));
+        section.push_str(&prompt_line(&entry.text));
     }
     section
 }
@@ -1531,6 +1607,9 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::VaultRemoved(data) => vault::apply_removed(state, event, data)?,
             EventData::VaultUsed(data) => vault::apply_used(state, event, data)?,
             EventData::VaultUpdated(data) => vault::apply_updated(state, event, data)?,
+            EventData::VaultRequestGranted(data) => {
+                vault::apply_request_granted(state, event, data)?
+            }
             EventData::QuestionRequested(data) => questions::apply_requested(state, event, data)?,
             EventData::QuestionDecided(data) => questions::apply_decided(state, event, data)?,
             EventData::QuestionExpired(data) => questions::apply_expired(state, event, data)?,

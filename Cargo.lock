@@ -2488,6 +2488,7 @@ dependencies = [
  "neha",
  "neha-computer",
  "neha-gateway",
+ "neha-host",
  "neha-space",
  "neha-space-api",
  "neha-supervisor-docker",
@@ -2589,6 +2590,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-host"
+version = "2026.12.1"
+dependencies = [
+ "argon2",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "data-encoding",
+ "futures-util",
+ "hmac",
+ "neha",
+ "neha-channel",
+ "neha-computer",
+ "neha-gateway",
+ "neha-host-api",
+ "neha-space",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "webauthn-authenticator-rs",
+ "webauthn-rs",
+]
+
+[[package]]
 name = "neha-host-api"
 version = "2026.12.1"
 dependencies = [
@@ -2642,22 +2680,18 @@ name = "neha-space"
 version = "2026.12.1"
 dependencies = [
  "aes-gcm",
- "argon2",
  "axum",
  "base64 0.23.1",
  "bytes",
- "data-encoding",
  "eventsource-stream",
  "flate2",
  "futures-util",
  "hkdf",
- "hmac",
  "libc",
  "neha",
  "neha-channel",
  "neha-computer",
  "neha-gateway",
- "neha-host-api",
  "neha-loop",
  "neha-mcp",
  "neha-space-api",
@@ -2673,7 +2707,6 @@ dependencies = [
  "sad-web-push",
  "serde",
  "serde_json",
- "sha1 0.11.0",
  "sha2",
  "sqlx",
  "subtle",
@@ -2688,8 +2721,6 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
- "webauthn-authenticator-rs",
- "webauthn-rs",
  "windows-sys 0.61.2",
 ]
 

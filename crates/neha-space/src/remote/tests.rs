@@ -92,6 +92,73 @@ async fn a_run_replaces_the_environment_before_each_action() {
 }
 
 #[tokio::test]
+async fn a_run_replaces_the_secret_files_before_each_action() {
+    let (runtime, link, _bot, mut outgoing) = remote();
+    let runtime =
+        Arc::new(runtime.with_secret_files(vec![("OLD_FILE".to_owned(), "old\n".to_owned())]));
+    let first = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "first".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action {
+        id, secret_files, ..
+    } = outgoing.recv().await.unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    assert_eq!(
+        secret_files,
+        vec![("OLD_FILE".to_owned(), "old\n".to_owned())]
+    );
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("first")),
+            picture: None,
+        },
+    );
+    assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
+
+    // The whole list is replaced for the next action: a multi-line Vault entry
+    // the User removes stops arriving, exactly like the single-line variables.
+    runtime.set_secret_files(vec![("NEW_FILE".to_owned(), "new\n".to_owned())]);
+    let second = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "second".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action {
+        id, secret_files, ..
+    } = outgoing.recv().await.unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    assert_eq!(
+        secret_files,
+        vec![("NEW_FILE".to_owned(), "new\n".to_owned())]
+    );
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("second")),
+            picture: None,
+        },
+    );
+    assert_eq!(second.await.unwrap().status, ActionStatus::Succeeded);
+}
+
+#[tokio::test]
 async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
     let (runtime, link, _bot, mut outgoing) = remote();
     let runtime = Arc::new(

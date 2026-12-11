@@ -624,12 +624,6 @@ pub mod test_support {
         super::digest(token)
     }
 
-    /// Hashes a password with the identity store's parameters for fixtures
-    /// that seed a legacy account row directly.
-    pub fn password_hash(password: &str) -> String {
-        super::account::hash_password(password).expect("the test password hash")
-    }
-
     /// The connection pool an identity test queries directly.
     pub fn pool(identity: &Identity) -> &sqlx::SqlitePool {
         &identity

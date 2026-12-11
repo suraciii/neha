@@ -19,12 +19,9 @@ postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid"]
 
 [dependencies]
 aes-gcm = "0.11"
-argon2 = "0.6"
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
 bytes.workspace = true
-data-encoding.workspace = true
-hmac.workspace = true
 eventsource-stream = "0.2"
 flate2.workspace = true
 tempfile.workspace = true
@@ -33,7 +30,6 @@ libc.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
 neha-computer = { path = "../neha-computer" }
 neha-channel = { path = "../neha-channel" }
-neha-host-api = { path = "../neha-host-api" }
 neha-loop = { path = "../neha-loop" }
 neha-mcp = { path = "../neha-mcp" }
 neha-space-api = { path = "../neha-space-api" }
@@ -44,7 +40,6 @@ rustls.workspace = true
 serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 serde_json.workspace = true
-sha1.workspace = true
 sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 uuid = { workspace = true, optional = true, features = ["v7"] }
 subtle.workspace = true
@@ -60,7 +55,6 @@ prometheus = "0.14"
 tracing-opentelemetry.workspace = true
 sad-web-push = { version = "0.12", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
-webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
@@ -75,7 +69,6 @@ tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tokio-tungstenite.workspace = true
-webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
 
 # The Space's integration tests, one binary.
 [[test]]

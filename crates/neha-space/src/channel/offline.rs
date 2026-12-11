@@ -17,7 +17,7 @@ use crate::secrets::{self, SecretsError};
 use crate::store::{Store, StoredChannelConnection};
 
 /// One Space's storage, as the channel manager opens it.
-pub(crate) enum OfflineBackend {
+pub enum OfflineBackend {
     /// A Local or Standalone Space kept in its own SQLite database.
     Sqlite {
         /// The Space home that owns the database.
@@ -36,7 +36,7 @@ pub(crate) enum OfflineBackend {
 }
 
 /// One Space's channel state opened without a Space runtime or writer lease.
-pub(crate) struct OfflineSpace {
+pub struct OfflineSpace {
     inner: Inner,
     home: Home,
 }
@@ -52,7 +52,7 @@ enum Inner {
 
 impl OfflineSpace {
     /// Opens one Space's channel state.
-    pub(crate) async fn open(backend: OfflineBackend) -> Result<Self, String> {
+    pub async fn open(backend: OfflineBackend) -> Result<Self, String> {
         match backend {
             OfflineBackend::Sqlite { home } => {
                 let store = Store::open(&home)
@@ -72,7 +72,7 @@ impl OfflineSpace {
     }
 
     /// Returns every connection row of this Space.
-    pub(crate) async fn connections(&self) -> Result<Vec<StoredChannelConnection>, String> {
+    pub async fn connections(&self) -> Result<Vec<StoredChannelConnection>, String> {
         match &self.inner {
             Inner::Sqlite(store) => store
                 .channel_connections()
@@ -101,7 +101,7 @@ impl OfflineSpace {
     }
 
     /// Claims the poller lease for one connection.
-    pub(crate) async fn claim(&self, id: Id, pod_id: &str, lease_us: i64) -> Result<bool, String> {
+    pub async fn claim(&self, id: Id, pod_id: &str, lease_us: i64) -> Result<bool, String> {
         match &self.inner {
             Inner::Sqlite(store) => store
                 .claim_channel_connection(id, pod_id, lease_us)
@@ -132,12 +132,7 @@ impl OfflineSpace {
     }
 
     /// Writes one connection's cursor only while its token generation is current.
-    pub(crate) async fn set_cursor(
-        &self,
-        id: Id,
-        generation: i64,
-        cursor: &str,
-    ) -> Result<bool, String> {
+    pub async fn set_cursor(&self, id: Id, generation: i64, cursor: &str) -> Result<bool, String> {
         match &self.inner {
             Inner::Sqlite(store) => store
                 .update_channel_cursor(id, generation, cursor.to_owned())
@@ -163,7 +158,7 @@ impl OfflineSpace {
     }
 
     /// Writes one connection's status only while its token generation is current.
-    pub(crate) async fn set_status(
+    pub async fn set_status(
         &self,
         id: Id,
         generation: i64,
@@ -204,7 +199,7 @@ impl OfflineSpace {
     }
 
     /// Removes every connection of one Space-local User and returns their ids.
-    pub(crate) async fn disable_user(&self, user: Id) -> Result<Vec<Id>, String> {
+    pub async fn disable_user(&self, user: Id) -> Result<Vec<Id>, String> {
         match &self.inner {
             Inner::Sqlite(store) => store
                 .disable_channel_connections_for_user(user)
@@ -235,11 +230,7 @@ impl OfflineSpace {
     }
 
     /// Reports whether one external message was already routed.
-    pub(crate) async fn inbound_seen(
-        &self,
-        connection: Id,
-        message_id: &str,
-    ) -> Result<bool, String> {
+    pub async fn inbound_seen(&self, connection: Id, message_id: &str) -> Result<bool, String> {
         match &self.inner {
             Inner::Sqlite(store) => store
                 .channel_inbound_seen(connection, message_id.to_owned())
@@ -263,7 +254,7 @@ impl OfflineSpace {
     }
 
     /// Records that one external message was routed.
-    pub(crate) async fn mark_inbound(
+    pub async fn mark_inbound(
         &self,
         connection: Id,
         message_id: &str,
@@ -300,7 +291,7 @@ impl OfflineSpace {
     }
 
     /// Removes the routed-message records of one connection.
-    pub(crate) async fn delete_inbound(&self, connection: Id) -> Result<(), String> {
+    pub async fn delete_inbound(&self, connection: Id) -> Result<(), String> {
         match &self.inner {
             Inner::Sqlite(store) => store
                 .delete_channel_inbound(connection)
@@ -322,7 +313,7 @@ impl OfflineSpace {
     }
 
     /// Removes every Run origin of one connection.    /// Removes every Run origin of one connection.
-    pub(crate) async fn delete_origins(&self, connection: Id) -> Result<u64, String> {
+    pub async fn delete_origins(&self, connection: Id) -> Result<u64, String> {
         match &self.inner {
             Inner::Sqlite(store) => store
                 .delete_channel_run_origins(connection)
@@ -344,7 +335,7 @@ impl OfflineSpace {
     }
 
     /// Opens one sealed channel token, when this Pod can reach the key.
-    pub(crate) async fn secret(&self, name: &str) -> Result<Option<String>, SecretsError> {
+    pub async fn secret(&self, name: &str) -> Result<Option<String>, SecretsError> {
         match &self.inner {
             Inner::Sqlite(store) => {
                 secrets::open_secret_read_only(&self.home, Arc::clone(store), name).await
@@ -397,7 +388,7 @@ impl OfflineSpace {
     }
 
     /// Removes one sealed channel token.
-    pub(crate) async fn delete_secret(&self, name: &str) -> Result<(), SecretsError> {
+    pub async fn delete_secret(&self, name: &str) -> Result<(), SecretsError> {
         match &self.inner {
             Inner::Sqlite(store) => store.delete_secret(name.to_owned()).await?,
             #[cfg(feature = "postgres")]

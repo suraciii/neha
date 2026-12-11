@@ -551,11 +551,11 @@ async fn scrub_app_context(
         secret_names.sort_unstable();
         secret_names.dedup();
 
-        let vault_entries: Vec<(Id, Id, Option<Id>)> = state
+        let vault_entries: Vec<(Id, Id, Option<Id>, Option<neha::vault::VaultSchema>)> = state
             .vault_entries_of(account)
             .into_iter()
             .filter(|entry| entry.kind == VaultKind::Secret)
-            .map(|entry| (entry.entry, entry.owner, entry.sealed))
+            .map(|entry| (entry.entry, entry.owner, entry.sealed, entry.entry_schema()))
             .collect();
 
         (
@@ -617,7 +617,7 @@ async fn scrub_app_context(
     crate::vault::add_plain_connection(&mut builder, connection_values.iter().map(String::as_str));
 
     if !vault_entries.is_empty() {
-        let ids: Vec<Id> = vault_entries.iter().map(|(id, _, _)| *id).collect();
+        let ids: Vec<Id> = vault_entries.iter().map(|(id, ..)| *id).collect();
         let rows = match context.store.record().vault_values_for(&ids).await {
             Ok(rows) => rows,
             Err(error) => {
@@ -631,11 +631,24 @@ async fn scrub_app_context(
                 return Ok(Vec::new());
             }
         };
-        for (entry, owner, sealed) in vault_entries {
-            if let Ok(value) =
+        for (entry, owner, sealed, schema) in vault_entries {
+            let Ok(plaintext) =
                 crate::vault::open_stored_vault_value(context.secrets, entry, owner, sealed, &rows)
-                && value.len() >= MIN_SCRUB_BYTES
-            {
+            else {
+                continue;
+            };
+            let Some(fields) = crate::vault::scrub_field_values(schema.as_ref(), &plaintext) else {
+                tracing::warn!(
+                    target: "neha::vault",
+                    event = "app_context.dropped",
+                    reason = "vault_decode_failed",
+                    "dropping app_context entries because a Vault value is not the shape its schema names"
+                );
+                return Ok(Vec::new());
+            };
+            // Short values are still secrets: the set registers every plain
+            // spelling and only gates the encoded forms.
+            for value in fields {
                 builder.add_secret(&value);
             }
         }
@@ -1063,16 +1076,6 @@ async fn plan_send(
             .map(crate::bot::expiry::expiry_draft),
     );
     for (question, run, text) in &question_answers {
-        if let Some(task) = crate::commands::task_transition_for_run(
-            context.store,
-            context.state,
-            run,
-            neha::record::TaskState::Claimed,
-        )
-        .await?
-        {
-            drafts.push(task);
-        }
         drafts.push(
             EventDraft::new(
                 EventKind::QuestionDecided,

@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use futures_util::future::BoxFuture;
-use neha::record::Event;
+use neha::id::Id;
+use neha::record::{Event, EventDraft};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use tokio::sync::oneshot;
@@ -34,6 +35,21 @@ pub(crate) trait EventPublisher: Send + Sync {
 
 type CommitObserver = Arc<dyn Fn(&[Event]) + Send + Sync>;
 
+/// Pre-commit policy hook that enriches a batch of drafts before planning.
+///
+/// The Board context installs its Task lifecycle reactor here so Run writers
+/// commit only Run events while derived `TaskStateChanged` events still land
+/// in the same atomic transaction, projection update, and live fanout.
+pub(crate) type CommitReactor = Arc<
+    dyn for<'a> Fn(
+            &'a Store,
+            &'a SharedState,
+            Vec<EventDraft>,
+        ) -> BoxFuture<'a, Result<Vec<EventDraft>, StoreError>>
+        + Send
+        + Sync,
+>;
+
 struct ProjectionCache {
     seq: Seq,
     wakeup: WakeupState,
@@ -53,6 +69,7 @@ struct ProjectedStoreInner {
     state: SharedState,
     cache: Arc<Mutex<ProjectionCache>>,
     publisher: RwLock<Option<Arc<dyn EventPublisher>>>,
+    commit_reactor: RwLock<Option<CommitReactor>>,
     commit_observers: Mutex<Vec<CommitObserver>>,
     fatal: Arc<FatalHandlers>,
     in_flight: Mutex<Vec<JoinHandle<()>>>,
@@ -135,6 +152,7 @@ impl ProjectedStore {
                 })),
                 state: SharedState::new(state, Arc::clone(&fatal)),
                 publisher: RwLock::new(None),
+                commit_reactor: RwLock::new(None),
                 commit_observers: Mutex::new(Vec::new()),
                 fatal,
                 in_flight: Mutex::new(Vec::new()),
@@ -199,6 +217,13 @@ impl ProjectedStore {
         *slot = Some(publisher);
     }
 
+    /// Installs the pre-commit policy reactor that derives follow-up drafts
+    /// inside the serialized write lock before commit planning.
+    pub(crate) fn set_commit_reactor(&self, reactor: CommitReactor) {
+        let mut slot = self.inner.commit_reactor.write().expect("commit reactor");
+        *slot = Some(reactor);
+    }
+
     /// Adds a best-effort process-local observer for newly committed events.
     pub(crate) fn add_commit_observer(&self, observer: CommitObserver) {
         self.inner
@@ -215,12 +240,14 @@ impl ProjectedStore {
 
     /// Injects a post-COMMIT projection failure after the State was applied.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn fail_after_apply_for_test(&self) {
+    #[doc(hidden)]
+    pub fn fail_after_apply_for_test(&self) {
         self.inner.fail_after_apply.store(true, Ordering::SeqCst);
     }
 
     /// Adds a synchronous fatal-close hook without replacing the server signal.
-    pub(crate) fn add_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+    #[doc(hidden)]
+    pub fn add_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
         self.inner.fatal.add(handler);
     }
 
@@ -285,7 +312,8 @@ impl ProjectedStore {
     }
 
     /// Stops admission and waits for every owned commit task to finish.
-    pub(crate) async fn drain(&self) {
+    #[doc(hidden)]
+    pub async fn drain(&self) {
         let tasks = {
             let mut in_flight = self.inner.in_flight.lock().expect("in-flight commits");
             self.inner.closed.store(true, Ordering::SeqCst);
@@ -328,13 +356,15 @@ impl ProjectedStore {
     /// ordinary [`Self::checkpoint`] reads the record's own schedule and never
     /// forces one. The drain checkpoint writes the wakeup and releases the
     /// writer lease in one transaction, so a crash leaves both or neither.
-    pub(crate) async fn checkpoint_for_drain(&self) -> Result<bool, StoreError> {
+    #[doc(hidden)]
+    pub async fn checkpoint_for_drain(&self) -> Result<bool, StoreError> {
         self.checkpoint_with(true).await
     }
 
     /// Makes the next checkpoint fail before it writes, for drain tests.
-    #[cfg(test)]
-    pub(crate) fn fail_next_checkpoint_for_test(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn fail_next_checkpoint_for_test(&self) {
         self.inner
             .fail_next_checkpoint
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -348,7 +378,8 @@ impl ProjectedStore {
     /// owner without a due-now wake and a released lease; a new owner rebuilds
     /// the projection. Returns an error only when this transaction could not
     /// commit, which the caller must treat as a lease-expiry fallback.
-    pub(crate) async fn settle_handoff(&self) -> Result<(), StoreError> {
+    #[doc(hidden)]
+    pub async fn settle_handoff(&self) -> Result<(), StoreError> {
         self.drain().await;
         self.inner.record.settle_handoff(Timestamp::now()).await
     }
@@ -425,7 +456,8 @@ impl ProjectedStore {
     }
 
     /// Passivation uses the same single final checkpoint as ordinary shutdown.
-    pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
+    #[doc(hidden)]
+    pub async fn prepare_passivation(&self) -> Result<(), StoreError> {
         self.checkpoint().await
     }
 
@@ -569,10 +601,41 @@ impl ProjectedStoreInner {
         }
     }
 
-    async fn commit(self: Arc<Self>, request: AppendRequest) -> Result<AppendResult, StoreError> {
+    async fn commit(
+        self: Arc<Self>,
+        mut request: AppendRequest,
+    ) -> Result<AppendResult, StoreError> {
         let _write = self.write_lock.lock().await;
         if self.closed.load(Ordering::SeqCst) {
             return Err(StoreError::Closed);
+        }
+        let reactor = self.commit_reactor.read().expect("commit reactor").clone();
+        if let Some(reactor) = reactor {
+            request.events = reactor(&self.record, &self.state, request.events).await?;
+        }
+        // Every path that ends a Run removes its one-off Vault values in the
+        // same transaction, whatever wrote the end: a stop, a deletion cascade,
+        // an expiry, or the run's own finish. The rows are derived from the
+        // events, after the reactor, so no caller can forget one.
+        let mut finished_runs: Vec<Id> = Vec::new();
+        for draft in &request.events {
+            if draft.kind != neha::record::EventKind::RunFinished {
+                continue;
+            }
+            let Some(run) = draft
+                .data
+                .get("run")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|text| text.parse::<Id>().ok())
+            else {
+                continue;
+            };
+            if !finished_runs.contains(&run) {
+                finished_runs.push(run);
+            }
+        }
+        for run in finished_runs {
+            crate::vault::add_ephemeral_vault_deletes(&self.state, run, &mut request.vault_writes);
         }
         let preload_request = {
             let state = self
@@ -2347,7 +2410,7 @@ mod tests {
             .find("pub(crate) async fn checkpoint(")
             .expect("checkpoint function");
         let checkpoint_end = projected[checkpoint_start..]
-            .find("pub(crate) async fn prepare_passivation(")
+            .find("pub async fn prepare_passivation(")
             .map(|offset| checkpoint_start + offset)
             .expect("end of checkpoint");
         let checkpoint = &projected[checkpoint_start..checkpoint_end];
@@ -2617,7 +2680,7 @@ mod tests {
         assert_eq!(*projected.shared_state().read().unwrap(), direct);
         assert_eq!(
             projected.wakeup().next_wakeup_at(&direct, now),
-            crate::bot::automation::next_wakeup_at(&direct, now)
+            crate::state::schedule::next_wakeup_at(&direct, now)
         );
         assert_eq!(projected.wakeup().next_wakeup_at(&direct, now), Some(due));
     }

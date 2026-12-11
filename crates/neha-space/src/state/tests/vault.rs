@@ -600,24 +600,24 @@ fn a_declined_vault_request_clears_the_wait_and_answers_nothing() {
     assert!(!state.vault_requests[&request].pending());
     assert_eq!(state.vault_requests_for(owner).len(), 0);
     assert_eq!(state.runs[&run].vault_request, None);
-    assert!(state.apply(&declined(owner, 8)).is_err());
-    // A declined request takes no answer.
-    assert!(
-        state
-            .apply(&acted_event(
-                EventKind::VaultAnswered,
-                Author::Bot(bot),
-                owner,
-                serde_json::json!({
-                    "run": run,
-                    "step": 1,
-                    "call": "call-1",
-                    "answer": "no",
-                }),
-                9,
-            ))
-            .is_err()
-    );
+    // A repeated decline is idempotent: a record that already ended the Run
+    // replays it without changing anything.
+    state.apply(&declined(owner, 8)).unwrap();
+    // The Bot answers its call after the decline and the Run continues.
+    state
+        .apply(&acted_event(
+            EventKind::VaultAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "call": "call-1",
+                "answer": "no",
+            }),
+            9,
+        ))
+        .unwrap();
     // The Bot's own failed end decides what the run became.
     state
         .apply(&acted_event(
@@ -827,12 +827,14 @@ fn a_vault_update_changes_what_the_user_reads_and_who_may_use_it() {
         "the last change's cursor is what a client reads"
     );
     assert_eq!(
-        state.usable_vault_entries(owner, bot).len(),
+        state.usable_vault_entries(owner, bot, None).len(),
         1,
         "the new Bots decide the next action"
     );
     assert!(
-        state.usable_vault_entries(owner, other_bot).is_empty(),
+        state
+            .usable_vault_entries(owner, other_bot, None)
+            .is_empty(),
         "a Bot the edit no longer names may not use the entry"
     );
 

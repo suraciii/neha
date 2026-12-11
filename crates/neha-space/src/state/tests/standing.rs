@@ -126,11 +126,11 @@ fn cold_wakeup_uses_the_database_clock_for_a_nearly_stale_run() {
         .unwrap();
     assert_eq!(state.standing_work[&work].next_due, None);
     assert_eq!(
-        crate::bot::automation::next_wakeup_at_including_overdue(&state, pg_now),
+        crate::state::schedule::next_wakeup_at_including_overdue(&state, pg_now),
         Some(stale)
     );
     assert_eq!(
-        crate::bot::automation::next_wakeup_at(&state, process_now),
+        crate::state::schedule::next_wakeup_at(&state, process_now),
         None
     );
 }

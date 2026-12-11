@@ -4,9 +4,11 @@
 //! already validated touched-state delta and writes them in the append's own
 //! transaction.
 
-mod dto;
+#[doc(hidden)]
+pub mod dto;
 mod hydrate;
-mod materialize;
+#[doc(hidden)]
+pub mod materialize;
 #[cfg(feature = "postgres")]
 mod postgres;
 mod sqlite;
@@ -24,19 +26,23 @@ pub(crate) use hydrate::hydrate_hot_state;
 pub(crate) use hydrate::hydrate_hot_state_checked;
 #[cfg(test)]
 pub(crate) use hydrate::verify_hot_state_parity;
-pub(crate) use materialize::EntityMaterializer;
+#[doc(hidden)]
+pub use materialize::EntityMaterializer;
 #[cfg(all(test, feature = "postgres"))]
 pub(crate) use postgres::RUN_CHILDREN_DELETE_SQL;
 #[cfg(feature = "postgres")]
-pub(crate) use postgres::write_entities as write_postgres_entities;
-pub(crate) use sqlite::write_entities as write_sqlite_entities;
+#[doc(hidden)]
+pub use postgres::write_entities as write_postgres_entities;
+#[doc(hidden)]
+pub use sqlite::write_entities as write_sqlite_entities;
 
 use crate::projection::RunScope;
 
 /// One coalesced cache change. `kind` is always a catalog value, never
 /// caller-provided text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct EntityMutation {
+#[doc(hidden)]
+pub struct EntityMutation {
     pub(crate) kind: EntityKindName,
     pub(crate) entity_id: String,
     pub(crate) dto_version: u16,

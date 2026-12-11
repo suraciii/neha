@@ -39,10 +39,10 @@ where
     let next_due = match &data.trigger {
         StandingTrigger::Schedule(schedule) => match schedule.at {
             Some(at) => Some(at),
-            None => crate::bot::automation::next_due(&data.trigger, event.at, &data.time_zone),
+            None => crate::state::schedule::next_due(&data.trigger, event.at, &data.time_zone),
         },
         StandingTrigger::Watch(_) => {
-            crate::bot::automation::next_due(&data.trigger, event.at, &data.time_zone)
+            crate::state::schedule::next_due(&data.trigger, event.at, &data.time_zone)
         }
     };
     state.insert_standing_work(
@@ -116,7 +116,7 @@ pub(crate) fn update_standing_work(
     if next.paused || next.done {
         next.next_due = None;
     } else if trigger_changed || data.paused == Some(false) {
-        next.next_due = crate::bot::automation::next_due(&next.trigger, at, &next.time_zone);
+        next.next_due = crate::state::schedule::next_due(&next.trigger, at, &next.time_zone);
     }
     next
 }
@@ -246,7 +246,7 @@ where
         work.next_due = None;
     } else {
         work.next_due =
-            crate::bot::automation::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
+            crate::state::schedule::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
     }
     Ok(())
 }

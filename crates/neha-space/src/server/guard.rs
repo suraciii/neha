@@ -21,7 +21,8 @@ use crate::error::ErrorCause;
 /// `tokio::spawn` starts a new task that does not inherit the root; a spawned
 /// task seeds itself.
 #[cfg(any(debug_assertions, test, feature = "test-support"))]
-pub(super) async fn lock_order_root(request: Request, next: Next) -> Response {
+#[doc(hidden)]
+pub async fn lock_order_root(request: Request, next: Next) -> Response {
     crate::commands::command_root(next.run(request)).await
 }
 
@@ -170,7 +171,7 @@ pub(super) async fn guard(
         .and_then(|value| value.to_str().ok());
     let bearer = match crate::credentials::request_credential(request.headers()) {
         Ok(credential) => credential.is_some(),
-        Err(()) => {
+        Err(_) => {
             return ApiError::new(
                 axum::http::StatusCode::UNAUTHORIZED,
                 neha::error::ErrorCode::Unauthorized,
@@ -204,7 +205,8 @@ pub(super) async fn guard(
 }
 
 /// Adds the headers every Space response uses, and HSTS on a public origin.
-pub(crate) fn add_space_security_headers(
+#[doc(hidden)]
+pub fn add_space_security_headers(
     response: &mut Response,
     public_url: Option<&str>,
     emit_hsts: bool,

@@ -923,6 +923,18 @@ fn draft(kind: EventKind) -> EventDraft {
                 "value_replaced": false,
             }),
         ),
+        EventKind::VaultRequestGranted => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({
+                "request": Id::new(),
+                "run": Id::new(),
+                "entry": Id::new(),
+                "bot": Id::new(),
+                "persistent": false,
+            }),
+        )
+        .acting(user),
         EventKind::ScreenControl => EventDraft::new(
             kind,
             Author::User(user),

@@ -23,16 +23,18 @@ use crate::home::Home;
 use crate::schema;
 
 #[cfg(feature = "postgres")]
-pub(crate) mod postgres;
-pub(crate) mod sqlite;
-pub(crate) mod ticket;
+#[doc(hidden)]
+pub mod postgres;
+#[doc(hidden)]
+pub mod sqlite;
+#[doc(hidden)]
+pub mod ticket;
 
-pub use crate::server::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
+pub use crate::seam::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
 pub use sqlite::account::{
     Account, MAX_DISPLAY_NAME_CHARS, MAX_PASSKEY_NAME_CHARS, MAX_PASSKEYS, MIN_PASSWORD_BYTES,
     normalize_passkey_name,
 };
-pub(crate) use sqlite::account::{hash_password, password_matches};
 pub use sqlite::pairing::{
     MAX_CODE_TRIES, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE, PAIRING_POLL_SECS,
     PAIRING_TTL_SECS, PairingAttempts, PairingClaim, PairingRequest, PairingStart, PairingState,
@@ -328,7 +330,8 @@ pub(crate) fn now() -> i64 {
     Timestamp::now().as_microseconds()
 }
 
-pub(crate) fn normalize_code(code: &str) -> String {
+#[doc(hidden)]
+pub fn normalize_code(code: &str) -> String {
     code.chars()
         .filter(|character| *character != '-' && !character.is_ascii_whitespace())
         .collect::<String>()
@@ -337,7 +340,8 @@ pub(crate) fn normalize_code(code: &str) -> String {
 
 /// Returns a code the way a User types it, with its hyphen after four
 /// characters. A value of another length is returned normalized and ungrouped.
-pub(crate) fn display_code(code: &str) -> String {
+#[doc(hidden)]
+pub fn display_code(code: &str) -> String {
     let normalized = normalize_code(code);
     if normalized.len() == CODE_CHARS && normalized.is_ascii() {
         format!("{}-{}", &normalized[..4], &normalized[4..])
@@ -346,14 +350,16 @@ pub(crate) fn display_code(code: &str) -> String {
     }
 }
 
-pub(crate) fn random_code() -> String {
+#[doc(hidden)]
+pub fn random_code() -> String {
     let mut rng = rand::rng();
     (0..CODE_CHARS)
         .map(|_| CODE_ALPHABET[rng.random_range(0..CODE_ALPHABET.len())] as char)
         .collect()
 }
 
-pub(crate) fn random_base64(bytes: usize) -> String {
+#[doc(hidden)]
+pub fn random_base64(bytes: usize) -> String {
     let mut value = vec![0_u8; bytes];
     rand::rng().fill_bytes(&mut value);
     URL_SAFE_NO_PAD.encode(value)
@@ -373,7 +379,7 @@ pub enum IdentityError {
     Schema(#[from] schema::SchemaError),
     /// A password could not be hashed.
     #[error("password hash error: {0}")]
-    Hash(#[from] argon2::password_hash::Error),
+    Hash(String),
     /// The name is empty or too long.
     #[error("display name is empty or too long")]
     InvalidName,

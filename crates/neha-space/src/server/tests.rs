@@ -1,109 +1,3 @@
-use crate::identity::IdentityError;
-use crate::passkey::{counter_moved, settle_passkey};
-use webauthn_authenticator_rs::AuthenticatorBackend;
-use webauthn_authenticator_rs::softpasskey::SoftPasskey;
-use webauthn_rs::prelude::{AuthenticationResult, Passkey, Url, Uuid, WebauthnBuilder};
-
-#[test]
-fn only_a_counter_that_can_settle_the_record_is_accepted() {
-    // A synced passkey reports zero for its whole life.
-    assert!(counter_moved(0, 0));
-    // The first assertion that moves a counter is a jump from zero.
-    assert!(counter_moved(0, 1));
-    assert!(counter_moved(4, 5));
-    // An equal or lower counter is a replay or a clone.
-    assert!(!counter_moved(4, 4));
-    assert!(!counter_moved(4, 3));
-    assert!(!counter_moved(4, 0));
-}
-
-/// Registers one credential with a software authenticator and answers the
-/// passkey the record would hold.
-fn registered() -> Passkey {
-    let origin = Url::parse("https://chat.example.org").unwrap();
-    let webauthn = WebauthnBuilder::new("chat.example.org", &origin)
-        .unwrap()
-        .build()
-        .unwrap();
-    let (options, state) = webauthn
-        .start_passkey_registration(Uuid::new_v4(), "Ada", "Ada", None)
-        .unwrap();
-    let mut authenticator = SoftPasskey::new(true);
-    let credential = authenticator
-        .perform_register(origin, options.public_key, 60_000)
-        .unwrap();
-
-    webauthn
-        .finish_passkey_registration(&credential, &state)
-        .unwrap()
-}
-
-/// A verified assertion, spelled the way the library reports one.
-fn assertion(passkey: &Passkey, counter: u32, backup_state: bool) -> AuthenticationResult {
-    use base64::Engine as _;
-
-    serde_json::from_value(serde_json::json!({
-        "cred_id": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(passkey.cred_id()),
-        "needs_update": true,
-        "user_verified": true,
-        "backup_state": backup_state,
-        // A credential cannot be backed up without being eligible; a
-        // synced passkey reports both.
-        "backup_eligible": backup_state,
-        "counter": counter,
-        "extensions": {},
-    }))
-    .unwrap()
-}
-
-#[test]
-fn a_zero_counter_sign_in_keeps_the_backup_state_it_reports() {
-    let passkey = registered();
-    let stored = serde_json::to_string(&passkey).unwrap();
-
-    // A synced passkey reports no counter, and this assertion says the
-    // credential is now backed up: the record has to change even though
-    // the counter never will.
-    let settled = settle_passkey(&stored, &assertion(&passkey, 0, true))
-        .unwrap()
-        .expect("a backup-state change is stored");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&settled).unwrap()["cred"]["backup_state"],
-        true
-    );
-
-    // The same assertion against an unchanged record keeps what it holds.
-    assert!(
-        settle_passkey(&stored, &assertion(&passkey, 0, false))
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[test]
-fn a_counter_that_moved_is_kept_and_a_replay_is_refused() {
-    let passkey = registered();
-    let stored = serde_json::to_string(&passkey).unwrap();
-    let advanced = settle_passkey(&stored, &assertion(&passkey, 3, false))
-        .unwrap()
-        .expect("a counter that moved is stored");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&advanced).unwrap()["cred"]["counter"],
-        3
-    );
-    // The same assertion cannot settle the record twice.
-    assert!(matches!(
-        settle_passkey(&advanced, &assertion(&passkey, 3, false)),
-        Err(IdentityError::PasskeyReplayed)
-    ));
-    // Another credential's id admits nothing.
-    let other = registered();
-    assert!(matches!(
-        settle_passkey(&stored, &assertion(&other, 4, false)),
-        Err(IdentityError::PasskeyMissing)
-    ));
-}
-
 use neha::id::Id;
 use neha::surface::{ClientFrame, CommandCall};
 
@@ -663,9 +557,12 @@ async fn a_baseline_vault_reader_never_sees_the_generation_reference() {
                         "hint": "Call the site.",
                         "bots": "all",
                         "sealed": generation,
+                        "template": "secret",
+                        "values": {},
                     }),
                 )
-                .acting(user),
+                .acting(user)
+                .at_version(2),
             ],
         ))
         .await
@@ -684,11 +581,33 @@ async fn a_baseline_vault_reader_never_sees_the_generation_reference() {
         .into_iter()
         .collect();
     let projected = super::project_event(saved.clone(), &baseline);
+    assert_eq!(
+        projected.version,
+        neha::record::KIND_VERSION,
+        "a baseline reader reads the version the shape was published at"
+    );
     assert!(
         projected.data.get("sealed").is_none(),
         "a baseline reader never sees the generation: {}",
         projected.data
     );
+    for key in ["template", "schema", "values", "ephemeral_run"] {
+        assert!(
+            projected.data.get(key).is_none(),
+            "a baseline reader never sees {key}: {}",
+            projected.data
+        );
+    }
+    // The crafted event is one this build would record and replay: its
+    // version admits its payload, and its kind decodes it strictly.
+    projected
+        .kind
+        .check_version(projected.version, &projected.data)
+        .expect("the projected baseline shape is a valid event");
+    projected
+        .kind
+        .decode(&projected.data)
+        .expect("the projected baseline shape decodes");
     let decoded: BaselineVaultSaved =
         serde_json::from_value(projected.data).expect("a baseline shape decodes");
     assert_eq!(decoded.entry, entry);
@@ -702,14 +621,177 @@ async fn a_baseline_vault_reader_never_sees_the_generation_reference() {
     ]
     .into_iter()
     .collect();
-    let projected = super::project_event(saved, &capable);
+    let projected = super::project_event(saved.clone(), &capable);
     assert_eq!(projected.data["sealed"], serde_json::json!(generation));
-    assert_eq!(
-        serde_json::from_value::<neha::record::VaultSaved>(projected.data)
-            .expect("the recorded shape decodes")
-            .sealed,
-        Some(generation)
+    assert_eq!(projected.version, neha::record::KIND_VERSION);
+    // Naming `vault_update` alone still reads the shape before schemas.
+    for key in ["template", "schema", "values", "ephemeral_run"] {
+        assert!(
+            projected.data.get(key).is_none(),
+            "a reader without `vault_structured` never sees {key}: {}",
+            projected.data
+        );
+    }
+    projected
+        .kind
+        .check_version(projected.version, &projected.data)
+        .expect("the downgraded v2 shape is a valid v1 event");
+    let decoded = projected
+        .kind
+        .decode(&projected.data)
+        .expect("the downgraded shape decodes strictly");
+    assert!(matches!(
+        decoded,
+        neha::record::EventData::VaultSaved(data) if data.sealed == Some(generation)
+    ));
+    let structured: HashSet<String> = [
+        neha::surface::VAULT_CAPABILITY.to_owned(),
+        neha::surface::VAULT_UPDATE_CAPABILITY.to_owned(),
+        neha::surface::VAULT_STRUCTURED_CAPABILITY.to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    let projected = super::project_event(saved, &structured);
+    assert_eq!(projected.version, 2);
+    assert_eq!(projected.data["template"], serde_json::json!("secret"));
+    assert_eq!(projected.data["values"], serde_json::json!({}));
+    assert_eq!(projected.data["sealed"], serde_json::json!(generation));
+}
+
+#[test]
+fn a_projected_vault_event_reads_at_the_version_it_is_crafted_for() {
+    use std::collections::HashSet;
+
+    use neha::record::{Author, Event, EventKind};
+    use neha::seq::Seq;
+
+    let owner = Id::new();
+    let bot = Id::new();
+    let event =
+        |kind: EventKind, author: Author, acting: Option<Id>, data: serde_json::Value| Event {
+            seq: Seq::from_i64(1).unwrap(),
+            kind,
+            version: 2,
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            author,
+            acting,
+            command: None,
+            data,
+        };
+    let baseline: HashSet<String> = [neha::surface::VAULT_CAPABILITY.to_owned()]
+        .into_iter()
+        .collect();
+    let structured: HashSet<String> = [
+        neha::surface::VAULT_CAPABILITY.to_owned(),
+        neha::surface::VAULT_STRUCTURED_CAPABILITY.to_owned(),
+    ]
+    .into_iter()
+    .collect();
+
+    // The schema-aware projection fills the built-in template's resolved
+    // shape; the crafted event still carries the version that admits it.
+    let requested = event(
+        EventKind::VaultRequested,
+        Author::Bot(bot),
+        Some(owner),
+        serde_json::json!({
+            "request": Id::new(),
+            "run": Id::new(),
+            "chat": Id::new(),
+            "bot": bot,
+            "acting": owner,
+            "step": 1,
+            "index": 0,
+            "call": "call-1",
+            "kind": "secret",
+            "name": "site-api-key",
+            "label": "Site API key",
+            "purpose": "Call the site",
+            "template": "ssh",
+            "schema": null,
+            "defaults": {"host": "10.0.1.5", "username": "ubuntu"},
+        }),
     );
+    let projected = super::project_event(requested.clone(), &structured);
+    assert_eq!(projected.version, 2);
+    let fields = projected.data["schema"]["fields"].as_array().unwrap();
+    let host = fields
+        .iter()
+        .find(|field| field["key"] == serde_json::json!("host"))
+        .expect("the resolved schema names the host");
+    assert_eq!(host["type"], serde_json::json!("string"));
+    projected
+        .kind
+        .check_version(projected.version, &projected.data)
+        .expect("the resolved schema is a valid v2 request");
+    projected
+        .kind
+        .decode(&projected.data)
+        .expect("the resolved schema decodes strictly");
+
+    for (mut event, name) in [
+        (requested, "a request"),
+        (
+            event(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                Some(owner),
+                serde_json::json!({
+                    "entry": Id::new(),
+                    "owner": owner,
+                    "kind": "secret",
+                    "name": "site-api-key",
+                    "label": "Site API key",
+                    "hint": "Call the site",
+                    "bots": "all",
+                    "sealed": Id::new(),
+                    "template": "secret",
+                    "values": {},
+                }),
+            ),
+            "a save",
+        ),
+        (
+            event(
+                EventKind::VaultUpdated,
+                Author::User(owner),
+                None,
+                serde_json::json!({
+                    "entry": Id::new(),
+                    "owner": owner,
+                    "label": "Site API key",
+                    "hint": "Call the site",
+                    "bots": "all",
+                    "value_replaced": false,
+                    "values": {"host": "10.0.1.5"},
+                }),
+            ),
+            "an update",
+        ),
+    ] {
+        event.version = 2;
+        let projected = super::project_event(event, &baseline);
+        assert_eq!(
+            projected.version,
+            neha::record::KIND_VERSION,
+            "{name} is downgraded for a reader without the capability"
+        );
+        for key in ["template", "schema", "values", "defaults", "ephemeral_run"] {
+            assert!(
+                projected.data.get(key).is_none(),
+                "{name} keeps no {key} for a baseline reader: {}",
+                projected.data
+            );
+        }
+        projected
+            .kind
+            .check_version(projected.version, &projected.data)
+            .unwrap_or_else(|error| panic!("{name} is not a valid v1 event: {error}"));
+        projected
+            .kind
+            .decode(&projected.data)
+            .unwrap_or_else(|error| panic!("{name} does not decode as v1: {error}"));
+    }
 }
 
 #[tokio::test]
@@ -872,4 +954,70 @@ async fn a_second_space_on_one_home_is_refused() {
     // releases the lock and the same home opens again.
     drop(server);
     super::SpaceServer::open(home).await.unwrap();
+}
+
+#[test]
+fn a_schema_aware_reader_gets_a_builtin_requests_resolved_schema() {
+    use std::collections::HashSet;
+
+    use neha::record::{Author, Event, EventKind};
+    use neha::seq::Seq;
+    use neha::surface::{VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY};
+    use neha::time::Timestamp;
+
+    let event = Event {
+        seq: Seq::ZERO,
+        kind: EventKind::VaultRequested,
+        version: 2,
+        at: Timestamp::UNIX_EPOCH,
+        author: Author::Bot(Id::new()),
+        acting: Some(Id::new()),
+        command: None,
+        data: serde_json::json!({
+            "request": Id::new(),
+            "run": Id::new(),
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "step": 1,
+            "index": 0,
+            "call": "call-0",
+            "kind": "secret",
+            "name": "prod-bastion",
+            "label": "Bastion",
+            "purpose": "Reach it",
+            "replace": null,
+            "expires_at": null,
+            "template": "ssh",
+            "schema": null,
+            "defaults": null,
+        }),
+    };
+
+    // A client before the structured capability reads the shape it published.
+    let baseline: HashSet<String> = [VAULT_CAPABILITY.to_owned()].into_iter().collect();
+    let projected = super::project_event(event.clone(), &baseline);
+    for key in ["template", "schema", "defaults"] {
+        assert!(
+            projected.data.get(key).is_none(),
+            "a baseline reader never sees {key}: {}",
+            projected.data
+        );
+    }
+
+    // A schema-aware client renders the form, so a built-in template answers
+    // the shape it stands for.
+    let capable: HashSet<String> = [
+        VAULT_CAPABILITY.to_owned(),
+        VAULT_STRUCTURED_CAPABILITY.to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    let projected = super::project_event(event, &capable);
+    assert_eq!(projected.data["template"], serde_json::json!("ssh"));
+    assert_eq!(
+        projected.data["schema"],
+        serde_json::to_value(neha::vault::VaultSchema::ssh()).unwrap(),
+        "the resolved shape answers the template"
+    );
 }

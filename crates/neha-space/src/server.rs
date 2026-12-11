@@ -40,22 +40,25 @@ use crate::model::{ModelClient, ModelError};
 use crate::ownership::OwnershipGuard;
 use crate::proxy::ProxyConfig;
 
-pub(crate) use crate::authority::{canonical_authority, same_authority, split_authority};
+#[doc(hidden)]
+pub use crate::authority::{canonical_authority, same_authority, split_authority};
+/// The default Computer tool timeout.
+#[doc(hidden)]
+pub const DEFAULT_TOOL_TIMEOUT: Duration = neha_computer::local::DEFAULT_TIMEOUT;
 use crate::secrets::SecretsError;
 pub use crate::space::Running;
 use crate::state::State as SpaceState;
 use crate::store::StoreError;
 use crate::ticket::{PairLimiter, TicketError};
 pub use auth::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
-pub(crate) use auth::{
-    BoxFuture, DELEGATED_ISSUER, DelegatedIdentity, DelegatedSignIn, SessionAuthority,
-};
+pub use auth::{BoxFuture, DELEGATED_ISSUER, DelegatedIdentity, DelegatedSignIn, SessionAuthority};
 use card_sandbox::mcp_card_sandbox;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use card_sandbox::{CARD_SANDBOX_CSP, CARD_SANDBOX_PAGE};
 pub use client::Authed;
 pub(crate) use client::bearer;
-pub(crate) use client::cache_control as client_cache_control;
+#[doc(hidden)]
+pub use client::cache_control as client_cache_control;
 use client::{browser_request, browser_session, client_file, cookie_token};
 #[cfg(test)]
 use computer_socket::{allows_unsandboxed, hello_access};
@@ -64,7 +67,7 @@ use computer_socket::{computer_screen, computer_socket};
 pub(crate) use computer_socket::{
     pause_attach_for_test, pause_claim_for_test, pause_inherit_for_test, pause_restate_for_test,
 };
-pub(crate) use directory::{SpaceDirectory, SpaceDirectoryError, SpaceTransferLock};
+pub use directory::{SpaceDirectory, SpaceDirectoryError, SpaceTransferLock};
 pub use directory::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
 };
@@ -73,11 +76,13 @@ use files::{
     bot_file_download, bot_file_upload, bot_message, bot_page_create, bot_page_save, file_download,
     file_upload, page_content, run_action_image,
 };
-pub(crate) use guard::add_space_security_headers;
+#[doc(hidden)]
+pub use guard::add_space_security_headers;
 #[cfg(any(debug_assertions, test, feature = "test-support"))]
-use guard::lock_order_root;
+#[doc(hidden)]
+pub use guard::lock_order_root;
 use guard::{guard, matched_route, trace_request};
-pub(crate) use models::{
+pub use models::{
     ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
     DeploymentUsageDebit, HostedComputePricing,
 };
@@ -92,9 +97,11 @@ use pairing::{
     ANONYMOUS_PAIR_PERMITS, computer_is_recorded, computer_pair, computer_pair_poll,
     computer_pair_start, computer_ticket,
 };
-pub(crate) use proxy::browser_host as local_browser_host;
+#[doc(hidden)]
+pub use proxy::browser_host as local_browser_host;
 use proxy::{browser_host, is_browser_authority, public_url_from_env, refuse_unencrypted_listener};
-pub(crate) use proxy::{loopback_host, normalize_public_url};
+#[doc(hidden)]
+pub use proxy::{loopback_host, normalize_public_url};
 use push::{push_status, push_subscribe, push_unsubscribe};
 use sessions::logout;
 use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback};
@@ -105,7 +112,8 @@ pub(crate) use socket::project_event;
 use socket::socket;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use socket::{StreamError, Visibility, catch_up};
-pub(crate) use startup::{DelegatedSpaceOptions, SpaceOptions};
+#[doc(hidden)]
+pub use startup::{DelegatedSpaceOptions, SpaceOptions};
 #[cfg(feature = "test-support")]
 use startup::{migrate_legacy_hosted_workspaces, prepare_start_with, start_prepared_with};
 pub use startup::{
@@ -149,16 +157,19 @@ pub struct SpaceServer {
     /// cannot release the home while a pump still writes to the record.
     _home_lock: Arc<HomeLock>,
     /// The backend proof that this process may still mutate the Space.
-    pub(crate) ownership: Arc<dyn OwnershipGuard>,
+    #[doc(hidden)]
+    pub ownership: Arc<dyn OwnershipGuard>,
     /// The command authority shared with the Run pumps.
-    pub(crate) plane: Arc<CommandPlane>,
+    #[doc(hidden)]
+    pub plane: Arc<CommandPlane>,
     /// The pump handles a command context hands to a reset's wake guard.
     ///
     /// Built once from this server's handles: every field is shared, and a
     /// command only needs it while it runs.
     run_wake: std::sync::OnceLock<Arc<crate::bot::run::RunDeps>>,
     storage: Storage,
-    pub(crate) model: Arc<ModelClient>,
+    #[doc(hidden)]
+    pub model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
     /// closes instead of acting on a dead session.
     /// Tells every accepted socket that the Space is stopping, so its handler
@@ -202,9 +213,11 @@ pub struct SpaceServer {
     /// The Gateway authentication and forwarded-address policy.
     proxy: ProxyConfig,
     /// The installed browser clients' push subscriptions.
-    pub(crate) push: std::sync::Arc<crate::push::Push>,
+    #[doc(hidden)]
+    pub push: std::sync::Arc<crate::push::Push>,
     /// The Space's external chat channels (WeChat ClawBot).
-    pub(crate) channels: std::sync::Arc<crate::channel::Channels>,
+    #[doc(hidden)]
+    pub channels: std::sync::Arc<crate::channel::Channels>,
     /// Serializes delegated Membership creation and its join-event repair.
     provisioning: tokio::sync::Mutex<()>,
 }
@@ -300,7 +313,8 @@ impl SpaceServer {
     ///
     /// Hosting opens delegated Spaces directly rather than through the standalone
     /// startup helper, so it calls this after the Owner Membership is provisioned.
-    pub(crate) async fn issue_local_ticket(
+    #[doc(hidden)]
+    pub async fn issue_local_ticket(
         &self,
         path: Option<PathBuf>,
         url: &str,
@@ -321,14 +335,16 @@ impl SpaceServer {
     }
 
     /// The authority one command reads and writes through.
-    pub(crate) fn command_context(&self) -> crate::commands::CommandContext<'_> {
+    #[doc(hidden)]
+    pub fn command_context(&self) -> crate::commands::CommandContext<'_> {
         self.command_context_for_connection(Id::new())
     }
 
     /// Returns the highest record sequence that changed this Space's User
     /// roster, or [`neha::seq::Seq::ZERO`] when none has been observed yet.
     #[must_use]
-    pub(crate) fn roster_seq(&self) -> neha::seq::Seq {
+    #[doc(hidden)]
+    pub fn roster_seq(&self) -> neha::seq::Seq {
         self.state
             .read()
             .ok()
@@ -349,10 +365,8 @@ impl SpaceServer {
     }
 
     /// Stops Runs for one delegated Account after the deployment froze it.
-    pub(crate) async fn freeze_delegated_account(
-        self: &Arc<Self>,
-        subject: &str,
-    ) -> Result<bool, String> {
+    #[doc(hidden)]
+    pub async fn freeze_delegated_account(self: &Arc<Self>, subject: &str) -> Result<bool, String> {
         let stopped = self.stop_delegated_account_work(subject).await?;
         if stopped {
             let account = self
@@ -372,7 +386,8 @@ impl SpaceServer {
 
     /// Stops one delegated Account's Runs and owned Workers without ending its
     /// other Sessions.
-    pub(crate) async fn stop_delegated_account_work(&self, subject: &str) -> Result<bool, String> {
+    #[doc(hidden)]
+    pub async fn stop_delegated_account_work(&self, subject: &str) -> Result<bool, String> {
         let Some(account) = self
             .plane
             .identity

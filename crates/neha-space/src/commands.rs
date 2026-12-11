@@ -63,14 +63,13 @@ use crate::state::{
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
 
+#[doc(hidden)]
+pub use crate::commit::append;
 pub(crate) use crate::commit::{
-    append, append_confirming, append_request, append_with_secrets, append_with_vault, apply,
-    store_error,
+    append_confirming, append_request, append_with_secrets, append_with_vault, apply, store_error,
 };
 pub(crate) use board::{
-    BoardRun, BoardWrite, TaskTransition, create_from_bot, list_from_bot, schedule_group,
-    settle_from_bot, task_drafts_on_run_finished, task_state_draft_for_run,
-    task_transition_for_run,
+    BoardRun, BoardWrite, create_from_bot, list_from_bot, schedule_group, settle_from_bot,
 };
 
 use neha_computer::LocalRuntime;
@@ -82,24 +81,25 @@ mod billing;
 mod board;
 mod chats;
 pub(crate) mod computers;
-mod locks;
 mod mcp;
 mod mcp_app;
 mod mcp_tools;
-pub(crate) mod member_leave;
+#[doc(hidden)]
+pub mod member_leave;
 mod notifications;
 mod oauth_sign_in;
 pub mod plane;
 pub mod responses;
 #[cfg(test)]
 use crate::bot::commands::runs::offered_tools;
+pub use crate::locks::OwnedLockGuard;
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub(crate) use crate::locks::in_lock_order_root;
+#[doc(hidden)]
+pub use crate::locks::{GroupLocks, LockKey, Locks, Rank, command_root, pump_root};
 pub(crate) use admission::{admit_write_gate, spec};
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
-pub use locks::OwnedLockGuard;
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub(crate) use locks::in_lock_order_root;
-pub(crate) use locks::{GroupLocks, LockGuard, LockKey, Locks, Rank, command_root, pump_root};
 pub(crate) use mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 pub use plane::CommandPlane;
 // The Bot command handlers that moved under `bot/` use these Group and
@@ -125,6 +125,7 @@ mod providers;
 pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
 mod search;
 mod skill;
+mod takeover;
 mod vault;
 use crate::bot::automation::commands::{
     history as standing_history, list as standing_list, remove as standing_remove,
@@ -133,7 +134,8 @@ use crate::bot::automation::commands::{
 use crate::bot::commands::approvals::{
     RuleInput, approval_cards_in, approval_decide, rule_add, rule_remove,
 };
-pub(crate) use crate::bot::commands::bots::ensure_primary_bot;
+#[doc(hidden)]
+pub use crate::bot::commands::bots::ensure_primary_bot;
 use crate::bot::commands::bots::{
     bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
     user_primary_bot_set,
@@ -154,6 +156,8 @@ pub(crate) use crate::bot::commands::runs::prepare_recovery;
 use crate::bot::commands::runs::prepare_resume;
 #[cfg(test)]
 pub(crate) use crate::bot::commands::runs::reasoning_row;
+#[doc(hidden)]
+pub use crate::bot::commands::runs::resume_run;
 pub(crate) use crate::bot::commands::runs::stop_end_events;
 #[cfg(test)]
 use crate::bot::commands::runs::{
@@ -186,7 +190,7 @@ use crate::bot::commands::runs::{distinct_forms, percent_encoded, redaction_span
 use crate::bot::commands::runs::{
     fill_run_summaries, run_item_detail, run_list, run_show, run_stop, run_trace,
 };
-pub(crate) use crate::bot::commands::runs::{finish_quiet_run, finish_run, resume_run};
+pub(crate) use crate::bot::commands::runs::{finish_quiet_run, finish_run};
 #[cfg(test)]
 use crate::bot::commands::runs::{history_messages, memory_prompt, system_prompt};
 #[cfg(test)]
@@ -205,7 +209,6 @@ use crate::bot::run::RunLog;
 use crate::bot::run::RunRecorder;
 #[cfg(test)]
 pub(crate) use crate::bot::run::allows_silent;
-pub(crate) use crate::bot::run::known_usage;
 pub(crate) use crate::bot::run::maybe_settle_legacy_command;
 #[cfg(test)]
 use crate::bot::run::{Compactor, PromptParts};
@@ -219,8 +222,6 @@ use crate::bot::run::{
 };
 #[cfg(test)]
 use crate::bot::run::{pinned_access, resumed_access};
-pub(crate) use crate::computer::takeover::claim_takeover_drafts;
-pub(crate) use crate::computer::takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use crate::plugins::PackageView;
 use accounts::{
@@ -283,6 +284,7 @@ use providers::{
 };
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
+pub(crate) use takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use vault::vault_entry_readable;
 use vault::{
@@ -385,7 +387,8 @@ pub struct CommandContext<'a> {
     /// The Space's pairing attempts.
     pub pairings: &'a tokio::sync::Mutex<PairingAttempts>,
     /// The command-plane locks, in the one global order.
-    pub(crate) locks: &'a Locks,
+    #[doc(hidden)]
+    pub locks: &'a Locks,
     /// Whether the caller already holds the management lock.
     pub(crate) management_held: bool,
     /// Where this Space runs Hosted Computers. It changes how a Hosted
@@ -1309,7 +1312,26 @@ async fn execute_inner(
                 command_id,
                 fingerprint,
                 request,
-                value.into_inner(),
+                Some(value),
+                None,
+                None,
+                None,
+                false,
+            )
+            .await
+        }
+        CommandCall::VaultSubmitScoped(submission) => {
+            vault_submit(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                submission.request,
+                submission.value,
+                submission.secrets,
+                submission.values,
+                submission.grant,
+                submission.ephemeral,
             )
             .await
         }
@@ -1319,14 +1341,19 @@ async fn execute_inner(
         CommandCall::VaultUpdate(arguments) => {
             vault_update(context, account, command_id, fingerprint, arguments).await
         }
-        CommandCall::VaultReplace { entry, value } => {
+        CommandCall::VaultReplace {
+            entry,
+            value,
+            secrets,
+        } => {
             vault_replace(
                 context,
                 account,
                 command_id,
                 fingerprint,
                 entry,
-                value.into_inner(),
+                value,
+                secrets,
             )
             .await
         }

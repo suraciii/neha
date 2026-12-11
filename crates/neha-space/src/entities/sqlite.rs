@@ -14,7 +14,8 @@ const MAX_BINDS: usize = 999;
 /// One `(kind, lower, upper)` tuple per Run in a `VALUES` range join.
 const RUN_RANGES_PER_STATEMENT: usize = MAX_BINDS / 3;
 
-pub(crate) async fn write_entities(
+#[doc(hidden)]
+pub async fn write_entities(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,
     mutations: &[EntityMutation],
 ) -> Result<(), StoreError> {

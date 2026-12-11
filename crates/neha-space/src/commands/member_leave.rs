@@ -40,7 +40,8 @@ static PAGE_TRANSFER_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<I
 
 #[cfg(feature = "test-support")]
 #[allow(dead_code)]
-pub(crate) fn pause_member_leave_for_test(
+#[doc(hidden)]
+pub fn pause_member_leave_for_test(
     account: Id,
 ) -> (
     std::sync::Arc<tokio::sync::Notify>,
@@ -98,7 +99,8 @@ async fn pause_member_leave_computers(account: Id) {
 
 #[cfg(feature = "test-support")]
 #[allow(dead_code)]
-pub(crate) fn pause_page_transfer_for_test(
+#[doc(hidden)]
+pub fn pause_page_transfer_for_test(
     account: Id,
 ) -> (
     std::sync::Arc<tokio::sync::Notify>,
@@ -799,7 +801,7 @@ async fn stop_runs(
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
     for run in &runs {
-        let (mut ended, confirmation) = stop_end_events(context, run).await?;
+        let (mut ended, confirmation) = stop_end_events(context, run)?;
         confirmations.extend(super::maybe_settle_legacy_command(
             run.settles_command,
             run.command,
