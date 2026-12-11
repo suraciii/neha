@@ -38,6 +38,184 @@ const SOURCE_KIND: &str = "hosting-connect-source";
 /// The transient-state kind that holds the deployment-wide pending budget.
 const GLOBAL_PENDING_KIND: &str = "hosting-connect-pending-global";
 
+/// One test-only pause of a browser-connect operation.
+#[cfg(feature = "test-support")]
+type ConnectPause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+/// The test-only pauses of browser-connect starts, keyed by pairing nonce.
+#[cfg(feature = "test-support")]
+static CONNECT_BIND_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<String, ConnectPause>>,
+> = std::sync::Mutex::new(None);
+
+/// The test-only pauses of desktop pairing reads, keyed by pairing nonce.
+#[cfg(feature = "test-support")]
+static CONNECT_STATUS_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<String, ConnectPause>>,
+> = std::sync::Mutex::new(None);
+
+/// Pauses one browser-connect start once its pairing nonce is bound.
+///
+/// The first notification is reached; the second releases the start. The
+/// nonce scopes the pause so concurrent tests never capture each other's
+/// start.
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+pub(crate) fn pause_connect_bind_for_test(nonce: &str) -> ConnectPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    CONNECT_BIND_PAUSES
+        .lock()
+        .expect("the connect pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(nonce.to_owned(), pause.clone());
+    pause
+}
+
+/// Pauses a starting browser connect whose pairing nonce names this pause.
+#[cfg(feature = "test-support")]
+async fn pause_connect_bind(nonce: &str) {
+    let pause = CONNECT_BIND_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(nonce)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Pauses one desktop pairing read after the nonce is read but before the
+/// phone's request is read.
+///
+/// The first notification is reached; the second releases the read. The nonce
+/// scopes the pause so concurrent tests never capture each other's read.
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+pub(crate) fn pause_connect_status_for_test(nonce: &str) -> ConnectPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    CONNECT_STATUS_PAUSES
+        .lock()
+        .expect("the connect pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(nonce.to_owned(), pause.clone());
+    pause
+}
+
+/// Pauses a pairing read whose nonce names this pause.
+#[cfg(feature = "test-support")]
+async fn pause_connect_status(nonce: &str) {
+    let pause = CONNECT_STATUS_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(nonce)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// One failure a test injected into an in-flight browser-connect request.
+#[cfg(feature = "test-support")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ConnectFailure {
+    /// The deployment-wide pending reservation fails.
+    GlobalReservation,
+    /// Writing one transient-state kind fails.
+    Write(String),
+    /// Writing the pairing decision fails.
+    PairDecision,
+    /// Reading the approving Account fails.
+    AccountLookup,
+    /// Writing the browser Session fails.
+    SessionCreate,
+}
+
+/// The injected failures, keyed by pairing nonce or device identifier.
+#[cfg(feature = "test-support")]
+static CONNECT_FAILURES: std::sync::Mutex<
+    Option<std::collections::HashSet<(String, ConnectFailure)>>,
+> = std::sync::Mutex::new(None);
+
+/// Injects one failure for one in-flight browser-connect request.
+#[cfg(feature = "test-support")]
+fn inject_connect_failure(key: &str, failure: ConnectFailure) {
+    CONNECT_FAILURES
+        .lock()
+        .expect("the connect failure lock")
+        .get_or_insert_with(std::collections::HashSet::new)
+        .insert((key.to_owned(), failure));
+}
+
+/// Takes one injected failure, if it targets this key.
+#[cfg(feature = "test-support")]
+fn take_connect_failure(key: &str, failure: &ConnectFailure) -> bool {
+    let Ok(mut failures) = CONNECT_FAILURES.lock() else {
+        return false;
+    };
+    let Some(failures) = failures.as_mut() else {
+        return false;
+    };
+    failures.remove(&(key.to_owned(), failure.clone()))
+}
+
+/// Fails the next deployment-wide pending reservation for one pairing nonce.
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+pub(crate) fn fail_next_connect_global_reservation_for_test(nonce: &str) {
+    inject_connect_failure(nonce, ConnectFailure::GlobalReservation);
+}
+
+/// Fails the next write of one transient-state kind for one pairing nonce.
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+pub(crate) fn fail_next_connect_write_for_test(nonce: &str, kind: &str) {
+    inject_connect_failure(nonce, ConnectFailure::Write(kind.to_owned()));
+}
+
+/// Fails the next pairing-decision write for one pairing nonce.
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+pub(crate) fn fail_next_connect_pair_decision_for_test(nonce: &str) {
+    inject_connect_failure(nonce, ConnectFailure::PairDecision);
+}
+
+/// Fails the next approving-Account lookup for one device.
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+pub(crate) fn fail_next_connect_account_lookup_for_test(device: &str) {
+    inject_connect_failure(device, ConnectFailure::AccountLookup);
+}
+
+/// Fails the next browser-Session write for one device.
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+pub(crate) fn fail_next_connect_session_create_for_test(device: &str) {
+    inject_connect_failure(device, ConnectFailure::SessionCreate);
+}
+
+/// Answers the pairing status a recorded decision names.
+fn decided_pair_status(decision: &str) -> ConnectPairStatus {
+    ConnectPairStatus {
+        state: if decision == "approved" {
+            "approved"
+        } else {
+            "denied"
+        },
+        code: None,
+        client: None,
+        expires_in: 0,
+    }
+}
+
 /// The one desktop-created pairing nonce.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct PairState {
@@ -162,7 +340,7 @@ impl ControlPlane {
                 &account.to_string(),
                 PAIR_TTL_SECS,
                 u32::try_from(MAX_PAIRS_PER_ACCOUNT).unwrap_or(5),
-                MAX_PAIRS_PER_ACCOUNT * 4,
+                10_000,
                 now,
             )
             .await
@@ -216,16 +394,7 @@ impl ControlPlane {
             return Err(HostingError::NotFound("no such pairing"));
         }
         if let Some(decision) = pair.decision.as_deref() {
-            return Ok(ConnectPairStatus {
-                state: if decision == "approved" {
-                    "approved"
-                } else {
-                    "denied"
-                },
-                code: None,
-                client: None,
-                expires_in: 0,
-            });
+            return Ok(decided_pair_status(decision));
         }
         let Some(device_id) = pair.device_id.as_deref() else {
             return Ok(ConnectPairStatus {
@@ -235,8 +404,22 @@ impl ControlPlane {
                 expires_in: 0,
             });
         };
+        // A test can hold this read between the nonce and the phone's request
+        // to interleave a complete exchange.
+        #[cfg(feature = "test-support")]
+        pause_connect_status(nonce).await;
         let now = auth_state::unix_micros_now();
-        let Some(device) = self.load_connect_device(device_id).await? else {
+        let Some((_, device)) = self.load_connect_device(device_id).await? else {
+            // The exchange records its decision on the nonce before it
+            // removes the request. A read that loaded the nonce just before
+            // that must re-read the nonce instead of reporting a settled
+            // pairing as expired.
+            if let Some(decision) = self
+                .connect_pair_decision(nonce, device_id, &pair.account_id)
+                .await?
+            {
+                return Ok(decided_pair_status(&decision));
+            }
             return Ok(ConnectPairStatus {
                 state: "expired",
                 code: None,
@@ -281,18 +464,18 @@ impl ControlPlane {
         // The deployment-wide pending budget bounds anonymous ceremony work.
         // It is one atomic reservation, so concurrent starts (including across
         // Cluster replicas) cannot both pass a count check.
-        let global = self
-            .auth_state
-            .reserve_rate(
-                GLOBAL_PENDING_KIND,
-                "pending",
-                neha_space::identity::PAIRING_TTL_SECS,
-                u32::try_from(neha_space::identity::MAX_PENDING_PAIRINGS).unwrap_or(16),
-                1,
-                now,
-            )
-            .await
-            .map_err(|_| state_unavailable())?;
+        let global = match self.reserve_connect_global(now, pair_nonce).await {
+            Ok(global) => global,
+            Err(error) => {
+                // A failed reservation took no deployment-wide slot, but the
+                // per-source slot was already taken.
+                let _ = self
+                    .auth_state
+                    .refund_rate("hosting-connect-pending", &source_key, pending.window_start)
+                    .await;
+                return Err(error);
+            }
+        };
         if !global.allowed {
             let _ = self
                 .auth_state
@@ -312,31 +495,53 @@ impl ControlPlane {
             code_digest: code_digest.clone(),
             poll_digest,
             client_name: client_name.to_owned(),
-            pair_nonce: None,
+            pair_nonce: pair_nonce.map(str::to_owned),
             state: state.clone(),
             created_at: now,
             expires_at,
         };
         let value = serde_json::to_vec(&stored).map_err(|_| state_unavailable())?;
-        self.auth_state
-            .put(DEVICE_KIND, &device, value.clone(), expires_at)
-            .await
+        let binding = serde_json::to_vec(&(&source_key, pending.window_start, global.window_start))
             .map_err(|_| state_unavailable())?;
-        self.auth_state
-            .put(
+        // Each write rolls back what it announced: a request that never
+        // reached its poll must leave neither a discoverable record nor a
+        // spent budget behind.
+        if self
+            .put_connect_state(DEVICE_KIND, &device, value, expires_at, pair_nonce)
+            .await
+            .is_err()
+        {
+            self.refund_connect_pending(&source_key, &pending, &global)
+                .await;
+            return Err(state_unavailable());
+        }
+        if self
+            .put_connect_state(
                 CODE_KIND,
                 &code_digest,
                 device.as_bytes().to_vec(),
                 expires_at,
+                pair_nonce,
             )
             .await
-            .map_err(|_| state_unavailable())?;
-        let binding = serde_json::to_vec(&(source_key, pending.window_start, global.window_start))
-            .map_err(|_| state_unavailable())?;
-        self.auth_state
-            .put(SOURCE_KIND, &code_digest, binding, expires_at)
+            .is_err()
+        {
+            let _ = self.auth_state.remove(DEVICE_KIND, &device).await;
+            self.refund_connect_pending(&source_key, &pending, &global)
+                .await;
+            return Err(state_unavailable());
+        }
+        if self
+            .put_connect_state(SOURCE_KIND, &code_digest, binding, expires_at, pair_nonce)
             .await
-            .map_err(|_| state_unavailable())?;
+            .is_err()
+        {
+            let _ = self.auth_state.remove(DEVICE_KIND, &device).await;
+            let _ = self.auth_state.remove(CODE_KIND, &code_digest).await;
+            self.refund_connect_pending(&source_key, &pending, &global)
+                .await;
+            return Err(state_unavailable());
+        }
         // Only the first phone to present a live nonce becomes that dialog's
         // request. A later phone keeps its own code for manual approval and
         // must never settle the first phone's status.
@@ -345,20 +550,11 @@ impl ControlPlane {
                 .bind_connect_pair(nonce, &device, &code, client_name)
                 .await
         {
-            let bound = ConnectDevice {
-                pair_nonce: Some(nonce.to_owned()),
-                ..stored
-            };
-            if let Ok(bound_value) = serde_json::to_vec(&bound) {
-                // A compare-and-set against the bytes written above, not a
-                // blind write: the pair is already visible, so the desktop can
-                // approve or deny between the bind and this attachment. A lost
-                // race leaves the decided request untouched.
-                let _ = self
-                    .auth_state
-                    .update(DEVICE_KIND, &device, &value, bound_value, expires_at)
-                    .await;
-            }
+            // The pair is visible from here on; a desktop decision may already
+            // have happened. The device row has named its nonce since it was
+            // written, so every later decision settles the pair.
+            #[cfg(feature = "test-support")]
+            pause_connect_bind(nonce).await;
         }
         Ok(ConnectStart {
             device,
@@ -405,25 +601,70 @@ impl ControlPlane {
     }
 
     /// Records the decision on the desktop nonce that carried the request.
-    async fn finish_connect_pair(&self, nonce: &str, device: &str, decision: &str) {
-        let Ok(Some(stored)) = self.auth_state.get(PAIR_KIND, nonce).await else {
-            return;
+    ///
+    /// Answers whether the decision landed. A missing, spent, corrupt, already
+    /// decided, or another phone's nonce is a no-op (`Ok(false)`), while a
+    /// backing-store failure is an error: a caller about to consume the
+    /// request must surface it so the phone retries instead of losing the
+    /// decision.
+    async fn finish_connect_pair(
+        &self,
+        nonce: &str,
+        device: &str,
+        decision: &str,
+    ) -> Result<bool, HostingError> {
+        let Some(stored) = self
+            .auth_state
+            .get(PAIR_KIND, nonce)
+            .await
+            .map_err(|_| state_unavailable())?
+        else {
+            return Ok(false);
         };
         let Ok(mut pair) = serde_json::from_slice::<PairState>(&stored) else {
-            return;
+            return Ok(false);
         };
         if pair.decision.is_some() || pair.device_id.as_deref() != Some(device) {
-            return;
+            return Ok(false);
         }
         let expires_at = pair.created_at + PAIR_TTL_SECS * 1_000_000;
         pair.decision = Some(decision.to_owned());
         let Ok(value) = serde_json::to_vec(&pair) else {
-            return;
+            return Ok(false);
         };
-        let _ = self
-            .auth_state
+        #[cfg(feature = "test-support")]
+        if take_connect_failure(nonce, &ConnectFailure::PairDecision) {
+            return Err(state_unavailable());
+        }
+        self.auth_state
             .update(PAIR_KIND, nonce, &stored, value, expires_at)
-            .await;
+            .await
+            .map_err(|_| state_unavailable())
+    }
+
+    /// Re-reads one pairing nonce for a decision recorded while a request was
+    /// being exchanged.
+    async fn connect_pair_decision(
+        &self,
+        nonce: &str,
+        device: &str,
+        account: &str,
+    ) -> Result<Option<String>, HostingError> {
+        let Some(stored) = self
+            .auth_state
+            .get(PAIR_KIND, nonce)
+            .await
+            .map_err(|_| state_unavailable())?
+        else {
+            return Ok(None);
+        };
+        let Ok(pair) = serde_json::from_slice::<PairState>(&stored) else {
+            return Ok(None);
+        };
+        if pair.account_id != account || pair.device_id.as_deref() != Some(device) {
+            return Ok(None);
+        }
+        Ok(pair.decision)
     }
 
     /// Polls one pending browser sign-in.
@@ -437,16 +678,9 @@ impl ControlPlane {
         // so the polling budget is the command line device poll's, not the
         // creation budget.
         let _attempt = self.reserve_connect_poll(&source.to_string()).await?;
-        let Some(stored) = self
-            .auth_state
-            .get(DEVICE_KIND, device)
-            .await
-            .map_err(|_| state_unavailable())?
-        else {
+        let Some((_, request)) = self.load_connect_device(device).await? else {
             return Err(HostingError::NotFound("no such connect request"));
         };
-        let request = serde_json::from_slice::<ConnectDevice>(&stored)
-            .map_err(|_| HostingError::NotFound("no such connect request"))?;
         let candidate = URL_SAFE_NO_PAD.encode(store::hash_token(secret));
         if candidate
             .as_bytes()
@@ -460,14 +694,41 @@ impl ControlPlane {
             ConnectState::Pending => Ok(ConnectPoll::Pending),
             ConnectState::Denied => {
                 if let Some(nonce) = request.pair_nonce.as_deref() {
-                    self.finish_connect_pair(nonce, device, "denied").await;
+                    self.finish_connect_pair(nonce, device, "denied").await?;
                 }
                 self.finish_connect_request(device, &request).await;
                 Ok(ConnectPoll::Denied)
             }
-            ConnectState::Approved { account_id } => {
-                // Consumption is the one-use boundary: two concurrent polls
-                // can both read the approval, but only one exchange wins.
+            ConnectState::Approved { ref account_id } => {
+                // The approving Account is resolved before any mutation: a
+                // disabled or missing Account is a terminal decision, while a
+                // transient lookup failure leaves the request for the next
+                // poll instead of burning it.
+                #[cfg(feature = "test-support")]
+                if take_connect_failure(device, &ConnectFailure::AccountLookup) {
+                    return Err(state_unavailable());
+                }
+                let account_id: Id = account_id
+                    .parse()
+                    .map_err(|_| HostingError::NotFound("no such connect request"))?;
+                let Some(account) = self.store.account(account_id).await? else {
+                    self.finish_connect_request(device, &request).await;
+                    return Err(HostingError::NotFound("the approving Account is gone"));
+                };
+                // A disabled Account cannot receive a new Session.
+                if account.status != "active" {
+                    self.finish_connect_request(device, &request).await;
+                    return Err(HostingError::Forbidden("the Account cannot sign in"));
+                }
+                // Record the decision on the pairing nonce first: a desktop
+                // read after this point observes the outcome even once the
+                // request row has left the table.
+                if let Some(nonce) = request.pair_nonce.as_deref() {
+                    self.finish_connect_pair(nonce, device, "approved").await?;
+                }
+                // Consumption is the one-use minting boundary: two concurrent
+                // polls can both read the approval, but only one exchange
+                // wins.
                 let Some(stored) = self
                     .auth_state
                     .consume(DEVICE_KIND, device)
@@ -478,26 +739,38 @@ impl ControlPlane {
                 };
                 let request = serde_json::from_slice::<ConnectDevice>(&stored)
                     .map_err(|_| HostingError::NotFound("no such connect request"))?;
-                let account_id: Id = account_id
-                    .parse()
-                    .map_err(|_| HostingError::NotFound("no such connect request"))?;
-                let Some(account) = self.store.account(account_id).await? else {
-                    return Err(HostingError::NotFound("no such connect request"));
-                };
-                // A disabled Account cannot receive a new Session.
-                if account.status != "active" {
-                    return Err(HostingError::Forbidden("the Account cannot sign in"));
-                }
                 // The server mints the one credential the browser receives.
                 // Only its digest reaches the store; the plaintext leaves in
                 // the response header and is never written down.
                 let token = store::random_token();
                 let token_hash = store::hash_token(&token);
-                self.store
-                    .create_session(account.id, "browser", &request.client_name, &token_hash)
-                    .await?;
-                if let Some(nonce) = request.pair_nonce.as_deref() {
-                    self.finish_connect_pair(nonce, device, "approved").await;
+                #[cfg(feature = "test-support")]
+                let session_failed = take_connect_failure(device, &ConnectFailure::SessionCreate);
+                #[cfg(not(feature = "test-support"))]
+                let session_failed = false;
+                let session = if session_failed {
+                    Err("a test requested the Session write to fail".to_owned())
+                } else {
+                    self.store
+                        .create_session(account.id, "browser", &request.client_name, &token_hash)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                };
+                if let Err(error) = session {
+                    // The request was consumed, so it can never be polled
+                    // again: clean up its code index and reservation, and
+                    // answer 404 (terminal) so the phone drops the binding.
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.connect.session_failed",
+                        error = %error,
+                        "the browser connect Session could not be created"
+                    );
+                    self.finish_connect_request(device, &request).await;
+                    return Err(HostingError::NotFound(
+                        "the browser Session could not be created",
+                    ));
                 }
                 self.finish_connect_request(device, &request).await;
                 Ok(ConnectPoll::Approved { account, token })
@@ -518,6 +791,9 @@ impl ControlPlane {
     /// Previews the client name behind one pending browser code.
     pub(super) async fn preview_browser_connect(&self, code: &str) -> Option<DeviceLoginPreview> {
         let request = self.browser_connect_by_code(code).await.ok()??;
+        if request.state != ConnectState::Pending {
+            return None;
+        }
         Some(DeviceLoginPreview {
             client: request.client_name,
             expires_in: u64::try_from(
@@ -536,7 +812,7 @@ impl ControlPlane {
         let Some(device) = self.connect_device_of_code(code).await? else {
             return Ok(None);
         };
-        let Some(stored) = self.load_connect_device(&device).await? else {
+        let Some((stored_bytes, stored)) = self.load_connect_device(&device).await? else {
             return Ok(None);
         };
         match &stored.state {
@@ -548,15 +824,22 @@ impl ControlPlane {
                     .account(account)
                     .await?
                     .ok_or(HostingError::NotFound("no such Account"))?;
+                // A prior approval may have recorded the device decision while
+                // the nonce write failed; retrying settles the dialog.
+                if let Some(nonce) = stored.pair_nonce.as_deref() {
+                    self.finish_connect_pair(nonce, &device, "approved").await?;
+                }
                 return Ok(Some(DeviceApproval {
                     account,
                     already_bound: true,
                 }));
             }
             // A denied request is settled; a later approval must not revive
-            // it, and another Account's approval reads the same refusal.
+            // it, and another Account's approval reads the same refusal. The
+            // answer is not an error: a decided code must spend its
+            // rate-limit slot like any other wrong guess.
             ConnectState::Approved { .. } | ConnectState::Denied => {
-                return Err(HostingError::NotFound("no such device login"));
+                return Ok(None);
             }
             ConnectState::Pending => {}
         }
@@ -573,7 +856,6 @@ impl ControlPlane {
             ..stored.clone()
         };
         let value = serde_json::to_vec(&approved).map_err(|_| state_unavailable())?;
-        let stored_bytes = serde_json::to_vec(&stored).map_err(|_| state_unavailable())?;
         if !self
             .auth_state
             .update(
@@ -586,11 +868,11 @@ impl ControlPlane {
             .await
             .map_err(|_| state_unavailable())?
         {
-            return Err(HostingError::NotFound("no such device login"));
+            return Ok(None);
         }
         self.release_connect_source(&stored.code_digest).await?;
         if let Some(nonce) = stored.pair_nonce.as_deref() {
-            self.finish_connect_pair(nonce, &device, "approved").await;
+            self.finish_connect_pair(nonce, &device, "approved").await?;
         }
         Ok(Some(DeviceApproval {
             account: account_row,
@@ -603,10 +885,17 @@ impl ControlPlane {
         let Some(device) = self.connect_device_of_code(code).await? else {
             return Ok(false);
         };
-        let Some(stored) = self.load_connect_device(&device).await? else {
+        let Some((stored_bytes, stored)) = self.load_connect_device(&device).await? else {
             return Ok(false);
         };
         if stored.state != ConnectState::Pending {
+            // Retry a decision write that failed after the device was
+            // already settled as denied.
+            if stored.state == ConnectState::Denied
+                && let Some(nonce) = stored.pair_nonce.as_deref()
+            {
+                self.finish_connect_pair(nonce, &device, "denied").await?;
+            }
             return Ok(false);
         }
         let denied = ConnectDevice {
@@ -614,7 +903,6 @@ impl ControlPlane {
             ..stored.clone()
         };
         let value = serde_json::to_vec(&denied).map_err(|_| state_unavailable())?;
-        let stored_bytes = serde_json::to_vec(&stored).map_err(|_| state_unavailable())?;
         let changed = self
             .auth_state
             .update(
@@ -629,7 +917,7 @@ impl ControlPlane {
         if changed {
             self.release_connect_source(&stored.code_digest).await?;
             if let Some(nonce) = stored.pair_nonce.as_deref() {
-                self.finish_connect_pair(nonce, &device, "denied").await;
+                self.finish_connect_pair(nonce, &device, "denied").await?;
             }
         }
         Ok(changed)
@@ -649,11 +937,15 @@ impl ControlPlane {
         Ok(String::from_utf8(device).ok())
     }
 
-    /// Reads one pending request.
+    /// Reads one pending request and the exact bytes that held it.
+    ///
+    /// The bytes are the compare-and-set expectation for a decision: a
+    /// re-serialized copy can differ across releases, so only the bytes that
+    /// were read can prove the same value is still stored.
     async fn load_connect_device(
         &self,
         device: &str,
-    ) -> Result<Option<ConnectDevice>, HostingError> {
+    ) -> Result<Option<(Vec<u8>, ConnectDevice)>, HostingError> {
         let Some(stored) = self
             .auth_state
             .get(DEVICE_KIND, device)
@@ -662,7 +954,10 @@ impl ControlPlane {
         else {
             return Ok(None);
         };
-        Ok(serde_json::from_slice(&stored).ok())
+        let Ok(parsed) = serde_json::from_slice::<ConnectDevice>(&stored) else {
+            return Ok(None);
+        };
+        Ok(Some((stored, parsed)))
     }
 
     /// Resolves one normalized code to its pending request.
@@ -673,7 +968,77 @@ impl ControlPlane {
         let Some(device) = self.connect_device_of_code(code).await? else {
             return Ok(None);
         };
-        self.load_connect_device(&device).await
+        Ok(self
+            .load_connect_device(&device)
+            .await?
+            .map(|(_, request)| request))
+    }
+
+    /// Returns the per-source and deployment-wide pending reservations.
+    async fn refund_connect_pending(
+        &self,
+        source_key: &str,
+        pending: &RateLimitPermit,
+        global: &RateLimitPermit,
+    ) {
+        let _ = self
+            .auth_state
+            .refund_rate("hosting-connect-pending", source_key, pending.window_start)
+            .await;
+        let _ = self
+            .auth_state
+            .refund_rate(GLOBAL_PENDING_KIND, "pending", global.window_start)
+            .await;
+    }
+
+    /// Reserves the deployment-wide pending budget for one start.
+    async fn reserve_connect_global(
+        &self,
+        now: i64,
+        pair_nonce: Option<&str>,
+    ) -> Result<RateLimitPermit, HostingError> {
+        #[cfg(feature = "test-support")]
+        if pair_nonce
+            .is_some_and(|nonce| take_connect_failure(nonce, &ConnectFailure::GlobalReservation))
+        {
+            return Err(state_unavailable());
+        }
+        #[cfg(not(feature = "test-support"))]
+        let _ = pair_nonce;
+        self.auth_state
+            .reserve_rate(
+                GLOBAL_PENDING_KIND,
+                "pending",
+                neha_space::identity::PAIRING_TTL_SECS,
+                u32::try_from(neha_space::identity::MAX_PENDING_PAIRINGS).unwrap_or(16),
+                1,
+                now,
+            )
+            .await
+            .map_err(|_| state_unavailable())
+    }
+
+    /// Writes one transient-state record for one start.
+    async fn put_connect_state(
+        &self,
+        kind: &str,
+        key: &str,
+        value: Vec<u8>,
+        expires_at: i64,
+        pair_nonce: Option<&str>,
+    ) -> Result<(), ()> {
+        #[cfg(feature = "test-support")]
+        if pair_nonce.is_some_and(|nonce| {
+            take_connect_failure(nonce, &ConnectFailure::Write(kind.to_owned()))
+        }) {
+            return Err(());
+        }
+        #[cfg(not(feature = "test-support"))]
+        let _ = pair_nonce;
+        self.auth_state
+            .put(kind, key, value, expires_at)
+            .await
+            .map_err(|_| ())
     }
 
     /// Reserves one phone poll under the polling budget.

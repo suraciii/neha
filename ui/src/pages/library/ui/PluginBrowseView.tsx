@@ -237,7 +237,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           onInput={(event) => change({ query: event.currentTarget.value })}
         />
         <button
-          class="btn btn--quiet browse__refresh"
+          class="icon-btn icon-btn--lg icon-btn--outline browse__refresh"
           type="button"
           aria-label={t("browse.refresh")}
           title={t("browse.refresh")}

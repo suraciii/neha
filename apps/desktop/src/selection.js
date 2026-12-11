@@ -37,6 +37,8 @@ const REMOTE_ACCESS_PORT_MIN = 1024;
 const REMOTE_ACCESS_PORT_MAX = 65535;
 /** The longest trusted-proxy string the Space accepts. */
 const TRUSTED_PROXIES_MAX = 512;
+/** The most proxies one Space accepts; the server refuses more. */
+const MAX_PROXIES = 64;
 /** One DNS label: 1-63 letters, digits, or interior hyphens. */
 const HOSTNAME_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 /** A decimal prefix length without a sign or leading zero. */
@@ -50,6 +52,10 @@ const PREFIX_LENGTH = /^(?:0|[1-9][0-9]*)$/;
  * @returns {boolean}
  */
 function isTrustedProxyEntry(entry) {
+  // Rust parses a bare IpAddr or a CIDR, neither of which carries an IPv6
+  // zone identifier. Node's isIP accepts `fe80::1%eth0`, so reject the scope
+  // here or the Space would refuse to start on the saved setting.
+  if (entry.includes("%")) return false;
   const slash = entry.indexOf("/");
   if (slash !== -1) {
     if (entry.indexOf("/", slash + 1) !== -1) return false;
@@ -76,9 +82,11 @@ function isTrustedProxyEntry(entry) {
  */
 function validTrustedProxies(value) {
   if (typeof value !== "string" || value.length > TRUSTED_PROXIES_MAX) return false;
+  const entries = value.split(",").map((entry) => entry.trim());
   // The Space reads an empty list as trusting no proxy at all.
-  if (value === "") return true;
-  return value.split(",").every(isTrustedProxyEntry);
+  if (entries.length === 1 && entries[0] === "") return true;
+  if (entries.length > MAX_PROXIES) return false;
+  return entries.every((entry) => entry !== "" && isTrustedProxyEntry(entry));
 }
 
 function isLoopbackHost(hostname) {
@@ -101,6 +109,8 @@ function isExternalHost(hostname) {
   const host = String(hostname).toLowerCase().replace(/\.$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return false;
   if (host === "::1" || host === "[::1]") return false;
+  // The unspecified address routes to this machine on Linux.
+  if (host === "[::]" || host === "0.0.0.0") return false;
   if (host.startsWith("[::ffff:")) return false;
   if (/^127\./.test(host)) return false;
   return true;
@@ -209,6 +219,29 @@ function sameRemoteAccess(left, right) {
     a.port === b.port &&
     a.preventSleep === b.preventSleep &&
     a.trustedProxies === b.trustedProxies
+  );
+}
+
+/**
+ * Whether saving `next` must restart the running Local Space.
+ *
+ * Only a change the child fixes at launch matters: the enabled switch, or a
+ * network-facing field while Remote Access stays on. The sleep switch and
+ * drafts saved while Remote Access is off never restart a working Space.
+ *
+ * @param {unknown} previous
+ * @param {unknown} next
+ * @returns {boolean}
+ */
+function needsSpaceRestart(previous, next) {
+  const a = readRemoteAccess(previous);
+  const b = readRemoteAccess(next);
+  if (a.enabled !== b.enabled) return true;
+  if (!b.enabled) return false;
+  return (
+    a.port !== b.port ||
+    a.externalOrigin !== b.externalOrigin ||
+    a.trustedProxies !== b.trustedProxies
   );
 }
 
@@ -1042,5 +1075,6 @@ module.exports = {
   withRemote,
   withoutRemote,
   mergeCatalog,
+  needsSpaceRestart,
   normalizedRoot,
 };

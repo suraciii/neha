@@ -203,7 +203,8 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.save": "保存远程访问",
   "desktop.remoteAccess.saved": "已保存。",
   "desktop.remoteAccess.savedRestart": "已应用；本地 Space 正在重启。",
-  "desktop.remoteAccess.security.text": "确认账号密码足够强；添加验证器或通行密钥。",
+  "desktop.remoteAccess.security.text":
+    "确认账号密码足够强；第一部手机连接后，添加验证器或通行密钥。",
   "desktop.remoteAccess.security.title": "第一部手机连接之前",
   "desktop.remoteAccess.ssh": "SSH",
   "desktop.remoteAccess.sshNote": "通过你已有的 SSH 主机转发同一个端口。",
@@ -401,7 +402,7 @@ const core: Record<CoreKey, string> = {
   "settings.account.password.title": "修改密码",
   "settings.account.phone.approve": "同意",
   "settings.account.phone.approved": "手机已连接",
-  "settings.account.phone.approved.hint": "手机已登录，可以关闭此窗口。",
+  "settings.account.phone.approved.hint": "手机已登录，可在下面的会话列表中管理。",
   "settings.account.phone.close": "关闭",
   "settings.account.phone.deny": "拒绝",
   "settings.account.phone.denied": "请求已被拒绝",

@@ -37,6 +37,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import type { UsageKind } from "@/shared/lib/usage";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import type {
   CustomProviderInput,
   ProviderConnectInput,
@@ -591,29 +592,27 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               the pane puts the keyboard on it first, and the title names the
               section the head now carries. */}
           <Show when={props.mobile && props.section !== null}>
-            <button
-              class="settings__back"
-              type="button"
-              aria-label={t("settings.back")}
+            <IconButton
+              icon="chevron-left"
+              label={t("settings.back")}
+              class="page__back settings__back"
               onClick={backToSections}
-            >
-              <Icon name="chevron-left" size="sm" />
-            </button>
+            />
           </Show>
           <h2 class="dialog__title" id="settings-title">
             {props.mobile && props.section !== null
               ? titleOf(active() ?? shown())
               : t("settings.title")}
           </h2>
-          <button
+          <IconButton
+            ref={(element) => {
+              closeButton = element;
+            }}
+            icon="x"
+            label={t("settings.close")}
             class="dialog__close"
-            type="button"
-            aria-label={t("settings.close")}
             onClick={props.actions.onClose}
-            ref={closeButton}
-          >
-            <Icon name="x" size="sm" />
-          </button>
+          />
         </header>
 
         <Show when={props.state.error}>

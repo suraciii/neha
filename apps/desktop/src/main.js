@@ -61,7 +61,7 @@ const {
 const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
 const logs = require("./logs");
 const updater = require("./updater");
-const { hidesOnClose, quitsWhenAllWindowsClosed } = require("./lifecycle");
+const { hidesOnClose, keepsRunningOnClose, quitsWhenAllWindowsClosed } = require("./lifecycle");
 const { buildMenuTemplate } = require("./menu");
 const { createTray } = require("./tray");
 const { cliInvocation } = require("./cli-process");
@@ -130,6 +130,9 @@ ctx.localUrl = null;
 ctx.localListening = undefined;
 ctx.spaceStopTask = null;
 ctx.localRecoveryTask = null;
+// A restart stopped the Space and its replacement failed to start. The next
+// save (a different port, or turning Remote Access off) must start it again.
+ctx.localSpaceNeedsStart = false;
 ctx.activeKey = null;
 ctx.pickerOpen = false;
 ctx.pickerAnchor = null;
@@ -1068,6 +1071,9 @@ function installMenu() {
     onQuitOnClose: (checked) => {
       ctx.writeModel(selection.setQuitOnClose(ctx.model, checked));
       ctx.installMenu();
+      // The launcher's warning about closing the window only holds while
+      // this preference's effective behavior keeps the shell running.
+      broadcastRemoteAccessChanged(ctx.remoteAccessView());
     },
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -1137,7 +1143,13 @@ function trayIconPath() {
 /** What the native menu and tray read to label Remote Access. */
 function remoteAccessStatus() {
   const config = selection.remoteAccessConfig(ctx.model);
-  return { enabled: config.enabled, port: config.port };
+  return {
+    enabled: config.enabled,
+    port: config.port,
+    // Connect phone is a Local Space action; without a saved entry there is
+    // no Space to open and the launcher is the place to start one.
+    hasLocalSpace: Boolean(ctx.model.local),
+  };
 }
 
 /** The saved Remote Access settings plus what the running shell knows. */
@@ -1148,7 +1160,21 @@ function remoteAccessView() {
     localOrigin:
       typeof ctx.localOrigin === "string" && ctx.localOrigin !== "" ? ctx.localOrigin : null,
     running: Boolean(ctx.server),
+    // The UI explains the real behavior of closing the window, not the
+    // preference alone: Windows and Linux always quit with the last window.
+    quitOnClose: !keepsRunningOnClose({
+      platform: process.platform,
+      quitOnClose: ctx.model.quitOnClose,
+      capture: Boolean(process.env.NEHA_DESKTOP_CAPTURE),
+    }),
   };
+}
+
+/** Tells an open trusted launcher that the Remote Access view changed. */
+function broadcastRemoteAccessChanged(view) {
+  const contents = ctx.launcherView?.webContents;
+  if (!contents || contents.isDestroyed()) return;
+  contents.send(CHANNELS.remoteAccessChanged, view);
 }
 
 /** Starts or stops the sleep blocker from the three rules it owns. */
@@ -1196,11 +1222,19 @@ async function applyRemoteAccess(input) {
   if ("message" in validated) return { ok: false, message: validated.message };
   const next = validated.config;
   const same = selection.sameRemoteAccess(previous, next);
+  const hasLocalSpace = Boolean(ctx.model.local);
   // Re-saving an enabled setting whose Local Space is not running is a retry:
-  // the page's Try again must actually start a process. Any other unchanged
-  // save only updates what the next start will read.
-  const retryStopped = same && next.enabled && !ctx.server;
-  if (same && !retryStopped) {
+  // the page's Try again must actually start a process. A running Space may
+  // also be stopped because its last restart failed; then any save, including
+  // turning Remote Access off, must start it again. Both are Local Space
+  // actions, so neither happens without a saved Local Space entry.
+  const retryStopped = same && next.enabled && !ctx.server && hasLocalSpace;
+  const needsStart =
+    hasLocalSpace && !ctx.server && (retryStopped || Boolean(ctx.localSpaceNeedsStart));
+  // Only a change the child fixes at launch restarts a running Space:
+  // preventSleep and drafts saved while Remote Access is off do not.
+  const restartNeeded = selection.needsSpaceRestart(previous, next);
+  if (same && !needsStart) {
     ctx.updateSleepPrevention();
     return { ok: true, view: ctx.remoteAccessView() };
   }
@@ -1212,14 +1246,14 @@ async function applyRemoteAccess(input) {
   );
   let warning;
   try {
-    if (retryStopped) {
+    if (needsStart) {
       await ctx.ensureLocalSpace(ctx.localComputerWanted());
       if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
         // The retry reconciled the entry and left it offline; load the new
         // origin in place instead of leaving a blank or stale page on screen.
         await ctx.showSpace(selection.LOCAL_KEY);
       }
-    } else {
+    } else if (restartNeeded) {
       await ctx.restartLocalSpace();
     }
   } catch (error) {
@@ -1238,6 +1272,7 @@ async function applyRemoteAccess(input) {
   ctx.updateSleepPrevention();
   ctx.installMenu();
   const view = ctx.remoteAccessView();
+  broadcastRemoteAccessChanged(view);
   return warning === undefined ? { ok: true, view } : { ok: true, view, warning };
 }
 
@@ -1283,6 +1318,12 @@ function turnOffRemoteAccess() {
 async function connectPhoneFromMenu() {
   if (!selection.remoteAccessConfig(ctx.model).enabled) return;
   ctx.showMainWindow();
+  // No Local Space entry means no Space this action may start; the launcher
+  // is where the User chooses This computer first.
+  if (!ctx.model.local) {
+    await ctx.showLauncher();
+    return;
+  }
   try {
     const entry = ctx.spaces.get(selection.LOCAL_KEY);
     const alreadyOpen =
@@ -1366,7 +1407,10 @@ function hasLocalServices() {
         controller.driverState === "installing",
     ) ||
     ctx.driverTasksRunning > 0 ||
-    ctx.spaceStopTask,
+    ctx.spaceStopTask ||
+    // A start or restart between its stop and start is a live service too;
+    // cleanup must wait for it instead of finishing before it spawns.
+    ctx.localSpaceTransitionsPending?.() === true,
   );
 }
 
@@ -1390,6 +1434,13 @@ function cleanup() {
     // A stopped transaction can still be inside its CLI writer or its
     // conditional rollback; wait for it before this round is called done.
     await Promise.all([...ctx.pairingSessions].map((session) => session.done?.catch(() => {})));
+    // A restart between its stop and start would otherwise spawn after this
+    // cleanup already looked at an empty shell.
+    await ctx.waitForLocalSpaceTransitions?.();
+    await ctx.stopSpace();
+    // A transition that raced the first stop may have started something; make
+    // one more pass so quit and update never leave a child behind.
+    await ctx.waitForLocalSpaceTransitions?.();
     await ctx.stopSpace();
   })();
   const task = running.then(() => {

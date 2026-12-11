@@ -644,10 +644,11 @@ export default function BotPanel(props: BotPanelProps) {
     >
       <header class="page__head">
         <button
-          class="page__back"
+          class="icon-btn page__back"
           type="button"
           onClick={props.onClose}
           aria-label={t("common.back")}
+          title={t("common.back")}
         >
           <Icon name="chevron-left" size="sm" />
         </button>

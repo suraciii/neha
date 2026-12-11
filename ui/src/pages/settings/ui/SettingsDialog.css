@@ -54,29 +54,6 @@
     color: var(--ink);
   }
 
-  .settings__back {
-    display: grid;
-    place-items: center;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    flex: none;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
-  }
-
-  .settings__back:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .settings__back:active {
-    transform: translateY(1px);
-  }
-
   /* The list of sections beside the chosen one: quiet labels on the sheet's own
    white surface, divided from the pane by one hairline. */
 
@@ -258,11 +235,19 @@
     color: var(--ink);
     font-size: var(--text-md);
     text-align: start;
-    transition: border-color 140ms var(--ease-soft);
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
   .model-default:hover:not(:disabled) {
     border-color: var(--ink);
+    background: var(--ink-hover-soft);
+  }
+
+  .model-default:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .model-default:disabled {
@@ -419,7 +404,7 @@
     cursor: not-allowed;
   }
 
-  .model-picker__row:hover:not(:has(input:disabled)) {
+  .model-picker__row:hover:not(:has(input:disabled)):not(.is-active) {
     background: var(--ink-hover-soft);
   }
 
@@ -877,12 +862,17 @@
     font-size: var(--text-sm);
     transition:
       background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
   .row-action:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
+  }
+
+  .row-action:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .row-action:disabled {
@@ -1265,14 +1255,6 @@
     .provider-mode {
       min-height: 40px;
     }
-    .settings__back {
-      width: 44px;
-      height: 44px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
-    }
     .settings__body {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
@@ -1318,7 +1300,7 @@
       border: 0;
     }
     .settings .model-default {
-      min-height: 40px;
+      min-height: var(--h-ctl-lg);
       margin-inline-start: auto;
     }
     .model-picker__search {

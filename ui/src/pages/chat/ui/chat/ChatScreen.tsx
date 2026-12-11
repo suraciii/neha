@@ -74,16 +74,31 @@ function ChunkFallback(props: {
       aria-label={t("screen.aria")}
     >
       <header class="screen__head">
+        <Show when={props.mobile}>
+          <button
+            class="icon-btn page__back screen__back"
+            type="button"
+            ref={close}
+            onClick={props.onClose}
+            aria-label={t("screen.back")}
+            title={t("screen.back")}
+          >
+            <Icon name="chevron-left" size="sm" />
+          </button>
+        </Show>
         <h2 class="screen__title">{title()}</h2>
-        <button
-          class={props.mobile ? "screen__back" : "screen__close"}
-          type="button"
-          ref={close}
-          onClick={props.onClose}
-          aria-label={props.mobile ? t("screen.back") : t("screen.close")}
-        >
-          <Icon name={props.mobile ? "chevron-left" : "x"} size="sm" />
-        </button>
+        <Show when={!props.mobile}>
+          <button
+            class="icon-btn screen__close"
+            type="button"
+            ref={close}
+            onClick={props.onClose}
+            aria-label={t("screen.close")}
+            title={t("screen.close")}
+          >
+            <Icon name="x" size="sm" />
+          </button>
+        </Show>
       </header>
       <div class={props.failed ? "screen__viewport screen__viewport--failed" : "screen__viewport"}>
         <div class="screen__overlay">

@@ -37,25 +37,6 @@
     background: var(--bg);
   }
 
-  .run-details__back {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    min-height: var(--h-ctl-sm);
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-2);
-    cursor: pointer;
-  }
-
-  .run-details__back:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   .run-details__identity {
     display: flex;
     flex: 1;
@@ -484,16 +465,6 @@
       border-bottom: 0;
       border-radius: 20px 20px 0 0;
       background: var(--raised);
-    }
-
-    .run-details__back {
-      width: 44px;
-      height: 44px;
-      min-height: 44px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
     }
 
     .run-details__toggle,

@@ -129,26 +129,41 @@
     align-items: center;
     justify-content: center;
     flex: none;
-    width: 40px;
-    height: 40px;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
     padding: 0;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--r-sm);
     background: transparent;
     color: var(--ink-3);
     cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .md-code__copy:hover {
-    background: var(--sunken);
+  .md-code__copy .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .md-code__copy:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  .md-code__copy[data-state="copied"] {
+  .md-code__copy:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .md-code__copy[data-state="copied"],
+  .md-code__copy[data-state="copied"]:hover:not(:disabled) {
     color: var(--success);
   }
 
-  .md-code__copy[data-state="failed"] {
+  .md-code__copy[data-state="failed"],
+  .md-code__copy[data-state="failed"]:hover:not(:disabled) {
     color: var(--danger);
   }
 

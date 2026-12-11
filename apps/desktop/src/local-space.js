@@ -78,6 +78,29 @@ module.exports = function createLocalSpace({ ctx, electron, lib }) {
   let restartTask = null;
   /** How many queued restarts are executing; an inner start must not wait on itself. */
   let restarting = 0;
+  /** The restart a caller is waiting for, cleared when it settles. */
+  let pendingRestart = null;
+
+/** Whether a start or restart is still in flight. */
+function localSpaceTransitionsPending() {
+  return startTask !== null || pendingRestart !== null;
+}
+
+/**
+ * Waits for every in-flight Local Space start and restart to settle.
+ *
+ * Cleanup uses this before it stops anything: a restart that is between its
+ * stop and start could otherwise spawn a child after cleanup already looked.
+ * The loop covers a transition queued by one that was running when the wait
+ * began.
+ */
+async function waitForLocalSpaceTransitions() {
+  for (;;) {
+    const pending = [startTask, pendingRestart].filter((task) => task !== null);
+    if (pending.length === 0) return;
+    await Promise.all(pending.map((task) => task.catch(() => {})));
+  }
+}
 
 /** Forgets the address of a Local Space that is no longer answering. */
 function forgetLocalSpaceAddress() {
@@ -202,6 +225,7 @@ function startSpace(useLocalComputer) {
       clearTimeout(timer);
       if (ctx.server === child) ctx.server = undefined;
       ctx.killTree(child);
+      ctx.updateSleepPrevention?.();
       reject(error);
     };
     /**
@@ -223,6 +247,7 @@ function startSpace(useLocalComputer) {
         error.portConflict = true;
         reportPortConflict(remoteAccess.port);
       }
+      ctx.updateSleepPrevention?.();
       reject(error);
     };
     const timer = setTimeout(
@@ -342,12 +367,15 @@ function stopSpace() {
   const child = ctx.server;
   if (!child || child.exitCode !== null || child.signalCode !== null) {
     ctx.server = undefined;
+    // A user stop (or quit) is not a failed restart waiting to retry.
+    ctx.localSpaceNeedsStart = false;
     ctx.updateSleepPrevention?.();
     return Promise.resolve();
   }
   const task = ctx.closeSpace(child).finally(() => {
     if (ctx.server === child) ctx.server = undefined;
     if (ctx.spaceStopTask === task) ctx.spaceStopTask = null;
+    ctx.localSpaceNeedsStart = false;
     ctx.updateSleepPrevention?.();
   });
   ctx.spaceStopTask = task;
@@ -362,6 +390,7 @@ function stopSpace() {
  * promise, and only that promise writes `ctx.server` and the cached origin.
  */
 async function ensureLocalSpace(useLocalComputer) {
+  if (ctx.quitting) throw new Error("Neha is quitting");
   if (ctx.localRecoveryTask !== null) await ctx.localRecoveryTask;
   if (ctx.localUrl) return ctx.localUrl;
   if (startTask !== null) return startTask;
@@ -380,12 +409,24 @@ async function ensureLocalSpace(useLocalComputer) {
   return guarded;
 }
 
+/** Stops the child a half-finished start left up, then reports the quit. */
+async function abortStart(started) {
+  if (started?.child) {
+    if (ctx.server === started.child) ctx.server = undefined;
+    await closeSpace(started.child);
+  }
+  throw new Error("Neha is quitting");
+}
+
 /** Starts the bundled Local Space once and remembers the page it serves. */
 async function startLocalSpaceOnce(useLocalComputer) {
+  if (ctx.quitting) throw new Error("Neha is quitting");
   ctx.log("starting the local Space");
   const started = await ctx.startSpace(useLocalComputer);
+  if (ctx.quitting) await abortStart(started);
   ctx.log(`the Space is ready at ${started.listening}`);
   const origin = await ctx.discoverOrigin(started.listening);
+  if (ctx.quitting) await abortStart(started);
   ctx.log(`the browser origin is ${origin}`);
   ctx.localOrigin = origin;
   ctx.localListening = started.listening;
@@ -395,6 +436,7 @@ async function startLocalSpaceOnce(useLocalComputer) {
   reconcileLocalSpaceEntry();
   if (useLocalComputer) ctx.watchForLocalLogin(origin);
   ctx.markLocalServiceStarted();
+  ctx.localSpaceNeedsStart = false;
   ctx.updateSleepPrevention?.();
   return ctx.localUrl;
 }
@@ -415,6 +457,12 @@ function restartLocalSpace() {
   // time and the last one is the child the shell owns.
   const task = (restartTask ?? Promise.resolve()).then(runRestartLocalSpace, runRestartLocalSpace);
   restartTask = task.then(() => undefined, () => undefined);
+  pendingRestart = task;
+  void task
+    .finally(() => {
+      if (pendingRestart === task) pendingRestart = null;
+    })
+    .catch(() => {});
   return task;
 }
 
@@ -422,6 +470,9 @@ async function runRestartLocalSpace() {
   // Never stop a child another caller is still starting: wait for that
   // caller's start to finish (or fail) first, then take ownership.
   if (startTask !== null) await startTask.catch(() => {});
+  // Quitting or updating wins over a settings change: cleanup stops what is
+  // running instead of this restart replacing it.
+  if (ctx.quitting) return false;
   if (!ctx.server) {
     ctx.updateSleepPrevention?.();
     return false;
@@ -433,13 +484,21 @@ async function runRestartLocalSpace() {
     // watcher would otherwise hold a cookie for an origin that no longer runs.
     const controller = ctx.computerControllers.get(selection.LOCAL_KEY);
     if (controller) await ctx.stopController(controller);
+    if (ctx.quitting) return false;
     await ctx.stopSpace();
+    if (ctx.quitting) return false;
     forgetLocalSpaceAddress();
     try {
       // The start reconciles the saved entry and its view with the origin it
       // printed, so a retry on a new port never keeps the address it lost.
       await ctx.ensureLocalSpace(ctx.localComputerWanted());
     } catch (error) {
+      // During quit/update cleanup already has (or is about to have) the
+      // child; remembering a retry would only resurrect it later.
+      if (ctx.quitting) throw error;
+      // The Space is stopped because a restart failed; the next save of any
+      // Remote Access state (a new port, or Off) must start it again.
+      ctx.localSpaceNeedsStart = true;
       forgetLocalSpaceAddress();
       if (ctx.activeKey === selection.LOCAL_KEY) {
         ctx.activeKey = null;
@@ -447,6 +506,7 @@ async function runRestartLocalSpace() {
       }
       throw error;
     }
+    if (ctx.quitting) return false;
     if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
       // The replacement view loads its first page at the reconciled origin.
       await ctx.showSpace(selection.LOCAL_KEY);
@@ -468,6 +528,9 @@ function recoverLocalSpaceAfterAbortedInstall() {
   ctx.localUrl = null;
   ctx.localOrigin = null;
   ctx.localListening = null;
+  // An aborted update leaves the Local Space stopped on purpose; a Remote
+  // Access save must not treat that as a failed restart waiting to retry.
+  ctx.localSpaceNeedsStart = false;
   const entry = ctx.spaces.get(selection.LOCAL_KEY);
   if (entry) {
     ctx.spaces.delete(selection.LOCAL_KEY);
@@ -517,7 +580,7 @@ async function openLocalSpace(useLocalComputer = true) {
 }
 
 
-  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSpace, killTree, localComputerWanted, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, restartLocalSpace, spaceEnv, startSpace, stopSpace, waitForChildClose };
+  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSpace, killTree, localComputerWanted, localSpaceTransitionsPending, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, restartLocalSpace, spaceEnv, startSpace, stopSpace, waitForChildClose, waitForLocalSpaceTransitions };
 };
 
 // The launch rules stay callable without an Electron shell: the tests exercise

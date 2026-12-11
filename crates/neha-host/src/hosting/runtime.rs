@@ -2548,8 +2548,8 @@ pub fn local_domain(root: &Path) -> String {
 /// Validates the external HTTPS origin a Local Space additionally serves.
 ///
 /// Only a Local deployment may have one, it must be a canonical HTTPS origin
-/// with no path, query, fragment, or credentials, and it must differ from the
-/// loopback origin the Space already serves.
+/// with no path, query, fragment, or credentials, and it must name a public
+/// host rather than a loopback or unspecified address.
 fn normalize_external_origin(
     external: Option<String>,
     deployment: neha_space::config::DeploymentMode,
@@ -2567,24 +2567,83 @@ fn normalize_external_origin(
     let origin = neha_space::server::normalize_public_url(Some(value))
         .map_err(|error| HostingError::Message(error.to_string()))?
         .expect("a supplied external origin normalizes to one origin");
-    if origin.trim_end_matches('/') == local_origin.trim_end_matches('/') {
+    // A Local Space's loopback listener is plain HTTP, so an external HTTPS
+    // origin can never literally equal it. What must be refused is a public
+    // URL that names the same machine anyway: a proxy pointing at
+    // `localhost`/`*.localhost`/a loopback or unspecified address would make
+    // the deployment treat its own plaintext loopback traffic as the TLS
+    // origin, pin HSTS there, and cut off the local computer ticket.
+    let parsed = reqwest::Url::parse(&origin)
+        .map_err(|error| HostingError::Message(format!("the external origin: {error}")))?;
+    let host = parsed.host_str().unwrap_or_default();
+    let local_host = reqwest::Url::parse(local_origin)
+        .ok()
+        .and_then(|local| local.host_str().map(str::to_owned));
+    let same_local_host = local_host
+        .as_deref()
+        .is_some_and(|local| bare_host(host).eq_ignore_ascii_case(bare_host(local)));
+    if local_http_host(host) || unspecified_host(host) || same_local_host {
         return Err(HostingError::Message(
-            "the external origin must differ from the Local origin".to_owned(),
+            "the external origin must name a public host, not a loopback or unspecified address \
+             or the Local origin's host"
+                .to_owned(),
         ));
     }
     Ok(Some(origin))
 }
 
+/// Returns a host with its optional trailing DNS dot and IPv6 brackets removed.
+fn bare_host(host: &str) -> &str {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
 /// Returns whether an HTTP origin names this loopback listener safely.
 fn local_http_host(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
+    let host = bare_host(&host);
     host == "localhost"
         || host
             .strip_suffix(".localhost")
-            .is_some_and(|name| !name.is_empty() && !name.contains('.'))
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+            .is_some_and(|name| !name.is_empty())
+        || host.parse::<std::net::IpAddr>().is_ok_and(loopback_address)
+}
+
+/// Returns whether one host names an unspecified address such as `0.0.0.0`.
+fn unspecified_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    bare_host(&host)
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(unspecified_address)
+}
+
+/// Returns whether one address is loopback, including an IPv4-mapped IPv6
+/// address such as `::ffff:127.0.0.1` that reaches the same interface.
+fn loopback_address(address: std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(address) => address.is_loopback(),
+        std::net::IpAddr::V6(address) => {
+            address.is_loopback()
+                || address
+                    .to_ipv4_mapped()
+                    .is_some_and(|address| address.is_loopback())
+        }
+    }
+}
+
+/// Returns whether one address is unspecified, IPv4-mapped forms included.
+fn unspecified_address(address: std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(address) => address.is_unspecified(),
+        std::net::IpAddr::V6(address) => {
+            address.is_unspecified()
+                || address
+                    .to_ipv4_mapped()
+                    .is_some_and(|address| address.is_unspecified())
+        }
+    }
 }
 
 /// Returns whether a Host authority names the SingleOrigin listener's origin.
@@ -2842,11 +2901,10 @@ impl DeploymentRuntime {
         let shared_transport =
             Arc::new(SharedTransport::new(policy.security).expect("the shared HTTP pools"));
         let auth_state = auth_state::local();
-        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
-        let external_passkeys = config
-            .external_origin
-            .as_deref()
-            .and_then(|origin| security::passkeys(origin, Arc::clone(&auth_state)));
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
+        let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
+            security::passkeys(origin, Arc::clone(&auth_state), "host-external")
+        });
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security;
@@ -3223,11 +3281,10 @@ impl DeploymentRuntime {
                 HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
             })?);
         let workers_disabled = neha_space::workers::workers_disabled_from_env();
-        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
-        let external_passkeys = config
-            .external_origin
-            .as_deref()
-            .and_then(|origin| security::passkeys(origin, Arc::clone(&auth_state)));
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
+        let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
+            security::passkeys(origin, Arc::clone(&auth_state), "host-external")
+        });
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security;
@@ -3468,11 +3525,10 @@ impl DeploymentRuntime {
             })?);
         let workers_disabled = neha_space::workers::workers_disabled_from_env();
         let auth_state = auth_state::postgres(pool.clone());
-        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
-        let external_passkeys = config
-            .external_origin
-            .as_deref()
-            .and_then(|origin| security::passkeys(origin, Arc::clone(&auth_state)));
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
+        let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
+            security::passkeys(origin, Arc::clone(&auth_state), "host-external")
+        });
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security;

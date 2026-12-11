@@ -151,7 +151,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 }
               >
                 <button
-                  class="btn btn--quiet btn--compact"
+                  class="btn btn--quiet btn--sm"
                   type="button"
                   disabled={props.busy}
                   onClick={() => run(() => props.onSignIn(server.server, connectionScope(server)))}
@@ -171,7 +171,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 }
               >
                 <button
-                  class="btn btn--quiet btn--compact"
+                  class="btn btn--quiet btn--sm"
                   type="button"
                   disabled={props.busy}
                   onClick={() => run(() => props.onRetry(server.server))}
@@ -181,7 +181,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
               </Show>
               <Show when={connectable(server)}>
                 <button
-                  class="btn btn--quiet btn--compact"
+                  class="btn btn--quiet btn--sm"
                   type="button"
                   aria-expanded={connecting() === server.server ? "true" : "false"}
                   disabled={props.busy}

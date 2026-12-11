@@ -38,24 +38,6 @@
     font-weight: 500;
   }
 
-  .computer__close {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    color: var(--ink-3);
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
-  }
-
-  .computer__close:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   /* The selector above the Computer's card: one pill per Computer the Bot may
    use. A pill names its machine and its online state; the Home Computer is
    marked as such, and the machine the Run works on now keeps a pulsing mark. */
@@ -417,25 +399,32 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 28px;
-    height: 28px;
+    width: var(--h-pill-bar);
+    height: var(--h-pill-bar);
     border-radius: var(--r-sm);
-    color: var(--ink-4);
+    color: var(--ink-3);
     transition:
       background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .computer__copy:hover {
+  .computer__copy:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  .computer__copy[data-state="copied"] {
+  .computer__copy:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .computer__copy[data-state="copied"],
+  .computer__copy[data-state="copied"]:hover:not(:disabled) {
     color: var(--success);
   }
 
-  .computer__copy[data-state="failed"] {
+  .computer__copy[data-state="failed"],
+  .computer__copy[data-state="failed"]:hover:not(:disabled) {
     color: var(--danger);
   }
 

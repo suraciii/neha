@@ -4,7 +4,7 @@ import { t } from "@/shared/i18n";
 import { canPostGroup } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import Markdown from "@/shared/ui/Markdown";
 import "./GroupCanvas.css";
 
@@ -253,14 +253,13 @@ export default function GroupCanvas(props: GroupCanvasProps) {
     <section class="group-canvas" aria-label={t("canvas.title")}>
       <header class="group-canvas__head">
         <Show when={!props.wide}>
-          <button
-            class="group-canvas__back"
-            type="button"
-            aria-label={t("canvas.back")}
+          <IconButton
+            icon="chevron-left"
+            label={t("canvas.back")}
+            class="page__back group-canvas__back"
+            shape="square"
             onClick={props.onClose}
-          >
-            <Icon name="chevron-left" size="sm" />
-          </button>
+          />
         </Show>
         <div class="group-canvas__titles">
           <h2 class="group-canvas__title">{t("canvas.title")}</h2>

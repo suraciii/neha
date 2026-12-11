@@ -134,7 +134,7 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
               fallback={
                 <div class="chat-onboarding__actions">
                   <button
-                    class="btn btn--secondary"
+                    class="btn btn--quiet"
                     type="button"
                     data-onboarding-personal-toggle
                     onClick={() => setPersonalOpen(true)}
@@ -181,7 +181,7 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
               <div class="chat-onboarding__actions">
                 <Show when={props.canSwitchModel && props.onSwitchModel}>
                   <button
-                    class="btn btn--secondary"
+                    class="btn btn--primary"
                     type="button"
                     data-onboarding-switch-model
                     onClick={props.onSwitchModel}

@@ -32,7 +32,7 @@ Bot pictures float above the mark and below the form as decoration hidden from a
 
 ## Browser connect
 
-`/connect` is a signed-out page on the Space, like `/device`: one centred column without the workspace shell. It reads nothing from the workspace and appears before it loads, and a browser with a valid Host Session goes to `/` instead.
+`/connect` is a signed-out page on the Space, like `/device`: one centered column without the workspace shell. It reads nothing from the workspace and appears before it loads, and a browser with a valid Host Session goes to `/` instead.
 
 The page shows one Connect action, then the eight-character code and a countdown. It polls while it waits, offers Retry when the request ends, and offers the `/login` path when the User wants a password instead.
 
@@ -458,7 +458,7 @@ The browser client installs from its Space's public origin as a web app. An inst
 
 An installed client respects the device's safe areas and keeps the composer above the on-screen keyboard. On a phone, the system Back action closes an open viewer or sheet before it closes an open Chat and leaves the client.
 
-An installed client keeps its shell when the Space cannot be reached and offers to retry. A Local Space that cannot be reached says the computer MAY be offline or asleep rather than a network fault. The shell holds no copy of the record.
+An installed client keeps its shell when the Space cannot be reached and offers to retry. A Local Space that cannot be reached says the computer might be offline or asleep rather than a network fault. The shell holds no copy of the record.
 
 An installed browser client can receive a system notification when a Bot finishes or fails a run or waits on a request Card; [Notification](../messaging/notification/product.md#what-starts-a-notification) lists those requests. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite.
 

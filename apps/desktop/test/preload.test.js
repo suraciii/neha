@@ -45,7 +45,12 @@ test("a Space page can open its root but never receives the Space list", async (
   assert.equal(exposed.nehaSpaces, undefined);
   assert.equal(exposed.nehaUpdater, undefined);
   // Remote Access configuration and its probe never cross into a Space page.
-  for (const name of ["remoteAccess", "setRemoteAccess", "testRemoteAccess"]) {
+  for (const name of [
+    "remoteAccess",
+    "setRemoteAccess",
+    "testRemoteAccess",
+    "onRemoteAccessChanged",
+  ]) {
     assert.equal(exposed.nehaDesktop[name], undefined, name);
   }
   assert.equal(typeof exposed.nehaDesktop.onOpenPhoneConnect, "function");
@@ -78,6 +83,7 @@ test("a trusted page keeps the list bridge", () => {
   assert.equal(typeof exposed.nehaDesktop.remoteAccess, "function");
   assert.equal(typeof exposed.nehaDesktop.setRemoteAccess, "function");
   assert.equal(typeof exposed.nehaDesktop.testRemoteAccess, "function");
+  assert.equal(typeof exposed.nehaDesktop.onRemoteAccessChanged, "function");
   assert.equal(typeof exposed.nehaUpdater.state, "function");
   assert.equal(typeof exposed.nehaUpdater.onChanged, "function");
   assert.equal(exposed.nehaDesktop.platform, "darwin");

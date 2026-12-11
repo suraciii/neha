@@ -506,11 +506,12 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       <header class="screen__head">
         <Show when={props.immersive}>
           <button
-            class="screen__back"
+            class="icon-btn page__back screen__back"
             type="button"
             ref={backButton}
             onClick={dismiss}
             aria-label={t("screen.back")}
+            title={t("screen.back")}
           >
             <Icon name="chevron-left" size="sm" />
           </button>
@@ -573,11 +574,12 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         </Show>
         <Show when={!props.immersive}>
           <button
-            class="screen__close"
+            class="icon-btn screen__close"
             type="button"
             ref={closeButton}
             onClick={dismiss}
             aria-label={t("screen.close")}
+            title={t("screen.close")}
           >
             <Icon name="x" size="sm" />
           </button>
