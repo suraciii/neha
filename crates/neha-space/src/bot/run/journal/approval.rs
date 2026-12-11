@@ -104,6 +104,21 @@ pub(super) fn plan_approval(
         .as_ref()
         .map(|access| access.scoped(home, computer))
         .unwrap_or_default();
+    // A Worker that is draining the target Computer must not receive a new
+    // action, even when a different Computer hosts the Run.
+    if let Some(worker) = log.plane.worker_runtime.as_ref()
+        && let Some(reason) = worker.draining_reason(computer)
+    {
+        return Ok(ApprovalPlan::Refuse(reason));
+    }
+    // A file copy is checked at both ends before its card: a card that cannot
+    // run because the source is unreadable or the destination unwritable must
+    // not ask the User to approve it.
+    if call.tool == neha_loop::tools::TRANSFER_FILE
+        && let Some(reason) = transfer_precheck(state, log, &run, &bot, home, computer, call)
+    {
+        return Ok(ApprovalPlan::Refuse(reason));
+    }
     let computer_view = state
         .computers
         .get(&computer)
@@ -402,4 +417,120 @@ pub(super) fn plan_approval(
             computer: (computer != home).then_some(computer),
         },
     })))
+}
+
+/// Refuses a `transfer_file` whose two ends the Run may not touch now.
+///
+/// The check runs before the card so an Allow once cannot land on a source the
+/// daemon will refuse or a destination outside the Bot's write roots. A
+/// transfer never widens access: the User grants a folder first and copies
+/// inside it.
+fn transfer_precheck(
+    state: &State,
+    log: &RunLog<'_>,
+    run: &crate::state::RunView,
+    bot: &crate::state::BotView,
+    home: Id,
+    destination: Id,
+    call: &LoopCall,
+) -> Option<String> {
+    let from_path = call
+        .arguments
+        .get("from_path")
+        .and_then(|value| value.as_str())?;
+    let to_path = call
+        .arguments
+        .get("to_path")
+        .and_then(|value| value.as_str())?;
+    let named = call
+        .arguments
+        .get("from_computer")
+        .and_then(|value| value.as_str());
+    let source = match crate::bot::computer_access::resolve_named_computer(state, run, bot, named) {
+        Ok(source) => source,
+        Err(reason) => return Some(reason),
+    };
+    if source == destination {
+        return Some("transfer_file needs two different Computers".to_owned());
+    }
+    if let Err(error) =
+        crate::bot::computer_access::resolve_run_computer_use(state, run, bot, source)
+    {
+        return Some(error.message().to_owned());
+    }
+
+    let source_style = log.links().path_style(source);
+    let source_access = run
+        .access
+        .as_ref()
+        .map(|access| access.scoped(home, source))
+        .unwrap_or_default();
+    let isolation = log.links().read_isolation(source);
+    let read = read_grant_for(ReadTarget {
+        access: &source_access,
+        cwd: (source == home).then_some(log.cwd.as_deref()).flatten(),
+        call: &LoopCall {
+            call: "transfer-source".to_owned(),
+            tool: neha_loop::tools::READ_FILE.to_owned(),
+            arguments: serde_json::json!({"path": from_path}),
+            ..LoopCall::default()
+        },
+        style: source_style,
+        workspace: isolation
+            .as_ref()
+            .and_then(|isolation| isolation.workspace.as_deref()),
+        bot: &bot.id.to_string(),
+        isolation: isolation.as_ref(),
+    });
+    match read {
+        ReadDecision::Allowed => {}
+        ReadDecision::Refused(reason) => return Some(reason),
+        ReadDecision::Ask { .. } => {
+            return Some(format!(
+                "the Bot may not read {from_path} on that Computer; grant the folder before transferring"
+            ));
+        }
+    }
+
+    let destination_access = run
+        .access
+        .as_ref()
+        .map(|access| access.scoped(home, destination))
+        .unwrap_or_default();
+    if !destination_access.full_access {
+        let style = log.links().path_style(destination);
+        let mut roots = destination_access.grants.clone();
+        if destination_access.cwd_writable
+            && destination == home
+            && let Some(cwd) = log.cwd.as_deref()
+        {
+            roots.push(cwd.to_owned());
+        }
+        if let Some(computer) = state.computers.get(&destination)
+            && !computer.workspace.is_empty()
+        {
+            let separator = if style == neha::folder::PathStyle::Windows {
+                '\\'
+            } else {
+                '/'
+            };
+            roots.push(format!(
+                "{}{separator}{}",
+                computer.workspace.trim_end_matches(['/', '\\']),
+                bot.id
+            ));
+        }
+        let absolute =
+            to_path.starts_with('/') || to_path.starts_with('\\') || to_path.get(1..2) == Some(":");
+        if absolute
+            && !roots
+                .iter()
+                .any(|root| crate::bot::approval::under_root_for(to_path, root, style))
+        {
+            return Some(format!(
+                "the Bot may not write {to_path} on that Computer; grant the folder before transferring"
+            ));
+        }
+    }
+    None
 }

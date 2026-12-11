@@ -533,9 +533,12 @@ fn check_lasting_grant(
                     .get(&view.computer)
                     .is_some_and(|computer| computer.owner == view.acting));
         if !uses_target {
-            return Err(ApiError::invalid_argument(
-                "the Bot no longer uses that Computer; this approval can only allow this action once",
-            ));
+            let moved = bot.computer != view.computer;
+            return Err(ApiError::invalid_argument(if moved {
+                "the Bot moved to another Computer; this approval can only allow this action once"
+            } else {
+                "the Bot no longer uses that Computer; this approval can only allow this action once"
+            }));
         }
     }
     if matches!(

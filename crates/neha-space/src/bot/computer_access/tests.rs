@@ -267,6 +267,28 @@ fn taint_tracks_mcp_and_other_computers() {
     view.actions.push(listing);
     run = view.clone();
     assert!(!tainted_outside_computer(&state, &run, laptop));
+
+    // A transfer brings its source's content across, even though its recorded
+    // target is the destination.
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    let mut transfer = action(None, None);
+    transfer.tool = "transfer_file".to_owned();
+    transfer.arguments = json!({"from_path": "/home/a", "to_path": "/tmp/b"});
+    view.actions.push(transfer.clone());
+    run = view.clone();
+    assert!(tainted_outside_computer(&state, &run, laptop));
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    transfer.arguments = json!({
+        "from_computer": laptop,
+        "from_path": "/tmp/a",
+        "to_path": "/home/b",
+    });
+    view.actions.clear();
+    view.actions.push(transfer);
+    run = view.clone();
+    assert!(!tainted_outside_computer(&state, &run, laptop));
 }
 
 #[test]

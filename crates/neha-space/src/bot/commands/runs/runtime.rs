@@ -972,6 +972,18 @@ impl RedactingRuntime<'_> {
         if let Ok(mut last) = self.last.lock() {
             *last = Some(target);
         }
+        if let Some(worker) = self
+            .plane
+            .as_ref()
+            .and_then(|plane| plane.worker_runtime.as_ref())
+            .or_else(|| {
+                self.deps
+                    .and_then(|deps| deps.plane.worker_runtime.as_ref())
+            })
+            && let Some(reason) = worker.draining_reason(target)
+        {
+            return neha_computer::ActionResult::failed(reason);
+        }
         // The final check: everything the action needed to build is ready,
         // and a revocation that landed while a Worker woke or the Vault was
         // read still stops it here.
@@ -1629,6 +1641,18 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         )));
                     }
                     if let Some(reason) = self.grant_denial(target) {
+                        return Ok(ActionResult::failed(reason));
+                    }
+                    if let Some(worker) = self
+                        .plane
+                        .as_ref()
+                        .and_then(|plane| plane.worker_runtime.as_ref())
+                        .or_else(|| {
+                            self.deps
+                                .and_then(|deps| deps.plane.worker_runtime.as_ref())
+                        })
+                        && let Some(reason) = worker.draining_reason(target)
+                    {
                         return Ok(ActionResult::failed(reason));
                     }
                     let result = runtime

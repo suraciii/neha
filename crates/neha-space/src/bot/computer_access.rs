@@ -134,6 +134,23 @@ pub(crate) fn resolve_tool_target(
     else {
         return Ok(home);
     };
+    resolve_named_computer(state, run, bot, Some(named))
+}
+
+/// Resolves one optional Computer name or id.
+///
+/// Absent or empty names the Home Computer. A name must name exactly one
+/// Computer among the Home and granted ones.
+pub(crate) fn resolve_named_computer(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    named: Option<&str>,
+) -> Result<Id, String> {
+    let home = home_computer(run, bot);
+    let Some(named) = named else {
+        return Ok(home);
+    };
     let named = named.trim();
     if named.is_empty() {
         return Ok(home);
@@ -185,12 +202,33 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
         .get(&run.bot)
         .map(|bot| run.computer.unwrap_or(bot.computer));
     view.actions.iter().any(|action| {
-        action.server.is_some()
-            || (is_computer_action_tool(&action.tool)
-                && match action.computer {
-                    Some(computer) => computer != target,
-                    None => home.is_none_or(|home| home != target),
-                })
+        if action.server.is_some() {
+            return true;
+        }
+        if !is_computer_action_tool(&action.tool) {
+            return false;
+        }
+        // A transfer ran on both ends. The model names the source in its
+        // arguments, so the content it brought crosses from there even though
+        // the recorded target is the destination.
+        if action.tool == "transfer_file" {
+            let named = action
+                .arguments
+                .get("from_computer")
+                .and_then(|value| value.as_str());
+            let Some(bot) = state.bots.get(&run.bot) else {
+                return true;
+            };
+            let source = match resolve_named_computer(state, run, bot, named) {
+                Ok(source) => source,
+                Err(_) => return true,
+            };
+            return source != target;
+        }
+        match action.computer {
+            Some(computer) => computer != target,
+            None => home.is_none_or(|home| home != target),
+        }
     })
 }
 
