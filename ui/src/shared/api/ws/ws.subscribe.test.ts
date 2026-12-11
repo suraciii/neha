@@ -694,7 +694,9 @@ describe("recovering from an unknown command", () => {
       const first = FakeSocket.instances[0]!;
       expect(first.sent.some((frame) => frame.type === "subscribe")).toBe(true);
 
-      const rejected = commands.command("attention_list").catch((reason: unknown) => reason);
+      const rejected = commands
+        .command("attention_list", undefined, undefined, undefined, { certainOnFrameError: true })
+        .catch((reason: unknown) => reason);
       await settle();
       await expect(rejected).resolves.toMatchObject({ code: "protocol", certain: true });
 
@@ -728,6 +730,62 @@ describe("recovering from an unknown command", () => {
       // The next calibration's legacy read goes over the recovered socket.
       FakeSocket.refuseCommand = null;
       await expect(commands.command("approval_list", {})).resolves.toEqual({});
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails only the probe certainly and keeps a concurrent write repeatable", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.refuseCommand = "attention_list";
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      await settle();
+      const first = FakeSocket.instances[0]!;
+
+      const write = commands
+        .command("bot_sharing", { bot: "b1", access: { kind: "owner_only" } })
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        );
+      const probe = commands
+        .command("attention_list", undefined, undefined, undefined, { certainOnFrameError: true })
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        );
+      await settle();
+      const writeFrame = first.sent.find(
+        (frame) =>
+          frame.type === "command" && (frame.command as { name?: string })?.name === "bot_sharing",
+      );
+      expect(writeFrame).toBeDefined();
+
+      first.message({ type: "protocol_error", message: "the frame is not valid JSON" });
+      await settle();
+      await expect(probe).resolves.toMatchObject({
+        ok: false,
+        error: { code: "protocol", certain: true },
+      });
+      // The write has not failed certainly: it is still repeatable under its
+      // original id, so a caller must not retry it as a safe no-op.
+      expect(await Promise.race([write, settle().then(() => "pending")])).toBe("pending");
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settle();
+      const second = FakeSocket.instances[1];
+      expect(second).toBeDefined();
+      const repeated = second!.sent.find(
+        (frame) => frame.type === "command" && frame.id === writeFrame?.id,
+      );
+      expect(repeated?.command).toEqual(writeFrame?.command);
+      second!.message({ type: "confirmed", id: writeFrame?.id, result: {} });
+      await settle();
+      expect(await write).toEqual({ ok: true, value: {} });
       await commands.close();
     } finally {
       vi.useRealTimers();

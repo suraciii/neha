@@ -192,7 +192,13 @@ describe("calibration", () => {
       ],
     });
     await vi.waitFor(() => {
-      expect(command).toHaveBeenCalledWith("attention_list");
+      expect(command).toHaveBeenCalledWith(
+        "attention_list",
+        undefined,
+        undefined,
+        undefined,
+        expect.objectContaining({ certainOnFrameError: true }),
+      );
     });
     // Yield past every microtask the deferred read's answer releases.
     await new Promise((resolve) => setImmediate(resolve));
@@ -1051,6 +1057,9 @@ describe("calibration", () => {
       asked = resolve;
     });
     let release!: (value: AttentionListResult) => void;
+    const takeoverAnswer: unknown = {
+      waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
+    };
     const command = vi.fn(async (name: string) => {
       const base = baseCommands(name);
       if (base !== undefined) return base;
@@ -1083,11 +1092,7 @@ describe("calibration", () => {
           ],
         };
       }
-      if (name === "takeover_decide") {
-        return {
-          waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
-        };
-      }
+      if (name === "takeover_decide") return takeoverAnswer;
       throw new Error(`unexpected command ${name}`);
     });
     const { value, chatState, setChatState, handlers } = runtimeWith(command);
@@ -1095,27 +1100,146 @@ describe("calibration", () => {
     handlers().onSnapshot?.([], "1", false);
     await vi.waitFor(() => expect(calls).toBe(1));
 
-    // Placement only: the new takeover identity below comes from the
-    // takeover_decide answer, not from a record event.
+    // Placement only; r9 has no wait or identity before this read starts.
     handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
-    setChatState((draft) => {
-      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
-    });
+    expect(chatState.waits.r9).toBeUndefined();
+    expect(chatState.attention.takeovers.r9).toBeUndefined();
     handlers().onSnapshot?.([], "3", false);
     await waiting;
 
-    // Both writes land directly in the store while the attention answer is in
+    // Both writes land directly in the store while the old answer is in
     // flight: a whole-Vault read and a takeover decision response, no events.
     await expect(value.refreshVault()).resolves.toBe("ready");
+    expect(chatState.requests["v-new"]).toBeTruthy();
+    // A Vault read alone cannot prove answerability; calibration owns the id.
+    expect(chatState.attention.requests["v-new"]).toBeUndefined();
+
+    setChatState((draft) => {
+      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
+    });
+    flush();
     await value.decideTakeover("r9", false);
-    expect(chatState.attention.requests["v-new"]).toBe("c1");
+    // The sentinel exists only because the decision response wrote it during
+    // the read: it was absent before, and the old answer below predates it.
     expect(chatState.attention.takeovers.r9).toBe("c1");
+    expect(chatState.waits.r9?.reason).toBe("takeover");
 
     release({ items: [] });
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(2));
-    expect(chatState.requests["v-new"]).toBeTruthy();
-    expect(chatState.attention.requests["v-new"]).toBe("c1");
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    expect(chatState.waits.r9?.reason).toBe("takeover");
     expect(chatState.attention.takeovers.r9).toBe("c1");
+    // The credential projection is not pruned by the older read; the next
+    // authoritative attention answer decides whether it counts.
+    expect(chatState.requests["v-new"]).toBeTruthy();
+  });
+
+  it("lets a withdrawal during the read retire the takeover answer", async () => {
+    let calls = 0;
+    let asked!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    let release!: (value: AttentionListResult) => void;
+    const answers = [
+      { waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" } },
+      { waiting: null },
+    ];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        calls += 1;
+        if (calls === 1) return { items: [] } satisfies AttentionListResult;
+        asked();
+        return new Promise<AttentionListResult>((resolve) => {
+          release = resolve;
+        });
+      }
+      if (name === "takeover_decide") return answers.shift();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, setChatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
+    handlers().onSnapshot?.([], "3", false);
+    await waiting;
+
+    setChatState((draft) => {
+      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
+    });
+    flush();
+    await value.decideTakeover("r9", false);
+    expect(chatState.attention.takeovers.r9).toBe("c1");
+    await value.decideTakeover("r9", false);
+    expect(chatState.waits.r9).toBeUndefined();
+    expect(chatState.attention.takeovers.r9).toBeUndefined();
+
+    // The older answer still names the withdrawn takeover; the withdrawal
+    // made during the read wins.
+    release({ items: [chatTakeoverItem()] });
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(chatState.waits.r9).toBeUndefined();
+    expect(chatState.attention.takeovers.r9).toBeUndefined();
+  });
+
+  it("does not recount a revoked credential request from a Vault refresh", async () => {
+    let listed = true;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list")
+        return {
+          items: listed ? [groupCredentialItem()] : [],
+        } satisfies AttentionListResult;
+      if (name === "vault_list") {
+        // The Space's Vault read still names the pending request; it does not
+        // carry the permission the attention projection checks.
+        return {
+          entries: [],
+          requests: [
+            {
+              request: "v9",
+              run: "r9",
+              chat: "g1",
+              bot: "b2",
+              kind: "secret",
+              name: "deploy",
+              label: "Deploy key",
+              purpose: "Push the release",
+              saved: false,
+              declined: false,
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    expect(chatState.attention.requests.v9).toBe("g1");
+
+    // The Space no longer names it: the access that made it answerable was
+    // withdrawn, so the identity and the projection go.
+    listed = false;
+    handlers().onSnapshot?.([], "3", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(chatState.attention.requests.v9).toBeUndefined();
+
+    // A later whole-Vault read is not an answerability read: it may restore
+    // the projection, but the title and Roster keep it out.
+    await expect(value.refreshVault()).resolves.toBe("ready");
+    expect(chatState.requests.v9).toBeTruthy();
+    expect(chatState.attention.requests.v9).toBeUndefined();
+    expect(value.waitingBots()).toBe(0);
   });
 
   it("counts a Group takeover when the Group list read fails", async () => {
