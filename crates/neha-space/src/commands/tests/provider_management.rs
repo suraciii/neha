@@ -18,6 +18,7 @@ use super::super::{
 };
 use super::test_support::*;
 use crate::billing::StoredQuotaPolicy;
+use crate::commands::responses::ProviderRefreshResult;
 use crate::identity::Account;
 use crate::server::{ApiError, DeploymentModelCatalog};
 use crate::state::{ModelView, ProviderView, State};
@@ -2099,6 +2100,45 @@ async fn a_named_refresh_says_it_read_local_metadata() {
         json!("named"),
         "a local refresh never claims the endpoint answered"
     );
+}
+
+#[tokio::test]
+async fn a_replayed_refresh_keeps_the_source_it_recorded() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, _models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:replayed-refresh",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+    let command_id = Id::new();
+    let fingerprint = "provider-refresh:replayed".to_owned();
+    let first = provider_refresh(
+        &space.context(),
+        &admin,
+        command_id,
+        fingerprint.clone(),
+        provider,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.result["refreshed_from"], json!("named"));
+
+    // A delivery that finished while this one ran replays the recorded answer;
+    // the source is part of that answer, not a field added after recording.
+    let replayed = provider_refresh(&space.context(), &admin, command_id, fingerprint, provider)
+        .await
+        .unwrap();
+    assert_eq!(
+        replayed.result, first.result,
+        "a replayed refresh confirms the recorded source"
+    );
+    let answer: ProviderRefreshResult =
+        serde_json::from_value(replayed.result).expect("the replayed answer reads as its type");
+    assert_eq!(answer.refreshed_from.as_deref(), Some("named"));
 }
 
 #[tokio::test]

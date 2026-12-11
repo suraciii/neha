@@ -269,12 +269,17 @@ fn mcp_add_lines(result: &McpAddResult) -> Result<Vec<String>> {
     else {
         bail!("the Space answered a probe, not a registered server");
     };
-    let mut lines = if url.is_empty() {
+    // A stdio server has no address: the answer carries an explicit null, and
+    // an answer that predates the field may carry an empty string. Both mean
+    // the credential was attached to an existing server, not that a new one
+    // was added.
+    let url = url.as_deref().filter(|url| !url.is_empty());
+    let mut lines = if let Some(url) = url {
+        vec![format!("Added MCP server {server} ({name}) at {url}.")]
+    } else {
         vec![format!(
             "Attached the Space credential to MCP server {server} ({name})."
         )]
-    } else {
-        vec![format!("Added MCP server {server} ({name}) at {url}.")]
     };
     lines.push(format!(
         "  scope: {}; {}",
@@ -577,7 +582,7 @@ mod tests {
         McpAddResult::Server {
             server: Id::new(),
             name: name.to_owned(),
-            url: "https://mcp.example.com/mcp".to_owned(),
+            url: Some("https://mcp.example.com/mcp".to_owned()),
             scope: McpScope::Space,
             user: None,
             by: Id::new(),
@@ -841,7 +846,7 @@ mod tests {
         let result = McpAddResult::Server {
             server: Id::new(),
             name: "context7".to_owned(),
-            url: "https://mcp.example.com/mcp".to_owned(),
+            url: Some("https://mcp.example.com/mcp".to_owned()),
             scope: McpScope::User,
             user: Some(user),
             by: user,
@@ -1009,7 +1014,7 @@ mod tests {
         let result = McpAddResult::Server {
             server: Id::new(),
             name: "local".to_owned(),
-            url: String::new(),
+            url: None,
             scope: McpScope::Space,
             user: None,
             by: Id::new(),
@@ -1019,6 +1024,32 @@ mod tests {
         let McpAddResult::Server { server, .. } = result else {
             unreachable!()
         };
+        assert_eq!(
+            mcp_add_lines(&result).unwrap(),
+            vec![
+                format!("Attached the Space credential to MCP server {server} (local)."),
+                "  scope: space; connected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stdio_add_answer_is_not_mistaken_for_a_probe() {
+        // The Space answers a credential attach with the existing stdio
+        // server's identity and `"url": null`; reading that answer as a typed
+        // server is what keeps `neha mcp add` out of its probe error path.
+        let server = Id::new();
+        let by = Id::new();
+        let result: McpAddResult = serde_json::from_value(serde_json::json!({
+            "server": server,
+            "name": "local",
+            "url": null,
+            "scope": "space",
+            "user": by,
+            "by": by,
+            "connected": true,
+        }))
+        .expect("a stdio server answer has no address");
         assert_eq!(
             mcp_add_lines(&result).unwrap(),
             vec![

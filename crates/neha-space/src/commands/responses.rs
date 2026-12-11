@@ -990,8 +990,10 @@ pub struct SubagentShowResult {
     /// The latest Run.
     pub run: Id,
     /// When that Run started, when it has.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
+    ///
+    /// Every answer names the field, and `--json` keeps the explicit `null`
+    /// the wire carries for a Run that has not started.
+    #[serde(default)]
     pub started_at: Option<Timestamp>,
     /// The failure, when it failed. Only its Acting User reads it.
     pub error: Option<String>,
@@ -1180,7 +1182,7 @@ pub struct ApprovalCardFull {
 }
 
 /// The answer one Approval decision recorded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 pub struct ApprovalDecisionResult {
     /// The Approval.
@@ -1207,6 +1209,14 @@ pub struct ApprovalDecisionResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub grant: Option<String>,
+    /// What an Always allow covers, when the answer records a scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope: Option<neha::record::ApprovalScope>,
+    /// The folder a lasting read grant covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_grant: Option<String>,
 }
 
 /// What an Approval answer decided.
@@ -1385,6 +1395,19 @@ pub struct RuleAddResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub server_name: Option<String>,
+    /// Whether the answer to a first screen use wrote this rule, when the
+    /// answer replays the whole recorded rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub screen: Option<bool>,
+    /// The Local Computer an app-control consent covers, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app_computer: Option<Id>,
+    /// The cursor of the recorded rule, when the answer replays it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub seq: Option<Seq>,
 }
 
 /// The rule a `rule_remove` removed.
@@ -1649,7 +1672,7 @@ pub struct ProviderWriteResult {
     /// The base address it calls.
     pub base_url: String,
     /// The Models it offers.
-    pub models: Vec<PreviewModel>,
+    pub models: Vec<RecordedModel>,
     /// The default Model it names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -1693,7 +1716,12 @@ pub struct ProviderRefreshResult {
     #[ts(optional)]
     pub owner: Option<Id>,
     /// Where the refreshed data came from.
-    pub refreshed_from: String,
+    ///
+    /// A refresh recorded before the source was part of the answer replays
+    /// without it; absent means the source is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refreshed_from: Option<String>,
 }
 
 /// The Provider fields an edit changed.
@@ -2328,8 +2356,9 @@ pub enum McpAddResult {
         server: Id,
         /// Its name.
         name: String,
-        /// Its address.
-        url: String,
+        /// Its address; null for a stdio server.
+        #[serde(default)]
+        url: Option<String>,
         /// Its scope.
         scope: neha::record::McpScope,
         /// The User whose credential it holds, when it holds one.
@@ -2696,6 +2725,22 @@ pub enum VaultSubmitResult {
 #[ts(export_to = "commands.ts")]
 #[serde(untagged)]
 pub enum VaultDeclineResult {
+    /// The request expired before the answer.
+    ///
+    /// This variant comes first because Serde's untagged decoding takes the
+    /// first shape that fits: the expired answer and the declined answer share
+    /// every field, and only the required `status` tells them apart. A
+    /// declined answer omits it, so it can never fit this narrower shape.
+    Expired {
+        /// The request.
+        request: Id,
+        /// The Run that waited.
+        run: Id,
+        /// The User whose command it was.
+        user: Id,
+        /// Always `expired`.
+        status: VaultExpiredStatus,
+    },
     /// The request was declined.
     Declined {
         /// The request.
@@ -2708,17 +2753,6 @@ pub enum VaultDeclineResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         status: Option<VaultExpiredStatus>,
-    },
-    /// The request expired before the answer.
-    Expired {
-        /// The request.
-        request: Id,
-        /// The Run that waited.
-        run: Id,
-        /// The User whose command it was.
-        user: Id,
-        /// Always `expired`.
-        status: VaultExpiredStatus,
     },
 }
 
@@ -3691,5 +3725,236 @@ mod tests {
         assert_eq!(value["truncated"], json!(true));
         assert_eq!(value["arguments"], json!({"command": "true"}));
         assert!(value.get("omitted_bytes").is_none());
+    }
+
+    #[test]
+    fn an_mcp_add_of_a_stdio_server_reads_its_null_address() {
+        let server = Id::new();
+        let by = Id::new();
+        let answer: McpAddResult = serde_json::from_value(json!({
+            "server": server,
+            "name": "local",
+            "url": null,
+            "scope": "space",
+            "user": by,
+            "by": by,
+            "connected": true,
+        }))
+        .expect("a stdio server's answer has no address to name");
+        let McpAddResult::Server { url, connected, .. } = &answer else {
+            panic!("a registered server must not read as a probe");
+        };
+        assert_eq!(*url, None);
+        assert!(*connected);
+        // The wire keeps the key, so a typed round trip keeps the null too:
+        // a stdio server is not the same as an answer that omitted the field.
+        assert_eq!(serde_json::to_value(&answer).unwrap()["url"], json!(null));
+
+        // A probe answer carries no server fields and still reads as a probe.
+        let probe: McpAddResult = serde_json::from_value(json!({
+            "connected": false,
+            "reason": "auth_required",
+        }))
+        .expect("a probe answer");
+        assert!(matches!(
+            probe,
+            McpAddResult::Probe {
+                connected: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_vault_decline_reads_the_expired_answer_as_expired() {
+        let request = Id::new();
+        let run = Id::new();
+        let user = Id::new();
+        let expired: VaultDeclineResult = serde_json::from_value(json!({
+            "request": request,
+            "run": run,
+            "user": user,
+            "status": "expired",
+        }))
+        .expect("the expired answer fits its variant");
+        assert!(matches!(
+            expired,
+            VaultDeclineResult::Expired {
+                status: VaultExpiredStatus::Expired,
+                ..
+            }
+        ));
+
+        // A decline carries no status, and an explicit null is still a decline:
+        // only the required expiry marker selects the expired variant.
+        for declined in [
+            json!({"request": request, "run": run, "user": user}),
+            json!({"request": request, "run": run, "user": user, "status": null}),
+        ] {
+            let answer: VaultDeclineResult =
+                serde_json::from_value(declined).expect("a declined answer");
+            assert!(matches!(
+                answer,
+                VaultDeclineResult::Declined { status: None, .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_replayed_provider_refresh_answer_without_its_source_reads() {
+        let provider = Id::new();
+        let replay: ProviderRefreshResult = serde_json::from_value(json!({
+            "provider": provider,
+            "models": [],
+            "default_model": null,
+        }))
+        .expect("a refresh recorded before the source field still reads");
+        assert_eq!(replay.provider, provider);
+        assert_eq!(replay.refreshed_from, None);
+        // An answer that does not know the source says so by omission, exactly
+        // as the replay wire does.
+        assert!(
+            serde_json::to_value(&replay)
+                .unwrap()
+                .get("refreshed_from")
+                .is_none()
+        );
+
+        let fresh: ProviderRefreshResult = serde_json::from_value(json!({
+            "provider": provider,
+            "models": [],
+            "default_model": null,
+            "refreshed_from": "endpoint",
+        }))
+        .expect("a refresh names where its data came from");
+        assert_eq!(fresh.refreshed_from.as_deref(), Some("endpoint"));
+    }
+
+    #[test]
+    fn an_approval_decision_keeps_its_scope_and_read_grant() {
+        let approval = Id::new();
+        let run = Id::new();
+        let user = Id::new();
+        let computer = Id::new();
+        let wire = json!({
+            "approval": approval,
+            "run": run,
+            "user": user,
+            "status": "allowed",
+            "scope": {"local_computer": {"computer": computer}},
+            "read_grant": "/work/docs",
+        });
+        let decision: ApprovalDecisionResult =
+            serde_json::from_value(wire.clone()).expect("the decision names its scope");
+        let Some(neha::record::ApprovalScope::LocalComputer { computer: shown }) = &decision.scope
+        else {
+            panic!("the decision names the Local Computer scope");
+        };
+        assert_eq!(*shown, computer);
+        assert_eq!(decision.read_grant.as_deref(), Some("/work/docs"));
+        assert_eq!(serde_json::to_value(&decision).unwrap(), wire);
+    }
+
+    #[test]
+    fn a_provider_write_answer_lists_recorded_models() {
+        let provider = Id::new();
+        let model = Id::new();
+        let wire = json!({
+            "provider": provider,
+            "protocol": "chat_completions",
+            "base_url": "https://models.example.com/v1",
+            "models": [{
+                "id": model,
+                "name": "alpha",
+                "context_limit": 64000,
+                "max_output": 8000,
+                "reads_images": false,
+                "thinks": false,
+                "tools": true,
+                "thinking": null,
+                "thinking_levels": [],
+            }],
+            "default_model": "alpha",
+            "scope": "space",
+        });
+        let answer: ProviderWriteResult =
+            serde_json::from_value(wire.clone()).expect("a Provider write lists recorded Models");
+        assert_eq!(answer.models[0].id, model);
+        assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
+    }
+
+    #[test]
+    fn a_replayed_rule_add_keeps_the_recorded_rules_extra_fields() {
+        let rule = Id::new();
+        let bot = Id::new();
+        let user = Id::new();
+        let computer = Id::new();
+        // The duplicate-rule path replays the whole recorded rule, which
+        // states fields a fresh answer does not.
+        let answer: RuleAddResult = serde_json::from_value(json!({
+            "rule": rule,
+            "bot": bot,
+            "user": user,
+            "effect": "allow",
+            "tool": "screen_act",
+            "command_prefix": null,
+            "path_prefix": null,
+            "screen": true,
+            "app_computer": computer,
+            "seq": "12",
+        }))
+        .expect("the replayed rule reads");
+        let value = serde_json::to_value(&answer).unwrap();
+        assert_eq!(value["screen"], json!(true));
+        assert_eq!(value["app_computer"], json!(computer));
+        assert_eq!(value["seq"], json!("12"));
+
+        // A freshly added rule does not state those replay-only fields, and
+        // they stay absent from its JSON.
+        let fresh: RuleAddResult = serde_json::from_value(json!({
+            "rule": rule,
+            "bot": bot,
+            "user": user,
+            "effect": "ask",
+            "tool": "shell",
+            "command_prefix": null,
+            "path_prefix": null,
+            "skill": null,
+            "skill_name": null,
+            "script": null,
+            "server": null,
+            "server_name": null,
+        }))
+        .expect("a fresh rule add reads");
+        assert_eq!(fresh.screen, None);
+        assert_eq!(fresh.app_computer, None);
+        assert_eq!(fresh.seq, None);
+        let value = serde_json::to_value(&fresh).unwrap();
+        assert!(value.get("screen").is_none());
+        assert!(value.get("app_computer").is_none());
+        assert!(value.get("seq").is_none());
+    }
+
+    #[test]
+    fn a_subagent_show_answer_keeps_a_null_started_at() {
+        let wire = json!({
+            "subagent": Id::new(),
+            "title": "Scout",
+            "status": "waiting",
+            "acting": Id::new(),
+            "chat": Id::new(),
+            "run": Id::new(),
+            "started_at": null,
+            "error": null,
+            "steps": 0,
+            "plan": 0,
+            "can_stop": false,
+            "output": null,
+        });
+        let answer: SubagentShowResult =
+            serde_json::from_value(wire.clone()).expect("the answer carries a null start");
+        // A Subagent that has not started keeps the key: `neha subagent show
+        // --json` must not silently drop what the wire states.
+        assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
     }
 }
