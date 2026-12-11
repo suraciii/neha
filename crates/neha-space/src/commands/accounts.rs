@@ -392,13 +392,25 @@ pub(super) async fn space_quotas_update(
 
 /// Reads the Space settings a client may see.
 pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
-    let your_spaces_url = context
-        .authority
-        .root_origin(context.space_id)
-        .await
-        .map_err(|message| {
-            ApiError::internal(format!("Control Plane authentication failed: {message}"))
-        })?;
+    // A subdomain Space needs the root it signs in at. A SingleOrigin Space
+    // is its own root, so the client's own origin is the answer and no
+    // listener address is sent to a remote client.
+    let your_spaces_url = if matches!(
+        context.config.policy.address_mode,
+        crate::config::AddressMode::Subdomain { .. }
+    ) {
+        Some(
+            context
+                .authority
+                .root_origin(context.space_id)
+                .await
+                .map_err(|message| {
+                    ApiError::internal(format!("Control Plane authentication failed: {message}"))
+                })?,
+        )
+    } else {
+        None
+    };
     // The name only labels the page, so a directory read failure falls back to
     // `null` instead of failing the settings the form needs.
     let space_name = context

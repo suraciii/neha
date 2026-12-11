@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createSignal,
@@ -70,6 +71,9 @@ interface RosterProps {
   previews: Record<string, Preview>;
   // What each Chat is doing right now, from the Space and the record's events.
   statuses: Record<string, ChatStatus>;
+  // A shell-owned note above the list, such as the home-screen hint a phone
+  // gets after its first browser connect.
+  homeBanner?: JSX.Element;
   // How many entries of each working Chat's plan are done, when the page knows
   // the plan.
   progress: Record<string, PlanProgress>;
@@ -984,6 +988,8 @@ export default function Roster(props: RosterProps) {
           </div>
         </Show>
       </header>
+
+      {props.homeBanner}
 
       <button
         class="roster__search"

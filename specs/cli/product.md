@@ -28,11 +28,23 @@ A Bot's shell runs the same CLI with a short-lived run token instead of a sign-i
 
 `neha serve --multi-space --domain <domain>` runs a multi-Space Deployment. It prints the root address and the one-time Operator token's file. The root creates the first Operator Account and every Space answers on its own address.
 
+On a Local Deployment, `neha serve --domain <host>` keeps the loopback origin and adds the external HTTPS origin `https://<host>`. `NEHA_PUBLIC_URL=https://<host>` does the same through the environment. Startup prints both addresses, and an invalid or duplicate external origin refuses startup.
+
+A Hosted Deployment serves its configured public origin alone. `--domain`, `NEHA_DOMAIN`, or `NEHA_PUBLIC_URL` name that origin, as [Space](../space/design.md#dual-origin) states.
+
 A Deployment that keeps its state on disk uses `$NEHA_HOME/host/` for Control Plane state and `$NEHA_HOME/spaces/<space_id>/` for each Space. An old flat single-Space home is refused with an error that names the required layout. `NEHA_MASTER_KEY` is not read.
 
 Cluster `neha serve --role host|space|all` reads `NEHA_HOST_KEY`; a missing or empty key refuses startup instead of creating a Pod-local key. Every Cluster Space-owning process also declares its Worker subsystem with exactly one of `NEHA_WORKER_SUPERVISOR_URL` or `NEHA_WORKERS_DISABLED=true`.
 
 The Host role is exempt, never calls the Supervisor, and delegates Worker cleanup to a Space Pod. Local and Standalone deployments keep the Supervisor optional.
+
+## Browser connect
+
+`neha connect-qr` reads the selected Deployment's configuration and prints the `/connect` URL a phone can reach as a QR code and as text. A Local Space uses its external origin; a Hosted single-Space Deployment uses its public origin. A Deployment that names no such origin refuses the command and names `neha serve --domain <host>`.
+
+Without `--watch`, the command tells the operator to approve the phone's code with `neha device approve <code>`. With `--watch`, it waits for a phone, then asks `Approve <client> (CODE)? [y/N]` in the terminal; `y` approves and any other answer denies.
+
+`neha device approve <code>` signs in a browser connect request through the same path it signs in a terminal. [Identity](../identity/product.md#browser-connect) owns the ceremony.
 
 ## Users and invitations
 
@@ -44,6 +56,7 @@ Every sign-in saves a `HostCredential`. The same Host Session token authenticate
 | --- | --- | --- |
 | Account | `neha login [--url ROOT] [--name IDENTIFIER] [--password] [--device-code] [--code CODE]`, `neha join <link> [--email EMAIL] [--name DISPLAY_NAME]`, `neha logout [--all]`, `neha whoami` | Control Plane |
 | Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha device approve` | Control Plane |
+| Browser connect | `neha connect-qr [--watch]` | Selected Deployment |
 | Space Members and invitations | `neha user list\|role\|transfer\|remove`, `neha invitation create [--for LABEL]\|list\|revoke` | Selected Space, or `--target` |
 | Space lifecycle | `neha space list\|create\|use\|rename\|leave\|delete` | Selected Space or deployment directory |
 | Operator | `neha operator *`, including `neha operator account reset-authenticator <account>` | Control Plane Operator |

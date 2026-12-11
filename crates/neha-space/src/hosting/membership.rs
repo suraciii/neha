@@ -858,7 +858,7 @@ impl Hosting {
             self.cp.policy.address_mode,
             crate::config::AddressMode::SingleOrigin { .. }
         ) {
-            return Ok(self.cp.space_origin(&space.address));
+            return Ok(self.cp.shared_space_origin(&space.address));
         }
         let code = store::random_token();
         let hash = store::hash_token(&code);
@@ -871,7 +871,7 @@ impl Hosting {
 
         Ok(format!(
             "{}/__auth?code={code}",
-            self.cp.space_origin(&space.address)
+            self.cp.shared_space_origin(&space.address)
         ))
     }
 
@@ -1072,6 +1072,7 @@ mod tests {
                 storage: Storage::Local,
                 domain: "neha.test".to_owned(),
                 origin: "https://neha.test".to_owned(),
+                external_origin: None,
                 ui: None,
                 multi_space: false,
                 worker_config: None,
@@ -1227,6 +1228,7 @@ mod tests {
                 storage: Storage::Local,
                 domain: "neha.test".to_owned(),
                 origin: "https://neha.test".to_owned(),
+                external_origin: None,
                 ui: None,
                 multi_space: true,
                 worker_config: None,

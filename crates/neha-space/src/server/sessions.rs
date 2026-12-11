@@ -14,7 +14,7 @@ use neha::record::{Author, EventDraft, EventKind};
 use crate::identity::Account;
 use crate::store::AppendRequest;
 
-use super::{ApiError, Authed, SpaceServer, browser_request, identity_error};
+use super::{ApiError, Authed, SpaceServer, browser_request, identity_error, resolve_headers};
 
 /// Whether one revocation broadcast ends a socket's Session.
 pub(super) async fn revocation_ends(
@@ -78,8 +78,10 @@ pub(super) async fn logout_space(
     server.revoke_space_session(session.id).await?;
     let _ = server.revocations.send(session.id);
     let mut response = Json(serde_json::json!({"signed_out": true})).into_response();
-    if browser_request(&server, &headers) {
-        for (name, value) in server.clear_session_headers() {
+    if browser_request(&server, &headers)
+        && let Some(origin) = resolve_headers(&server, &headers)
+    {
+        for (name, value) in server.clear_session_headers(&origin) {
             if let Some(name) = name {
                 response.headers_mut().append(name, value);
             }
@@ -109,8 +111,10 @@ pub(super) async fn logout(
     let _ = server.revocations.send(session.id);
 
     let mut response = Json(serde_json::json!({"signed_out": true})).into_response();
-    if browser_request(&server, &headers) {
-        for (name, value) in server.clear_session_headers() {
+    if browser_request(&server, &headers)
+        && let Some(origin) = resolve_headers(&server, &headers)
+    {
+        for (name, value) in server.clear_session_headers(&origin) {
             if let Some(name) = name {
                 response.headers_mut().append(name, value);
             }

@@ -334,6 +334,9 @@ pub(crate) struct SpaceOptions {
     pub tool_timeout: Duration,
     /// The public origin the browser uses, when this Space has one.
     pub public_url: Option<String>,
+    /// The external HTTPS origin a Local Space also serves, when its operator
+    /// configured a trusted TLS proxy in front of it.
+    pub external_origin: Option<String>,
     /// The Supervisor the deployment configured, when it has one.
     pub worker_config: Option<crate::workers::WorkerConfig>,
     /// The trusted-proxy policy of this deployment.
@@ -358,6 +361,7 @@ impl SpaceOptions {
             ui: None,
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: None,
+            external_origin: None,
             worker_config: crate::workers::WorkerConfig::from_env(),
             proxy,
             clock: Arc::new(crate::clock::SystemClock),
@@ -431,6 +435,7 @@ impl SpaceServer {
             ui,
             tool_timeout,
             public_url,
+            external_origin,
             worker_config,
             proxy,
             clock,
@@ -695,10 +700,13 @@ impl SpaceServer {
             }
         }
         replay_record(&home, &store, &runtime, &identity, hosted, Some(&space_id)).await?;
+        // A push service's contact must name the origin a phone can reach:
+        // the external HTTPS origin when the Space serves one, not the
+        // loopback origin only this machine can open.
         let (secrets, push, model) = open_services(
             &home,
             &store,
-            public_url.as_deref(),
+            external_origin.as_deref().or(public_url.as_deref()),
             shared.as_deref(),
             policy.security,
         )
@@ -836,6 +844,7 @@ impl SpaceServer {
             uploads: Mutex::new(std::collections::HashMap::new()),
             ui,
             session_cookie,
+            external_origin,
             browser_authority: Mutex::new(None),
             proxy,
             push,
@@ -1008,6 +1017,7 @@ impl SpaceServer {
             ui: None,
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: None,
+            external_origin: None,
             worker_config: None,
             proxy: proxy.clone(),
             clock,
@@ -1509,6 +1519,7 @@ pub(super) async fn start_prepared_with(
         ui,
         tool_timeout,
         public_url,
+        external_origin: None,
         worker_config,
         proxy,
         clock,

@@ -968,6 +968,13 @@ impl DeploymentRuntime {
             ui: self.cp.config.ui.clone(),
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: Some(public_url.clone()),
+            // Only a Local single-Space Space answers on two origins; a
+            // multi-Space deployment keeps its one public origin.
+            external_origin: self
+                .cp
+                .single_origin()
+                .then(|| self.cp.external_origin().map(str::to_owned))
+                .flatten(),
             worker_config,
             proxy: self.cp.proxy.for_delegated_space(),
             clock: Arc::new(crate::clock::SystemClock),
@@ -2000,6 +2007,36 @@ pub fn local_domain(root: &Path) -> String {
     crate::server::local_browser_host(&root)
 }
 
+/// Validates the external HTTPS origin a Local Space additionally serves.
+///
+/// Only a Local deployment may have one, it must be a canonical HTTPS origin
+/// with no path, query, fragment, or credentials, and it must differ from the
+/// loopback origin the Space already serves.
+fn normalize_external_origin(
+    external: Option<String>,
+    deployment: crate::config::DeploymentMode,
+    multi_space: bool,
+    local_origin: &str,
+) -> Result<Option<String>, HostingError> {
+    let Some(value) = external else {
+        return Ok(None);
+    };
+    if deployment != crate::config::DeploymentMode::Local || multi_space {
+        return Err(HostingError::Message(
+            "an external origin is available only to a Local single-Space deployment".to_owned(),
+        ));
+    }
+    let origin = crate::server::normalize_public_url(Some(value))
+        .map_err(|error| HostingError::Message(error.to_string()))?
+        .expect("a supplied external origin normalizes to one origin");
+    if origin.trim_end_matches('/') == local_origin.trim_end_matches('/') {
+        return Err(HostingError::Message(
+            "the external origin must differ from the Local origin".to_owned(),
+        ));
+    }
+    Ok(Some(origin))
+}
+
 /// Returns whether an HTTP origin names this loopback listener safely.
 fn local_http_host(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
@@ -2089,6 +2126,12 @@ impl RunningHosting {
     #[must_use]
     pub fn domain(&self) -> &str {
         self.hosting.cp.domain()
+    }
+
+    /// Returns the external HTTPS origin this deployment also serves.
+    #[must_use]
+    pub fn external_origin(&self) -> Option<&str> {
+        self.hosting.cp.external_origin()
     }
 
     /// Returns one open Space runtime for integration assertions.
@@ -2213,6 +2256,10 @@ impl DeploymentRuntime {
             Arc::new(SharedTransport::new(policy.security).expect("the shared HTTP pools"));
         let auth_state = auth_state::local();
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
+        let external_passkeys = config
+            .external_origin
+            .as_deref()
+            .and_then(|origin| security::passkeys(origin, Arc::clone(&auth_state)));
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security;
@@ -2234,6 +2281,7 @@ impl DeploymentRuntime {
                 key,
                 auth_state,
                 passkeys,
+                external_passkeys,
                 authenticators,
                 proxy,
                 password_work: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -2377,6 +2425,24 @@ impl DeploymentRuntime {
         reject_legacy_home(&config.root)?;
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
             .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
+        // A Local Space never listens beyond this machine: its external origin
+        // is reached through a proxy the User runs, not by binding the public
+        // network in plaintext.
+        if deployment == crate::config::DeploymentMode::Local
+            && !listener.local_addr()?.ip().is_loopback()
+        {
+            return Err(HostingError::Message(
+                "a Local Space is a loopback development listener; NEHA_BIND must name a \
+                 loopback address"
+                    .to_owned(),
+            ));
+        }
+        config.external_origin = normalize_external_origin(
+            config.external_origin,
+            deployment,
+            config.multi_space,
+            &config.origin,
+        )?;
         if !matches!(origin.scheme(), "http" | "https")
             || origin.path() != "/"
             || origin.query().is_some()
@@ -2571,6 +2637,10 @@ impl DeploymentRuntime {
             })?);
         let workers_disabled = crate::workers::workers_disabled_from_env();
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
+        let external_passkeys = config
+            .external_origin
+            .as_deref()
+            .and_then(|origin| security::passkeys(origin, Arc::clone(&auth_state)));
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security;
@@ -2585,6 +2655,7 @@ impl DeploymentRuntime {
                 key,
                 auth_state,
                 passkeys,
+                external_passkeys,
                 authenticators,
                 proxy,
                 password_work: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -2803,6 +2874,10 @@ impl DeploymentRuntime {
         let workers_disabled = crate::workers::workers_disabled_from_env();
         let auth_state = auth_state::postgres(pool.clone());
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
+        let external_passkeys = config
+            .external_origin
+            .as_deref()
+            .and_then(|origin| security::passkeys(origin, Arc::clone(&auth_state)));
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security;
@@ -2822,6 +2897,7 @@ impl DeploymentRuntime {
                 key: host_key,
                 auth_state,
                 passkeys,
+                external_passkeys,
                 authenticators,
                 proxy,
                 password_work: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -3532,7 +3608,11 @@ impl DeploymentRuntime {
             let Ok(origin) = reqwest::Url::parse(&hosting.cp.config.origin) else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             };
-            if !single_origin_host(&host, &origin) {
+            let external_host = hosting
+                .cp
+                .external_origin()
+                .is_some_and(|external| crate::server::same_authority(external, &host, "https"));
+            if !single_origin_host(&host, &origin) && !external_host {
                 let local_redirect = !hosting.cp.policy.security.require_email
                     && origin.scheme() == "http"
                     && origin.host_str() == Some(local_domain(&hosting.cp.config.root).as_str())
@@ -4684,6 +4764,7 @@ mod tests {
                 storage: Storage::Local,
                 domain: "localhost".to_owned(),
                 origin: "http://localhost".to_owned(),
+                external_origin: None,
                 ui: None,
                 multi_space: true,
                 worker_config: None,
@@ -4725,6 +4806,7 @@ mod tests {
                 storage: Storage::Local,
                 domain: "localhost".to_owned(),
                 origin: "http://localhost".to_owned(),
+                external_origin: None,
                 ui: None,
                 multi_space: true,
                 worker_config: None,
@@ -4775,6 +4857,7 @@ mod tests {
                 storage: Storage::Local,
                 domain: "localhost".to_owned(),
                 origin: "http://localhost".to_owned(),
+                external_origin: None,
                 ui: None,
                 multi_space: true,
                 worker_config: None,
@@ -4837,6 +4920,7 @@ mod tests {
                 storage: Storage::Local,
                 domain: "localhost".to_owned(),
                 origin: "http://localhost".to_owned(),
+                external_origin: None,
                 ui: None,
                 multi_space: true,
                 worker_config: None,
@@ -4919,6 +5003,7 @@ mod tests {
                 storage: Storage::Local,
                 domain: "localhost".to_owned(),
                 origin: "http://localhost".to_owned(),
+                external_origin: None,
                 ui: None,
                 multi_space: true,
                 worker_config: None,

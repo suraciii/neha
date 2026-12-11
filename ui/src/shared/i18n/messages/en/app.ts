@@ -89,6 +89,9 @@ const app = {
   "boards.tagsHint": "Empty shows every Task in attached Groups.",
   "boards.tagsPlaceholder": "e.g. frontend, important",
   "boards.title": "Boards",
+  "boot.offline.local.text":
+    "The computer running this Space may be offline or asleep. Wake it, make sure Neha is running, and try again.",
+  "boot.offline.local.title": "This computer cannot be reached.",
   "boot.offline.text": "Check the connection and try again.",
   "boot.offline.title": "This Space cannot be reached.",
   "boot.opening": "Opening the Space…",

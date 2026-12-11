@@ -2,7 +2,7 @@
 
 This guide starts a Space on one machine, joins it as the Space Owner, connects an OpenAI-compatible Provider, and chats with a Bot. The result is one Chat where a Bot answers a User and can work in its own directory inside its Computer's Workspace with tools.
 
-Everything runs on the local machine. The Space listens on loopback and stores its record in `NEHA_HOME`. To reach it from a phone or another computer, [serve it on a domain](deploying.md).
+Everything runs on the local machine. The Space listens on loopback and stores its record in `NEHA_HOME`. To reach it from a phone over HTTPS, [reach it from a phone or another computer](remote-access.md); [Serve a Space on a domain](deploying.md) covers a Hosted Space.
 
 File bytes stay in `NEHA_HOME` by default too. [Storage](storage.md) shows how to keep them in an S3-compatible bucket instead.
 
@@ -37,12 +37,12 @@ target/debug/neha serve
 ```text
 Neha is listening on http://127.0.0.1:7337
 Setup: http://neha-<hash>.localhost:7337/setup#<secret>
-Open in a browser: http://neha-<hash>.localhost:7337
+Local browser: http://neha-<hash>.localhost:7337
 Files are stored in ...
 Press Ctrl-C to stop.
 ```
 
-The browser hostname is stable for this Deployment and keeps its cookie off shared loopback addresses. Use the `Setup` or `Open in a browser` line the CLI prints. The setup token is valid once; keep the terminal open until setup finishes.
+The browser hostname is stable for this Deployment and keeps its cookie off shared loopback addresses. Use the `Setup` or `Local browser` line the CLI prints. The setup token is valid once; keep the terminal open until setup finishes.
 
 The default is single-Space. `neha serve --multi-space --domain <domain>` keeps the existing multi-Space subdomain deployment.
 
@@ -381,7 +381,8 @@ public origin, and name the loopback proxy so sign-in limits count each
 client rather than the proxy:
 
 ```sh
-NEHA_TRUSTED_PROXIES=127.0.0.1 NEHA_PUBLIC_URL=https://space.example.com neha serve
+NEHA_DEPLOYMENT_MODE=standalone NEHA_TRUSTED_PROXIES=127.0.0.1 \
+  NEHA_PUBLIC_URL=https://space.example.com neha serve
 ```
 
 The printed invitation uses that public origin. The Space accepts the proxy's
@@ -390,9 +391,11 @@ loopback browser request to the public origin. Do not expose the loopback
 listener directly; terminate TLS at the proxy. A desktop client connects with
 the Space URL, or with the invitation link for a Space that has no User yet.
 
-For the same origin from a host, `neha serve --domain space.example.com` works
-too. [Serve a Space on a domain](deploying.md) covers the proxy, phone
-installation, and limits.
+For the same origin from a host, `NEHA_DEPLOYMENT_MODE=standalone neha serve
+--domain space.example.com` works too. [Serve a Space on a domain](deploying.md)
+covers the proxy, phone installation, and limits. On your own computer,
+[Reach a Local Space from a phone or another computer](remote-access.md) covers
+the QR connection.
 
 ## Restart and sign in again
 

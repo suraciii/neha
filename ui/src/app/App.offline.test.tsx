@@ -44,4 +44,34 @@ describe("an unreachable Space", () => {
     await waitFor(() => expect(view.container.querySelector(".app")).toBeTruthy());
     expect(view.container.querySelector(".offline")).toBeNull();
   });
+
+  it("names the computer a Local Space runs on", async () => {
+    history.replaceState({}, "", "/");
+    sessionStorage.clear();
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+      initialized: true,
+      ux_mode: "single",
+      address_mode: "single_origin",
+      require_email: false,
+      email_delivery: false,
+      email_otp_enabled: false,
+      registration_mode: "invite_only",
+      default_space_quota: 0,
+      passkey_enabled: false,
+      default_space_id: "s1",
+      root_origin: location.origin,
+      domain: "neha.test",
+      origin: location.origin,
+      email_verification: false,
+      deployment_mode: "local",
+      account: null,
+    });
+    vi.spyOn(api, "me").mockRejectedValue(new TypeError("Failed to fetch"));
+    const view = render(() => <App />);
+
+    await waitFor(() => expect(view.container.querySelector(".offline")).toBeTruthy());
+    expect(view.container.textContent).toContain("may be offline or asleep");
+    expect(view.container.textContent).toContain("Wake it");
+    sessionStorage.clear();
+  });
 });

@@ -11,4 +11,7 @@ export const browserLocation = {
   assign(url: string): void {
     window.location.assign(url);
   },
+  replace(url: string): void {
+    window.location.replace(url);
+  },
 };
