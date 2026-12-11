@@ -24,7 +24,7 @@ import type {
 } from "@/shared/api";
 import { indexFiles } from "@/shared/api";
 import { sameJson } from "@/shared/lib/same-json";
-import { byApproval } from "./approvals";
+import { byApproval, isAudienceApproval } from "./approvals";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
 import { emptyMemories } from "./panels";
 import type { ChatRuns, RunStep } from "./runs";
@@ -310,9 +310,34 @@ export function forgetAttention(setChat: ChatSetter, approval: string | null) {
 // request ends when its run does, so its Card takes no answer.
 export function forgetRunAttention(setChat: ChatSetter, run: string) {
   setChat((draft) => {
+    const approvals = new Set<string>();
     for (const [id, waiting] of Object.entries(draft.pending)) {
-      if (waiting.run === run) delete draft.pending[id];
+      if (waiting.run !== run) continue;
+      delete draft.pending[id];
+      approvals.add(id);
     }
+    // A Group's bounded projection names no Run, so it cannot match here; a
+    // full Card in a Group map can, and an answered one keeps its result.
+    for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
+      const kept = cards.filter(
+        (card) => isAudienceApproval(card) || card.run !== run || card.decided !== undefined,
+      );
+      if (kept.length === cards.length) continue;
+      for (const card of cards) {
+        if (!isAudienceApproval(card) && card.run === run && card.decided === undefined) {
+          approvals.add(card.approval);
+        }
+      }
+      draft.groupApprovals[conversation] = kept;
+    }
+    for (const id of approvals) delete draft.attention.approvals[id];
+    for (const [id, question] of Object.entries(draft.questions)) {
+      if (question.run === run) delete draft.attention.questions[id];
+    }
+    for (const [id, request] of Object.entries(draft.requests)) {
+      if (request.run === run) delete draft.attention.requests[id];
+    }
+    delete draft.attention.takeovers[run];
     draft.approvals = draft.approvals.filter(
       (card) => card.run !== run || card.decided !== undefined,
     );
