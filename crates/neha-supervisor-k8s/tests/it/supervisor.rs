@@ -581,7 +581,7 @@ async fn a_conflict_that_advanced_the_epoch_never_regresses_it() {
 }
 
 #[tokio::test]
-async fn start_builds_a_fenced_pod_adopts_its_image_and_recreates_a_mismatch() {
+async fn start_builds_a_fenced_pod_adopts_its_image_and_recreates_a_terminal_pod() {
     let app = TestApp::new();
     app.call(
         "POST",
@@ -672,6 +672,10 @@ async fn start_builds_a_fenced_pod_adopts_its_image_and_recreates_a_mismatch() {
     };
     assert_eq!(pod_creates(), 1, "a matching Pod must be adopted");
 
+    // The Worker now runs its previous image; a release must keep it alive.
+    app.mock
+        .update_status("pods", &pod_name(COMPUTER), json!({ "phase": "Running" }));
+
     app.call(
         "POST",
         "/v1/workers",
@@ -686,7 +690,83 @@ async fn start_builds_a_fenced_pod_adopts_its_image_and_recreates_a_mismatch() {
             .0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(pod_creates(), 2, "an image mismatch must recreate the Pod");
+    assert_eq!(
+        pod_creates(),
+        1,
+        "a running Pod from a previous image must be adopted, not recreated"
+    );
+    assert_eq!(
+        app.mock.get("pods", &pod_name(COMPUTER)).unwrap()["spec"]["containers"][0]["image"],
+        json!("worker:test")
+    );
+
+    // A Worker that naturally stopped is cold: the next start uses the new image.
+    app.mock
+        .update_status("pods", &pod_name(COMPUTER), json!({ "phase": "Succeeded" }));
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(6), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        pod_creates(),
+        2,
+        "a terminal Pod must be recreated with the new image"
+    );
+    assert_eq!(
+        app.mock.get("pods", &pod_name(COMPUTER)).unwrap()["spec"]["containers"][0]["image"],
+        json!("worker:v12")
+    );
+}
+
+#[tokio::test]
+async fn a_pending_old_image_pod_is_recreated_with_the_new_image() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    // A Pod that never started (for example stuck in ImagePullBackOff) must not
+    // hold the Worker on the previous image forever.
+    app.mock
+        .update_status("pods", &pod_name(COMPUTER), json!({ "phase": "Pending" }));
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, Some("worker:v12"))),
+        Some(3),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let pod_creates = || {
+        app.mock
+            .requests()
+            .iter()
+            .filter(|request| request.method == "POST" && request.path.ends_with("/pods"))
+            .count()
+    };
+    assert_eq!(
+        pod_creates(),
+        2,
+        "a Pending old-image Pod must be recreated with the new image"
+    );
     assert_eq!(
         app.mock.get("pods", &pod_name(COMPUTER)).unwrap()["spec"]["containers"][0]["image"],
         json!("worker:v12")
