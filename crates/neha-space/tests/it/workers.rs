@@ -7,11 +7,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::surface::{
-    BotComputer, BotCreate, ClientFrame, CommandCall, MessageSend, PROTOCOL_VERSION, ServerFrame,
+    BotComputer, BotCreate, ClientFrame, CommandCall, MessageSend, PROTOCOL_VERSION,
+    STANDING_WORK_CAPABILITY, ServerFrame,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -34,6 +37,11 @@ struct Call {
 }
 
 async fn open_socket(url: &str, token: &str) -> Socket {
+    open_socket_with(url, token, &[]).await
+}
+
+/// Opens a client socket that declares which capabilities it uses.
+async fn open_socket_with(url: &str, token: &str, capabilities: &[&str]) -> Socket {
     let mut request = format!("ws://{url}/api/socket")
         .replace("http://", "")
         .into_client_request()
@@ -46,7 +54,10 @@ async fn open_socket(url: &str, token: &str) -> Socket {
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Hello {
                 version: PROTOCOL_VERSION,
-                capabilities: Vec::new(),
+                capabilities: capabilities
+                    .iter()
+                    .map(|capability| (*capability).to_owned())
+                    .collect(),
                 time_zone: None,
                 release: None,
             })
@@ -4917,5 +4928,728 @@ async fn a_draining_computer_waits_for_its_pending_action() {
     assert!(listed[0].get("awake_since").is_none());
 
     provider_task.abort();
+    running.shutdown().await;
+}
+
+// ---- Lazy Computer wake ----
+
+/// The workspace a paired fake Local machine reports at pairing.
+const LOCAL_WORKSPACE: &str = "/home/ada/.neha/workspace";
+
+/// One Provider reply that calls a tool.
+fn provider_tool_reply(tool: &str, arguments: Value) -> String {
+    let call = json!({
+        "choices": [{
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {
+                        "name": tool,
+                        "arguments": arguments.to_string(),
+                    },
+                }],
+            },
+        }],
+    });
+    format!("data: {call}\n\ndata: [DONE]\n\n")
+}
+
+/// One Provider reply that answers in text.
+fn provider_text_reply(text: &str) -> String {
+    let delta = json!({"choices": [{"delta": {"content": text}}]});
+    let usage = json!({
+        "choices": [{"delta": {}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 3},
+    });
+    format!("data: {delta}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
+}
+
+/// A fake Provider that answers with `replies` in order and repeats the last.
+async fn fake_scripted_provider(replies: Vec<String>) -> (String, tokio::task::JoinHandle<()>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let replies = Arc::new(replies);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let replies = Arc::clone(&replies);
+            let requests = Arc::clone(&requests);
+            async move {
+                let index = requests.fetch_add(1, Ordering::SeqCst);
+                let body = replies
+                    .get(index)
+                    .unwrap_or_else(|| replies.last().expect("a scripted reply"))
+                    .clone();
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}/v1"), task)
+}
+
+/// Adds the scripted test Provider to a Space.
+async fn add_test_provider(socket: &mut Socket, base_url: String) {
+    command(
+        socket,
+        CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: neha::surface::ProviderProtocol::ChatCompletions,
+            base_url,
+            api_key: "sk-test".to_owned(),
+            models: vec![neha::surface::ModelSpec {
+                name: "test-model".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+            }],
+            default_model: Some("test-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            personal: false,
+        }),
+    )
+    .await;
+}
+
+/// Connects a paired Local machine's channel.
+async fn connect_local_channel(
+    running: &neha_space::Running,
+    token: &str,
+    computer: Id,
+    workspace: &str,
+) -> Socket {
+    let mut request = format!("ws://{}/api/computer/socket", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&neha_computer::channel::DeviceFrame::Hello {
+                version: neha_computer::channel::CHANNEL_VERSION,
+                computer: computer.to_string(),
+                workspace: workspace.to_owned(),
+                sandbox: true,
+                supports_grants: Some(true),
+                supports_full_access: Some(true),
+                supports_cwd: Some(true),
+                path_style: Some(Default::default()),
+                supports_screen: None,
+                supports_local_viewing: false,
+                supports_local_control: false,
+                supports_app_control: false,
+                permissions: Vec::new(),
+                read_isolation: None,
+                origin: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    socket
+}
+
+/// Pairs a fake Local machine, approves it, and returns its online channel.
+async fn pair_local_computer(running: &neha_space::Running, socket: &mut Socket) -> (Id, Socket) {
+    let machine = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+    let poll_secret = URL_SAFE_NO_PAD.encode([9_u8; 32]);
+    let started = reqwest::Client::new()
+        .post(format!("{}/api/computers/pair", running.url()))
+        .json(&json!({
+            "machine": "laptop",
+            "workspace": LOCAL_WORKSPACE,
+            "token": machine.clone(),
+            "poll_secret": poll_secret.clone(),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(started.status(), reqwest::StatusCode::OK);
+    let started: Value = started.json().await.unwrap();
+    let device = started["device"].as_str().unwrap().to_owned();
+    let code = started["code"].as_str().unwrap().to_owned();
+    let added = command(socket, CommandCall::ComputerAdd { code }).await;
+    let computer: Id = serde_json::from_value(added["id"].clone()).unwrap();
+    assert_eq!(added["kind"], "local");
+
+    let approved = reqwest::Client::new()
+        .post(format!("{}/api/computers/pair/{device}", running.url()))
+        .json(&json!({"secret": poll_secret}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(approved.status(), reqwest::StatusCode::OK);
+    let approved: Value = approved.json().await.unwrap();
+    assert_eq!(approved["state"], "approved");
+    assert_eq!(approved["computer"], json!(computer));
+
+    let device = connect_local_channel(running, &machine, computer, LOCAL_WORKSPACE).await;
+    wait_worker_online(socket, computer).await;
+    (computer, device)
+}
+
+/// Waits for the next Action a Computer is dispatched and returns its id.
+async fn wait_for_device_action(socket: &mut Socket) -> (u64, neha_computer::channel::WireAction) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let frame = match tokio::time::timeout_at(deadline, next_device_frame(socket)).await {
+            Ok(frame) => frame,
+            Err(_) => panic!("the Computer was never dispatched an Action"),
+        };
+        if let neha_computer::channel::HostFrame::Action { id, action, .. } = frame {
+            return (id, action);
+        }
+    }
+}
+
+/// Waits for the next source-file Read a Computer is dispatched.
+async fn wait_for_device_read(socket: &mut Socket) -> (u64, String) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let frame = match tokio::time::timeout_at(deadline, next_device_frame(socket)).await {
+            Ok(frame) => frame,
+            Err(_) => panic!("the Computer was never asked for the source file"),
+        };
+        if let neha_computer::channel::HostFrame::Read { id, path, .. } = frame {
+            return (id, path);
+        }
+    }
+}
+
+/// Waits for the next File delivery a Computer is dispatched.
+async fn wait_for_device_write(
+    socket: &mut Socket,
+) -> (u64, String, String, neha_computer::channel::AccessFrame) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let frame = match tokio::time::timeout_at(deadline, next_device_frame(socket)).await {
+            Ok(frame) => frame,
+            Err(_) => panic!("the Computer was never handed the transferred file"),
+        };
+        if let neha_computer::channel::HostFrame::Write {
+            id,
+            path,
+            bytes,
+            access,
+            ..
+        } = frame
+        {
+            return (id, path, bytes, access);
+        }
+    }
+}
+
+/// Answers one Action with the shell report the Space records for a check.
+fn shell_output(stdout: &str) -> neha_computer::ToolOutput {
+    neha_computer::ToolOutput {
+        text: format!("exit code: 0\nstdout:\n{stdout}\nstderr:\n\n"),
+        truncated: false,
+        omitted_bytes: 0,
+        shell: Some(Box::new(neha_computer::ShellOutput {
+            exit_code: Some(0),
+            stdout_sha256: neha_space::blobs::digest(stdout.as_bytes()),
+            stdout: stdout.to_owned(),
+            stdout_truncated: false,
+            stdout_complete: true,
+        })),
+    }
+}
+
+/// Replies one shell Action with a clean exit and the given stdout.
+async fn reply_shell(socket: &mut Socket, id: u64, stdout: &str) {
+    let reply = neha_computer::channel::DeviceFrame::Result {
+        id,
+        status: neha_computer::ActionStatus::Succeeded,
+        output: shell_output(stdout),
+        picture: None,
+    };
+    socket
+        .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
+        .await
+        .unwrap();
+}
+
+/// Replies one Action with a succeeded result carrying `text`.
+async fn reply_succeeded(socket: &mut Socket, id: u64, text: &str) {
+    let reply = neha_computer::channel::DeviceFrame::Result {
+        id,
+        status: neha_computer::ActionStatus::Succeeded,
+        output: neha_computer::ToolOutput::full(text),
+        picture: None,
+    };
+    socket
+        .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
+        .await
+        .unwrap();
+}
+
+/// Lets the first approval card one Run raised.
+async fn decide_run_approval(socket: &mut Socket, chat: Id, run: Id) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = command(socket, CommandCall::ApprovalList { chat: Some(chat) }).await;
+        if let Some(row) = listed
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["run"] == json!(run)))
+        {
+            let approval: Id = serde_json::from_value(row["approval"].clone()).unwrap();
+            command(
+                socket,
+                CommandCall::ApprovalDecide {
+                    approval,
+                    allow: true,
+                    lasting: false,
+                },
+            )
+            .await;
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Run never raised its cross-boundary approval card"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A Run that stands aside on a Question must release the Computer demand its
+/// turn used: the Desktop can then be stopped while the Run keeps waiting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_run_releases_the_worker_demand_its_turn_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    );
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    let (provider, _provider_task) = fake_scripted_provider(vec![
+        provider_tool_reply("shell", json!({"command": "printf dispatched"})),
+        provider_tool_reply("ask_user", json!({"text": "Continue?"})),
+        provider_text_reply("done"),
+    ])
+    .await;
+    add_test_provider(&mut socket, provider).await;
+
+    let created = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: Some(BotComputer::Hosted),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["bot"]["computer"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let created_worker = wait_for_create(&calls, computer).await;
+    let worker_token = created_worker
+        .body
+        .expect("the worker create carries a body")["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "creating a Bot started its Worker"
+    );
+
+    let sent = command(
+        &mut socket,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "dispatch".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+    wait_for_actions(&calls, computer, "start", 1).await;
+
+    let mut device = connect_worker_channel(&running, &worker_token, computer).await;
+    assert!(matches!(
+        next_device_frame(&mut device).await,
+        neha_computer::channel::HostFrame::Welcome
+    ));
+    let (action, _) = wait_for_device_action(&mut device).await;
+    reply_succeeded(&mut device, action, "dispatched").await;
+
+    // The next turn only asks the User, so the turn ends without the machine.
+    let waiting = wait_for_run(&mut socket, run, "waiting").await;
+    assert_eq!(waiting["status"], "waiting", "{waiting}");
+    // The channel keeps the Computer view online; closing it lets the accepted
+    // Stop show the Desktop asleep.
+    device.close(None).await.ok();
+
+    // `has_run_demand` is crate-private; `ComputerStop` re-reads it under the
+    // lifecycle lock and refuses while the Run still holds any. The guard drops
+    // when the turn ends, which trails the recorded status by a moment, so the
+    // command is retried the way every other helper polls.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match try_command(&mut socket, CommandCall::ComputerStop { computer }).await {
+            Ok(stopped) => {
+                assert_eq!(stopped["computer"]["asleep"], true, "{stopped}");
+                break;
+            }
+            Err(error) => {
+                assert_eq!(
+                    error,
+                    ErrorCode::InvalidArgument,
+                    "the Stop was refused for a reason other than demand"
+                );
+                assert!(
+                    Instant::now() < deadline,
+                    "the waiting Run kept its Computer's demand"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+    wait_for_actions(&calls, computer, "stop", 1).await;
+    let shown = command(&mut socket, CommandCall::RunShow { run }).await;
+    assert_eq!(
+        shown["status"], "waiting",
+        "stopping the Worker ended the waiting Run"
+    );
+
+    _provider_task.abort();
+    running.shutdown().await;
+}
+
+/// A Hosted Watcher's manual check wakes its asleep Worker on the first
+/// Action; the unchanged check then settles as `checked` without a Model turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    );
+    let running = start_with_worker_config(worker_home(&dir), 0, Some(config))
+        .await
+        .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket_with(&running.url(), &token, &[STANDING_WORK_CAPABILITY]).await;
+
+    let watch_command = "printf baseline";
+    let (provider, _provider_task) = fake_scripted_provider(vec![
+        provider_tool_reply(
+            "automation_create",
+            json!({
+                "name": "watch baseline",
+                "when": {"kind": "watch", "command": watch_command, "every_seconds": 300},
+                "prompt": "tell me what changed",
+            }),
+        ),
+        provider_text_reply("created"),
+    ])
+    .await;
+    add_test_provider(&mut socket, provider).await;
+
+    let created = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Watcher".to_owned(),
+            computer: Some(BotComputer::Hosted),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let computer: Id = serde_json::from_value(created["bot"]["computer"].clone()).unwrap();
+    let created_worker = wait_for_create(&calls, computer).await;
+    let worker_token = created_worker
+        .body
+        .expect("the worker create carries a body")["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let sent = command(
+        &mut socket,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "watch the baseline".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+    wait_for_run(&mut socket, run, "succeeded").await;
+    // Recording the Automation never touches the machine, so the Worker stays
+    // asleep.
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "a textual Automation run woke the Worker"
+    );
+
+    let works = command(
+        &mut socket,
+        CommandCall::StandingWorkList { bot: Some(bot) },
+    )
+    .await;
+    let work_row = works
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["trigger"]["kind"] == json!("watch"))
+        })
+        .expect("the Watcher was recorded");
+    let work: Id = serde_json::from_value(work_row["work"].clone()).unwrap();
+
+    // A manual check needs the machine; the quiet Run's first Action is what
+    // wakes the asleep Worker.
+    let checking = command(&mut socket, CommandCall::StandingWorkRun { work }).await;
+    assert_eq!(checking["status"], "checking", "{checking}");
+    let check_run: Id = serde_json::from_value(checking["run"].clone()).unwrap();
+    wait_for_actions(&calls, computer, "start", 1).await;
+
+    let mut device = connect_worker_channel(&running, &worker_token, computer).await;
+    assert!(matches!(
+        next_device_frame(&mut device).await,
+        neha_computer::channel::HostFrame::Welcome
+    ));
+    let (action, wire_action) = wait_for_device_action(&mut device).await;
+    assert_eq!(
+        wire_action,
+        neha_computer::channel::WireAction::Shell {
+            command: watch_command.to_owned()
+        }
+    );
+    reply_shell(&mut device, action, "baseline").await;
+
+    // The check settles as `checked`: unchanged output starts no Model turn.
+    wait_for_run(&mut socket, check_run, "succeeded").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let firing = loop {
+        let history = command(
+            &mut socket,
+            CommandCall::StandingWorkHistory {
+                work,
+                limit: Some(10),
+            },
+        )
+        .await;
+        if let Some(first) = history.as_array().and_then(|rows| rows.first()) {
+            break first.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the manual Watcher check recorded no firing"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(firing["outcome"]["kind"], "checked", "{firing}");
+    assert_eq!(firing["outcome"]["run"], json!(check_run), "{firing}");
+
+    device.close(None).await.ok();
+    _provider_task.abort();
+    running.shutdown().await;
+}
+
+/// A transfer whose destination is an asleep Hosted Home binds the Home on the
+/// destination write: the Worker is woken then, and the delivery carries a
+/// one-shot narrow access frame rather than the Home run's access.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_wakes_a_sleeping_hosted_destination_with_a_narrow_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    );
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+
+    // The source is a paired Local machine the Bot may use beside its Home.
+    let (source, mut source_device) = pair_local_computer(&running, &mut socket).await;
+    let source_bytes = b"lazy wake payload";
+    let from_path = "notes/source.txt";
+    let to_path = "reports/destination.txt";
+    let (provider, _provider_task) = fake_scripted_provider(vec![
+        provider_tool_reply(
+            "transfer_file",
+            json!({
+                "from_computer": source.to_string(),
+                "from_path": from_path,
+                "to_path": to_path,
+            }),
+        ),
+        provider_text_reply("done"),
+    ])
+    .await;
+    add_test_provider(&mut socket, provider).await;
+
+    let created = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Courier".to_owned(),
+            computer: Some(BotComputer::Hosted),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let computer: Id = serde_json::from_value(created["bot"]["computer"].clone()).unwrap();
+    let created_worker = wait_for_create(&calls, computer).await;
+    let worker_token = created_worker
+        .body
+        .expect("the worker create carries a body")["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let granted = command(
+        &mut socket,
+        CommandCall::ComputerGrantAdd {
+            computer: source,
+            bot,
+        },
+    )
+    .await;
+    assert_eq!(granted["bot"], json!(bot), "{granted}");
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "granting the Local Computer woke the Home Worker"
+    );
+
+    let sent = command(
+        &mut socket,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "copy the notes home".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+
+    // A copy between two filesystems always asks; the answer resumes the same
+    // tool call.
+    decide_run_approval(&mut socket, chat, run).await;
+
+    // The source Local machine supplies the bytes first.
+    let (read_id, read_path) = wait_for_device_read(&mut source_device).await;
+    assert_eq!(read_path, from_path);
+    let bytes = neha_computer::channel::DeviceFrame::Bytes {
+        id: read_id,
+        bytes: URL_SAFE_NO_PAD.encode(source_bytes),
+    };
+    source_device
+        .send(Message::Text(serde_json::to_string(&bytes).unwrap().into()))
+        .await
+        .unwrap();
+
+    // The asleep Home is woken only now, for the destination write.
+    wait_for_actions(&calls, computer, "start", 1).await;
+    let mut device = connect_worker_channel(&running, &worker_token, computer).await;
+    assert!(matches!(
+        next_device_frame(&mut device).await,
+        neha_computer::channel::HostFrame::Welcome
+    ));
+    let (write_id, path, written, access) = wait_for_device_write(&mut device).await;
+    assert_eq!(path, to_path);
+    assert_eq!(
+        URL_SAFE_NO_PAD.decode(&written).unwrap(),
+        source_bytes,
+        "the destination received different bytes"
+    );
+    // The relative destination stays inside the Bot's Workspace, which the
+    // daemon already allows, so the one-shot frame carries no folder roots.
+    // A Hosted Computer refuses file-access grants and transfer_file's own
+    // write fence refuses an absolute destination there before any frame is
+    // sent, so the parent-directory root branch belongs to a Local
+    // destination. What this frame must prove here is that the transfer never
+    // hands the destination the Home run's full access.
+    assert!(!access.full_access, "the delivery widened the destination");
+    assert!(
+        access.write_roots.is_empty(),
+        "the delivery granted extra write roots: {:?}",
+        access.write_roots
+    );
+    assert!(
+        access.read_roots.is_empty(),
+        "the delivery granted extra read roots: {:?}",
+        access.read_roots
+    );
+    reply_succeeded(&mut device, write_id, "").await;
+
+    let shown = wait_for_run(&mut socket, run, "succeeded").await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+
+    device.close(None).await.ok();
+    source_device.close(None).await.ok();
+    _provider_task.abort();
     running.shutdown().await;
 }

@@ -176,6 +176,9 @@ pub(crate) async fn resume_run(
         )
         .await;
         super::execution::offer_subagent_tools(&mut offered, run.subagent, run.origin);
+        // A resumed step can name a granted Computer or transfer_file; the
+        // first turn offered those, and the replay must offer the same set.
+        super::execution::offer_multi_computer_tools(&mut offered, state, &pending);
         restore_loaded_mcp_tools(state, run.id, &offered.mcp, &mut offered.tools);
         // The Model adapter decides whether a replayed picture may reach the
         // Provider, for live and recovered results alike.
@@ -260,6 +263,9 @@ pub(crate) async fn resume_run(
     )
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);
+    if let Ok(pending) = pending.as_ref() {
+        super::execution::offer_multi_computer_tools(&mut recovered_offered, state, pending);
+    }
     restore_loaded_mcp_tools(
         state,
         run.id,

@@ -433,6 +433,7 @@ impl RemoteRuntime {
             once_grant: std::sync::Mutex::new(None),
             once_read_grant: std::sync::Mutex::new(None),
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
+            secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             picture: std::sync::Mutex::new(None),
         }
     }
