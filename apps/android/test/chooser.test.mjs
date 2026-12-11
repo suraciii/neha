@@ -277,6 +277,10 @@ test("a refused scanned address stays editable and shows the native message", as
 
   const address = chooser.element("address");
   assert.equal(address.value, "http://pc.ts.net/connect?pair=abc");
+  assert.equal(address.disabled, false);
+  assert.equal(chooser.element("submit").disabled, false);
+  assert.equal(chooser.element("submit").textContent, "Continue");
+  assert.equal(chooser.element("scan").disabled, false);
   assert.equal(chooser.element("error").hidden, false);
   assert.match(chooser.element("error").textContent, /must use https/);
 });
@@ -357,7 +361,7 @@ test("a synchronous scan failure releases the form lock", async () => {
   assert.match(chooser.element("error").textContent, /scanner is unavailable/);
 });
 
-test("a pending successful scan unlocks the form and still connects", async () => {
+test("a pending successful scan keeps the form busy while connecting", async () => {
   const chooser = openChooser(undefined);
   await settle();
   let finishScan;
@@ -376,11 +380,13 @@ test("a pending successful scan unlocks the form and still connects", async () =
   finishScan({ value: "https://pc.ts.net/connect?pair=abc" });
   await settle();
 
-  // The connect flow still runs after the lock is released.
+  // A successful connect hands off to the Space WebView; the form stays busy
+  // instead of re-enabling buttons beside a stale "Connecting…" label.
   assert.deepEqual(chooser.connectCalls, ["https://pc.ts.net/connect?pair=abc"]);
   assert.equal(chooser.element("address").value, "https://pc.ts.net/connect?pair=abc");
-  assert.equal(chooser.element("scan").disabled, false);
-  assert.equal(chooser.element("submit").disabled, false);
-  assert.equal(chooser.element("address").disabled, false);
-  assert.equal(chooser.element("cancel").disabled, false);
+  assert.equal(chooser.element("submit").textContent, "Connecting…");
+  assert.equal(chooser.element("scan").disabled, true);
+  assert.equal(chooser.element("submit").disabled, true);
+  assert.equal(chooser.element("address").disabled, true);
+  assert.equal(chooser.element("cancel").disabled, true);
 });

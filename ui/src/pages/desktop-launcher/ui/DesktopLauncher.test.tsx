@@ -919,4 +919,57 @@ describe("DesktopLauncher", () => {
     await waitFor(() => expect(view.getByText("Saved.")).toBeTruthy());
     expect(view.queryByText("Applied; the Local Space is restarting.")).toBeNull();
   });
+
+  it("preserves a draft Enable switch when an unrelated shell preference changes", async () => {
+    const shell = remoteBridges({ enabled: false, quitOnClose: false });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    const toggle = () =>
+      view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
+    await waitFor(() => expect(toggle().checked).toBe(false));
+
+    // User turns the switch on in draft and starts typing a URL.
+    flush(() => fireEvent.click(toggle()));
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_origin"), {
+        target: { value: "https://draft.example" },
+      }),
+    );
+    expect(toggle().checked).toBe(true);
+
+    // Toggling Quit when window closes pushes an updated view whose saved
+    // enabled state is still false; the unsaved Enable toggle must stay on.
+    flush(() => shell.push({ ...shell.current, quitOnClose: true }));
+    await waitFor(() =>
+      expect(
+        view.getByText("Keep the Neha window open while a phone uses the Space."),
+      ).toBeTruthy(),
+    );
+    expect(toggle().checked).toBe(true);
+    expect(remoteField(view, "remote_access_origin").value).toBe("https://draft.example");
+  });
+
+  it("turns off the Enable switch when the shell disables Remote Access while the form is dirty", async () => {
+    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    const toggle = () =>
+      view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
+    await waitFor(() => expect(toggle().checked).toBe(true));
+
+    // User has an unsaved edit to the external origin.
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_origin"), {
+        target: { value: "https://draft.example" },
+      }),
+    );
+
+    // Clicking "Turn off Remote Access" in the native menu changes the saved
+    // enabled state from true to false; the switch must follow while keeping
+    // the unsaved URL draft.
+    flush(() => shell.push({ ...shell.current, enabled: false }));
+    await waitFor(() => expect(toggle().checked).toBe(false));
+    flush(() => fireEvent.click(toggle()));
+    expect(remoteField(view, "remote_access_origin").value).toBe("https://draft.example");
+  });
 });

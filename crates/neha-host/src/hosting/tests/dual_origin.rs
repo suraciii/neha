@@ -1961,3 +1961,44 @@ async fn a_failed_pair_decision_write_leaves_the_request_for_a_retry() {
         "the retry settles the dialog instead of reporting expired"
     );
 }
+
+#[tokio::test]
+async fn a_malformed_or_oversized_pair_nonce_is_dropped_before_storage() {
+    let fixture = DualFixture::start().await;
+    let local_cookie = fixture.set_up().await;
+    let oversized = "x".repeat(4096);
+    let start = fixture
+        .external(
+            reqwest::Method::POST,
+            "/api/host/connect/start",
+            None,
+            Some(json!({"pair": oversized})),
+        )
+        .await;
+    let start = expect_ok(start).await;
+    let started: Value = start.json().await.expect("the started request");
+    let device = started["device"].as_str().expect("a device");
+    let raw = fixture
+        ._running
+        .hosting
+        .cp
+        .auth_state
+        .get("hosting-connect-device", device)
+        .await
+        .expect("the connect state")
+        .expect("a stored device");
+    let stored: Value = serde_json::from_slice(&raw).expect("valid JSON");
+    assert!(
+        stored["pair_nonce"].is_null(),
+        "malformed pair nonces must never be stored in transient state"
+    );
+    let bad_poll = fixture
+        .local(
+            reqwest::Method::GET,
+            "/api/host/connect/pair/not-a-valid-nonce",
+            Some(&local_cookie),
+            None,
+        )
+        .await;
+    assert_eq!(bad_poll.status(), StatusCode::NOT_FOUND);
+}
