@@ -158,6 +158,10 @@ impl EventKind {
             // reader that does not know it skips the report and keeps the
             // installation it already read.
             Self::RunPlanned | Self::PluginReported => EventClass::Presentation,
+            // A preconfigured sign-in client changes only how a person signs
+            // in: a reader that does not know it offers dynamic registration
+            // and reads on, and it grants no access by itself.
+            Self::McpOAuthClientSet | Self::McpOAuthClientCleared => EventClass::Presentation,
             // A Vault event decides nothing about access or work on its own:
             // a reader that does not know it shows no card and reads on.
             Self::VaultRequested
@@ -216,8 +220,6 @@ impl EventKind {
             | Self::McpServerAdded
             | Self::McpServerUpdated
             | Self::McpServerRemoved
-            | Self::McpOAuthClientSet
-            | Self::McpOAuthClientCleared
             | Self::BotMcpEnabled
             | Self::BotMcpDisabled
             | Self::PluginInstalled

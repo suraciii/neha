@@ -76,6 +76,8 @@ Neha uses the Space's client first, the Operator's client second, and dynamic cl
 
 The Plugins view shows the exact Redirect URI to register at the provider. A stored client secret is never shown again.
 
+Changing or clearing a configured client asks everyone who signed in through it to sign in again.
+
 ## Installing and previewing
 
 An Admin installs a Plugin from the built-in Plugin index, a configured Plugin index, an allowed repository, or an allowed Linux directory.

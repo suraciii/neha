@@ -50,7 +50,9 @@ A credential slot that does not decode is corrupt. An MCP call that selects it M
 
 ## Scrub
 
-The Space scrubs every recorded result, Card, `ui://` document, error, and `app_context` entry in one pass through one Vault-owned secret set. It covers Vault values, the Run token, MCP credentials, and Provider keys in scope. An MCP credential covers a static token, an OAuth access token, a refresh token, and a preconfigured client secret.
+The Space scrubs every recorded result, Card, `ui://` document, error, and `app_context` entry in one pass through one Vault-owned secret set. It covers Vault values, the Run token, MCP credentials, and Provider keys in scope.
+
+An MCP credential covers a static token, an OAuth access token, a refresh token, and a preconfigured client secret. A static token and an OAuth envelope occupy different rows, so a reader that predates the envelope finds no credential instead of sending it.
 
 Each matched span becomes `[redacted]`: the plain value always, and encoded forms when the value is at least 6 bytes. Encoded forms cover standard and URL-safe base64 across all three byte-alignment phases, case-insensitive percent-encoding, and JSON-escaped spellings.
 

@@ -476,6 +476,16 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
         Some("token-1"),
         "an Admin's Space sign-in stores the Space's credential"
     );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
+        None,
+        "the OAuth envelope stays out of the row an earlier release reads"
+    );
     let events = running
         .test_fields()
         .store

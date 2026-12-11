@@ -88,6 +88,9 @@ server URL, then dynamic registration. A public client needs no
 otherwise. A provider that rejects the RFC 8707 `resource` parameter can turn
 it off with `send_resource = false` on its entry.
 
+Changing or clearing the client drops every stored OAuth credential for the
+server, so each person signs in again.
+
 Some providers accept dynamic registration only for loopback redirect URIs.
 A Local Space serves the browser callback on a loopback address, so its sign-in
 works without configuration. A Space served from a public HTTPS address needs a

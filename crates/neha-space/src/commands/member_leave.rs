@@ -354,15 +354,15 @@ async fn remove_account_inner(
         .iter()
         .map(|server| server.server)
         .collect::<Vec<_>>();
-    let secret_writes = servers
-        .into_iter()
-        .map(|server_id| {
+    let mut secret_writes = Vec::new();
+    for server_id in servers {
+        secret_writes.extend(
             context
                 .secrets
-                .delete_mcp_credential_write(server_id, Some(account.id))
-                .map_err(|_| ApiError::internal("an MCP credential slot could not be removed"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+                .delete_mcp_credential_writes(server_id, Some(account.id))
+                .map_err(|_| ApiError::internal("an MCP credential slot could not be removed"))?,
+        );
+    }
 
     let draft = EventDraft::new(
         EventKind::UserRemoved,

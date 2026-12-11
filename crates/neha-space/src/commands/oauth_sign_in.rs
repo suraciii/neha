@@ -448,9 +448,9 @@ pub(crate) async fn complete_sign_in(
         auth_method: pending.plan.auth_method,
         refresh_failed: false,
     });
-    let secret_write = writes
+    let secret_writes = writes
         .secrets
-        .seal_mcp_credential_write(server_id, user, &credential.encode())
+        .seal_oauth_mcp_credential_writes(server_id, user, &credential)
         .map_err(|_| "the Space cannot store the credential".to_owned())?;
     let Some(draft) = (match pending.server {
         Some(_) => Some(mcp_sign_in_updated(server_id, pending.account, scope)),
@@ -460,7 +460,7 @@ pub(crate) async fn complete_sign_in(
     }) else {
         return Err("the sign-in named no MCP server".to_owned());
     };
-    match record_sign_in(writes.store, vec![draft], vec![secret_write]).await {
+    match record_sign_in(writes.store, vec![draft], secret_writes).await {
         Ok(events) => {
             writes.mcp_tools.invalidate();
             Ok((server_id, events))

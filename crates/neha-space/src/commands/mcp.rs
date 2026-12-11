@@ -738,9 +738,9 @@ pub(super) async fn mcp_add(
                 "an MCP credential holds only the characters a bearer token takes",
             ));
         }
-        let secret_write = context
+        let secret_writes = context
             .secrets
-            .seal_mcp_credential_write(existing.server, user, &credential)
+            .seal_static_mcp_credential_writes(existing.server, user, &credential)
             .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
         let connected = mcp_view_reachable(context, &existing, &credential).await;
         let draft = EventDraft::new(
@@ -780,7 +780,7 @@ pub(super) async fn mcp_add(
             fingerprint,
             vec![draft],
             Some(result.clone()),
-            vec![secret_write],
+            secret_writes,
         )
         .await?;
         if appended.existing {
@@ -818,12 +818,10 @@ pub(super) async fn mcp_add(
         neha::record::McpScope::User => Some(account.id),
     };
     let secret_writes = match &arguments.credential {
-        Some(credential) => vec![
-            context
-                .secrets
-                .seal_mcp_credential_write(server, user, credential)
-                .map_err(|_| ApiError::internal("cannot store the MCP credential"))?,
-        ],
+        Some(credential) => context
+            .secrets
+            .seal_static_mcp_credential_writes(server, user, credential)
+            .map_err(|_| ApiError::internal("cannot store the MCP credential"))?,
         None => Vec::new(),
     };
     let connection = mcp_reachable(
@@ -956,9 +954,9 @@ async fn mcp_attach_space_credential(
     // The Space's slot: a package's server belongs to the Space, and this
     // command writes only the credential the Admin gives it.
     let user = None;
-    let secret_write = context
+    let secret_writes = context
         .secrets
-        .seal_mcp_credential_write(existing.server, user, &credential)
+        .seal_static_mcp_credential_writes(existing.server, user, &credential)
         .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
     let connected = mcp_view_reachable(context, &existing, &credential).await;
     let draft = EventDraft::new(
@@ -991,7 +989,7 @@ async fn mcp_attach_space_credential(
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        vec![secret_write],
+        secret_writes,
     )
     .await?;
     if appended.existing {
@@ -1018,14 +1016,14 @@ async fn mcp_reader_credential_kind(
     reader: Id,
 ) -> Result<&'static str, ApiError> {
     let personal = secrets
-        .mcp_credential(server, Some(reader))
+        .has_mcp_credential(server, Some(reader))
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
     let space = secrets
-        .mcp_credential(server, None)
+        .has_mcp_credential(server, None)
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-    let kind = match (personal.is_some(), space.is_some()) {
+    let kind = match (personal, space) {
         (true, true) => "space-and-user",
         (true, false) => "user",
         (false, true) => "space",
@@ -1106,7 +1104,9 @@ async fn mcp_reader_connection(
                     }
                     // A live token the server refused may be revoked before
                     // its recorded expiry: refresh once and retry once.
-                    Err(crate::mcp::McpError::NotConnected { .. }) if resolved.is_oauth() => {
+                    Err(crate::mcp::McpError::NotConnected { status: 401 })
+                        if resolved.is_oauth() =>
+                    {
                         match refresh_after_rejection(
                             context.secrets,
                             context.oauth,
@@ -1114,6 +1114,7 @@ async fn mcp_reader_connection(
                             reader,
                             context.config.policy.security,
                             &context.config.mcp.oauth_clients,
+                            &resolved,
                         )
                         .await
                         {
@@ -1309,9 +1310,9 @@ pub(super) async fn mcp_connect(
         ));
     }
     let user = Some(account.id);
-    let secret_write = context
+    let secret_writes = context
         .secrets
-        .seal_mcp_credential_write(server, user, &credential)
+        .seal_static_mcp_credential_writes(server, user, &credential)
         .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
     // A credential that is present but refused is not connected; the answer
     // says what a call would find, the same way `mcp_list` does.
@@ -1348,7 +1349,7 @@ pub(super) async fn mcp_connect(
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        vec![secret_write],
+        secret_writes,
     )
     .await?;
     if appended.existing {

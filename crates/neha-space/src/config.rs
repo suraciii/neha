@@ -79,7 +79,7 @@ pub struct McpConfig {
 }
 
 /// One OAuth client an Operator preconfigured for a remote MCP server.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OAuthClientConfig {
     /// The exact MCP server URL the client belongs to.
     pub url: String,
@@ -97,6 +97,26 @@ pub struct OAuthClientConfig {
     /// for a provider known to reject the parameter, and defaults to true so
     /// security never depends on an operator remembering it.
     pub send_resource: bool,
+}
+
+impl std::fmt::Debug for OAuthClientConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A configuration printed for a log must not print its secret: the
+        // deployment's environment variable is the only place the value lives
+        // outside the token request.
+        formatter
+            .debug_struct("OAuthClientConfig")
+            .field("url", &self.url)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("auth_method", &self.auth_method)
+            .field("scopes", &self.scopes)
+            .field("send_resource", &self.send_resource)
+            .finish()
+    }
 }
 
 impl OAuthClientConfig {

@@ -1,11 +1,11 @@
 use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotUpdate,
-    COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpAdd, McpAppCall,
-    McpAppResource, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
-    PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
-    SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
-    ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret,
-    VaultSet, VaultUpdate, event_capability,
+    COMPACTION_CAPABILITY, ClientFrame, CommandCall, MCP_OAUTH_CLIENT_CAPABILITY,
+    MEMORY_CAPABILITY, McpAdd, McpAppCall, McpAppResource, McpSignInStart, MessageSend, ModelSpec,
+    PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect,
+    ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking,
+    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
+    VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
@@ -1577,4 +1577,18 @@ fn a_message_send_result_ignores_fields_a_later_release_adds() {
     .expect("a later release's MessageSendResult field is ignored");
 
     assert!(result.targets.is_empty());
+}
+
+#[test]
+fn a_preconfigured_oauth_client_event_needs_its_capability() {
+    for kind in [
+        EventKind::McpOAuthClientSet,
+        EventKind::McpOAuthClientCleared,
+    ] {
+        assert_eq!(
+            event_capability(kind),
+            Some(MCP_OAUTH_CLIENT_CAPABILITY),
+            "an older reader never receives a kind it cannot decode"
+        );
+    }
 }

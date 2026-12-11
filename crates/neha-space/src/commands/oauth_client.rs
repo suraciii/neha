@@ -36,7 +36,12 @@ const AUTH_METADATA_UNAVAILABLE: &str = "the MCP server's authorization metadata
 /// The Admin configures the Space's servers; a personal server belongs to its
 /// connector, who configures its client alone.
 fn may_configure(account: &Account, server: &crate::state::McpServerView) -> bool {
-    account.is_admin || (server.scope == McpScope::User && server.user == Some(account.id))
+    match server.scope {
+        McpScope::Space => account.is_admin,
+        // The Admin is not special for a personal server: its owner alone
+        // configures its client, matching who may read and sign in to it.
+        McpScope::User => server.user == Some(account.id),
+    }
 }
 
 /// Whether one account may read one server's OAuth client metadata.
@@ -152,18 +157,29 @@ pub(super) async fn mcp_oauth_client_set(
     } else {
         OAuthTokenAuthMethod::None
     };
-    let secret_write = match &client_secret {
-        Some(secret) => context
-            .secrets
-            .seal_mcp_oauth_client_write(server, secret)
-            .map_err(|_| ApiError::internal("cannot seal the OAuth client secret"))?,
+    let mut secret_writes = match &client_secret {
+        Some(secret) => vec![
+            context
+                .secrets
+                .seal_mcp_oauth_client_write(server, secret)
+                .map_err(|_| ApiError::internal("cannot seal the OAuth client secret"))?,
+        ],
         // A public client keeps no secret; the slot is cleared with the event
         // that says so, or an older secret would outlive its configuration.
-        None => context
-            .secrets
-            .delete_mcp_oauth_client_write(server)
-            .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
+        None => vec![
+            context
+                .secrets
+                .delete_mcp_oauth_client_write(server)
+                .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
+        ],
     };
+    // Tokens issued to the previous client do not authorise the new one.
+    secret_writes.push(
+        context
+            .secrets
+            .delete_mcp_oauth_credentials_write(server)
+            .map_err(|_| ApiError::internal("cannot drop the previous OAuth credentials"))?,
+    );
     let draft = EventDraft::new(
         EventKind::McpOAuthClientSet,
         Author::User(account.id),
@@ -196,7 +212,7 @@ pub(super) async fn mcp_oauth_client_set(
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        vec![secret_write],
+        secret_writes,
     )
     .await?;
     if appended.existing {
@@ -245,10 +261,17 @@ pub(super) async fn mcp_oauth_client_clear(
             "only the Admin, or the owner of a personal server, configures its OAuth client",
         ));
     }
-    let secret_write = context
-        .secrets
-        .delete_mcp_oauth_client_write(server)
-        .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?;
+    let secret_writes = vec![
+        context
+            .secrets
+            .delete_mcp_oauth_client_write(server)
+            .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
+        // Every envelope was issued to the client this command removes.
+        context
+            .secrets
+            .delete_mcp_oauth_credentials_write(server)
+            .map_err(|_| ApiError::internal("cannot drop the stored OAuth credentials"))?,
+    ];
     let draft = EventDraft::new(
         EventKind::McpOAuthClientCleared,
         Author::User(account.id),
@@ -277,7 +300,7 @@ pub(super) async fn mcp_oauth_client_clear(
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        vec![secret_write],
+        secret_writes,
     )
     .await?;
     if appended.existing {
@@ -406,7 +429,8 @@ mod tests {
 
         let personal = server(McpScope::User, Some(member.id));
         assert!(may_configure(&member, &personal));
-        assert!(may_configure(&admin, &personal));
+        // The Admin is not special for another account's personal server.
+        assert!(!may_configure(&admin, &personal));
         let other = server(McpScope::User, Some(Id::new()));
         assert!(!may_configure(&member, &other));
         // A personal server is invisible to anyone but its owner.

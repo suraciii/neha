@@ -198,7 +198,9 @@ A call finds the server's credential by the server's id: the Acting User's when 
 
 For an HTTP server with neither credential, Neha sends the handshake without one. A successful handshake marks the server connected and needs no Vault entry.
 
-An OAuth credential is one versioned envelope in the same `mcp:{server}:{scope}` slot as a static bearer token. A stored value that begins with `{` MUST decode as version 1, and every other value is a static token.
+An OAuth credential is one versioned envelope in its own `mcp:{server}:oauth-token-{scope}` row. A static bearer token stays in the row every earlier release reads, so an earlier reader finds no credential for an OAuth server instead of forwarding the envelope as a bearer.
+
+A stored envelope MUST decode as version 1, and a row written for a static token holds no envelope.
 
 Neha reports HTTP 401 or 403 as `auth_required`. Network and protocol failures use fixed safe reasons that omit URLs, headers, and credentials.
 
@@ -212,13 +214,15 @@ The Space MUST derive the scope before it registers a client: a preconfigured cl
 
 A dynamic registration MUST name the derived scope and MUST use no client authentication. The registration cache key MUST include the scope.
 
-A preconfigured client that carries a secret is confidential. It MUST authenticate with `client_secret_basic` or `client_secret_post`, and the secret MUST stay in the `mcp:{server}:oauth-client` Vault slot.
+A preconfigured client that carries a secret is confidential. It MUST authenticate with `client_secret_basic` or `client_secret_post`, and the secret MUST stay in the `mcp:{server}:oauth-client` Vault slot. A change or removal of the client MUST delete every stored envelope for that server, because the tokens were issued to the old client.
 
 The Space resolves a client in this order: the Space's client, the Deployment's client for the same URL, dynamic registration. A server with no usable client MUST fail with a fixed reason that tells an Admin to configure one.
 
+An issuer comparison MUST be exact except for one origin-level trailing slash, the spelling Google publishes. Any path difference MUST name another issuer.
+
 An authorization endpoint and a token endpoint MUST satisfy the same transport policy as the MCP server.
 
-A refresh MUST be single-flight per server and credential scope. A rotated refresh token MUST replace the stored one atomically, and an answer without one MUST keep the previous value.
+A refresh MUST be single-flight per server and credential scope. A rotated refresh token MUST replace the stored one only while its row still holds the value the refresh read, so a concurrent sign-in, replacement, or removal wins. An answer without a refresh token MUST keep the previous value.
 
 `invalid_grant` and `unauthorized_client` MUST mark the credential failed. Later calls MUST report `auth_required` without another token request until a sign-in replaces the credential.
 
@@ -232,6 +236,8 @@ An installed Plugin holds no Record. Its calls enter the Record as Actions, and 
 | --- | --- |
 | `neha.mcp.server.added`, `neha.mcp.server.updated`, `neha.mcp.server.removed` | An MCP server, its scope, and the Account that connected it |
 | `neha.mcp.oauth_client.set`, `neha.mcp.oauth_client.cleared` | The Space's OAuth client for an MCP server, with its public metadata and never its secret |
+
+The two OAuth client kinds are Presentation events admitted by the `mcp_oauth_client` capability. A reader that does not name it reads on without the configuration and never stops on an unknown authority kind.
 | `neha.plugin.installed`, `neha.plugin.updated`, `neha.plugin.removed` | A Plugin, its version, digest, commit, and components |
 | `neha.plugin.reported` | The parts one install skipped, one line each |
 | `neha.plugin.enabled`, `neha.plugin.disabled` | Whether the Space offers a Plugin |

@@ -59,7 +59,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const connectable = (server: McpServer) =>
     server.scope === "space" || server.by === props.accountId;
   const http = (server: McpServer) => server.transport !== "stdio" && server.url !== null;
-  const oauthSettings = (server: McpServer) => props.isAdmin && http(server);
+  // The Admin configures Space servers; a personal server's owner configures
+  // its client, matching the command's authority.
+  const oauthSettings = (server: McpServer) =>
+    (props.isAdmin || (server.scope === "user" && server.by === props.accountId)) && http(server);
   // A sign-in can only start when discovery registers the client or an Admin
   // configured one. Until the settings are read the hint stays away.
   const needsClient = (server: string) => {

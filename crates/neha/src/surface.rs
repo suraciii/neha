@@ -161,6 +161,13 @@ pub const PRESENCE_CAPABILITY: &str = "presence";
 /// The capability a caller names to read Standing Work events.
 pub const STANDING_WORK_CAPABILITY: &str = "standing_work";
 
+/// The capability a caller names to receive preconfigured MCP OAuth clients.
+///
+/// The kinds are Presentation events: an older reader that never names the
+/// capability reads on without them, and its record replay never stops on a
+/// kind it cannot decode.
+pub const MCP_OAUTH_CLIENT_CAPABILITY: &str = "mcp_oauth_client";
+
 /// The capability the Space advertises for subscriptions that start at the
 /// current end of the record.
 pub const SUBSCRIBE_TAIL_CAPABILITY: &str = "subscribe_tail";
@@ -211,6 +218,8 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
             Some(EXPIRY_CAPABILITY)
         }
+        crate::record::EventKind::McpOAuthClientSet
+        | crate::record::EventKind::McpOAuthClientCleared => Some(MCP_OAUTH_CLIENT_CAPABILITY),
         crate::record::EventKind::StandingWorkAdded
         | crate::record::EventKind::StandingWorkUpdated
         | crate::record::EventKind::StandingWorkRemoved

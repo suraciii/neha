@@ -202,8 +202,13 @@ impl RedactingRuntime<'_> {
                     Ok(result) => result,
                     // A token the server refused before its recorded expiry may
                     // be revoked: refresh once and retry the call once.
-                    Err(crate::mcp::McpError::NotConnected { .. }) if credential.is_oauth() => {
-                        credential = match self.mcp_refresh_credential(server.server).await {
+                    Err(crate::mcp::McpError::NotConnected { status: 401 })
+                        if credential.is_oauth() =>
+                    {
+                        credential = match self
+                            .mcp_refresh_credential(server.server, &credential)
+                            .await
+                        {
                             Ok(refreshed) => refreshed,
                             Err(_) => {
                                 return ActionResult::failed(format!(
@@ -414,6 +419,7 @@ impl RedactingRuntime<'_> {
     async fn mcp_refresh_credential(
         &self,
         server: Id,
+        stale: &ResolvedMcpCredential,
     ) -> Result<ResolvedMcpCredential, McpCredentialError> {
         let plane = self.plane.as_ref().ok_or(McpCredentialError::Failed)?;
         let secrets = self.secrets.ok_or(McpCredentialError::Failed)?;
@@ -424,6 +430,7 @@ impl RedactingRuntime<'_> {
             self.acting,
             self.security(),
             &plane.config.mcp.oauth_clients,
+            stale,
         )
         .await
     }

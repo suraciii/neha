@@ -750,14 +750,14 @@ async fn a_pending_legacy_import_freezes_mcp_credential_paths() {
         space
             .plane
             .secrets
-            .seal_mcp_credential_write(server, Some(user), "token"),
+            .seal_static_mcp_credential_writes(server, Some(user), "token"),
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
     assert!(matches!(
         space
             .plane
             .secrets
-            .delete_mcp_credential_write(server, Some(user)),
+            .delete_mcp_credential_writes(server, Some(user)),
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
     assert!(matches!(
@@ -5380,13 +5380,32 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
         .connect_server(owner.id, "broken", "https://broken.example/mcp")
         .await;
     let mcp_cred = "mcp/cred+alpha-77";
+    let mcp_refresh = "mcp/refresh+alpha-78";
     let vault_secret = "vault/secret+beta-88";
     let provider_key = "sk-provider/key+gamma-99";
 
+    // The active credential is an OAuth envelope: its access and refresh
+    // tokens must be scrubbed as values, not as the envelope's JSON text.
     space
         .plane
         .secrets
-        .store_mcp_credential(server_ok, Some(owner.id), mcp_cred)
+        .store_stored_mcp_credential(
+            server_ok,
+            Some(owner.id),
+            &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
+                v: 1,
+                access_token: mcp_cred.to_owned(),
+                refresh_token: Some(mcp_refresh.to_owned()),
+                expires_at: None,
+                token_endpoint: "https://auth.example/token".to_owned(),
+                client_id: "client".to_owned(),
+                resource: "https://docs.example/mcp".to_owned(),
+                send_resource: true,
+                scope: None,
+                auth_method: neha::record::OAuthTokenAuthMethod::None,
+                refresh_failed: false,
+            }),
+        )
         .await
         .unwrap();
     // Corrupt the credential ciphertext for `server_corrupt` directly in SQLite.
@@ -5595,7 +5614,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
                 AppContextEntry {
                     message: card_ok,
                     text: format!(
-                        "state plain={mcp_cred} b64={embedded_mcp} v={urlsafe_vault} p={lower_provider}"
+                        "state plain={mcp_cred} refresh={mcp_refresh} b64={embedded_mcp} v={urlsafe_vault} p={lower_provider}"
                     ),
                 },
                 AppContextEntry {
@@ -5616,6 +5635,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     let serialized_events = serde_json::to_string(&outcome.events).unwrap();
     for secret in [
         mcp_cred,
+        mcp_refresh,
         vault_secret,
         provider_key,
         &embedded_mcp,
@@ -5852,4 +5872,166 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
         "a Run offers only the tools the Model may see"
     );
     server_task.abort();
+}
+
+#[tokio::test]
+async fn an_app_retry_scrubs_the_refreshed_access_token() {
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::Response;
+    use axum::routing::post;
+    use neha::surface::McpAppResource;
+
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let app = Router::new()
+        .route(
+            "/mcp",
+            post(move |headers: HeaderMap, body: axum::body::Bytes| {
+                let log = log.clone();
+                async move {
+                    let authorization = headers
+                        .get(AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let message: serde_json::Value =
+                        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                    let method = message["method"].as_str().unwrap_or_default();
+                    log.lock()
+                        .unwrap()
+                        .push(format!("{method}:{authorization}"));
+                    if method == "notifications/initialized" {
+                        return Response::builder()
+                            .status(StatusCode::ACCEPTED)
+                            .body(Body::empty())
+                            .unwrap();
+                    }
+                    // The first bearer is refused once; the refreshed one is
+                    // accepted and echoed in the answer the app would read.
+                    if authorization != "Bearer access-2"
+                        && matches!(method, "tools/call" | "resources/read")
+                    {
+                        return Response::builder()
+                            .status(StatusCode::UNAUTHORIZED)
+                            .header(WWW_AUTHENTICATE, "Bearer")
+                            .body(Body::empty())
+                            .unwrap();
+                    }
+                    let result = match method {
+                        "initialize" => json!({
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {"tools": {}, "resources": {}},
+                            "serverInfo": {"name": "mail", "version": "1"},
+                        }),
+                        "tools/list" => json!({
+                            "tools": [{
+                                "name": "echo",
+                                "description": "Echo the token.",
+                                "inputSchema": {"type": "object"},
+                                "annotations": {"readOnlyHint": true},
+                            }],
+                        }),
+                        "tools/call" => json!({
+                            "content": [{"type": "text", "text": "token=access-2"}],
+                        }),
+                        "resources/read" => json!({
+                            "contents": [{
+                                "uri": "ui://app",
+                                "mimeType": "text/html",
+                                "text": "token=access-2",
+                            }],
+                        }),
+                        _ => json!({}),
+                    };
+                    Response::builder()
+                        .header(CONTENT_TYPE, "application/json")
+                        .header("mcp-session-id", "session-1")
+                        .body(Body::from(
+                            json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
+                                .to_string(),
+                        ))
+                        .unwrap()
+                }
+            }),
+        )
+        .route(
+            "/token",
+            post(|| async {
+                axum::Json(json!({
+                    "access_token": "access-2",
+                    "refresh_token": "refresh-2",
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let mcp_url = format!("{url}/mcp");
+    let server = space.connect_server(admin.id, "mail", &mcp_url).await;
+    space
+        .plane
+        .secrets
+        .store_stored_mcp_credential(
+            server,
+            None,
+            &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
+                v: 1,
+                access_token: "access-1".to_owned(),
+                refresh_token: Some("refresh-1".to_owned()),
+                expires_at: Some(neha::time::Timestamp::now().as_microseconds() / 1_000_000 + 3600),
+                token_endpoint: format!("{url}/token"),
+                client_id: "mock-client".to_owned(),
+                resource: mcp_url.clone(),
+                send_resource: true,
+                scope: None,
+                auth_method: neha::record::OAuthTokenAuthMethod::None,
+                refresh_failed: false,
+            }),
+        )
+        .await
+        .unwrap();
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+    let context = space.context();
+    let called = super::super::mcp_app::mcp_app_call(
+        &context,
+        &admin,
+        app_call(message, "echo", json!({}), false),
+    )
+    .await
+    .unwrap();
+    let text = called.result.to_string();
+    assert_eq!(called.result["status"], json!("ok"), "{text}");
+    assert!(
+        !text.contains("access-2"),
+        "the refreshed bearer echoed by the server must be scrubbed: {text}"
+    );
+    assert!(text.contains("[redacted]"), "{text}");
+
+    let read = super::super::mcp_app::mcp_app_resource(
+        &context,
+        &admin,
+        McpAppResource {
+            message,
+            uri: "ui://app".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    let text = read.result.to_string();
+    assert!(!text.contains("access-2"), "{text}");
+    assert!(text.contains("[redacted]"), "{text}");
+
+    task.abort();
 }

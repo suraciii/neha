@@ -2253,3 +2253,27 @@ async fn the_advertisement_check_reads_only_the_well_known_document() {
         "the check reads the advertisement, not a handshake"
     );
 }
+
+#[test]
+fn only_an_origin_level_trailing_slash_is_the_same_issuer() {
+    use super::same_issuer;
+
+    // Google publishes these two spellings of one authorization server.
+    assert!(same_issuer(
+        "https://accounts.google.com",
+        "https://accounts.google.com/"
+    ));
+    // A path is part of the identifier: a tenant's slash is another server.
+    assert!(!same_issuer(
+        "https://auth.example/tenant",
+        "https://auth.example/tenant/"
+    ));
+    assert!(!same_issuer(
+        "https://auth.example/tenant//",
+        "https://auth.example/tenant"
+    ));
+    assert!(!same_issuer(
+        "https://auth.example/one",
+        "https://auth.example/two"
+    ));
+}

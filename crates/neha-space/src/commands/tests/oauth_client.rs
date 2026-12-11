@@ -441,20 +441,21 @@ async fn only_the_admin_or_a_personal_servers_owner_configures_a_client() {
         .await,
     );
     assert_eq!(refused_set.code(), ErrorCode::Forbidden);
-    // The Admin may configure a personal server too; the Admin governs the
-    // Space and every server in it.
-    set(
-        &space,
-        &admin,
-        Id::new(),
-        "admin-personal",
-        personal,
-        "client-4",
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    // The Admin governs Space servers, not another account's personal one.
+    let refused_admin = refused(
+        set(
+            &space,
+            &admin,
+            Id::new(),
+            "admin-personal",
+            personal,
+            "client-4",
+            None,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(refused_admin.code(), ErrorCode::Forbidden);
 }
 
 #[tokio::test]

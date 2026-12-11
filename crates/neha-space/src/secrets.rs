@@ -211,29 +211,82 @@ impl Secrets {
         })
     }
 
-    /// Seals one MCP server's credential into an atomic [`SecretWrite`].
-    pub fn seal_mcp_credential_write(
+    /// Seals one static MCP bearer token, and removes any OAuth credential.
+    ///
+    /// A static token and an OAuth envelope never share a live slot: the two
+    /// occupy different rows so a reader that predates the OAuth envelope
+    /// cannot mistake it for a bearer token. Writing one therefore removes the
+    /// other in the same append.
+    pub fn seal_static_mcp_credential_writes(
         &self,
         server: Id,
         user: Option<Id>,
         credential: &str,
-    ) -> Result<SecretWrite, SecretsError> {
+    ) -> Result<Vec<SecretWrite>, SecretsError> {
         self.ensure_secrets_ready()?;
         let name = mcp_name(server, user);
         let ciphertext = self.seal_named(&name, credential.as_bytes())?;
-        Ok(SecretWrite::Upsert { name, ciphertext })
+        Ok(vec![
+            SecretWrite::Upsert { name, ciphertext },
+            SecretWrite::Delete {
+                name: mcp_oauth_token_name(server, user),
+            },
+        ])
     }
 
-    /// Builds an atomic [`SecretWrite`] that deletes one MCP server's credential slot.
-    pub fn delete_mcp_credential_write(
+    /// Seals one OAuth envelope, and removes any static bearer token.
+    ///
+    /// The envelope lives in its own row, so a reader of the previous release
+    /// finds no static credential for the server and sends no request instead
+    /// of forwarding the JSON (and its refresh token) as a bearer.
+    pub fn seal_oauth_mcp_credential_writes(
         &self,
         server: Id,
         user: Option<Id>,
+        credential: &StoredMcpCredential,
+    ) -> Result<Vec<SecretWrite>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_oauth_token_name(server, user);
+        let ciphertext = self.seal_named(&name, credential.encode().as_bytes())?;
+        Ok(vec![
+            SecretWrite::Upsert { name, ciphertext },
+            SecretWrite::Delete {
+                name: mcp_name(server, user),
+            },
+        ])
+    }
+
+    /// Builds the write that drops every OAuth credential of one server.
+    ///
+    /// Changing or removing the server's preconfigured client changes the
+    /// identity its tokens were issued to, so every stored envelope for the
+    /// server must require a fresh sign-in. The prefix names only OAuth token
+    /// rows; the client secret row and the static bearer rows stay.
+    pub fn delete_mcp_oauth_credentials_write(
+        &self,
+        server: Id,
     ) -> Result<SecretWrite, SecretsError> {
         self.ensure_secrets_ready()?;
-        Ok(SecretWrite::Delete {
-            name: mcp_name(server, user),
+        Ok(SecretWrite::DeletePrefix {
+            prefix: format!("mcp:{server}:oauth-token-"),
         })
+    }
+
+    /// Builds the writes that remove both credential kinds for one slot.
+    pub fn delete_mcp_credential_writes(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<Vec<SecretWrite>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        Ok(vec![
+            SecretWrite::Delete {
+                name: mcp_name(server, user),
+            },
+            SecretWrite::Delete {
+                name: mcp_oauth_token_name(server, user),
+            },
+        ])
     }
 
     /// Builds an atomic [`SecretWrite`] that deletes every credential slot of one MCP server.
@@ -335,6 +388,9 @@ impl Secrets {
         let name = mcp_name(server, user);
         let sealed = self.seal_named(&name, credential.as_bytes())?;
         self.store.put_secret(name, sealed).await?;
+        self.store
+            .delete_secret(mcp_oauth_token_name(server, user))
+            .await?;
         Ok(())
     }
 
@@ -376,6 +432,9 @@ impl Secrets {
     ) -> Result<(), SecretsError> {
         self.ensure_secrets_ready()?;
         self.store.delete_secret(mcp_name(server, user)).await?;
+        self.store
+            .delete_secret(mcp_oauth_token_name(server, user))
+            .await?;
         Ok(())
     }
 
@@ -396,6 +455,23 @@ impl Secrets {
             .map_err(|_| SecretsError::Corrupt)
     }
 
+    /// Returns whether either credential kind holds a value for one slot.
+    pub async fn has_mcp_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<bool, SecretsError> {
+        self.ensure_secrets_ready()?;
+        if self.store.secret(&mcp_name(server, user)).await?.is_some() {
+            return Ok(true);
+        }
+        Ok(self
+            .store
+            .secret(&mcp_oauth_token_name(server, user))
+            .await?
+            .is_some())
+    }
+
     /// Opens one MCP credential slot in its versioned form.
     ///
     /// A slot that begins with `{` is the OAuth JSON envelope; every other
@@ -407,10 +483,59 @@ impl Secrets {
         server: Id,
         user: Option<Id>,
     ) -> Result<Option<StoredMcpCredential>, SecretsError> {
-        let Some(stored) = self.mcp_credential(server, user).await? else {
-            return Ok(None);
-        };
-        StoredMcpCredential::decode(&stored).map(Some)
+        Ok(self
+            .stored_mcp_credential_slot(server, user)
+            .await?
+            .map(|(credential, _)| credential))
+    }
+
+    /// Opens one MCP credential together with the ciphertext it was read from.
+    ///
+    /// A conditional write compares that ciphertext, so a rotation cannot
+    /// overwrite a concurrent sign-in, replacement, or removal.
+    pub(crate) async fn stored_mcp_credential_slot(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<Option<(StoredMcpCredential, Vec<u8>)>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        // A static token wins when both rows somehow exist: the manual attach
+        // that wrote it also removed the OAuth row, and a stale OAuth row must
+        // not override the credential a person most recently supplied.
+        for name in [mcp_name(server, user), mcp_oauth_token_name(server, user)] {
+            let Some(sealed) = self.store.secret(&name).await? else {
+                continue;
+            };
+            let plain = self.open_named(&name, &sealed)?;
+            let stored = String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)?;
+            let credential = StoredMcpCredential::decode(&stored)?;
+            // Only an OAuth envelope is ever written to that row, so a static
+            // value there is a torn or planted value, not a token to send.
+            if name == mcp_oauth_token_name(server, user)
+                && matches!(credential, StoredMcpCredential::Static(_))
+            {
+                return Err(SecretsError::Corrupt);
+            }
+            return Ok(Some((credential, sealed)));
+        }
+        Ok(None)
+    }
+
+    /// Replaces one MCP credential only while its row still holds `expected`.
+    ///
+    /// Returns `false` when another writer won: the caller then reads the
+    /// current slot and uses that credential instead of reviving a stale one.
+    pub(crate) async fn replace_stored_mcp_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+        expected: &[u8],
+        credential: &StoredMcpCredential,
+    ) -> Result<bool, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_credential_name(credential, server, user);
+        let sealed = self.seal_named(&name, credential.encode().as_bytes())?;
+        Ok(self.store.replace_secret(&name, expected, sealed).await?)
     }
 
     /// Writes one decoded MCP credential into its slot.
@@ -422,27 +547,12 @@ impl Secrets {
         credential: &StoredMcpCredential,
     ) -> Result<(), SecretsError> {
         self.ensure_secrets_ready()?;
-        let name = mcp_name(server, user);
+        let name = mcp_credential_name(credential, server, user);
         let sealed = self.seal_named(&name, credential.encode().as_bytes())?;
         self.store.put_secret(name, sealed).await?;
-        Ok(())
-    }
-
-    /// Writes one decoded MCP credential into its slot.
-    ///
-    /// The refresh engine uses this to commit a rotated token. The write is one
-    /// sealed row: a concurrent reader sees the old envelope or the new one,
-    /// never a torn value.
-    pub(crate) async fn write_stored_mcp_credential(
-        &self,
-        server: Id,
-        user: Option<Id>,
-        credential: &StoredMcpCredential,
-    ) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
-        let name = mcp_name(server, user);
-        let sealed = self.seal_named(&name, credential.encode().as_bytes())?;
-        self.store.put_secret(name, sealed).await?;
+        self.store
+            .delete_secret(other_credential_name(credential, server, user))
+            .await?;
         Ok(())
     }
 
@@ -487,8 +597,18 @@ impl Secrets {
         user: Option<Id>,
     ) -> Result<Vec<String>, SecretsError> {
         let mut values = Vec::new();
-        if let Some(stored) = self.stored_mcp_credential(server, user).await? {
-            values.extend(stored.secret_values());
+        for name in [mcp_name(server, user), mcp_oauth_token_name(server, user)] {
+            let Some(sealed) = self.store.secret(&name).await? else {
+                continue;
+            };
+            let plain = self.open_named(&name, &sealed)?;
+            let stored = String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)?;
+            match StoredMcpCredential::decode(&stored) {
+                Ok(credential) => values.extend(credential.secret_values()),
+                // A corrupt row is still a secret-shaped value; include the
+                // raw text so an answer cannot echo it.
+                Err(_) => values.push(stored),
+            }
         }
         if let Some(client_secret) = self.mcp_oauth_client_secret(server).await? {
             values.push(client_secret);
@@ -738,12 +858,40 @@ pub(crate) fn mcp_oauth_client_name(server: Id) -> String {
     format!("mcp:{server}:oauth-client")
 }
 
-/// The decoded form of one `mcp:{server}:{scope}` credential slot.
+/// The row one OAuth envelope occupies for a server and credential scope.
 ///
-/// The slot holds either the static bearer token a person pasted (the shape
-/// every record wrote before OAuth) or the versioned JSON envelope an OAuth
-/// sign-in wrote. A static token is RFC 6750 `b64token`, which never contains
-/// `{`, so the two shapes cannot be confused and no schema migration is needed.
+/// The envelope never shares the static bearer row: a reader of the previous
+/// release looks only at that row, so it finds no credential to forward instead
+/// of sending the envelope (and its refresh token) as a bearer.
+pub(crate) fn mcp_oauth_token_name(server: Id, user: Option<Id>) -> String {
+    match user {
+        Some(user) => format!("mcp:{server}:oauth-token-{user}"),
+        None => format!("mcp:{server}:oauth-token-space"),
+    }
+}
+
+/// The row one credential kind occupies.
+fn mcp_credential_name(credential: &StoredMcpCredential, server: Id, user: Option<Id>) -> String {
+    match credential {
+        StoredMcpCredential::Static(_) => mcp_name(server, user),
+        StoredMcpCredential::OAuth(_) => mcp_oauth_token_name(server, user),
+    }
+}
+
+/// The row the other credential kind occupies, so a write can remove it.
+fn other_credential_name(credential: &StoredMcpCredential, server: Id, user: Option<Id>) -> String {
+    match credential {
+        StoredMcpCredential::Static(_) => mcp_oauth_token_name(server, user),
+        StoredMcpCredential::OAuth(_) => mcp_name(server, user),
+    }
+}
+
+/// The decoded form of one MCP credential.
+///
+/// A static bearer token a person pasted lives in the row every record wrote
+/// before OAuth; the versioned JSON envelope an OAuth sign-in wrote lives in
+/// its own `oauth-token-` row so an older reader never forwards it.
+/// [`Secrets::stored_mcp_credential`] selects whichever kind this Space holds.
 #[derive(Clone, PartialEq, Eq)]
 pub enum StoredMcpCredential {
     /// A manually supplied bearer token, sent unchanged.
@@ -1487,6 +1635,115 @@ mod tests {
                 Err(SecretsError::Decrypt)
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn an_oauth_envelope_never_lands_in_the_static_bearer_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let server = Id::new();
+        let oauth = OAuthCredential {
+            v: 1,
+            access_token: "access".to_owned(),
+            refresh_token: Some("refresh".to_owned()),
+            expires_at: None,
+            token_endpoint: "https://auth.example/token".to_owned(),
+            client_id: "client".to_owned(),
+            resource: "https://mcp.example/mcp".to_owned(),
+            send_resource: true,
+            scope: None,
+            auth_method: OAuthTokenAuthMethod::None,
+            refresh_failed: false,
+        };
+        secrets
+            .store_stored_mcp_credential(server, None, &StoredMcpCredential::OAuth(oauth))
+            .await
+            .unwrap();
+        // A reader of the previous release reads only the static row. It must
+        // find no value rather than the JSON envelope.
+        assert_eq!(secrets.mcp_credential(server, None).await.unwrap(), None);
+        assert!(matches!(
+            secrets.stored_mcp_credential(server, None).await.unwrap(),
+            Some(StoredMcpCredential::OAuth(_))
+        ));
+
+        // A manual token replaces the envelope and clears its row.
+        secrets
+            .store_mcp_credential(server, None, "static")
+            .await
+            .unwrap();
+        assert_eq!(
+            secrets.mcp_credential(server, None).await.unwrap(),
+            Some("static".to_owned())
+        );
+        assert!(matches!(
+            secrets.stored_mcp_credential(server, None).await.unwrap(),
+            Some(StoredMcpCredential::Static(_))
+        ));
+        assert!(
+            secrets
+                .store
+                .secret(&super::mcp_oauth_token_name(server, None))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_conditional_credential_write_refuses_a_changed_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let server = Id::new();
+        let first = OAuthCredential {
+            v: 1,
+            access_token: "access-1".to_owned(),
+            refresh_token: Some("refresh-1".to_owned()),
+            expires_at: None,
+            token_endpoint: "https://auth.example/token".to_owned(),
+            client_id: "client".to_owned(),
+            resource: "https://mcp.example/mcp".to_owned(),
+            send_resource: true,
+            scope: None,
+            auth_method: OAuthTokenAuthMethod::None,
+            refresh_failed: false,
+        };
+        secrets
+            .store_stored_mcp_credential(server, None, &StoredMcpCredential::OAuth(first.clone()))
+            .await
+            .unwrap();
+        let (_, sealed) = secrets
+            .stored_mcp_credential_slot(server, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut rotated = first;
+        rotated.access_token = "access-2".to_owned();
+        assert!(
+            secrets
+                .replace_stored_mcp_credential(
+                    server,
+                    None,
+                    &sealed,
+                    &StoredMcpCredential::OAuth(rotated.clone()),
+                )
+                .await
+                .unwrap()
+        );
+        // The same expectation no longer matches: a concurrent writer wins.
+        assert!(
+            !secrets
+                .replace_stored_mcp_credential(
+                    server,
+                    None,
+                    &sealed,
+                    &StoredMcpCredential::OAuth(rotated),
+                )
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

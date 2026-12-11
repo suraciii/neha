@@ -2010,7 +2010,16 @@ fn validate_issuer(metadata: &Value, issuer: &str) -> Result<(), OAuthError> {
 /// comparison exists to catch.
 #[must_use]
 pub(crate) fn same_issuer(one: &str, other: &str) -> bool {
-    one.trim_end_matches('/') == other.trim_end_matches('/')
+    if one == other {
+        return true;
+    }
+    // Only an origin-level issuer may differ by one trailing slash. A path
+    // segment is part of the issuer's identity, so a tenant path never
+    // normalizes: `https://auth.example/tenant` and `/tenant/` are two servers.
+    let (Ok(one), Ok(other)) = (reqwest::Url::parse(one), reqwest::Url::parse(other)) else {
+        return false;
+    };
+    one.path() == "/" && other.path() == "/" && one.origin() == other.origin()
 }
 
 /// Builds the refusal of one token request, quoting only a known error code.

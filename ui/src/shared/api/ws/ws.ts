@@ -642,6 +642,7 @@ export class Commands {
             "primary_bot",
             "presence",
             "standing_work",
+            "mcp_oauth_client",
             "computer_changes",
             "model_metadata",
             "model_metadata_fields",

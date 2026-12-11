@@ -1973,7 +1973,9 @@ fn an_oauth_client_change_is_the_configuring_users_own_authority_event() {
         // another account's identifier in the payload.
         let own = EventDraft::new(kind, Author::User(user), value.clone());
         own.validate().unwrap();
-        assert_eq!(own.kind.class(), EventClass::Authority);
+        // A preconfigured sign-in client grants no access: an older reader
+        // skips the kind and reads on.
+        assert_eq!(own.kind.class(), EventClass::Presentation);
         for author in [Author::User(stranger), bot] {
             assert!(
                 EventDraft::new(kind, author, value.clone())

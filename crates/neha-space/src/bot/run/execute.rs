@@ -1339,7 +1339,9 @@ pub(crate) async fn discover_server_tools(
                 Ok(Ok(list)) => list,
                 // A token the server refused may be revoked before its recorded
                 // expiry: refresh once and retry the handshake once.
-                Ok(Err(crate::mcp::McpError::NotConnected { .. })) if credential.is_oauth() => {
+                Ok(Err(crate::mcp::McpError::NotConnected { status: 401 }))
+                    if credential.is_oauth() =>
+                {
                     let refreshed = crate::mcp::refresh_after_rejection(
                         secrets,
                         capabilities.oauth(),
@@ -1347,6 +1349,7 @@ pub(crate) async fn discover_server_tools(
                         acting,
                         capabilities.security(),
                         capabilities.deployment_oauth_clients(),
+                        &credential,
                     )
                     .await
                     .map_err(credential_discovery_failure)?;

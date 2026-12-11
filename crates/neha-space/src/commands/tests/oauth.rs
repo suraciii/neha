@@ -1359,15 +1359,28 @@ async fn a_finished_sign_in_stores_the_versioned_oauth_envelope() {
     .unwrap();
     assert_eq!(finished.result["state"], json!("finished"));
 
-    // The slot holds the envelope, not the bare access token.
-    let raw = space
-        .plane
-        .secrets
-        .mcp_credential(server, None)
-        .await
-        .unwrap()
-        .expect("the sign-in stored a credential");
-    assert!(raw.starts_with('{'), "the slot holds the OAuth envelope");
+    // The OAuth row holds the envelope, and the old static row holds nothing:
+    // a reader of the previous release finds no token to forward.
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .is_some_and(|stored| stored.oauth().is_some()),
+        "the sign-in stored the OAuth envelope"
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
+        None,
+        "the old bearer row stays empty"
+    );
 
     let stored = stored_oauth(&space, server, None).await;
     assert_eq!(stored.v, 1);

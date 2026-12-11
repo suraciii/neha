@@ -536,10 +536,13 @@ async fn scrub_app_context(
             }
         }
 
-        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 2 + state.providers.len());
+        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 5 + state.providers.len());
         for server in &mcp_servers {
-            secret_names.push(crate::secrets::mcp_name(*server, Some(account)));
-            secret_names.push(crate::secrets::mcp_name(*server, None));
+            for slot in [Some(account), None] {
+                secret_names.push(crate::secrets::mcp_name(*server, slot));
+                secret_names.push(crate::secrets::mcp_oauth_token_name(*server, slot));
+            }
+            secret_names.push(crate::secrets::mcp_oauth_client_name(*server));
         }
         for provider in state.providers.values() {
             if provider.scope == ProviderScope::Space
@@ -585,16 +588,41 @@ async fn scrub_app_context(
     let mut unreadable_servers = HashSet::new();
     for server in &mcp_servers {
         for slot in [Some(account), None] {
-            let key = crate::secrets::mcp_name(*server, slot);
-            match opened_secrets.get(&key) {
-                Some(Ok(value)) => {
-                    builder.add_secret(value);
+            for key in [
+                crate::secrets::mcp_name(*server, slot),
+                crate::secrets::mcp_oauth_token_name(*server, slot),
+            ] {
+                match opened_secrets.get(&key) {
+                    // A slot holds one static token or one OAuth envelope. The
+                    // envelope's own JSON is not a secret the matcher can use:
+                    // add its access and refresh tokens separately, or drop
+                    // the entry when the envelope does not decode.
+                    Some(Ok(value)) => match crate::secrets::StoredMcpCredential::decode(value) {
+                        Ok(credential) => {
+                            for secret in credential.secret_values() {
+                                builder.add_secret(&secret);
+                            }
+                        }
+                        Err(_) => {
+                            unreadable_servers.insert(*server);
+                        }
+                    },
+                    Some(Err(_)) => {
+                        unreadable_servers.insert(*server);
+                    }
+                    None => {}
                 }
-                Some(Err(_)) => {
-                    unreadable_servers.insert(*server);
-                }
-                None => {}
             }
+        }
+        // A preconfigured client secret may echo in a Card's answer too.
+        match opened_secrets.get(&crate::secrets::mcp_oauth_client_name(*server)) {
+            Some(Ok(value)) => {
+                builder.add_secret(value);
+            }
+            Some(Err(_)) => {
+                unreadable_servers.insert(*server);
+            }
+            None => {}
         }
     }
     for (name, opened) in &opened_secrets {

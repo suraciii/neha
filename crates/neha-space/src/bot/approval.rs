@@ -589,6 +589,16 @@ const READ_VERBS: [&str; 23] = [
     "validate", "verify", "view",
 ];
 
+/// The write verbs that are also ordinary objects of a read.
+///
+/// `get_draft` and `list_labels` read; `draft_reply` and `label_message`
+/// write. Only a name whose first verb is a read and whose remaining write
+/// verbs are these objects is read.
+const MAIL_OBJECT_VERBS: [&str; 11] = [
+    "draft", "drafts", "flag", "flags", "label", "labels", "spam", "star", "stars", "trash",
+    "trashed",
+];
+
 /// Returns whether a server's tool reads without changing anything.
 ///
 /// The declaration is the server's promise, so it is read on both sides: a
@@ -605,18 +615,28 @@ pub(crate) fn mcp_tool_is_read_only(
         return false;
     }
     let tokens = tool_name_tokens(tool_name);
-    if tokens
-        .iter()
-        .any(|token| WRITE_VERBS.contains(&token.as_str()))
-    {
-        return false;
-    }
     // A composite name joins two actions, and a prefix cannot judge the
     // second: `get_or_create` reads and writes.
     let composite = tokens.iter().enumerate().any(|(index, token)| {
         matches!(token.as_str(), "and" | "or" | "then") && index > 0 && index + 1 < tokens.len()
     });
     if composite {
+        return false;
+    }
+    // A read verb may take a mail object that is also a write verb.
+    if let Some(first) = tokens.first()
+        && READ_VERBS.contains(&first.as_str())
+        && tokens[1..]
+            .iter()
+            .filter(|token| WRITE_VERBS.contains(&token.as_str()))
+            .all(|token| MAIL_OBJECT_VERBS.contains(&token.as_str()))
+    {
+        return true;
+    }
+    if tokens
+        .iter()
+        .any(|token| WRITE_VERBS.contains(&token.as_str()))
+    {
         return false;
     }
     if read_only_hint == Some(true) {
@@ -1623,6 +1643,12 @@ mod tests {
             "get_message",
             "read_email",
             "fetch_mailbox",
+            // A write verb may be the object of a read, not the action.
+            "get_draft",
+            "get_label",
+            "list_labels",
+            "list_drafts",
+            "search_flags",
         ] {
             assert!(mcp_tool_is_read_only(name, None, false), "{name}");
         }
