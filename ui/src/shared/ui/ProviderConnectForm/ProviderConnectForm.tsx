@@ -111,7 +111,7 @@ export function vendorConnectArguments(
   };
   if (input.baseUrl) args.base_url = input.baseUrl;
   if (input.protocol) args.protocol = input.protocol;
-  if (input.thinking) args.thinking = input.thinking;
+  if (!input.personal && input.thinking) args.thinking = input.thinking;
   if (input.name && input.name.trim() !== "") args.name = input.name.trim();
   if (input.personal) args.personal = true;
   if (input.enabledModels && input.enabledModels.length > 0) {
@@ -211,6 +211,8 @@ export interface ProviderConnectFormProps {
   compact?: boolean;
   /** First-run conversational onboarding: quick provider choices under a greeting, then a focused step card. */
   onboarding?: boolean;
+  /** Personal Provider mode: hides Space-default-only controls such as Space thinking level. */
+  personal?: boolean;
   showCancel?: boolean;
   /** A vendor the surface already chose, such as a quick-add card. */
   initialVendor?: string;
@@ -283,6 +285,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const connectable = () => props.vendors.filter((entry) => entry.selectable);
   const initialVendorId = (() => {
     const id = props.initialVendor ?? "";
+    if (id === "") return "";
     return connectable().some((entry) => entry.id === id) ? id : "";
   })();
   const startsCustom = props.initialMode === "custom";
@@ -1772,21 +1775,23 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               </select>
             </label>
           </div>
-          <label class="field">
-            <span class="field__label">{t("settings.providers.thinking")}</span>
-            <select
-              class="input"
-              name="connect_thinking"
-              value={thinking()}
-              onChange={(event) => setThinking(event.currentTarget.value)}
-            >
-              <option value="">{t("settings.providers.thinking.default")}</option>
-              <For each={LEVELS}>
-                {(level) => <option value={level}>{t(`level.${level}`)}</option>}
-              </For>
-            </select>
-            <span class="field__hint">{t("settings.providers.thinking.hint")}</span>
-          </label>
+          <Show when={!props.personal}>
+            <label class="field">
+              <span class="field__label">{t("settings.providers.thinking")}</span>
+              <select
+                class="input"
+                name="connect_thinking"
+                value={thinking()}
+                onChange={(event) => setThinking(event.currentTarget.value)}
+              >
+                <option value="">{t("settings.providers.thinking.default")}</option>
+                <For each={LEVELS}>
+                  {(level) => <option value={level}>{t(`level.${level}`)}</option>}
+                </For>
+              </select>
+              <span class="field__hint">{t("settings.providers.thinking.hint")}</span>
+            </label>
+          </Show>
         </Show>
       </Show>
 

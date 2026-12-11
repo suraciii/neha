@@ -18,9 +18,11 @@ import type {
   ChatStatus,
   Computer,
   Group,
+  Model,
   NotificationScope,
   PlanProgress,
   Preview,
+  Provider,
   User,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
@@ -30,6 +32,7 @@ import { botStateOf } from "@/shared/lib/botState";
 import { rollD20 } from "@/shared/lib/d20";
 import { compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
+import { botModelReadiness } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
@@ -100,6 +103,11 @@ interface RosterProps {
   automationsOpen?: boolean;
   // The Computers a new Bot may work on.
   computers: Computer[];
+  // The Space's Models and Providers once the workspace read has landed, so a
+  // row whose Bot has no usable Model shows a quiet readiness line instead of a
+  // normal preview. Omitted while the workspace is still opening.
+  models?: Model[];
+  providers?: Provider[];
   // Whether the Space has a Provider to work with: the client creates no Bot
   // before one exists.
   canCreateBot: boolean;
@@ -504,27 +512,44 @@ export default function Roster(props: RosterProps) {
   }
 
   // The one state a row says, from the client's shared precedence: an unanswered
-  // Approval or Question first, then a working Run, then the unread answer, and
-  // otherwise no state (the row shows the preview). A waiting approval or
-  // credential request in the notification list makes its Chat wait even when
-  // the Space's own projection has not caught up yet.
-  function stateOf(chat: Chat | null, entry: AttentionEntry | undefined) {
-    if (chat === null) {
-      // A Bot with no private Chat can still wait in a Group: the authoritative
-      // entry, not the Chat's own status, is what the row reads.
-      return botStateOf(entry === undefined ? {} : { waiting: true, detail: entry.detail });
+  // Approval or Question first, then a working Run, then the unread answer, then
+  // a Bot that lacks a usable Model, and otherwise no state (the row shows the
+  // preview). A waiting approval or credential request in the notification list
+  // makes its Chat wait even when the Space's own projection has not caught up yet.
+  function stateOf(bot: Bot, chat: Chat | null, entry: AttentionEntry | undefined) {
+    const base = (() => {
+      if (chat === null) {
+        // A Bot with no private Chat can still wait in a Group: the authoritative
+        // entry, not the Chat's own status, is what the row reads.
+        return botStateOf(entry === undefined ? {} : { waiting: true, detail: entry.detail });
+      }
+      const status = props.statuses[chat.id] ?? null;
+      return botStateOf({
+        status,
+        waiting:
+          entry !== undefined ||
+          status === "waiting" ||
+          (chat.background ?? []).some((item) => item.status === "waiting"),
+        unread: props.unread[chat.id] === true,
+        detail: entry?.detail ?? null,
+        progress: props.progress[chat.id] ?? null,
+      });
+    })();
+    if (base.text !== null || props.models === undefined || chat?.bot_usable === false) {
+      return base;
     }
-    const status = props.statuses[chat.id] ?? null;
-    return botStateOf({
-      status,
-      waiting:
-        entry !== undefined ||
-        status === "waiting" ||
-        (chat.background ?? []).some((item) => item.status === "waiting"),
-      unread: props.unread[chat.id] === true,
-      detail: entry?.detail ?? null,
-      progress: props.progress[chat.id] ?? null,
-    });
+    const readiness = botModelReadiness(bot, props.models, props.providers ?? []);
+    if (readiness === "needs_setup") {
+      return { tone: "attention" as const, mark: "waiting" as const, text: t("roster.needsModel") };
+    }
+    if (readiness === "model_unavailable") {
+      return {
+        tone: "attention" as const,
+        mark: "waiting" as const,
+        text: t("roster.modelUnavailable"),
+      };
+    }
+    return base;
   }
 
   function backgroundLabel(chat: Chat | null): string {
@@ -1109,7 +1134,7 @@ export default function Roster(props: RosterProps) {
                         isGroup(candidate.conversation),
                     );
                   };
-                  const state = () => stateOf(chat(), entry());
+                  const state = () => stateOf(bot, chat(), entry());
                   const active = () =>
                     chatSurfaceActive() && chat() !== null && props.activeChat?.id === chat()?.id;
                   const preview = () => previewOf(bot, chat());

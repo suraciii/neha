@@ -515,11 +515,11 @@ pub(crate) async fn bot_create(
 /// Gives a User who has no Primary Bot one named `Neha`, and points the slot
 /// at it.
 ///
-/// The offer is the Space's, not a Bot's: a Space with no default Model has
-/// nothing to give, and a Space that turned the first Bot off offers nothing.
-/// The deterministic command is what makes the offer happen once per User:
-/// deleting the Bot leaves the recorded command behind, so the same User is
-/// never offered another.
+/// The offer is the Space's, not a Bot's: a Space offers `Neha` even before a
+/// default Model exists (unless First Bot is turned off), so first-run
+/// onboarding happens inside `Neha`'s Chat. The deterministic command is what
+/// makes the offer happen once per User: deleting the Bot leaves the recorded
+/// command behind, so the same User is never offered another.
 pub async fn ensure_primary_bot(
     context: &CommandContext<'_>,
     account: &Account,
@@ -531,7 +531,7 @@ pub async fn ensure_primary_bot(
     // a connection that races another cannot make a second Space Computer or Bot.
     let _decisions = context.locks.approvals().await;
     let _assignment = context.locks.computer_assignments().await;
-    let has_local_default = {
+    {
         let state = context
             .state
             .read()
@@ -543,38 +543,13 @@ pub async fn ensure_primary_bot(
             return Ok(None);
         }
         // The Space may have turned the first Bot off; a joining User then
-        // starts from the ordinary first-run setup.
+        // creates their own Bot after a Provider is connected.
         if !state.welcome_bot() {
             return Ok(None);
         }
         // A User who already has a Primary Bot, or who was offered one before
         // and deleted it, is not offered another.
         if state.primary_bot(account.id).is_some() || state.primary_bot_initialized(account.id) {
-            return Ok(None);
-        }
-        state.default_model().is_some()
-    };
-    if !has_local_default {
-        let deployment_ready = if let Some((space_id, delegated)) = context.delegated_models() {
-            let credit = delegated.space_credit(space_id).await.ok().flatten();
-            let funded = credit.is_some_and(|credit| {
-                !credit.global_paused && !credit.suspended && credit.remaining_micro_usd > 0
-            });
-            if funded {
-                let deployment = load_deployment_catalog(context.delegated_models()).await;
-                let policy = context.store.quota_policy().await.unwrap_or_default();
-                let state = context
-                    .state
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !deployment_ready {
             return Ok(None);
         }
     }

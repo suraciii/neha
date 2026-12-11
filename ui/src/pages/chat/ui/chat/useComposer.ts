@@ -16,6 +16,7 @@ export function createComposer(
   identity: ChatIdentity,
   onJoinFoot: () => void,
   sendMessage: ComposerProps["onSend"] = props.onSend,
+  blocked: () => boolean = () => false,
 ) {
   const [attachment, setAttachment] = createSignal<File | null>(null);
   const [dragging, setDragging] = createSignal(false);
@@ -169,6 +170,7 @@ export function createComposer(
   }
 
   const canSend = () =>
+    !blocked() &&
     !props.submitting &&
     (!!props.bot || !!props.group) &&
     (props.draft.trim() !== "" || attachment() !== null);
@@ -247,7 +249,7 @@ export function createComposer(
   }
 
   function onPaste(event: ClipboardEvent) {
-    if ((!props.bot && !props.group) || props.submitting) return;
+    if (blocked() || (!props.bot && !props.group) || props.submitting) return;
     const files = event.clipboardData?.files;
     const pasted = files && files.length > 0 ? files[0] : null;
     if (!pasted) return;
@@ -256,7 +258,7 @@ export function createComposer(
   }
 
   function onDragOver(event: DragEvent) {
-    if ((!props.bot && !props.group) || props.submitting) return;
+    if (blocked() || (!props.bot && !props.group) || props.submitting) return;
     if (!event.dataTransfer?.types.includes("Files")) return;
     event.preventDefault();
     setDragging(true);
@@ -275,7 +277,7 @@ export function createComposer(
 
   function onDrop(event: DragEvent) {
     setDragging(false);
-    if ((!props.bot && !props.group) || props.submitting) return;
+    if (blocked() || (!props.bot && !props.group) || props.submitting) return;
     const dropped = event.dataTransfer?.files?.[0];
     if (!dropped) return;
     event.preventDefault();

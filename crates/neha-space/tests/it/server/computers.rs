@@ -1005,9 +1005,11 @@ async fn a_bot_moves_to_another_real_computer() {
     assert_eq!(shown["computer"]["id"], json!(second));
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     assert_eq!(
-        listed.as_array().map(Vec::len),
+        listed
+            .as_array()
+            .map(|rows| rows.iter().filter(|row| row["kind"] == "local").count()),
         Some(2),
-        "a move never creates a Computer"
+        "a move never creates a local Computer"
     );
 
     let root = running.server_home();

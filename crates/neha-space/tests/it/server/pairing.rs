@@ -165,13 +165,19 @@ async fn pairing_a_machine_over_http_adds_a_real_computer() {
 
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     let views = listed.as_array().unwrap();
-    assert_eq!(views.len(), 2);
-    assert_eq!(views[0]["id"], json!(managed_computer));
-    assert_eq!(views[0]["kind"], "hosted");
-    assert_eq!(views[0]["online"], true);
-    assert_eq!(views[1]["id"], json!(computer));
-    assert_eq!(views[1]["kind"], "local");
-    assert_eq!(views[1]["online"], false);
+    let managed_pos = views
+        .iter()
+        .position(|view| view["id"] == json!(managed_computer))
+        .expect("managed Computer is listed");
+    let local_pos = views
+        .iter()
+        .position(|view| view["id"] == json!(computer))
+        .expect("paired local Computer is listed");
+    assert!(managed_pos < local_pos, "creation order is preserved");
+    assert_eq!(views[managed_pos]["kind"], "hosted");
+    assert_eq!(views[managed_pos]["online"], true);
+    assert_eq!(views[local_pos]["kind"], "local");
+    assert_eq!(views[local_pos]["online"], false);
 
     // The code is used once.
     let refused = try_command(&mut socket, Id::new(), add_computer(&code)).await;
@@ -630,9 +636,11 @@ async fn a_replayed_computer_add_records_one_computer() {
     let computer: Id = serde_json::from_value(first["id"].clone()).unwrap();
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     assert_eq!(
-        listed.as_array().map(Vec::len),
+        listed
+            .as_array()
+            .map(|rows| rows.iter().filter(|row| row["kind"] == "local").count()),
         Some(1),
-        "a replayed add must leave one Computer"
+        "a replayed add must leave one local Computer"
     );
     assert_eq!(
         running
@@ -683,7 +691,12 @@ async fn a_second_machine_cannot_reuse_a_paired_token() {
     // No second Computer, the first token still works, and the second
     // machine stays pending with its code untouched by a half-claim.
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
-    assert_eq!(listed.as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        listed
+            .as_array()
+            .map(|rows| rows.iter().filter(|row| row["kind"] == "local").count()),
+        Some(1)
+    );
     assert_eq!(
         running
             .test_fields()

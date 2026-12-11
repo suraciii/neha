@@ -16,11 +16,11 @@ A Space with a Provider and a default Model offers New Bot in its roster.
 
 A User creates a Bot with a name and, when they choose, a picture; without a chosen picture it is drawn from the name. The Bot starts on its owner's Default Computer unless the owner names another Computer they own, and its Chat with the owner opens.
 
-A Space with a default Model offers a joining User a Bot named Neha on their Default Computer, with its own Chat, unless the Space turned First Bot off; [Space settings](../space/product.md#settings) covers the switch.
+A Space offers a joining User a Bot named Neha on their Default Computer, with its own Chat and following the Space's default Model, unless the Space turned First Bot off; [Space settings](../space/product.md#settings) covers the switch. The offer happens even before any Provider or default Model exists, so first-run onboarding happens inside Neha's Chat.
 
-A User who receives no Bot can create one from the roster. First-run setup asks for a Provider; it never asks the User to name the first Bot.
+A User who receives no Bot can create one from the roster once a default Model exists. First-run setup asks for a Provider; it never asks the User to name the first Bot.
 
-The Space offers the same Bot when it first gains a default Model, and to a User who has no Primary Bot on their next connection. It offers one Bot per User: a User who deletes it receives no other.
+The Space offers the same Bot to a User who has no Primary Bot on their next connection (and again if a Provider write later finds no prior offer). It offers one Bot per User: a User who deletes it receives no other.
 
 A Space without a default Model has no New Bot in its roster: a Bot made there would follow that default. Its setup asks for a Provider first. A Bot with a Model of its own still runs.
 

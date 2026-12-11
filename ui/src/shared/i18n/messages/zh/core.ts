@@ -331,6 +331,8 @@ const core: Record<CoreKey, string> = {
   "locale.switch.to.zh": "切换到中文",
   "model.deprecated": "已弃用",
   "model.metadataUnavailable": "模型信息不可用",
+  "roster.modelUnavailable": "模型不可用",
+  "roster.needsModel": "待配置模型",
   "roster.unread": "未读活动",
   "roster.waiting": "在等你",
   "roster.waiting.reason": "在等你：{reason}",

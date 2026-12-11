@@ -21,6 +21,11 @@ import type {
 import { computerComputeSupported } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import {
+  type BotModelReadiness,
+  botModelReadiness,
+  modelUsable,
+} from "@/shared/lib/modelPresentation";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import { createMediaQuery } from "@/shared/lib/viewport";
 import GroupBoard from "@/shared/ui/GroupBoard";
@@ -517,7 +522,8 @@ export default function ChatView(props: ChatViewProps) {
   const [spaceDefault, setSpaceDefault] = createSignal<{
     thinking: ThinkingLevel | null;
     preference: ThinkingLevel | null;
-  }>({ thinking: null, preference: null });
+    allowPersonalProviders: boolean;
+  }>({ thinking: null, preference: null, allowPersonalProviders: false });
   let thinkingRequest = 0;
   createEffect(
     () => props.models?.find((model) => model.is_default)?.id ?? "",
@@ -525,7 +531,11 @@ export default function ChatView(props: ChatViewProps) {
       const request = ++thinkingRequest;
       // A new default Model makes the previous answer stale before the read
       // starts; leaving it in place would name the wrong level meanwhile.
-      setSpaceDefault({ thinking: null, preference: null });
+      setSpaceDefault((current) => ({
+        thinking: null,
+        preference: null,
+        allowPersonalProviders: current.allowPersonalProviders,
+      }));
       if (typeof props.commands?.command !== "function") return;
       void Promise.resolve(props.commands.command("space_settings"))
         .then((answer) => {
@@ -533,12 +543,17 @@ export default function ChatView(props: ChatViewProps) {
             setSpaceDefault({
               thinking: answer?.default_thinking ?? null,
               preference: answer?.default_thinking_preference ?? null,
+              allowPersonalProviders: answer?.allow_personal_providers === true,
             });
           }
         })
         .catch(() => {
           if (request === thinkingRequest) {
-            setSpaceDefault({ thinking: null, preference: null });
+            setSpaceDefault({
+              thinking: null,
+              preference: null,
+              allowPersonalProviders: false,
+            });
           }
         });
     },
@@ -699,7 +714,106 @@ export default function ChatView(props: ChatViewProps) {
     return sendFromGroup(text, file, route, inFlightMode);
   }
 
-  const composer = createComposer(props, identity, timeline.joinFoot, sendFromView);
+  const modelReadiness = createMemo<BotModelReadiness>(() => {
+    if (props.group || !props.bot || unavailable() || props.models === undefined) {
+      return "ready";
+    }
+    return botModelReadiness(props.bot, props.models, props.providers ?? []);
+  });
+
+  const privateOwnBot = () => {
+    const bot = props.bot;
+    if (!bot || bot.owner !== props.account.id || bot.access.kind !== "owner_only") return false;
+    return !(props.groups ?? []).some((group) =>
+      group.members.some((member) => member.member.kind === "bot" && member.member.id === bot.id),
+    );
+  };
+
+  const canSwitchModel = createMemo(() => {
+    const bot = props.bot;
+    const models = props.models;
+    const providers = props.providers ?? [];
+    if (!bot || !models || bot.owner !== props.account.id || !props.onBotModel) return false;
+    const allowPersonal = privateOwnBot();
+    return models.some(
+      (model) =>
+        model.tools &&
+        modelUsable(model, providers) &&
+        (model.scope !== "personal" || allowPersonal),
+    );
+  });
+
+  const modelBlockedPlaceholder = (): string | undefined => {
+    const readiness = modelReadiness();
+    if (readiness === "ready" || !props.bot) return undefined;
+    return t(
+      readiness === "needs_setup"
+        ? "chat.placeholder.needsModel"
+        : "chat.placeholder.modelUnavailable",
+      { name: props.bot.name },
+    );
+  };
+
+  let chatSection: HTMLElement | undefined;
+
+  function switchUnavailableModel() {
+    const trigger = chatSection?.querySelector<HTMLButtonElement>(
+      ".composer__meta .chat-model button",
+    );
+    if (trigger && !trigger.disabled) {
+      trigger.click();
+      return;
+    }
+    props.onBot();
+  }
+
+  const composer = createComposer(
+    props,
+    identity,
+    timeline.joinFoot,
+    sendFromView,
+    () => modelReadiness() !== "ready",
+  );
+
+  // Brief non-persisted ready confirmation when a Bot transitions from needing
+  // a Model to ready during the current visit, focusing the unlocked composer.
+  const [justConnected, setJustConnected] = createSignal(false);
+  let readinessConversation: string | null = null;
+  let lastReadiness: BotModelReadiness = "ready";
+  createEffect(
+    () => [props.conversationId, modelReadiness()] as const,
+    ([conversationId, current]) => {
+      if (readinessConversation !== conversationId) {
+        readinessConversation = conversationId;
+        lastReadiness = current;
+        setJustConnected(false);
+        return;
+      }
+      const becameReady = lastReadiness !== "ready" && current === "ready";
+      lastReadiness = current;
+      if (becameReady) {
+        setJustConnected(true);
+        queueMicrotask(() => {
+          if (!props.retiring && !document.querySelector('[role="dialog"], dialog')) {
+            composer.focus();
+          }
+        });
+      } else if (current !== "ready") {
+        setJustConnected(false);
+      }
+    },
+  );
+  let messagesWhenConnected = 0;
+  createEffect(
+    () => [justConnected(), props.messages.length] as const,
+    ([connected, count]) => {
+      if (!connected) {
+        messagesWhenConnected = count;
+        return;
+      }
+      if (count > messagesWhenConnected) setJustConnected(false);
+    },
+  );
 
   const openedThread = () => {
     return props.group && threadId() !== null ? threadId() : null;
@@ -802,6 +916,12 @@ export default function ChatView(props: ChatViewProps) {
         identity={identity}
         status={status}
         timeline={timeline}
+        modelReadiness={modelReadiness()}
+        justConnected={justConnected()}
+        privateOwnBot={privateOwnBot()}
+        allowPersonalProviders={spaceDefault().allowPersonalProviders}
+        canSwitchModel={canSwitchModel()}
+        onSwitchModel={switchUnavailableModel}
         threadSummaries={summaries()}
         tasks={tasks()}
         titles={taskTitles()}
@@ -895,6 +1015,7 @@ export default function ChatView(props: ChatViewProps) {
 
   return (
     <section
+      ref={chatSection}
       class={`chat${threadId() !== null ? " chat--thread" : ""}${props.group && groupView() === "canvas" ? " chat--canvas" : ""}`}
       aria-label={
         props.group
@@ -916,7 +1037,11 @@ export default function ChatView(props: ChatViewProps) {
         />
 
         <Show
-          when={props.error || props.readFailed || groupNotifications.errorText() || tasksError()}
+          when={
+            (modelReadiness() !== "needs_setup" && (props.error || props.readFailed)) ||
+            groupNotifications.errorText() ||
+            tasksError()
+          }
         >
           <div class="banner banner--error banner--inchat" role="alert">
             <Icon name="alert" size="sm" />
@@ -1040,6 +1165,7 @@ export default function ChatView(props: ChatViewProps) {
                 identity={identity}
                 status={status}
                 composer={composer}
+                modelBlockedPlaceholder={modelBlockedPlaceholder()}
                 defaultThinking={spaceDefault().thinking}
                 defaultThinkingPreference={spaceDefault().preference}
               />

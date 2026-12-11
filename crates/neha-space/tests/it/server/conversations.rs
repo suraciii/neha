@@ -114,7 +114,14 @@ async fn the_same_command_id_is_not_run_twice() {
     assert_eq!(first, second);
     assert_eq!(first_seq, second_seq);
     let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    assert_eq!(bots.as_array().unwrap().len(), 1);
+    assert_eq!(
+        bots.as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["name"] == "Scout")
+            .count(),
+        1
+    );
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -159,9 +166,14 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
     .await;
     assert_eq!(messages.as_array().unwrap().len(), 0);
     let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    assert_eq!(bots.as_array().unwrap().len(), 1);
+    let scout = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "Scout")
+        .expect("Scout survives restart");
     assert_eq!(
-        bots[0]["picture"],
+        scout["picture"],
         serde_json::json!({"shape": "heart", "colour": "magenta", "value": 7})
     );
     socket.close(None).await.unwrap();

@@ -9,7 +9,10 @@ import {
   type ProviderTestResult,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import ProviderConnectForm, { type CustomProviderInput } from "./ProviderConnectForm";
+import ProviderConnectForm, {
+  type CustomProviderInput,
+  vendorConnectArguments,
+} from "./ProviderConnectForm";
 
 function vendor(id: string, name: string, api: string | null = null): CatalogVendor {
   return {
@@ -605,5 +608,35 @@ describe("ProviderConnectForm", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("omits thinking level for Personal Providers and hides the Space thinking control", () => {
+    const args = vendorConnectArguments({
+      vendor: "acme",
+      apiKey: "sk-personal",
+      baseUrl: null,
+      protocol: null,
+      thinking: "high",
+      personal: true,
+      defaultModel: "acme-pro",
+    });
+    expect(args.personal).toBe(true);
+    expect(args.thinking).toBeUndefined();
+    expect(args.default_model).toBeUndefined();
+
+    const view = render(() => (
+      <ProviderConnectForm
+        vendors={vendors}
+        busy={false}
+        initialVendor="acme"
+        personal
+        onConnect={async () => true}
+        onProvider={async () => true}
+        onCancel={() => undefined}
+        submitLabel="Connect Provider"
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Advanced/ })));
+    expect(view.container.querySelector('select[name="connect_thinking"]')).toBeNull();
   });
 });

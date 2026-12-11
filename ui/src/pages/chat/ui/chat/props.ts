@@ -30,6 +30,11 @@ import type {
   User,
   VaultRequest,
 } from "@/shared/api";
+import type {
+  CustomProviderInput,
+  ProviderConnectFormProps,
+  ProviderConnectInput,
+} from "@/shared/ui/ProviderConnectForm";
 import type { GroupAction } from "../GroupActionDialog";
 
 // The Chat page's view contract. The page owns the record, drafts, and command
@@ -192,6 +197,14 @@ export interface ChatViewProps {
   // Opens Settings → Models. A Run that failed on a Model or Provider offers
   // this shortcut beside its reason.
   onOpenModelsSettings?: () => void;
+  // In-chat Provider onboarding actions, used when the Chat's Bot has no
+  // usable Model yet.
+  providerBusy?: boolean;
+  onConnectVendor?: (input: ProviderConnectInput) => Promise<boolean>;
+  onConnectProvider?: (input: CustomProviderInput) => Promise<boolean>;
+  onPreviewCatalog?: ProviderConnectFormProps["onPreviewCatalog"];
+  onPreviewProvider?: ProviderConnectFormProps["onPreviewProvider"];
+  onTestProvider?: ProviderConnectFormProps["onTestProvider"];
   onOpenTask?: (task: TaskView) => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
   notificationBusy?: (scope: NotificationScope) => boolean;
