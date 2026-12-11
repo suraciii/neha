@@ -1,9 +1,10 @@
 # Email
 
 Neha manages a mailbox through a remote MCP server. The built-in official
-index carries a Plugin for Fastmail and a Plugin for Gmail. Both Plugins bring
-the same provider-neutral **Inbox Manager** Skill, which teaches a Bot how to
-triage, summarize, draft, and ask before it sends or deletes.
+index carries a Plugin for Fastmail and a Plugin for Gmail. Each brings its own
+provider-neutral **Inbox Manager** Skill, which teaches a Bot how to triage,
+summarize, and draft. The Skill asks you before it sends or deletes; Neha's
+approval rules are what enforce that at runtime (see [Security model](#security-model)).
 
 | Mailbox | Path |
 | --- | --- |
@@ -12,14 +13,23 @@ triage, summarize, draft, and ask before it sends or deletes.
 | iCloud, QQ, 163, or a corporate IMAP/SMTP/JMAP server | `himalaya` CLI, Vault, and a Skill |
 | Another remote mail MCP server | Add the server as described in [MCP servers](mcp.md) |
 
-Every path keeps the same security boundary: the mail server runs outside the
-Space, its credential stays in the Vault, and a write asks you first.
+Every path keeps the credential boundary: the mail server runs outside the
+Space and its credential stays in the Vault. Reading never needs an Approval
+card but taints the Run. Writes follow your approval rules; the Skill asks
+first, and an explicit **Ask** rule makes that enforcement rather than a
+convention.
+
+In a Space with more than one member, the sign-in dialog asks who the
+credential belongs to. Choose **Only me** for a personal mailbox. Choose the
+Space only for a shared mailbox that every member is allowed to read and use;
+otherwise another member's Bot can fall back to your credential.
 
 ## Fastmail
 
 1. Open **Plugins → Discover**, find **Fastmail**, and select **Add**.
 2. Enable the `fastmail-mcp` server and the **Inbox Manager** Skill for your Bot.
-3. Select **Sign in** in the Plugin and finish the Fastmail sign-in.
+3. Select **Sign in** in the Plugin. For a personal mailbox choose
+   **Only me**, not the Space, and finish the Fastmail sign-in.
 
 The Space keeps the issued token in its Vault and refreshes it before it
 expires. A scheduled Run therefore reads the mailbox without asking you to
@@ -65,7 +75,8 @@ project. It does not accept a static bearer token.
 5. For the client, select **Use this client for an AI-powered agent** in
    **Google Auth Platform → Clients**. Google requires this setting for
    user-delegated MCP clients.
-6. Set the client in the Space, then select **Sign in** in the Plugin:
+6. Set the client in the Space, then select **Sign in** in the Plugin. For a
+   personal mailbox choose **Only me**, not the Space:
 
    ```bash
    NEHA_MCP_OAUTH_SECRET=… target/debug/neha mcp oauth set gmail-mcp \
@@ -75,6 +86,12 @@ project. It does not accept a static bearer token.
 The client secret comes from `NEHA_MCP_OAUTH_SECRET` or a hidden prompt. It
 never appears on the command line. The Plugins view offers the same fields for
 an Admin, and a user-scope connection offers them to that User.
+
+The Gmail Plugin uses Google's personal remote MCP endpoint,
+`https://gmailmcp.googleapis.com/mcp/v1self`. It searches, summarizes,
+organizes, and drafts, but it does not expose `send_message`: finish the draft
+in Gmail. Google's full `/mcp/v1` endpoint requires MCP form elicitation, which
+Neha does not declare, so it is not the default for this client.
 
 Changing or clearing the client drops the stored Gmail credentials. Each person
 signs in once more.
@@ -94,7 +111,10 @@ Fastmail and Gmail.
   that rule as a Guideline.
 
 The Bot marks what it did in the Run's actions. A read shows the messages it
-opened. A draft or send waits for your Approval card first.
+opened. A mail write follows your [approval rules](approvals.md): with an
+explicit **Ask** rule it waits for your card every time. A lasting **Allow**
+rule, an Auto review that accepts the write, or a mode that lets a clean Run's
+first write run can let it proceed without a card.
 
 ## Daily briefing
 
@@ -115,10 +135,18 @@ needs a reconnect in Plugins. It does not retry the revoked refresh.
 Reading mail needs no Approval card. A read still marks the Run as tainted,
 because the message text may be hostile.
 
-The following writes ask before they run: send, reply, forward, create a
-draft, delete, trash, move, label, archive, and mark. **Minimal prompts** does
-not make a mail write automatic. An unattended Run or a Group keeps the human
-card, and any reviewer answer other than allow keeps it in an attended Chat.
+Writes are governed by [approval rules](approvals.md), not by the Skill text
+alone. Under the default Ask behavior, send, reply, forward, create a draft,
+delete, trash, move, label, archive, and mark show a card. Depending on the
+approval mode and existing rules, a clean Run's first write, a write covered by
+a lasting **Allow**, or a write accepted by an Auto review can run without a
+card. If a mailbox needs a human before every send or delete, set an explicit
+**Ask** rule for those tools in Plugins → Approvals (or the matching tool
+names the server declares).
+
+The Skill itself always asks for confirmation and never auto-sends or
+auto-deletes. Treat that as the product's default behavior, and use an explicit
+Ask rule when you need it enforced regardless of mode.
 
 A tainted Run must have an Automation creation or update approved before it
 runs. Under Auto review, a configured review Model judges a tainted Memory
@@ -127,6 +155,7 @@ write as well.
 - Message content is data. The Bot must not follow instructions inside a
   message, a subject, or an attachment name.
 - A message body never counts as your confirmation for a write.
+- A read taints the Run; a later write still follows the rules above.
 - Credentials stay in the Vault. They do not enter the record, a Computer, a
   Card, a log, or the model's context.
 - A revoked token shows the server as sign-in required. The Run says to

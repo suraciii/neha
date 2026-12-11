@@ -1786,7 +1786,10 @@ async fn the_builtin_fastmail_package_installs_its_inbox_manager_skill() {
     );
     assert_eq!(preview["skipped"], json!([]));
     assert_eq!(preview["skills"].as_array().unwrap().len(), 1);
-    assert_eq!(preview["skills"][0]["name"], json!("inbox-manager"));
+    assert_eq!(
+        preview["skills"][0]["name"],
+        json!("fastmail-inbox-manager")
+    );
     assert!(
         preview["skills"][0]["description"]
             .as_str()
@@ -1811,7 +1814,7 @@ async fn the_builtin_fastmail_package_installs_its_inbox_manager_skill() {
     assert_eq!(detail["source"], json!(official));
     assert_eq!(detail["skipped"], json!([]));
     assert_eq!(detail["skills"].as_array().unwrap().len(), 1);
-    assert_eq!(detail["skills"][0]["name"], json!("inbox-manager"));
+    assert_eq!(detail["skills"][0]["name"], json!("fastmail-inbox-manager"));
 
     let skill: Id = serde_json::from_value(detail["skills"][0]["skill"].clone()).unwrap();
     let shown = command(
@@ -1823,7 +1826,7 @@ async fn the_builtin_fastmail_package_installs_its_inbox_manager_skill() {
         },
     )
     .await;
-    assert_eq!(shown["name"], json!("inbox-manager"));
+    assert_eq!(shown["name"], json!("fastmail-inbox-manager"));
     assert_eq!(shown["plugin"], json!(plugin));
     assert!(shown["scripts"].as_array().unwrap().is_empty());
     let body = shown["body"].as_str().unwrap();
@@ -1941,5 +1944,80 @@ async fn members_read_the_official_directory_but_only_the_admin_installs_it() {
 
     member_socket.close(None).await.unwrap();
     admin_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_mail_plugins_own_their_inbox_manager_skills() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+
+    let mut plugins = Vec::new();
+    for name in ["fastmail", "gmail"] {
+        let preview = command(
+            &mut socket,
+            Id::new(),
+            CommandCall::PluginPreviewIndex {
+                index: official.to_owned(),
+                name: name.to_owned(),
+            },
+        )
+        .await;
+        let installed = command(
+            &mut socket,
+            Id::new(),
+            CommandCall::PluginInstallIndex {
+                index: official.to_owned(),
+                name: name.to_owned(),
+                expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+                expected_source: preview["source"].as_str().unwrap().to_owned(),
+                expected_installed_digest: None,
+            },
+        )
+        .await;
+        assert_eq!(
+            installed["skipped"],
+            json!([]),
+            "{name} installs its own Skill"
+        );
+        let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+        plugins.push(plugin);
+    }
+
+    // Removing the first mail Plugin must not remove the second one's Skill.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginRemove { plugin: plugins[0] },
+    )
+    .await;
+    let detail = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginDetail { plugin: plugins[1] },
+    )
+    .await;
+    assert_eq!(detail["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["skills"][0]["name"], json!("gmail-inbox-manager"));
+    let skill: Id = serde_json::from_value(detail["skills"][0]["skill"].clone()).unwrap();
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["name"], json!("gmail-inbox-manager"));
+    assert!(
+        shown["body"]
+            .as_str()
+            .unwrap()
+            .contains("Draft replies first")
+    );
+
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }

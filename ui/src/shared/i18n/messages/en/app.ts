@@ -1067,9 +1067,9 @@ const app = {
   "package.description.context7": "Look up current library documentation and code examples.",
   "package.description.excalidraw": "Draw diagrams and whiteboards from your conversations.",
   "package.description.fastmail":
-    "Triage your Fastmail inbox, draft replies, and send only after your approval.",
+    "Triage your Fastmail inbox, draft replies, and review them before sending.",
   "package.description.gmail":
-    "Triage your Gmail inbox, draft replies, and send only after your approval.",
+    "Triage your Gmail inbox, summarize, and draft replies for you to send in Gmail.",
   "package.description.linear": "Plan and track Linear issues and projects from Neha.",
   "package.description.notion": "Search and work with Notion pages and databases from Neha.",
   "package.description.sentry": "Inspect Sentry issues and events from Neha.",

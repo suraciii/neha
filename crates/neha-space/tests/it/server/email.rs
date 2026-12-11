@@ -163,7 +163,7 @@ async fn trigger_briefing(running: &Running, token: &str, bot: Id) -> Id {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_mail_read_taints_an_injected_write_that_minimal_prompts_still_asks_about() {
+async fn a_mail_read_taints_an_injected_write_that_a_clean_minimal_run_asks_about() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let mail = fake_mail_server().await;

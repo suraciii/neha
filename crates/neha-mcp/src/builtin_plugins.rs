@@ -167,7 +167,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 7]> = LazyLock::new(|| {
         package(
             "fastmail",
             "1.0.0",
-            "Triage your Fastmail inbox, draft replies, and send only after your approval.",
+            "Triage your Fastmail inbox, draft replies, and review them before sending.",
             "communication",
             &["fastmail", "email", "inbox", "mail", "triage"],
             include_bytes!("../data/plugins/fastmail/assets/icon.svg"),
@@ -185,15 +185,17 @@ static PACKAGES: LazyLock<[BuiltinPackage; 7]> = LazyLock::new(|| {
                     include_bytes!("../data/plugins/fastmail/assets/icon.svg"),
                 ),
                 (
-                    "skills/inbox-manager/SKILL.md",
-                    include_bytes!("../data/plugins/fastmail/skills/inbox-manager/SKILL.md"),
+                    "skills/fastmail-inbox-manager/SKILL.md",
+                    include_bytes!(
+                        "../data/plugins/fastmail/skills/fastmail-inbox-manager/SKILL.md"
+                    ),
                 ),
             ],
         ),
         package(
             "gmail",
             "1.0.0",
-            "Triage your Gmail inbox, draft replies, and send only after your approval.",
+            "Triage your Gmail inbox, summarize, and draft replies for you to send in Gmail.",
             "communication",
             &["gmail", "google", "email", "inbox", "mail", "triage"],
             include_bytes!("../data/plugins/gmail/assets/icon.svg"),
@@ -208,8 +210,8 @@ static PACKAGES: LazyLock<[BuiltinPackage; 7]> = LazyLock::new(|| {
                     include_bytes!("../data/plugins/gmail/assets/icon.svg"),
                 ),
                 (
-                    "skills/inbox-manager/SKILL.md",
-                    include_bytes!("../data/plugins/gmail/skills/inbox-manager/SKILL.md"),
+                    "skills/gmail-inbox-manager/SKILL.md",
+                    include_bytes!("../data/plugins/gmail/skills/gmail-inbox-manager/SKILL.md"),
                 ),
             ],
         ),
@@ -264,21 +266,21 @@ mod tests {
             assert_eq!(find(package.name), Some(package));
             let package_files = files(package);
             let mail = matches!(package.name, "fastmail" | "gmail");
-            let expected_files = if mail {
-                BTreeSet::from([
-                    "plugin.json",
-                    "mcp.json",
-                    "assets/icon.svg",
-                    "skills/inbox-manager/SKILL.md",
-                ])
-            } else {
-                BTreeSet::from(["plugin.json", "mcp.json", "assets/icon.svg"])
+            let skill_name = match package.name {
+                "fastmail" => Some("fastmail-inbox-manager"),
+                "gmail" => Some("gmail-inbox-manager"),
+                _ => None,
             };
+            let mut expected_files = BTreeSet::from([
+                "plugin.json".to_owned(),
+                "mcp.json".to_owned(),
+                "assets/icon.svg".to_owned(),
+            ]);
+            if let Some(skill_name) = skill_name {
+                expected_files.insert(format!("skills/{skill_name}/SKILL.md"));
+            }
             assert_eq!(
-                package_files
-                    .keys()
-                    .map(String::as_str)
-                    .collect::<BTreeSet<_>>(),
+                package_files.keys().cloned().collect::<BTreeSet<_>>(),
                 expected_files
             );
 
@@ -358,8 +360,9 @@ mod tests {
                     package.name
                 );
                 let skill = &loaded.skills[0];
-                assert_eq!(skill.directory, "inbox-manager");
-                assert_eq!(skill.name, "inbox-manager");
+                let expected_skill = skill_name.expect("a mail package names its Skill");
+                assert_eq!(skill.directory, expected_skill);
+                assert_eq!(skill.name, expected_skill);
                 assert!(skill.body.contains("Draft replies first"));
                 assert!(skill.body.contains("Daily briefing Schedule"));
                 assert!(skill.scripts.is_empty());

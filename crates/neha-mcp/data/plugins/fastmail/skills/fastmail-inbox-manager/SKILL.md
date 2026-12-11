@@ -1,5 +1,5 @@
 ---
-name: inbox-manager
+name: fastmail-inbox-manager
 description: Triage a mailbox, summarize unread and important mail, draft replies for review, and keep a recurring briefing without sending or deleting anything on its own.
 ---
 

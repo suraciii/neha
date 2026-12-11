@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "fastmail",
   "version": "1.0.0",
-  "description": "Triage your Fastmail inbox, draft replies, and send only after your approval.",
+  "description": "Triage your Fastmail inbox, draft replies, and review them before sending.",
   "author": { "name": "Neha" },
   "homepage": "https://www.fastmail.help/hc/en-us/articles/15869557281295-Connecting-AI-tools-via-Fastmail-s-MCP-server",
   "keywords": ["fastmail", "email", "inbox", "mail", "triage"],
