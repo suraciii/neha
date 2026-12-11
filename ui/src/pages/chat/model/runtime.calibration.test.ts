@@ -11,9 +11,11 @@ import type {
   Commands,
   Computer,
   Group,
+  GroupApproval,
   QuestionView,
   RecordEvent,
   SubscriptionHandlers,
+  VaultRequest,
 } from "@/shared/api";
 import { createChatRuntime } from "./runtime";
 import { emptyChatState } from "./store";
@@ -1000,7 +1002,49 @@ describe("calibration", () => {
     expect(chatState.attention.approvals["a-sub"]).toBeUndefined();
   });
 
-  it("keeps a credential request and a takeover added while calibration reads", async () => {
+  it("reconciles a Group bounded Approval when a Subagent Run ends", async () => {
+    let items = [{ ...boundedGroupApprovalItem(), run: "sub-gr", id: "a-sub" }] as AttentionItem[];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") return { items } satisfies AttentionListResult;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+
+    // A Group Subagent asks with a bounded Card; its end names a child Run, so
+    // only the authoritative read can retire the Card it leaves behind.
+    handlers().onEvent?.(
+      event(
+        "neha.run.queued",
+        {
+          run: "sub-gr",
+          chat: "g1",
+          bot: "b2",
+          subagent: "s1",
+          subagent_title: "Research",
+        },
+        "2",
+      ),
+    );
+    items = [];
+    handlers().onEvent?.(
+      event(
+        "neha.run.finished",
+        { run: "sub-gr", status: "succeeded", reply: null, usage: null },
+        "9",
+      ),
+    );
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(chatState.groupApprovals.g1).toBeUndefined();
+  });
+
+  it("keeps a credential request and a takeover a concurrent read added", async () => {
     let calls = 0;
     let asked!: () => void;
     const waiting = new Promise<void>((resolve) => {
@@ -1020,45 +1064,57 @@ describe("calibration", () => {
           release = resolve;
         });
       }
+      if (name === "vault_list") {
+        return {
+          entries: [],
+          requests: [
+            {
+              request: "v-new",
+              run: "rv",
+              chat: "c1",
+              bot: "b2",
+              kind: "secret",
+              name: "token",
+              label: "Deploy key",
+              purpose: "Deploy",
+              saved: false,
+              declined: false,
+            },
+          ],
+        };
+      }
+      if (name === "takeover_decide") {
+        return {
+          waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
+        };
+      }
       throw new Error(`unexpected command ${name}`);
     });
-    const { value, chatState, handlers } = runtimeWith(command);
+    const { value, chatState, setChatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
     await vi.waitFor(() => expect(calls).toBe(1));
 
+    // Placement only: the new takeover identity below comes from the
+    // takeover_decide answer, not from a record event.
     handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
+    setChatState((draft) => {
+      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
+    });
     handlers().onSnapshot?.([], "3", false);
     await waiting;
-    handlers().onEvent?.(
-      event(
-        "neha.vault.requested",
-        {
-          request: "v9",
-          run: "rv",
-          chat: "c1",
-          bot: "b2",
-          kind: "secret",
-          name: "token",
-          label: "Deploy key",
-          purpose: "Deploy",
-          saved: false,
-          declined: false,
-        },
-        "4",
-      ),
-    );
-    handlers().onEvent?.(
-      event(
-        "neha.run.waiting",
-        { run: "r9", reason: "takeover", text: "Sign in", request: "t9", answer: null },
-        "5",
-      ),
-    );
-    release({ items: [] });
 
+    // Both writes land directly in the store while the attention answer is in
+    // flight: a whole-Vault read and a takeover decision response, no events.
+    await expect(value.refreshVault()).resolves.toBe("ready");
+    await value.decideTakeover("r9", false);
+    expect(chatState.attention.requests["v-new"]).toBe("c1");
+    expect(chatState.attention.takeovers.r9).toBe("c1");
+
+    release({ items: [] });
     await vi.waitFor(() => expect(value.waitingBots()).toBe(2));
-    expect(chatState.attention.requests.v9).toBe("c1");
+    expect(chatState.requests["v-new"]).toBeTruthy();
+    expect(chatState.attention.requests["v-new"]).toBe("c1");
     expect(chatState.attention.takeovers.r9).toBe("c1");
   });
 
@@ -1091,6 +1147,138 @@ describe("calibration", () => {
     const entry = value.attentionEntries().find((known) => known.kind === "takeover");
     expect(entry?.bot).toBe("b2");
     expect(entry?.conversation?.id).toBe("g1");
+  });
+  it("keeps the failed legacy class while its sibling read updates", async () => {
+    let approvalFails = false;
+    let vaultFails = false;
+    let approvals: GroupApproval[] = [{ ...approval, seq: "1" }];
+    let requests: VaultRequest[] = [
+      {
+        request: "v1",
+        run: "r1",
+        chat: "c1",
+        bot: "b3",
+        kind: "secret",
+        name: "token",
+        label: "Deploy key",
+        purpose: "Deploy",
+        saved: false,
+        declined: false,
+      },
+    ];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") throw new Error("the frame is not valid JSON");
+      if (name === "approval_list") {
+        if (approvalFails) throw new Error("approval read failed");
+        return approvals;
+      }
+      if (name === "vault_list") {
+        if (vaultFails) throw new Error("vault read failed");
+        return { entries: [], requests };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(chatState.pending.a1).toBeTruthy());
+    await vi.waitFor(() => expect(chatState.requests.v1).toBeTruthy());
+    expect(value.waitingBots()).toBe(2);
+
+    // The approval answer updates while the Vault read fails: the old request
+    // and its identity stay.
+    approvalFails = false;
+    vaultFails = true;
+    approvals = [{ ...approval, seq: "2", summary: "the newer approval" }];
+    handlers().onSnapshot?.([], "3", false);
+    await vi.waitFor(() => expect(chatState.pending.a1?.summary).toBe("the newer approval"));
+    expect(chatState.requests.v1).toBeTruthy();
+    expect(chatState.attention.requests.v1).toBe("c1");
+    expect(value.waitingBots()).toBe(2);
+
+    // The reverse: the approval read fails, so its old card and identity stay,
+    // while the Vault answer retires the old request and lists the new one.
+    approvalFails = true;
+    vaultFails = false;
+    requests = [
+      {
+        request: "v2",
+        run: "r2",
+        chat: "c2",
+        bot: "b4",
+        kind: "secret",
+        name: "deploy",
+        label: "Deploy token",
+        purpose: "Deploy",
+        saved: false,
+        declined: false,
+      },
+    ];
+    handlers().onSnapshot?.([], "5", false);
+    await vi.waitFor(() => expect(chatState.requests.v2).toBeTruthy());
+    expect(chatState.pending.a1?.summary).toBe("the newer approval");
+    expect(chatState.attention.approvals.a1).toBe("c1");
+    expect(chatState.requests.v1).toBeUndefined();
+    expect(chatState.attention.requests.v1).toBeUndefined();
+    expect(chatState.attention.requests.v2).toBe("c2");
+    expect(value.waitingBots()).toBe(2);
+  });
+
+  it("stays on the legacy reads after the downgrade and still receives events", async () => {
+    let attentionCalls = 0;
+    let vaultReads = 0;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        attentionCalls += 1;
+        throw new Error("the frame is not valid JSON");
+      }
+      if (name === "approval_list") return [{ ...approval, seq: "1" }];
+      if (name === "vault_list") {
+        vaultReads += 1;
+        return { entries: [], requests: [] };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(chatState.pending.a1).toBeTruthy());
+    await vi.waitFor(() => expect(vaultReads).toBe(1));
+
+    // A second calibration uses the legacy reads directly; it does not probe
+    // the unsupported command again.
+    handlers().onSnapshot?.([], "3", false);
+    await vi.waitFor(() => expect(vaultReads).toBe(2));
+    expect(attentionCalls).toBe(1);
+
+    // The subscription the page still follows delivers a later approval.
+    handlers().onEvent?.(
+      event(
+        "neha.approval.requested",
+        {
+          ...approval,
+          approval: "a2",
+          run: "r2",
+          chat: "c2",
+          bot: "b2",
+          acting: "u1",
+          action: "act-a2",
+          summary: "the second approval",
+          seq: "4",
+        },
+        "4",
+      ),
+    );
+    await vi.waitFor(() => expect(chatState.pending.a2?.summary).toBe("the second approval"));
+    expect(chatState.attention.approvals.a2).toBe("c2");
   });
 });
 

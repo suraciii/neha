@@ -796,6 +796,23 @@ export class Commands {
             frame.release ?? null,
           );
           this.markOutdated(error);
+          // An older Space cannot decode a command it does not have and
+          // answers the whole frame with protocol_error. The command failed,
+          // but the record subscription is still valid: reject the command,
+          // keep the follower, and let the close reconnect and resubscribe
+          // from its cursor. Only a refused protocol or a bad subscription
+          // may retire the follower.
+          if (
+            this.following !== null &&
+            this.pending.size > 0 &&
+            error.code !== "unsupported_version"
+          ) {
+            // The Space refused the frame before dispatch, so the command's
+            // outcome is certain; the caller may fall back to its old reads.
+            this.rejectCertain(error);
+            socket.close();
+            return;
+          }
           this.following?.handlers.onError?.(error);
           this.following = null;
           this.rejectAll(error);
@@ -979,6 +996,14 @@ export class Commands {
       this.pending.delete(id);
       window.clearTimeout(pending.timer);
       pending.reject(uncertain);
+    }
+  }
+
+  private rejectCertain(error: ProtocolError): void {
+    for (const [id, pending] of this.pending) {
+      this.pending.delete(id);
+      window.clearTimeout(pending.timer);
+      pending.reject(error);
     }
   }
 
