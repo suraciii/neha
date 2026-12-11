@@ -631,8 +631,7 @@ async fn grant(
     let granted = checked_grant(&path)?;
     // The Space adds the folder to its current list, so a grant that
     // arrives with another change cannot overwrite it.
-    let result =
-        update_access(credential, grant_change(bot, granted, read_only, computer)).await?;
+    let result = update_access(credential, grant_change(bot, granted, read_only, computer)).await?;
     print_access(credential, &result)?;
 
     Ok(())

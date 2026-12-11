@@ -1940,6 +1940,10 @@ const MAX_SCRIPT_CALL_BYTES: usize = 300 * 1024;
 
 /// Turns one raw tool call into what it asks for.
 pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
+    // The optional target Computer is read by the Space before it parses the
+    // call as the action the Computer receives.
+    let stripped = offers_computer_parameter(name).then(|| without_computer(arguments));
+    let arguments = stripped.as_deref().unwrap_or(arguments);
     match name {
         LIST_COMPUTERS => Ok(Call::Space(SpaceCall::ListComputers)),
         TRANSFER_FILE => {
@@ -3107,19 +3111,20 @@ mod tests {
     use neha_computer::screen_driver::{Pointer, ScreenCommand};
 
     use super::{
-        ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST, AUTOMATION_PAUSE,
-        AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ, CREDENTIAL_NAMES, Call,
-        CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL,
-        GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor,
-        LIST_CREDENTIALS, LOAD_MCP_TOOLS, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
-        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS,
-        MemoryCall, NAMES, PlanCall, PlanEntry, PlanState, READ_HISTORY, RECORD_NAMES,
-        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT,
-        SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall,
-        StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, VaultCall, action,
-        is_automation, is_builtin, is_computer, is_credential, is_load_mcp_tools, is_memory,
-        is_plan, is_question, is_screen, is_space_management, is_takeover, list_output,
-        load_mcp_tools_spec, observes_screen, parse, plan_output, request_output, screen_specs,
+        APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST,
+        AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ,
+        CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
+        DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
+        HANDOFF_TO_BOT, HistoryAuthor, LIST_CREDENTIALS, LIST_FILES, LOAD_MCP_TOOLS,
+        LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES,
+        MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry,
+        PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER,
+        RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY,
+        SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall, TASK_CREATE,
+        TASK_FAIL, TASK_LIST, TASK_RELEASE, VaultCall, WRITE_FILE, action, is_automation,
+        is_builtin, is_computer, is_credential, is_load_mcp_tools, is_memory, is_plan, is_question,
+        is_screen, is_space_management, is_takeover, list_output, load_mcp_tools_spec,
+        multi_computer_specs, observes_screen, parse, plan_output, request_output, screen_specs,
         space_management_specs, specs, takeover_spec, vault,
     };
 
@@ -3130,6 +3135,7 @@ mod tests {
         declared.extend(screen_specs().into_iter().map(|spec| spec.name));
         declared.extend(super::app_specs().into_iter().map(|spec| spec.name));
         declared.extend(std::iter::once(load_mcp_tools_spec()).map(|spec| spec.name));
+        declared.extend(multi_computer_specs().into_iter().map(|spec| spec.name));
         assert_eq!(declared, NAMES, "every built-in tool has a schema");
 
         for name in NAMES {
@@ -4906,14 +4912,15 @@ mod tests {
                 r#"{"computer":"cmp_1","path":"/tmp/a","content":"x"}"#,
             ),
             (LIST_FILES, r#"{"computer":"cmp_1","path":"/tmp"}"#),
-            (
-                RUN_SKILL_SCRIPT,
-                r#"{"computer":"cmp_1","skill":"s","script":"a.sh","arguments":[]}"#,
-            ),
             (APP_NAMES[0], r#"{"computer":"cmp_1"}"#),
         ] {
             assert!(action(name, arguments).is_ok(), "{name}");
         }
+        let script = parse(
+            RUN_SKILL_SCRIPT,
+            r#"{"computer":"cmp_1","skill":"s","script":"a.sh","arguments":[]}"#,
+        );
+        assert!(script.is_ok(), "{script:?}");
         // A tool that does not take a target keeps refusing the extra key.
         assert!(action(SCREENSHOT, r#"{"computer":"cmp_1"}"#).is_err());
         assert!(action(REQUEST_TAKEOVER, r#"{"computer":"cmp_1","reason":"x"}"#).is_err());

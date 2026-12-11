@@ -260,6 +260,7 @@ mod tests {
                         bot: shown,
                         path,
                         read_only,
+                        ..
                     },
             } => {
                 assert_eq!(shown, bot);
@@ -281,6 +282,7 @@ mod tests {
                         bot: shown,
                         path,
                         read_only,
+                        ..
                     },
             } => {
                 assert_eq!(shown, bot);
@@ -341,6 +343,7 @@ mod tests {
                     BotCommand::Grant {
                         bot: shown,
                         path,
+                        read_only: _,
                         computer: Some(named),
                     },
             } => {
