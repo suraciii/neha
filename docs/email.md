@@ -141,8 +141,13 @@ delete, trash, move, label, archive, and mark show a card. Depending on the
 approval mode and existing rules, a clean Run's first write, a write covered by
 a lasting **Allow**, or a write accepted by an Auto review can run without a
 card. If a mailbox needs a human before every send or delete, set an explicit
-**Ask** rule for those tools in Plugins → Approvals (or the matching tool
-names the server declares).
+**Ask** rule for those tools. The Bot's owner can add one from the command
+line; the [approvals guide](approvals.md) explains the rule and its precedence:
+
+```bash
+target/debug/neha rule add --bot <bot> --effect ask \
+  --server <server> --tool send_message
+```
 
 The Skill itself always asks for confirmation and never auto-sends or
 auto-deletes. Treat that as the product's default behavior, and use an explicit
