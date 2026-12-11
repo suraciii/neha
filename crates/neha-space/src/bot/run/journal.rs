@@ -1477,6 +1477,13 @@ impl Recorder for RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
+        // Hosted Compute may have drained this Run's Computer since its last
+        // Action. The check comes before every approval path: Auto review must
+        // not spend a Model call and no Card may be written for work the
+        // Computer can no longer finish.
+        if let Some(reason) = self.log.draining_refusal() {
+            return Err(LoopError::Refused(reason));
+        }
         if neha_loop::tools::is_space_management(&call.tool) {
             return self
                 .approve_space_management(step, call, action, skipped, handoff)
@@ -2045,6 +2052,12 @@ impl Recorder for RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
+        // The same drain gate as `approve`: a durable memory write must not
+        // reach Auto review, a Card, or a wait once the Run's Computer is
+        // going away.
+        if let Some(reason) = self.log.draining_refusal() {
+            return Err(LoopError::Refused(reason));
+        }
         if !self.tainted
             || !matches!(
                 call.tool.as_str(),

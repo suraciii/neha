@@ -714,7 +714,7 @@ The panel places the screen status beneath its header and the Computer's details
 
 The panel shows a worker-backed Hosted Computer's awake time and, when its rate is above zero, the effective rate. It keeps that awake time current while the panel shows.
 
-Only the Computer's owner sees Stop, and only while the Computer is awake or starting and the Space does not keep it always on. A Local Deployment's panel shows the awake time with no rate.
+Only the Computer's owner sees Stop, and only while the Chat is idle and the Computer is awake or starting and the Space does not keep it always on. A Local Deployment's panel shows the awake time with no rate.
 
 When the Space drains the Computer, the panel shows a quiet notice that it stops within 60 seconds and keeps its Files.
 

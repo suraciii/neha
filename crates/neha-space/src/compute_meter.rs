@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -32,6 +32,26 @@ use crate::store::Store;
 /// How long one Hosted Compute session runs before its next ledger slice.
 pub const DEFAULT_SETTLE_INTERVAL: Duration = Duration::from_secs(60);
 
+/// The monotonic time source a [`ComputeMeter`] bills elapsed time from.
+///
+/// Billing elapsed time must never follow the wall clock: an NTP step during
+/// a session would otherwise charge or erase its seconds. Record timestamps
+/// stay UTC and are read from [`Timestamp::now`] when a row is written.
+pub(crate) trait MeterClock: Send + Sync {
+    /// Returns the current monotonic instant.
+    fn now(&self) -> Instant;
+}
+
+/// The production clock: the operating system's monotonic clock.
+#[derive(Debug, Default)]
+struct SystemClock;
+
+impl MeterClock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
 /// One live Worker control-channel session being billed.
 #[derive(Clone, Debug)]
 struct ActiveSession {
@@ -39,11 +59,14 @@ struct ActiveSession {
     computer_name: String,
     is_default: bool,
     session_id: String,
-    opened_at: i64,
-    /// The end of the last settled slice; sub-second time stays unbilled.
-    boundary_at: i64,
+    /// When the session opened in UTC, for clients that display
+    /// [`ComputeMeter::awake_since`].
+    opened_at: Timestamp,
+    /// The monotonic end of the last settled slice; sub-second time stays
+    /// unbilled.
+    boundary: Instant,
     /// When the last settlement attempt ran, so idle ticks read no policy.
-    settled_at: i64,
+    settled: Instant,
     slice_index: u64,
     /// The rate the current billing segment runs at.
     segment_rate: u64,
@@ -106,6 +129,8 @@ pub struct ComputeMeter {
     /// read so a transient error never turns a paid slice into a Free one.
     last_policy: Mutex<Option<ComputePolicy>>,
     settle_interval_micros: AtomicU64,
+    /// Bills elapsed time from a monotonic clock, never the wall clock.
+    clock: Arc<dyn MeterClock>,
     sessions: Mutex<HashMap<Id, ActiveSession>>,
     /// Serializes connection replacement for one Computer, so two
     /// simultaneous reconnects cannot both read and replace the same session.
@@ -195,6 +220,31 @@ impl ComputeMeter {
         fixed_policy: ComputePolicy,
         settle_interval: Duration,
     ) -> Arc<Self> {
+        Self::with_clock(
+            store,
+            state,
+            space_id,
+            delegated,
+            pricing,
+            fixed_policy,
+            settle_interval,
+            Arc::new(SystemClock),
+        )
+    }
+
+    /// Builds a meter on an explicit clock; tests advance it to keep elapsed
+    /// time deterministic.
+    #[allow(clippy::too_many_arguments)]
+    fn with_clock(
+        store: Store,
+        state: SharedState,
+        space_id: Option<Id>,
+        delegated: Option<Arc<dyn DelegatedModels>>,
+        pricing: Option<Arc<dyn HostedComputePricing>>,
+        fixed_policy: ComputePolicy,
+        settle_interval: Duration,
+        clock: Arc<dyn MeterClock>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             store,
             state,
@@ -206,6 +256,7 @@ impl ComputeMeter {
             settle_interval_micros: AtomicU64::new(
                 u64::try_from(settle_interval.as_micros()).unwrap_or(u64::MAX),
             ),
+            clock,
             sessions: Mutex::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
             pending_final: Mutex::new(Vec::new()),
@@ -248,8 +299,13 @@ impl ComputeMeter {
         );
     }
 
-    fn settle_interval_micros(&self) -> i64 {
-        i64::try_from(self.settle_interval_micros.load(Ordering::Relaxed)).unwrap_or(i64::MAX)
+    fn settle_interval(&self) -> Duration {
+        Duration::from_micros(self.settle_interval_micros.load(Ordering::Relaxed))
+    }
+
+    /// Returns the current monotonic instant.
+    fn now(&self) -> Instant {
+        self.clock.now()
     }
 
     /// Reads the Space's effective policy, failing when the Control Plane
@@ -314,12 +370,7 @@ impl ComputeMeter {
     }
 
     /// Admits one Hosted Computer action through the one billing authority.
-    pub async fn check_allowed(
-        &self,
-        _computer: Id,
-        owner: Id,
-        acting: Id,
-    ) -> Result<(), ComputeRefusal> {
+    pub async fn check_allowed(&self, owner: Id, acting: Id) -> Result<(), ComputeRefusal> {
         check_compute_allowed(ComputeCheckContext {
             store: &self.store,
             delegated_models: self.delegated.as_ref(),
@@ -376,9 +427,11 @@ impl ComputeMeter {
         still_current: impl Fn() -> bool + Send,
     ) -> Option<ConnectedSession> {
         // The channel is already live when the socket calls this; capture the
-        // connection time before any policy await so a slow Control Plane
-        // never leaves the first seconds unbilled.
-        let connected_at = Timestamp::now().as_microseconds();
+        // monotonic connection time before any policy await so a slow Control
+        // Plane never leaves the first seconds unbilled, and the UTC opening
+        // time clients display.
+        let connected_at = self.now();
+        let opened_at = Timestamp::now();
         if !self.accepting.load(Ordering::SeqCst) {
             return None;
         }
@@ -426,16 +479,15 @@ impl ComputeMeter {
                 (cached.unwrap_or(self.fixed_policy), cached.is_some())
             }
         };
-        let now = connected_at;
         let session_id = Id::new().to_string();
         let session = ActiveSession {
             owner,
             computer_name,
             is_default,
             session_id: session_id.clone(),
-            opened_at: now,
-            boundary_at: now,
-            settled_at: now,
+            opened_at,
+            boundary: connected_at,
+            settled: connected_at,
             slice_index: 0,
             segment_rate: policy.rate_micro_usd_per_hour,
             rate_known,
@@ -452,22 +504,17 @@ impl ComputeMeter {
                 // policy read. Do not open a session after the final flush.
                 return None;
             }
-            let previous = sessions.insert(computer, session);
-            if previous.is_some() {
-                tracing::warn!(
-                    target: "neha::compute",
-                    event = "compute.session_replaced",
-                    %computer,
-                    "a Hosted Computer connected again without a disconnect; the previous session was closed unbilled"
-                );
-            }
+            // The session this connection replaced was settled and removed
+            // above while this handler held the connection lock, so this
+            // insert replaces nothing.
+            let _ = sessions.insert(computer, session);
         }
         // The Computer is now owned by this session. Admission can wait on the
         // Control Plane without blocking the next reconnect; a newer channel
         // replaces this one and the socket ignores a stale refusal.
         drop(_connection);
         let refusal = self
-            .check_allowed(computer, owner, owner)
+            .check_allowed(owner, owner)
             .await
             .err()
             .map(ComputeRefusal::privacy_safe);
@@ -488,7 +535,7 @@ impl ComputeMeter {
     ) -> Option<ComputeRefusal> {
         // Capture the disconnect time before waiting for the settlement lock:
         // time spent behind another settlement is not this channel's runtime.
-        let now_micros = Timestamp::now().as_microseconds();
+        let now = self.now();
         let _connection = self.lock_connection(computer).await;
         let _settlement = self.settlement.lock().await;
         let current_id = {
@@ -505,7 +552,7 @@ impl ComputeMeter {
             return None;
         }
         let refusal = self
-            .settle_session(computer, true, now_micros, Some(&current_id))
+            .settle_session(computer, true, now, Some(&current_id))
             .await;
         let mut sessions = self
             .sessions
@@ -522,10 +569,10 @@ impl ComputeMeter {
 
     /// Settles the session a reconnect replaced, while the caller holds the
     /// Computer's connection lock.
-    async fn settle_previous(&self, computer: Id, session_id: &str, now_micros: i64) {
+    async fn settle_previous(&self, computer: Id, session_id: &str, now: Instant) {
         let _settlement = self.settlement.lock().await;
         let _ = self
-            .settle_session(computer, true, now_micros, Some(session_id))
+            .settle_session(computer, true, now, Some(session_id))
             .await;
         let mut sessions = self
             .sessions
@@ -546,7 +593,7 @@ impl ComputeMeter {
     pub async fn settle_due(&self) -> Vec<(Id, ComputeRefusal)> {
         // The tick's instant is fixed before any wait: a slow pending flush
         // must not extend an old channel's slice past a replacement.
-        let now = Timestamp::now().as_microseconds();
+        let now = self.now();
         // A deferred debit from a restart or a Control Plane outage is retried
         // here, before the settlement lock is taken: the replay can talk to
         // the Control Plane and must not hold up a disconnect's settlement.
@@ -565,7 +612,7 @@ impl ComputeMeter {
             sessions
                 .iter()
                 .filter(|(_, session)| {
-                    now.saturating_sub(session.settled_at) >= self.settle_interval_micros()
+                    now.saturating_duration_since(session.settled) >= self.settle_interval()
                 })
                 .map(|(computer, _)| *computer)
                 .collect()
@@ -590,7 +637,7 @@ impl ComputeMeter {
     /// silently drop that billed time, so a session leaves only while its
     /// identifier still matches the snapshot this flush settled.
     pub async fn flush_all(&self) {
-        let now = Timestamp::now().as_microseconds();
+        let now = self.now();
         let _settlement = self.settlement.lock().await;
         let snapshot: Vec<(Id, String)> = self
             .sessions
@@ -630,22 +677,29 @@ impl ComputeMeter {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&computer)
-            .and_then(|session| Timestamp::from_microseconds(session.opened_at))
+            .map(|session| session.opened_at)
     }
 
     /// Replays Hosted Compute rows whose Control Plane debit was deferred.
     pub async fn reconcile_unsynced(&self) {
-        let (Some(delegated), Some(space_id)) = (&self.delegated, self.space_id) else {
+        if self.delegated.is_none() || self.space_id.is_none() {
             self.unsynced_dirty.store(false, Ordering::SeqCst);
+            return;
+        }
+        // Claim the dirty mark before reading: a disconnect that defers a new
+        // debit while this replay runs sets it again, so the next tick retries
+        // instead of trusting this pass's clean read.
+        self.unsynced_dirty.swap(false, Ordering::SeqCst);
+        let (Some(delegated), Some(space_id)) = (&self.delegated, self.space_id) else {
             return;
         };
         reconcile_unsynced_compute_usage(&self.store, delegated, space_id).await;
         // The replay marks each row synced; re-read to learn whether every one
-        // landed instead of assuming this attempt succeeded.
-        if let Ok(rows) = self.store.unsynced_compute_usage().await
-            && rows.is_empty()
-        {
-            self.unsynced_dirty.store(false, Ordering::SeqCst);
+        // landed, or the read itself failed, instead of assuming this attempt
+        // succeeded.
+        match self.store.unsynced_compute_usage().await {
+            Ok(rows) if rows.is_empty() => {}
+            Ok(_) | Err(_) => self.unsynced_dirty.store(true, Ordering::SeqCst),
         }
     }
 
@@ -657,10 +711,9 @@ impl ComputeMeter {
         &self,
         computer: Id,
         force: bool,
-        now_micros: i64,
+        now: Instant,
         expected_session: Option<&str>,
     ) -> Option<ComputeRefusal> {
-        let now = Timestamp::from_microseconds(now_micros).unwrap_or_else(Timestamp::now);
         let snapshot = {
             let sessions = self
                 .sessions
@@ -672,12 +725,10 @@ impl ComputeMeter {
             }
             session.clone()
         };
-        if !force && now_micros.saturating_sub(snapshot.settled_at) < self.settle_interval_micros()
-        {
+        if !force && now.saturating_duration_since(snapshot.settled) < self.settle_interval() {
             return None;
         }
-        let elapsed_micros = now_micros.saturating_sub(snapshot.boundary_at);
-        let delta_seconds = u64::try_from(elapsed_micros / 1_000_000).unwrap_or(0);
+        let delta_seconds = now.saturating_duration_since(snapshot.boundary).as_secs();
         let policy = match self.policy_result().await {
             Ok(policy) => policy,
             Err(error) => {
@@ -706,7 +757,12 @@ impl ComputeMeter {
                     });
                 let Some(known_rate) = known_rate else {
                     if delta_seconds > 0 {
-                        self.queue_pending_final(&snapshot, delta_seconds, now_micros, computer);
+                        self.queue_pending_final(
+                            &snapshot,
+                            delta_seconds,
+                            Timestamp::now(),
+                            computer,
+                        );
                     }
                     tracing::warn!(
                         target: "neha::compute",
@@ -733,9 +789,12 @@ impl ComputeMeter {
             }
         };
         if delta_seconds == 0 {
-            self.commit_settlement(&computer, &snapshot, now_micros, None);
+            self.commit_settlement(&computer, &snapshot, now, None);
             return None;
         }
+        // The row's UTC timestamp is recorded when the slice is written; the
+        // elapsed seconds above came from the monotonic clock.
+        let billed_at = Timestamp::now();
         let charge = charge_slice(
             snapshot.segment_rate,
             snapshot.segment_billed_seconds,
@@ -756,9 +815,9 @@ impl ComputeMeter {
                 snapshot.session_id,
                 snapshot.slice_index
             ),
-            created_at: now_micros,
-            month_key: now.utc_month_key(),
-            day_key: now.date(),
+            created_at: billed_at.as_microseconds(),
+            month_key: billed_at.utc_month_key(),
+            day_key: billed_at.date(),
             owner_user_id: snapshot.owner,
             computer_id: computer,
             computer_name: snapshot.computer_name.clone(),
@@ -789,18 +848,13 @@ impl ComputeMeter {
             // The slice will be retried, but eligibility may still have
             // changed: a suspended Space must drain even while its local
             // ledger write is failing.
-            return self.eligibility_refusal(computer, snapshot.owner).await;
+            return self.eligibility_refusal(snapshot.owner).await;
         }
         if billing_scope == ComputeBillingScope::Deployment {
             self.push_debit(&row).await;
         }
-        self.commit_settlement(
-            &computer,
-            &snapshot,
-            now_micros,
-            Some((delta_seconds, &charge)),
-        );
-        self.eligibility_refusal(computer, snapshot.owner).await
+        self.commit_settlement(&computer, &snapshot, now, Some((delta_seconds, &charge)));
+        self.eligibility_refusal(snapshot.owner).await
     }
 
     /// Checks eligibility for a settlement that has no caller.
@@ -808,8 +862,8 @@ impl ComputeMeter {
     /// A store outage is not a reason to stop a paid Worker, and the refusal
     /// must never carry the owner's amounts because the Worker runtime relays
     /// it to whoever triggered the running action.
-    async fn eligibility_refusal(&self, computer: Id, owner: Id) -> Option<ComputeRefusal> {
-        match self.check_allowed(computer, owner, owner).await {
+    async fn eligibility_refusal(&self, owner: Id) -> Option<ComputeRefusal> {
+        match self.check_allowed(owner, owner).await {
             Ok(()) | Err(ComputeRefusal::StoreUnavailable) => None,
             Err(refusal) => Some(refusal.privacy_safe()),
         }
@@ -820,7 +874,7 @@ impl ComputeMeter {
         &self,
         computer: &Id,
         snapshot: &ActiveSession,
-        settled_at: i64,
+        settled_at: Instant,
         charge: Option<(u64, &SliceCharge)>,
     ) {
         let mut sessions = self
@@ -833,13 +887,9 @@ impl ComputeMeter {
         if session.session_id != snapshot.session_id {
             return;
         }
-        session.settled_at = settled_at;
+        session.settled = settled_at;
         if let Some((delta_seconds, charge)) = charge {
-            session.boundary_at = snapshot.boundary_at.saturating_add(
-                i64::try_from(delta_seconds)
-                    .unwrap_or(i64::MAX)
-                    .saturating_mul(1_000_000),
-            );
+            session.boundary = snapshot.boundary + Duration::from_secs(delta_seconds);
             session.slice_index = snapshot.slice_index.saturating_add(1);
             session.segment_rate = charge.rate_micro_usd_per_hour;
             session.rate_known = true;
@@ -897,17 +947,16 @@ impl ComputeMeter {
         &self,
         snapshot: &ActiveSession,
         duration_seconds: u64,
-        created_at: i64,
+        billed_at: Timestamp,
         computer: Id,
     ) {
-        let now = Timestamp::from_microseconds(created_at).unwrap_or_else(Timestamp::now);
         let entry = PendingFinalSlice {
             computer,
             session_id: snapshot.session_id.clone(),
             slice_index: snapshot.slice_index,
-            created_at,
-            month_key: now.utc_month_key(),
-            day_key: now.date(),
+            created_at: billed_at.as_microseconds(),
+            month_key: billed_at.utc_month_key(),
+            day_key: billed_at.date(),
             owner: snapshot.owner,
             computer_name: snapshot.computer_name.clone(),
             is_default: snapshot.is_default,
@@ -1092,7 +1141,7 @@ impl ComputeMeter {
             .collect();
         let mut refusals = Vec::new();
         for (computer, owner) in sessions {
-            match self.check_allowed(computer, owner, owner).await {
+            match self.check_allowed(owner, owner).await {
                 Ok(()) | Err(ComputeRefusal::StoreUnavailable) => {}
                 Err(refusal) => refusals.push((computer, refusal.privacy_safe())),
             }
@@ -1238,7 +1287,39 @@ mod tests {
         }
     }
 
-    async fn fixture() -> (tempfile::TempDir, Store, SharedState, Arc<StubDelegated>) {
+    /// A monotonic test clock: advancing it is the only way elapsed time moves.
+    struct TestClock {
+        base: Instant,
+        offset_micros: AtomicU64,
+    }
+
+    impl TestClock {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                base: Instant::now(),
+                offset_micros: AtomicU64::new(0),
+            })
+        }
+
+        fn advance(&self, duration: Duration) {
+            let micros = u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
+            self.offset_micros.fetch_add(micros, Ordering::SeqCst);
+        }
+    }
+
+    impl MeterClock for TestClock {
+        fn now(&self) -> Instant {
+            self.base + Duration::from_micros(self.offset_micros.load(Ordering::SeqCst))
+        }
+    }
+
+    async fn fixture() -> (
+        tempfile::TempDir,
+        Store,
+        SharedState,
+        Arc<StubDelegated>,
+        Arc<TestClock>,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path().join("space")).unwrap();
         let store = Store::open(&home).await.unwrap();
@@ -1255,27 +1336,21 @@ mod tests {
             debits: Mutex::new(Vec::new()),
             policy_gate: Mutex::new(None),
         });
-        (dir, store, state, delegated)
+        (dir, store, state, delegated, TestClock::new())
     }
 
-    fn advance(meter: &ComputeMeter, computer: Id, seconds: i64) {
-        let mut sessions = meter
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let session = sessions.get_mut(&computer).unwrap();
-        session.boundary_at -= seconds * 1_000_000;
-        session.settled_at -= seconds * 1_000_000;
+    fn advance(clock: &TestClock, seconds: u64) {
+        clock.advance(Duration::from_secs(seconds));
     }
 
     #[tokio::test]
     async fn settlement_is_idempotent_and_reconciles_a_deferred_debit() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         *delegated.debits.lock().unwrap() = Vec::new();
         delegated.debit_ok.store(false, Ordering::SeqCst);
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store.clone(),
             state,
             Some(space_id),
@@ -1283,6 +1358,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         let owner = Id::new();
         let computer = Id::new();
@@ -1292,7 +1368,7 @@ mod tests {
             })
             .await;
         assert!(meter.awake_since(computer).is_some());
-        advance(&meter, computer, 90);
+        advance(&clock, 90);
 
         assert!(meter.settle_due().await.is_empty());
         let rows = store.compute_usage_records(None, None).await.unwrap();
@@ -1315,17 +1391,8 @@ mod tests {
         }
 
         // A due tick with no whole second elapsed bills nothing, so repeated
-        // ticks cannot double-debit. The boundary is far in the future so the
-        // assertion cannot depend on how long the test itself takes.
-        {
-            let mut sessions = meter
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let session = sessions.get_mut(&computer).unwrap();
-            session.boundary_at = Timestamp::now().as_microseconds() + 3_600_000_000;
-            session.settled_at -= 60_000_000;
-        }
+        // ticks cannot double-debit.
+        clock.advance(Duration::from_micros(500_000));
         assert!(meter.settle_due().await.is_empty());
         assert_eq!(
             store.compute_usage_records(None, None).await.unwrap().len(),
@@ -1333,13 +1400,14 @@ mod tests {
         );
 
         // The deferred debit replays under the same idempotency key.
+        let unsynced = store.unsynced_compute_usage().await.unwrap();
         assert_eq!(
-            store.unsynced_compute_spend_micro_usd().await.unwrap(),
+            unsynced.iter().map(|row| row.cost_micro_usd).sum::<u64>(),
             1_500
         );
         delegated.debit_ok.store(true, Ordering::SeqCst);
         meter.reconcile_unsynced().await;
-        assert_eq!(store.unsynced_compute_spend_micro_usd().await.unwrap(), 0);
+        assert!(store.unsynced_compute_usage().await.unwrap().is_empty());
         let debits = delegated.debits.lock().unwrap();
         assert!(debits.len() >= 2);
         assert!(
@@ -1352,10 +1420,10 @@ mod tests {
 
     #[tokio::test]
     async fn disconnect_settles_the_final_slice_and_closes_the_session() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store.clone(),
             state,
             Some(space_id),
@@ -1363,6 +1431,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         let owner = Id::new();
         let computer = Id::new();
@@ -1371,7 +1440,7 @@ mod tests {
                 true
             })
             .await;
-        advance(&meter, computer, 30);
+        advance(&clock, 30);
         // The slice interval has not elapsed, so only the disconnect settles.
         assert!(meter.settle_due().await.is_empty());
         assert_eq!(meter.on_disconnected(computer, None).await, None);
@@ -1389,9 +1458,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_flush_keeps_a_session_that_connects_while_it_is_settling() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store.clone(),
             state,
             Some(space_id),
@@ -1399,6 +1468,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         let owner = Id::new();
         let early = Id::new();
@@ -1406,7 +1476,7 @@ mod tests {
         let _ = meter
             .on_connected(early, owner, "Default Computer".to_owned(), true, || true)
             .await;
-        advance(&meter, early, 30);
+        advance(&clock, 30);
 
         // Hold the flush inside the first settlement's policy read: its
         // snapshot is already taken, so a connection that finishes its
@@ -1454,7 +1524,7 @@ mod tests {
         );
 
         // The surviving session is still billed by the next flush.
-        advance(&meter, late, 20);
+        advance(&clock, 20);
         meter.flush_all().await;
         assert!(meter.awake_since(late).is_none());
         let rows = store
@@ -1470,7 +1540,7 @@ mod tests {
 
     #[tokio::test]
     async fn admission_uses_merged_member_spend_and_owner_privacy() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, _clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::new(
@@ -1514,10 +1584,7 @@ mod tests {
             .await
             .unwrap();
 
-        let recipient = meter
-            .check_allowed(computer, owner, other)
-            .await
-            .unwrap_err();
+        let recipient = meter.check_allowed(owner, other).await.unwrap_err();
         assert!(matches!(
             recipient,
             ComputeRefusal::OwnerLimitExceeded {
@@ -1526,10 +1593,7 @@ mod tests {
             }
         ));
         assert!(recipient.message().contains("ask the Computer's owner"));
-        let own = meter
-            .check_allowed(computer, owner, owner)
-            .await
-            .unwrap_err();
+        let own = meter.check_allowed(owner, owner).await.unwrap_err();
         assert!(matches!(
             own,
             ComputeRefusal::OwnerLimitExceeded {
@@ -1542,10 +1606,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_policy_read_defers_its_slice_instead_of_billing_free() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store.clone(),
             state,
             Some(space_id),
@@ -1553,6 +1617,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         let owner = Id::new();
         let computer = Id::new();
@@ -1561,7 +1626,7 @@ mod tests {
                 true
             })
             .await;
-        advance(&meter, computer, 90);
+        advance(&clock, 90);
 
         delegated.policy_ok.store(false, Ordering::SeqCst);
         assert!(meter.settle_due().await.is_empty());
@@ -1585,7 +1650,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_paused_connection_is_refused_before_its_first_slice() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, _clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::new(
@@ -1648,7 +1713,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_all_running_finds_a_computer_whose_credit_just_ran_out() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, _clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::new(
@@ -1681,10 +1746,10 @@ mod tests {
 
     #[tokio::test]
     async fn an_initial_policy_outage_never_writes_a_final_free_row() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store.clone(),
             state,
             Some(space_id),
@@ -1692,6 +1757,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         delegated.policy_ok.store(false, Ordering::SeqCst);
         let computer = Id::new();
@@ -1704,7 +1770,7 @@ mod tests {
                 || true,
             )
             .await;
-        advance(&meter, computer, 30);
+        advance(&clock, 30);
 
         assert!(meter.on_disconnected(computer, None).await.is_none());
         assert!(
@@ -1729,7 +1795,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_free_worker_still_drains_when_the_space_is_suspended() {
-        let (_dir, store, state, _delegated) = fixture().await;
+        let (_dir, store, state, _delegated, clock) = fixture().await;
         let space_id = Id::new();
         let free = Arc::new(StubDelegated {
             space_id,
@@ -1743,7 +1809,7 @@ mod tests {
             policy_gate: Mutex::new(None),
         });
         let meter: Arc<dyn DelegatedModels> = free.clone();
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store,
             state,
             Some(space_id),
@@ -1751,6 +1817,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         let computer = Id::new();
         let _ = meter
@@ -1763,7 +1830,7 @@ mod tests {
             )
             .await;
         free.suspended.store(true, Ordering::SeqCst);
-        advance(&meter, computer, 60);
+        advance(&clock, 60);
         let refusals = meter.settle_due().await;
         assert_eq!(refusals.len(), 1);
         assert_eq!(refusals[0].0, computer);
@@ -1772,10 +1839,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_replaced_channel_cannot_settle_the_new_session() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store.clone(),
             state,
             Some(space_id),
@@ -1783,6 +1850,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         let owner = Id::new();
         let computer = Id::new();
@@ -1792,7 +1860,7 @@ mod tests {
             })
             .await
             .expect("the first channel is current");
-        advance(&meter, computer, 30);
+        advance(&clock, 30);
 
         // A second channel replaces the first; the replacement settles the
         // first session's tail and takes ownership of the Computer.
@@ -1842,11 +1910,11 @@ mod tests {
 
     #[tokio::test]
     async fn the_pricing_seam_outranks_the_delegated_policy() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         // The DelegatedModels stub would answer $0.06/hr; the Control Plane
         // row says $0.12/hr and must win for both kinds of Hosted deployment.
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store.clone(),
             state,
             Some(space_id),
@@ -1857,6 +1925,7 @@ mod tests {
             })),
             ComputePolicy::free(),
             Duration::ZERO,
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         let computer = Id::new();
         meter
@@ -1869,7 +1938,7 @@ mod tests {
             )
             .await
             .expect("the only channel is current");
-        advance(&meter, computer, 60);
+        advance(&clock, 60);
         assert!(meter.settle_due().await.is_empty());
 
         let rows = store.compute_usage_records(None, None).await.unwrap();
@@ -1880,9 +1949,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_stale_channel_does_not_close_the_surviving_session() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store.clone(),
             state,
             Some(space_id),
@@ -1890,6 +1959,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         let owner = Id::new();
         let computer = Id::new();
@@ -1899,7 +1969,7 @@ mod tests {
             })
             .await
             .expect("the first channel is current");
-        advance(&meter, computer, 30);
+        advance(&clock, 30);
 
         // The older channel reaches handshaking after it was replaced: it must
         // be a no-op, not a replay that settles and removes the live session.
@@ -1921,7 +1991,7 @@ mod tests {
             "a stale handshake must not settle the live session"
         );
 
-        advance(&meter, computer, 30);
+        advance(&clock, 30);
         assert!(meter.on_disconnected(computer, None).await.is_none());
         let rows = store.compute_usage_records(None, None).await.unwrap();
         assert_eq!(rows.len(), 1);
@@ -1930,10 +2000,10 @@ mod tests {
 
     #[tokio::test]
     async fn settle_due_replays_a_deferred_debit_on_the_next_tick() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         delegated.debit_ok.store(false, Ordering::SeqCst);
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store.clone(),
             state,
             Some(space_id),
@@ -1941,6 +2011,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         let computer = Id::new();
         meter
@@ -1953,25 +2024,28 @@ mod tests {
             )
             .await
             .expect("the only channel is current");
-        advance(&meter, computer, 90);
+        advance(&clock, 90);
 
         // The first tick writes the slice but defers its debit.
         assert!(meter.settle_due().await.is_empty());
-        let unsynced = store.unsynced_compute_spend_micro_usd().await.unwrap();
-        assert_eq!(unsynced, 1_500);
+        let unsynced = store.unsynced_compute_usage().await.unwrap();
+        assert_eq!(
+            unsynced.iter().map(|row| row.cost_micro_usd).sum::<u64>(),
+            1_500
+        );
         assert!(meter.unsynced_dirty.load(Ordering::SeqCst));
 
         // Without a due slice, a dirty tick still replays the row: a $0 slice
         // would otherwise never be retried while the Worker stays idle.
         delegated.debit_ok.store(true, Ordering::SeqCst);
         assert!(meter.settle_due().await.is_empty());
-        assert_eq!(store.unsynced_compute_spend_micro_usd().await.unwrap(), 0);
+        assert!(store.unsynced_compute_usage().await.unwrap().is_empty());
         assert!(!meter.unsynced_dirty.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn a_settled_row_deferred_by_a_store_outage_is_written_on_the_next_tick() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, _clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter = ComputeMeter::new_with_settle_interval(
             store.clone(),
@@ -2021,9 +2095,9 @@ mod tests {
 
     #[tokio::test]
     async fn flush_all_settles_every_open_session_before_the_store_closes() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
-        let meter = ComputeMeter::new_with_settle_interval(
+        let meter = ComputeMeter::with_clock(
             store.clone(),
             state,
             Some(space_id),
@@ -2031,6 +2105,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
         );
         let first = Id::new();
         let second = Id::new();
@@ -2045,8 +2120,8 @@ mod tests {
                 )
                 .await
                 .expect("the only channel is current");
-            advance(&meter, computer, 30);
         }
+        advance(&clock, 30);
 
         meter.flush_all().await;
         assert!(meter.awake_since(first).is_none());
@@ -2059,7 +2134,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_shutdown_fence_refuses_a_late_handshake() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, _clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter = ComputeMeter::new_with_settle_interval(
             store,
@@ -2102,7 +2177,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_handshake_waiting_on_policy_loses_the_race_with_shutdown() {
-        let (_dir, store, state, delegated) = fixture().await;
+        let (_dir, store, state, delegated, _clock) = fixture().await;
         let space_id = delegated.space_id;
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());

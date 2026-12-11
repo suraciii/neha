@@ -100,16 +100,21 @@ export default function UsageSection(props: {
 
   const dailyTitle = (point: UsageSummaryResult["daily"][number]): string => {
     if (props.kind === "compute") {
-      return t("settings.usage.daily.computeTooltip", {
-        day: point.day,
-        computers: formatMicroUsd(point.compute_cost_micro_usd ?? 0),
-        runtime: formatComputeDuration(point.compute_seconds ?? 0),
-      });
+      const runtime = formatComputeDuration(point.compute_seconds ?? 0);
+      // A Local Deployment bills no Hosted Compute, so its day names the
+      // runtime alone; a `Computers $0.00` split would suggest a charge.
+      return props.isLocalDeployment
+        ? `${point.day}: ${runtime}`
+        : t("settings.usage.daily.computeTooltip", {
+            day: point.day,
+            computers: formatMicroUsd(point.compute_cost_micro_usd ?? 0),
+            runtime,
+          });
     }
     // Calls whose Model has no price contribute nothing to the total, so the
     // tooltip keeps the coverage mark even beside a Compute split.
     const total = formatCostCoverage(point.cost_micro_usd, point.unpriced_calls, point.calls);
-    if (!showCompute()) return `${point.day}: ${total}`;
+    if (!showCompute() || props.isLocalDeployment) return `${point.day}: ${total}`;
     return t("settings.usage.daily.tooltip", {
       day: point.day,
       total,
@@ -177,44 +182,49 @@ export default function UsageSection(props: {
           {(summary) => (
             <>
               <div class="usage-kpis">
-                <div class="usage-kpi">
-                  <span class="usage-kpi__label">{t("settings.usage.kpi.cost")}</span>
-                  <span class="usage-kpi__value">
-                    {formatCostCoverage(
-                      summary().total_cost_micro_usd,
-                      summary().unpriced_calls,
-                      summary().call_count,
-                    )}
-                  </span>
-                  <Show
-                    when={showCompute()}
-                    fallback={
-                      <Show
-                        when={
-                          showModel() &&
-                          (summary().space_provided_cost_micro_usd > 0 ||
-                            summary().personal_cost_micro_usd > 0)
-                        }
-                      >
+                {/* A Local Deployment bills no Hosted Compute, so a Computers
+                    read would only show a $0.00 total; its metric below keeps
+                    the runtime and session count. */}
+                <Show when={!(props.isLocalDeployment && props.kind === "compute")}>
+                  <div class="usage-kpi">
+                    <span class="usage-kpi__label">{t("settings.usage.kpi.cost")}</span>
+                    <span class="usage-kpi__value">
+                      {formatCostCoverage(
+                        summary().total_cost_micro_usd,
+                        summary().unpriced_calls,
+                        summary().call_count,
+                      )}
+                    </span>
+                    <Show
+                      when={showCompute()}
+                      fallback={
+                        <Show
+                          when={
+                            showModel() &&
+                            (summary().space_provided_cost_micro_usd > 0 ||
+                              summary().personal_cost_micro_usd > 0)
+                          }
+                        >
+                          <span class="usage-kpi__sub">
+                            {t("settings.usage.scope.spaceProvided")}{" "}
+                            {formatMicroUsd(summary().space_provided_cost_micro_usd)} ·{" "}
+                            {t("settings.usage.scope.personal")}{" "}
+                            {formatMicroUsd(summary().personal_cost_micro_usd)}
+                          </span>
+                        </Show>
+                      }
+                    >
+                      <Show when={!props.isLocalDeployment}>
                         <span class="usage-kpi__sub">
-                          {t("settings.usage.scope.spaceProvided")}{" "}
-                          {formatMicroUsd(summary().space_provided_cost_micro_usd)} ·{" "}
-                          {t("settings.usage.scope.personal")}{" "}
-                          {formatMicroUsd(summary().personal_cost_micro_usd)}
+                          {t("settings.usage.costSplit", {
+                            models: formatMicroUsd(modelCost()),
+                            computers: formatMicroUsd(computeCost()),
+                          })}
                         </span>
                       </Show>
-                    }
-                  >
-                    <Show when={!props.isLocalDeployment}>
-                      <span class="usage-kpi__sub">
-                        {t("settings.usage.costSplit", {
-                          models: formatMicroUsd(modelCost()),
-                          computers: formatMicroUsd(computeCost()),
-                        })}
-                      </span>
                     </Show>
-                  </Show>
-                </div>
+                  </div>
+                </Show>
                 <Show when={showModel()}>
                   <div class="usage-kpi">
                     <span class="usage-kpi__label">{t("settings.usage.kpi.cacheSavings")}</span>
@@ -235,9 +245,7 @@ export default function UsageSection(props: {
                   <div class="usage-kpi usage-kpi--wide">
                     <span class="usage-kpi__label">{t("settings.usage.kpi.compute")}</span>
                     <span class="usage-kpi__value">{formatComputeDuration(computeSeconds())}</span>
-                    <Show when={!props.isLocalDeployment}>
-                      <span class="usage-kpi__sub">{sessionsLabel(computeSessions())}</span>
-                    </Show>
+                    <span class="usage-kpi__sub">{sessionsLabel(computeSessions())}</span>
                   </div>
                 </Show>
               </div>

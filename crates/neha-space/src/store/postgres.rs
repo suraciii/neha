@@ -6320,18 +6320,6 @@ impl PostgresStore {
         tx.commit().await?;
         Ok(())
     }
-
-    async fn unsynced_compute_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
-        let total: i64 = space_raw_query_scalar(
-            self.space_id,
-            "SELECT COALESCE(SUM(cost_micro_usd), 0)::BIGINT FROM compute_usage_records \
-             WHERE space_id = $1 AND billing_scope = 'deployment' AND deployment_synced = 0",
-        )
-        .bind(self.space_id.as_uuid())
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(u64::try_from(total.max(0)).unwrap_or(0))
-    }
 }
 
 async fn apply_postgres_quota_policy_write(
@@ -6765,10 +6753,6 @@ impl RecordBackend for PostgresStore {
     fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.mark_compute_usage_synced_inner(id))
     }
-    fn unsynced_compute_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
-        Box::pin(self.unsynced_compute_spend_micro_usd_inner())
-    }
-
     fn claim_command(
         &self,
         command: Id,

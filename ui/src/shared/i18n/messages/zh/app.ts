@@ -515,7 +515,7 @@ const app: Record<AppKey, string> = {
     "Space 托管额度已用完。托管模型与计费中的托管计算机会停止，请联系部署管理员添加额度。",
   "chat.quotaBanner.creditLow":
     "Space 托管额度余额偏少：可用 {remaining} / {granted}。额度归零后托管模型与计费的托管计算机会停止。",
-  "chat.quotaBanner.creditPaused": "部署管理员已暂停托管模型与托管计算机服务。",
+  "chat.quotaBanner.creditPaused": "部署管理员已暂停托管模型服务。",
   "chat.quotaBanner.computeOwnerLimit": "这台托管计算机正在停止，即将关闭。工作区文件会保留。",
   "chat.quotaBanner.computePaused": "部署管理员已暂停托管算力，恢复前这台计算机无法唤醒。",
   "chat.quotaBanner.dismiss": "关闭",

@@ -3624,17 +3624,14 @@ async fn compute_ledger_merges_monthly_and_unsynced_spend<F: ContractFixture>() 
             .unwrap(),
         250
     );
+    let unsynced_compute = fixture.store.unsynced_compute_usage().await.unwrap();
+    assert_eq!(unsynced_compute.len(), 1);
     assert_eq!(
-        fixture
-            .store
-            .unsynced_compute_spend_micro_usd()
-            .await
-            .unwrap(),
+        unsynced_compute
+            .iter()
+            .map(|row| row.cost_micro_usd)
+            .sum::<u64>(),
         50
-    );
-    assert_eq!(
-        fixture.store.unsynced_compute_usage().await.unwrap().len(),
-        1
     );
 
     fixture
@@ -3642,14 +3639,6 @@ async fn compute_ledger_merges_monthly_and_unsynced_spend<F: ContractFixture>() 
         .mark_compute_usage_synced(compute_deployment_unsynced.id)
         .await
         .unwrap();
-    assert_eq!(
-        fixture
-            .store
-            .unsynced_compute_spend_micro_usd()
-            .await
-            .unwrap(),
-        0
-    );
     assert_eq!(
         fixture
             .store

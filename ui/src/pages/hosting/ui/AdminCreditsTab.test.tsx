@@ -257,6 +257,8 @@ describe("AdminCreditsTab Deployment usage", () => {
       return found;
     };
     expect(chip("All").getAttribute("aria-pressed")).toBe("true");
+    // The All read counts Model calls, so its day table keeps the Calls column.
+    expect(queryAllByRole("columnheader", { name: "Calls" }).length).toBeGreaterThan(0);
     fireEvent.click(chip("Computers"));
     await waitFor(() =>
       expect(controller.loadAdminUsage).toHaveBeenCalledWith(undefined, "compute"),
@@ -267,6 +269,9 @@ describe("AdminCreditsTab Deployment usage", () => {
     // A Computers read hides the Model-only columns and keeps the runtime.
     expect(container.textContent).toContain("Hosted Computer cost");
     expect(queryAllByRole("columnheader", { name: "Models" })).toHaveLength(0);
+    // A Computers-only day counts no Model calls, so its always-zero Calls
+    // column would be noise.
+    expect(queryAllByRole("columnheader", { name: "Calls" })).toHaveLength(0);
     expect(getAllByRole("columnheader", { name: "Computers" }).length).toBeGreaterThan(0);
     expect(getAllByRole("columnheader", { name: "Runtime" }).length).toBeGreaterThan(0);
     expect(container.textContent).toContain("2h 30m");

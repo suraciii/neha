@@ -906,7 +906,6 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         &self,
     ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>>;
     fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
-    fn unsynced_compute_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>>;
     fn claim_command(
         &self,
         command: Id,
@@ -1999,11 +1998,6 @@ impl Store {
     /// Marks one Hosted Compute ledger row synced after the Control Plane confirms its debit.
     pub async fn mark_compute_usage_synced(&self, id: Id) -> Result<(), StoreError> {
         self.backend.mark_compute_usage_synced(id).await
-    }
-
-    /// Sums local unsynced Hosted Compute Deployment costs.
-    pub async fn unsynced_compute_spend_micro_usd(&self) -> Result<u64, StoreError> {
-        self.backend.unsynced_compute_spend_micro_usd().await
     }
 
     /// Releases this Store's ownership proof after its runtime unloaded.

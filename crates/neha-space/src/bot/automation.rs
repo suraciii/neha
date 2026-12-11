@@ -942,8 +942,8 @@ impl<'a> StandingOps<'a> {
                             .map(|view| (computer, view.owner))
                     })
             };
-            if let Some((computer, owner)) = target
-                && let Err(refusal) = meter.check_allowed(computer, owner, work.creator).await
+            if let Some((_, owner)) = target
+                && let Err(refusal) = meter.check_allowed(owner, work.creator).await
             {
                 return Ok(Admission::Skip(
                     StandingSkipReason::QuotaExceeded,

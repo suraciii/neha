@@ -995,7 +995,8 @@ export function createSettings(deps: SettingsDeps) {
       const summary = await commands.command("usage_summary", {
         scope: "space",
         period: activePeriod,
-        kind: "all",
+        // A Space read always covers every family; an older Space rejects the
+        // unknown `kind` field, and `all` is that Space's own default.
       });
       if (request !== spaceUsageRequest) return;
       patch({ spaceUsage: summary, spaceUsageStatus: "ready" });

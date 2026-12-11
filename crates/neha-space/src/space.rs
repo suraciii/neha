@@ -163,11 +163,22 @@ impl Running {
     /// running after the deadline is logged and the stop returns anyway: the OS
     /// releases the lock when the process exits.
     pub async fn shutdown(self) {
+        // Stop billing admissions first: a handshake that resumes after the
+        // bounded socket wait must not open a session the final flush cannot
+        // see. This mirrors the multi-Space hosting stop order.
+        if let Some(meter) = self.server.compute_meter() {
+            meter.stop_accepting();
+        }
         self.server.begin_drain().await;
         self.server.close();
         self.server.runs.shutdown().await;
         self.tasks.shutdown().await;
         self.server.wait_for_accepted_sockets().await;
+        // Settle every session that survived the drain while the store is
+        // still open.
+        if let Some(meter) = self.server.compute_meter() {
+            meter.flush_all().await;
+        }
         // Other request handlers (a streaming response, an HTTP call in flight)
         // hold a server handle without being counted above: give them the old
         // budget once the sockets are gone.

@@ -1647,6 +1647,330 @@ describe("ChatView", () => {
     );
     expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain("$10.00");
   });
+
+  it("keeps a billed Computer's Chat quiet when only managed Models are paused", async () => {
+    // A Models-only pause leaves Space and Personal Models running and the
+    // credit balance intact. The Computer still bills, but nothing here is
+    // paused or spent, so the header shows no banner.
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 100_000_000,
+              spent_micro_usd: 1_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 1_000_000,
+              remaining_micro_usd: 99_000_000,
+              suspended: false,
+              global_paused: true,
+              low_credit: false,
+              // A Model-only pause folds into `exhausted` on the wire.
+              exhausted: true,
+            },
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            desktops: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 60_000,
+            compute_paused: false,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    for (const scope of ["space", "personal"] as const) {
+      const screen = view({
+        commands,
+        models: [{ ...chatModel("m1", "GPT-5", true), scope }],
+        computer: { ...computer, kind: "hosted" },
+      });
+      // Apply the resolved quota and capability answers.
+      await Promise.resolve();
+      flush();
+      expect(screen.container.querySelector(".chat__quota-banner")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("still names spent credit on a billed Computer", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 10_000_000,
+              spent_micro_usd: 10_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 10_000_000,
+              remaining_micro_usd: 0,
+              suspended: false,
+              global_paused: false,
+              low_credit: false,
+              exhausted: true,
+            },
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            desktops: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 60_000,
+            compute_paused: false,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [chatModel("m1", "GPT-5", true)],
+      computer: { ...computer, kind: "hosted" },
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        "Space Deployment credit is exhausted",
+      ),
+    );
+  });
+
+  it("still names suspended credit alongside a Model pause", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 100_000_000,
+              spent_micro_usd: 1_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 1_000_000,
+              remaining_micro_usd: 99_000_000,
+              suspended: true,
+              global_paused: true,
+              low_credit: false,
+              exhausted: true,
+            },
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            desktops: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 60_000,
+            compute_paused: false,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [chatModel("m1", "GPT-5", true)],
+      computer: { ...computer, kind: "hosted" },
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        "Space Deployment credit is exhausted",
+      ),
+    );
+  });
+
+  it("names only managed Models when a Deployment Model is paused", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 100_000_000,
+              spent_micro_usd: 1_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 1_000_000,
+              remaining_micro_usd: 99_000_000,
+              suspended: false,
+              global_paused: true,
+              low_credit: false,
+              exhausted: true,
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "deployment" }],
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        "Deployment hosted Models are paused",
+      ),
+    );
+    const banner = screen.container.querySelector(".chat__quota-banner")?.textContent ?? "";
+    expect(banner).not.toContain("Hosted Computers");
+  });
+
+  // A shared Bot's Model spend still counts against the viewer's own monthly
+  // limit, even though the Computer it runs on belongs to another User.
+  it("evaluates the viewer's own limit on another User's billed Computer", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 10_000_000,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: true,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            desktops: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 60_000,
+            compute_paused: false,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    for (const scope of ["space", "deployment"] as const) {
+      const screen = view({
+        commands,
+        models: [{ ...chatModel("m1", "GPT-5", true), scope }],
+        computer: { ...computer, kind: "hosted", owner: "u2" },
+      });
+      await waitFor(() =>
+        expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+          "Monthly Space quota reached",
+        ),
+      );
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        "$10.00",
+      );
+      cleanup();
+    }
+  });
+
+  // The capability read can still hold the state from when the Computer was
+  // opened; the per-round quota read is the one that sees a new pause.
+  it("warns about a paused free Hosted Computer when only the quota read knows", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: true,
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            desktops: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 0,
+            compute_paused: false,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [chatModel("m1", "GPT-5", true)],
+      computer: { ...computer, kind: "hosted", space: true },
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        "Hosted Compute is paused",
+      ),
+    );
+  });
 });
 
 // A Group with, or without, a shared Canvas. A list entry carries no body; it

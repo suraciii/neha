@@ -2560,7 +2560,7 @@ async fn delivery_blocked_for(
     let Some(meter) = meter else {
         return false;
     };
-    meter.check_allowed(computer, owner, acting).await.is_err()
+    meter.check_allowed(owner, acting).await.is_err()
 }
 
 /// Reads the Runs and cursors one delivery decision needs from the projection.

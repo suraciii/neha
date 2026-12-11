@@ -60,6 +60,9 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   const [loadingUsage, setLoadingUsage] = createSignal(false);
   const [usagePeriod, setUsagePeriod] = createSignal<UsagePeriod>("month");
   const [usageKind, setUsageKind] = createSignal<UsageKind>("all");
+  // A sign-out may land while a usage read is still in flight. Only the latest
+  // request may publish, so the next Operator never inherits that response.
+  let usageGeneration = 0;
   const [armedGlobalPause, setArmedGlobalPause] = createSignal(false);
   const [armedComputePause, setArmedComputePause] = createSignal(false);
   const [armedRemoveProvider, setArmedRemoveProvider] = createSignal<string | null>(null);
@@ -120,6 +123,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setUsagePeriod(period);
     setUsageKind(kind);
     setLoadingUsage(true);
+    const generation = ++usageGeneration;
     try {
       const query = new URLSearchParams({ period: USAGE_PERIOD_QUERY[period] });
       // An `all` read leaves the family off the request, so a Host that does not
@@ -129,11 +133,13 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
         "GET",
         `/api/host/admin/usage?${query.toString()}`,
       );
-      setAdminUsage(usage);
+      if (generation === usageGeneration) setAdminUsage(usage);
     } catch (reason) {
-      deps.setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+      if (generation === usageGeneration) {
+        deps.setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+      }
     } finally {
-      setLoadingUsage(false);
+      if (generation === usageGeneration) setLoadingUsage(false);
     }
   }
 
@@ -330,6 +336,13 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setCreditsOverview(null);
     setCreditDetails({});
     setExpandedCreditSpace(null);
+    // The next Operator on this tab sees the default period and family rather
+    // than the previous session's last read.
+    usageGeneration += 1;
+    setAdminUsage(null);
+    setUsagePeriod("month");
+    setUsageKind("all");
+    setLoadingUsage(false);
     disarmBilling();
   }
 

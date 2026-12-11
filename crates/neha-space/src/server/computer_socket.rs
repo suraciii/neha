@@ -486,11 +486,21 @@ async fn handle_computer_socket(
                 .is_some_and(|view| view.kind == "hosted")
         });
         if hosted && let Some(runtime) = &server.worker_runtime {
-            if let Some(reason) = runtime.draining_reason(computer) {
+            if let Some(drain) = runtime.drain(computer) {
                 // A drained Computer's Worker is stopped and its queued Runs
                 // already ended. Admitting this channel would wake those deps
                 // and bill time the policy refuses; close it now instead.
-                refuse_reconnecting_compute(&server, runtime, &link, computer, &reason, None).await;
+                refuse_reconnecting_compute(
+                    &server,
+                    runtime,
+                    &link,
+                    computer,
+                    &drain.reason,
+                    drain.code,
+                    None,
+                )
+                .await;
+                link.mark_writer_stopped();
                 return;
             }
             if let Some(meter) = server.compute_meter()
@@ -523,6 +533,7 @@ async fn handle_computer_socket(
                 // signal, so this handshake simply stops here.
                 let Some(connected) = connected else {
                     server.links.disconnect(&link);
+                    link.mark_writer_stopped();
                     return;
                 };
                 compute_session = Some(connected.session_id);
@@ -537,6 +548,7 @@ async fn handle_computer_socket(
                     // that the Space lost eligibility, so it keeps running
                     // and the next settlement retries the check.
                     if !matches!(refusal, crate::billing::ComputeRefusal::StoreUnavailable) {
+                        let code = crate::workers::DrainCode::for_refusal(&refusal);
                         let reason = crate::workers::compute_drain_reason(&refusal);
                         refuse_reconnecting_compute(
                             &server,
@@ -544,9 +556,11 @@ async fn handle_computer_socket(
                             &link,
                             computer,
                             &reason,
+                            code,
                             compute_session.as_deref(),
                         )
                         .await;
+                        link.mark_writer_stopped();
                         return;
                     }
                 }
@@ -804,7 +818,11 @@ async fn handle_computer_socket(
         if let Some(refusal) = refusal
             && let Some(runtime) = &server.worker_runtime
         {
-            runtime.mark_draining(computer, &crate::workers::compute_drain_reason(&refusal));
+            runtime.mark_draining_with_code(
+                computer,
+                &crate::workers::compute_drain_reason(&refusal),
+                crate::workers::DrainCode::for_refusal(&refusal),
+            );
             runtime.notify_demand();
         }
     }
@@ -834,9 +852,10 @@ async fn refuse_reconnecting_compute(
     link: &Arc<computer_link::ComputerLink>,
     computer: Id,
     reason: &str,
+    code: crate::workers::DrainCode,
     session_id: Option<&str>,
 ) {
-    runtime.mark_draining(computer, reason);
+    runtime.mark_draining_with_code(computer, reason, code);
     crate::bot::run::fail_queued_runs_on_computer(server, computer, reason).await;
     // Close the channel before the stop: no Action can leave after the refusal
     // and every pending request fails instead of waiting for a Worker that is
@@ -853,7 +872,13 @@ async fn refuse_reconnecting_compute(
     // after its operation. `stop_worker` leaves an `always_on` Computer's
     // drain mark in place, so the next tick cannot retry admission.
     let _lifecycle = runtime.lock_lifecycle(computer).await;
-    let _ = runtime.stop_worker(computer).await;
+    // A top-up can lift the drain and start a new Worker while this refusal
+    // waited for the lifecycle lock. A stale handshake must not kill the
+    // Worker the Operator just funded, so stop only a Computer that is still
+    // draining.
+    if runtime.is_draining(computer) {
+        let _ = runtime.stop_worker(computer).await;
+    }
     drop(_lifecycle);
     runtime.notify_demand();
 }

@@ -568,11 +568,16 @@ export default function SpaceUsageSection(props: {
                             )}
                           </td>
                           <td class="usage-num">
-                            {formatMicroUsd(row.compute_cost_micro_usd ?? 0)}
-                            <Show when={(row.compute_seconds ?? 0) > 0}>
-                              <span class="usage-cell__sub">
-                                {formatComputeDuration(row.compute_seconds ?? 0)}
-                              </span>
+                            <Show
+                              when={!props.isLocalDeployment}
+                              fallback={formatComputeDuration(row.compute_seconds ?? 0)}
+                            >
+                              {formatMicroUsd(row.compute_cost_micro_usd ?? 0)}
+                              <Show when={(row.compute_seconds ?? 0) > 0}>
+                                <span class="usage-cell__sub">
+                                  {formatComputeDuration(row.compute_seconds ?? 0)}
+                                </span>
+                              </Show>
                             </Show>
                           </td>
                           <td class="usage-num">

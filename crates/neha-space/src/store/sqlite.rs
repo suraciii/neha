@@ -5939,17 +5939,6 @@ impl SqliteStore {
             .map_err(|_| StoreError::WriterGone)?;
         answer.await.map_err(|_| StoreError::WriterGone)?
     }
-
-    async fn unsynced_compute_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
-        let total: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(cost_micro_usd), 0) FROM compute_usage_records \
-             INDEXED BY compute_usage_unsynced_deployment \
-             WHERE billing_scope = 'deployment' AND deployment_synced = 0",
-        )
-        .fetch_one(&self.reader)
-        .await?;
-        Ok(u64::try_from(total.max(0)).unwrap_or(0))
-    }
 }
 
 async fn sqlite_record_usage(
@@ -6578,9 +6567,6 @@ impl RecordBackend for SqliteStore {
     }
     fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.mark_compute_usage_synced_inner(id))
-    }
-    fn unsynced_compute_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
-        Box::pin(self.unsynced_compute_spend_micro_usd_inner())
     }
     fn claim_command(
         &self,
